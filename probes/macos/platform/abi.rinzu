@@ -1,0 +1,29 @@
+import rinzu.stdio;
+import rinzu.timer;
+
+native {
+    fn bump(value: Int) -> Int symbol "rinzu_terminal_abi_value";
+
+    fn apply(value: Int, callback: fn (Int) -> Int) -> Int symbol "rinzu_terminal_abi_apply";
+}
+
+async fn main() {
+    try {
+        let value = bump(31);
+        await rinzu.timer.sleep(2);
+        let delta = 10;
+        let result = apply(
+            value,
+            fn (input: Int) -> Int fallback -1 {
+                return input + delta;
+            }
+        );
+        if result != 42 {
+            panic("caller, callback or continuation returned wrong value");
+        }
+        rinzu.stdio.writeLine("Rinzu caller/callback/continuation: 42");
+    }
+    catch problems {
+        panic(f"native ABI probe: {problems}");
+    }
+}

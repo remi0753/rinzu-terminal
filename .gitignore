@@ -1,0 +1,9 @@
+/modules/
+.rinzu/
+/build/
+/probes/headless/build/
+/probes/pty/build/
+__pycache__/
+
+/AGENTS.md
+/docs/design/

@@ -1,0 +1,215 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.list;
+import rinzu.native as bridge;
+
+native {
+    opaque Queue;
+
+    opaque Completion;
+
+    fn rawOpen(waitForWake: CBool) -> Queue symbol "rinzu_terminal_queue_open";
+
+    fn rawSubmit(queue: Queue, length: Int, inverted: CBool) -> CInt symbol "rinzu_terminal_queue_submit";
+
+    fn rawCompletion(queue: Queue) -> Completion symbol "rinzu_terminal_queue_completion";
+
+    fn rawBytes(queue: Queue) -> ByteArray symbol "rinzu_terminal_queue_bytes";
+
+    fn rawAck(queue: Queue) -> CInt symbol "rinzu_terminal_queue_ack";
+
+    fn rawStop(queue: Queue) -> Unit symbol "rinzu_terminal_queue_stop";
+
+    fn rawDestroy(queue: Queue) -> CInt symbol "rinzu_terminal_queue_destroy";
+
+    fn liveQueues() -> Int symbol "rinzu_terminal_queue_live";
+
+    fn liveWorkers() -> Int symbol "rinzu_terminal_queue_workers";
+
+    fn liveReads() -> Int symbol "rinzu_terminal_queue_pending";
+
+    fn notificationWakes() -> Int symbol "rinzu_terminal_queue_wakes";
+
+    fn monotonicNanos() -> Int symbol "rinzu_terminal_monotonic_nanos";
+}
+
+let maxReadBytes = 65536;
+
+let queueCapacity = 4;
+
+enum Admission {
+    Accepted,
+    Full,
+    Closed,
+    InvalidSize
+}
+
+class Request {
+    const length: Int,
+    const inverted: Bool
+}
+
+fn makePayload(request: Request) -> ByteArray {
+    var data = rinzu.bytes.from(b"\x00\xff\x80\x1b");
+    if request.inverted {
+        data = rinzu.bytes.from(b"\xff\x00\x7f\xe4");
+    }
+    while rinzu.bytes.length(data) < request.length {
+        data = rinzu.bytes.concat(data, data);
+    }
+    switch rinzu.bytes.slice(data, 0, request.length) {
+        case Option.Some(prefix): {
+            return prefix;
+        }
+        case Option.None: {
+            panic("invalid synthetic payload length");
+            return data;
+        }
+    }
+}
+
+/// Owner-local FIFO. An admitted slot stays reserved until receive or close acknowledges it.
+class Transport {
+    private const queue: Option<Queue>,
+    private requests: List<Request>,
+    private pending: Int,
+    private pattern: Int,
+    private receiving: Bool,
+    private stopping: Bool,
+    private closed: Bool
+
+    private fn create(queue: Option<Queue>) -> Transport {
+        return Transport(
+            queue: queue,
+            requests: [],
+            pending: 0,
+            pattern: 0,
+            receiving: false,
+            stopping: false,
+            closed: false
+        );
+    }
+
+    fn fake() -> Transport {
+        return Transport.create(Option<Queue>.None());
+    }
+
+    fn nativeQueue(waitForWake: Bool) -> Transport {
+        return Transport.create(Option<Queue>.Some(value: rawOpen(waitForWake)));
+    }
+
+    fn submit(self: Transport, length: Int) -> Admission {
+        if self.stopping {
+            return Admission.Closed();
+        }
+        if length < 0 || length > maxReadBytes {
+            return Admission.InvalidSize();
+        }
+        if self.pending == queueCapacity {
+            return Admission.Full();
+        }
+        let inverted = self.pattern != 0;
+        switch self.queue {
+            case Option.Some(queue): {
+                let admitted = Int(rawSubmit(queue, length, inverted));
+                if admitted != 1 {
+                    throw rinzu.error.create(admitted, "native queue disagreed on admission");
+                }
+            }
+            case Option.None: {
+                self.requests = rinzu.list.append(self.requests, Request(length: length, inverted: inverted));
+            }
+        }
+        self.pending = self.pending + 1;
+        // A reused slot needs different bytes for the managed snapshot check.
+        self.pattern = (self.pattern + 1) % 3;
+        return Admission.Accepted();
+    }
+
+    /// One receiver may wait at a time. Some(empty) is a valid payload; None means no request.
+    async fn receive(self: Transport) -> Option<ByteArray> {
+        if self.receiving {
+            throw rinzu.error.create(1, "transport receiver is busy");
+        }
+        if self.stopping || self.pending == 0 {
+            return Option<ByteArray>.None();
+        }
+        self.receiving = true;
+        try {
+            var data = rinzu.bytes.from(b"");
+            switch self.queue {
+                case Option.Some(queue): {
+                    await bridge.completed(rawCompletion(queue));
+                    data = rawBytes(queue);
+                    let acknowledged = bridge.checkStatus(Int(rawAck(queue)), "transport.ack");
+                }
+                case Option.None: {
+                    switch rinzu.list.get(self.requests, 0) {
+                        case Option.Some(request): {
+                            data = makePayload(request);
+                        }
+                        case Option.None: {
+                            panic("missing fake request");
+                        }
+                    }
+                    switch rinzu.list.remove(self.requests, 0) {
+                        case Option.Some(remaining): {
+                            self.requests = remaining;
+                        }
+                        case Option.None: {
+                            panic("missing fake acknowledgement");
+                        }
+                    }
+                }
+            }
+            self.pending = self.pending - 1;
+            return Option<ByteArray>.Some(value: data);
+        }
+        finally {
+            self.receiving = false;
+        }
+    }
+
+    /// Join the receiver first. Close stops admission, settles every slot, and joins the producer.
+    async fn close(self: Transport) {
+        if self.closed {
+            return;
+        }
+        if self.receiving {
+            throw rinzu.error.create(1, "transport receiver is busy");
+        }
+        self.receiving = true;
+        self.stopping = true;
+        try {
+            switch self.queue {
+                case Option.Some(queue): {
+                    rawStop(queue);
+                    while self.pending > 0 {
+                        await bridge.completed(rawCompletion(queue));
+                        let acknowledged = bridge.checkStatus(Int(rawAck(queue)), "transport.close.ack");
+                        self.pending = self.pending - 1;
+                    }
+                    let joined = bridge.checkStatus(Int(rawDestroy(queue)), "transport.close.join");
+                }
+                case Option.None: {
+                    self.requests = [];
+                    self.pending = 0;
+                }
+            }
+            self.closed = true;
+        }
+        finally {
+            self.receiving = false;
+        }
+    }
+}
+
+export Admission;
+export Transport;
+export maxReadBytes;
+export queueCapacity;
+export liveQueues;
+export liveWorkers;
+export liveReads;
+export notificationWakes;
+export monotonicNanos;

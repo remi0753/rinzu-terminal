@@ -1,0 +1,37 @@
+{
+  "schema": "rinzu.modules-lock",
+  "version": 1,
+  "packages": [
+    {
+      "name": "rinzu_terminal",
+      "source": {
+        "path": "."
+      },
+      "declarations_sha256": "7ca27b1df61535c8124101b75bff6a2c63954687412538eb84a9f296e607bd6d",
+      "dependencies": {
+        "rinzu.macos": 1,
+        "rinzu_terminal.responder": 2
+      }
+    },
+    {
+      "name": "rinzu.macos",
+      "source": {
+        "archive": {
+          "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.0/rinzu-macos-0.1.0.tar.gz",
+          "sha256": "66fffe589c219b728a59e07b28bc236a5b970da32d41b87ef769ea4c46d9fd9a",
+          "tree_sha256": "dcc8b21b1bd3c4e04c773366ced1b39ffb8efd02c3e025cab8598d4385b7072b"
+        }
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.responder",
+      "source": {
+        "path": "probes/macos"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    }
+  ]
+}

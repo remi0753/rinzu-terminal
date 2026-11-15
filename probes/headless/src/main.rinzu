@@ -1,0 +1,136 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu_terminal.transport as transport;
+
+fn expect(condition: Bool, message: String) {
+    if !condition {
+        panic(message);
+    }
+}
+
+async fn payload(queue: transport.Transport) -> ByteArray {
+    switch await queue.receive() {
+        case Option.Some(data): {
+            return data;
+        }
+        case Option.None: {
+            panic("missing admitted read");
+            return rinzu.bytes.from(b"");
+        }
+    }
+}
+
+async fn compare(fake: transport.Transport, nativeQueue: transport.Transport) {
+    let max = transport.maxReadBytes;
+    expect(fake.submit(-1) == transport.Admission.InvalidSize(), "negative length");
+    expect(nativeQueue.submit(max + 1) == transport.Admission.InvalidSize(), "read limit");
+    for length in [max, 0, max - 1, 1] {
+        expect(fake.submit(length) == transport.Admission.Accepted(), "fake admission");
+        expect(nativeQueue.submit(length) == transport.Admission.Accepted(), "native admission");
+    }
+    expect(fake.submit(4096) == transport.Admission.Full(), "fake backpressure");
+    expect(nativeQueue.submit(4096) == transport.Admission.Full(), "native backpressure");
+    expect(transport.liveReads() == transport.queueCapacity, "native outstanding count");
+    let saved = await payload(nativeQueue);
+    let expected = await payload(fake);
+    expect(saved == expected && rinzu.bytes.length(saved) == max, "full-sized read");
+    expect(nativeQueue.submit(4096) == transport.Admission.Accepted(), "native credit after ACK");
+    expect(fake.submit(4096) == transport.Admission.Accepted(), "fake credit after ACK");
+    for length in [0, max - 1, 1, 4096] {
+        let actual = await payload(nativeQueue);
+        let reference = await payload(fake);
+        expect(actual == reference && rinzu.bytes.length(actual) == length, "FIFO data or length mismatch");
+    }
+    expect(saved == expected, "snapshot changed after native buffer reuse");
+    let noNative = await nativeQueue.receive();
+    let noFake = await fake.receive();
+    expect(noNative == Option<ByteArray>.None() && noFake == noNative, "idle receive");
+    for index in [1, 2, 3, 4] {
+        expect(nativeQueue.submit(max) == transport.Admission.Accepted(), "native close admission");
+        expect(fake.submit(max) == transport.Admission.Accepted(), "fake close admission");
+    }
+}
+
+async fn verify() {
+    let fake = transport.Transport.fake();
+    let nativeQueue = transport.Transport.nativeQueue(true);
+    let before = transport.notificationWakes();
+    try {
+        await compare(fake, nativeQueue);
+    }
+    finally {
+        try {
+            await nativeQueue.close();
+        }
+        finally {
+            await fake.close();
+        }
+    }
+    await nativeQueue.close();
+    await fake.close();
+    expect(nativeQueue.submit(1) == transport.Admission.Closed(), "native admission after close");
+    expect(fake.submit(1) == transport.Admission.Closed(), "fake admission after close");
+    expect(
+        transport.liveQueues() == 0 && transport.liveWorkers() == 0 && transport.liveReads() == 0,
+        "native resources remained live"
+    );
+    expect(transport.notificationWakes() > before, "no completion v2 registered wake");
+    rinzu.stdio.writeLine("phase0 headless fifo=pass full=pass bytes=0/1/4096/65535/65536 snapshot=pass");
+    rinzu.stdio.writeLine("phase0 headless registered_v2_wake=pass queues=0 workers=0 pending=0");
+}
+
+async fn transfer(queue: transport.Transport, length: Int, total: Int) {
+    var done = 0;
+    while done < total {
+        var admitted = 0;
+        while admitted < transport.queueCapacity {
+            expect(queue.submit(length) == transport.Admission.Accepted(), "bench admission");
+            admitted = admitted + 1;
+        }
+        while admitted > 0 {
+            let data = await payload(queue);
+            expect(rinzu.bytes.length(data) == length, "bench length");
+            done = done + length;
+            admitted = admitted - 1;
+        }
+    }
+}
+
+async fn benchmark() {
+    let queue = transport.Transport.nativeQueue(false);
+    let total = 16 * 1024 * 1024;
+    try {
+        for length in [4096, 16384, transport.maxReadBytes] {
+            await transfer(queue, length, 1024 * 1024);
+            for sample in [1, 2, 3, 4, 5] {
+                let started = transport.monotonicNanos();
+                await transfer(queue, length, total);
+                let elapsed = transport.monotonicNanos() - started;
+                expect(started > 0 && elapsed > 0, "monotonic clock");
+                rinzu.stdio.writeLine(f"read_bytes={length} sample={sample} total_bytes={total} elapsed_ns={elapsed}");
+            }
+        }
+    }
+    finally {
+        await queue.close();
+    }
+}
+
+async fn main() {
+    try {
+        switch rinzu.list.get(rinzu.process.arguments(), 0) {
+            case Option.Some(arg): {
+                expect(arg == "--bench", "expected --bench");
+                await benchmark();
+            }
+            case Option.None: {
+                await verify();
+            }
+        }
+    }
+    catch problems {
+        panic(f"headless transport: {problems}");
+    }
+}

@@ -1,0 +1,556 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.list;
+import rinzu.native as bridge;
+import rinzu.string;
+
+native {
+    opaque Handle;
+
+    opaque Completion;
+
+    record NativeEvent {
+        kind: Int,
+        sequence: Int,
+        value: Int,
+        detail: Int,
+        error: Int
+    }
+
+    record NativeResult {
+        kind: Int,
+        status: Int,
+        stage: Int,
+        error: Int,
+        truncated: Int
+    }
+
+    record NativeSnapshot {
+        child: Int,
+        foreground: Int,
+        echo: Int,
+        cwdError: Int
+    }
+
+    record NativeResources {
+        sessions: Int,
+        descriptors: Int,
+        children: Int,
+        reactors: Int,
+        waits: Int
+    }
+
+    fn rawCreate(data: ByteArray, length: CSize, argc: Int, envc: Int, login: CBool, rows: Int, columns: Int)
+        -> Handle symbol "rinzu_pty_create";
+
+    fn rawIdentity(handle: Handle) -> Int symbol "rinzu_pty_identity";
+
+    fn rawStart(handle: Handle) -> CInt symbol "rinzu_pty_start";
+
+    fn rawSubmit(handle: Handle, data: ByteArray, length: CSize) -> Int symbol "rinzu_pty_submit";
+
+    fn rawBeginWait(handle: Handle) -> Completion symbol "rinzu_pty_begin_wait";
+
+    fn rawTake(handle: Handle, out: NativeEvent) -> CInt symbol "rinzu_pty_take";
+
+    fn rawEndWait(handle: Handle) -> Unit symbol "rinzu_pty_end_wait";
+
+    fn rawReadBytes(handle: Handle) -> ByteArray symbol "rinzu_pty_read_bytes";
+
+    fn rawAck(handle: Handle, session: Int, sequence: Int) -> CBool symbol "rinzu_pty_ack";
+
+    fn rawResize(handle: Handle, rows: Int, columns: Int) -> CInt symbol "rinzu_pty_resize";
+
+    fn rawSignal(handle: Handle, kind: Int) -> CInt symbol "rinzu_pty_signal";
+
+    fn rawSnapshot(handle: Handle, out: NativeSnapshot) -> CInt symbol "rinzu_pty_snapshot";
+
+    fn rawCwdBytes(handle: Handle) -> ByteArray symbol "rinzu_pty_cwd_bytes";
+
+    fn rawRequestClose(handle: Handle, grace: Int) -> CInt symbol "rinzu_pty_request_close";
+
+    fn rawFinished(handle: Handle) -> Completion symbol "rinzu_pty_finished";
+
+    fn rawDestroy(handle: Handle, out: NativeResult) -> CInt symbol "rinzu_pty_destroy";
+
+    fn rawResources(out: NativeResources) -> Unit symbol "rinzu_pty_resources";
+}
+
+let maxBytes = 65536;
+
+let readSlots = 4;
+
+let writeSlots = 4;
+
+class EnvEntry {
+    const name: String,
+    const value: String
+}
+
+/// The supplied environment is complete. The SDK derives argv[0] from executable.
+class LaunchSpec {
+    const executable: String,
+    const arguments: List<String>,
+    const environment: List<EnvEntry>,
+    const cwd: String,
+    const login: Bool,
+    const rows: Int,
+    const columns: Int
+}
+
+enum Admission {
+    Accepted(sequence: Int),
+    Full,
+    Unavailable,
+    InvalidSize
+}
+
+class ReadChunk {
+    const session: Int,
+    const sequence: Int,
+    const data: ByteArray
+}
+
+class WriteReceipt {
+    const sequence: Int,
+    const requested: Int,
+    const written: Int,
+    const systemError: Int
+}
+
+enum Stage {
+    Open,
+    Fork,
+    ChildSession,
+    ChildTerminal,
+    ChildStdio,
+    ChildSignals,
+    ChildCwd,
+    Exec,
+    Poll,
+    Read,
+    Wait,
+    Hangup
+}
+
+class Fault {
+    const stage: Stage,
+    const systemError: Int
+}
+
+enum Termination {
+    Exited(code: Int),
+    Signaled(number: Int),
+    Cancelled,
+    StartFailed,
+    ChildLost
+}
+
+class Exit {
+    const termination: Termination,
+    const outputTruncated: Bool
+}
+
+class CloseReport {
+    const exit: Exit,
+    const fault: Option<Fault>
+}
+
+enum Event {
+    Started(pid: Int),
+    Output(chunk: ReadChunk),
+    WriteSettled(receipt: WriteReceipt),
+    ReadEof(natural: Bool),
+    Failure(fault: Fault),
+    Exited(exit: Exit),
+    End
+}
+
+enum JobSignal {
+    Interrupt,
+    Suspend,
+    Quit,
+    Continue,
+    Hangup,
+    Terminate
+}
+
+class Snapshot {
+    const childPid: Int,
+    const foregroundGroup: Option<Int>,
+    const echo: Bool,
+    const cwd: Option<ByteArray>,
+    const cwdError: Int
+}
+
+class Resources {
+    const sessions: Int,
+    const descriptors: Int,
+    const children: Int,
+    const reactors: Int,
+    const waits: Int
+}
+
+fn resources() -> Resources {
+    let out = NativeResources(sessions: 0, descriptors: 0, children: 0, reactors: 0, waits: 0);
+    rawResources(out);
+    return Resources(
+        sessions: out.sessions,
+        descriptors: out.descriptors,
+        children: out.children,
+        reactors: out.reactors,
+        waits: out.waits
+    );
+}
+
+fn contains(value: String, literal: String) -> Bool {
+    return rinzu.string.find(value, literal, 0) != Option<Int>.None();
+}
+
+fn failure(message: String) -> Error {
+    return rinzu.error.create(1, message);
+}
+
+class LaunchBytes {
+    parts: List<ByteArray>,
+    used: Int
+
+    fn add(self: LaunchBytes, text: String) {
+        let length = Int(rinzu.string.utf8ByteLength(text));
+        if length >= maxBytes - self.used || contains(text, "\u{0}") {
+            throw failure("PTY launch field exceeds byte limit or contains NUL");
+        }
+        self.parts = rinzu.list.append(self.parts, rinzu.string.encodeUtf8(text));
+        self.parts = rinzu.list.append(self.parts, rinzu.bytes.from(b"\x00"));
+        self.used = self.used + length + 1;
+    }
+}
+
+fn launchBytes(spec: LaunchSpec) -> ByteArray {
+    if rinzu.string.get(spec.executable, 0) != Option<String>.Some(value: "/")
+        || rinzu.string.get(spec.cwd, 0) != Option<String>.Some(value: "/")
+        || rinzu.list.length(spec.arguments) > 128
+        || rinzu.list.length(spec.environment) > 128
+        || spec.rows < 1
+        || spec.rows > 65535
+        || spec.columns < 1
+        || spec.columns > 65535 {
+        throw failure("invalid PTY launch spec");
+    }
+    let packed = LaunchBytes(parts: [], used: 0);
+    packed.add(spec.executable);
+    packed.add(spec.cwd);
+    for argument in spec.arguments {
+        packed.add(argument);
+    }
+    var names: List<String> = [];
+    for variable in spec.environment {
+        if variable.name == ""
+            || contains(variable.name, "=")
+            || Int(rinzu.string.utf8ByteLength(variable.name)) >= maxBytes
+            || Int(rinzu.string.utf8ByteLength(variable.value)) >= maxBytes {
+            throw failure("invalid PTY environment entry");
+        }
+        for name in names {
+            if variable.name == name {
+                throw failure("duplicate PTY environment name");
+            }
+        }
+        names = rinzu.list.append(names, variable.name);
+        packed.add(f"{variable.name}={variable.value}");
+    }
+    return rinzu.bytes.concatAll(packed.parts);
+}
+
+fn decodeFault(number: Int, error: Int) -> Fault {
+    let stages = [
+        Stage.Open(),
+        Stage.Fork(),
+        Stage.ChildSession(),
+        Stage.ChildTerminal(),
+        Stage.ChildStdio(),
+        Stage.ChildSignals(),
+        Stage.ChildCwd(),
+        Stage.Exec(),
+        Stage.Poll(),
+        Stage.Read(),
+        Stage.Wait(),
+        Stage.Hangup()
+    ];
+    switch rinzu.list.get(stages, number - 1) {
+        case Option.Some(stage): {
+            return Fault(stage: stage, systemError: error);
+        }
+        case Option.None: {
+            panic("unexpected PTY fault stage");
+            return Fault(stage: Stage.Open(), systemError: error);
+        }
+    }
+}
+
+fn decodeExit(kind: Int, status: Int, truncated: Bool) -> Exit {
+    if kind == 1 {
+        return Exit(termination: Termination.Exited(code: status), outputTruncated: truncated);
+    }
+    if kind == 2 {
+        return Exit(termination: Termination.Signaled(number: status), outputTruncated: truncated);
+    }
+    if kind == 3 {
+        return Exit(termination: Termination.Cancelled(), outputTruncated: truncated);
+    }
+    if kind == 4 {
+        return Exit(termination: Termination.StartFailed(), outputTruncated: truncated);
+    }
+    if kind != 5 {
+        panic("unexpected PTY exit kind");
+    }
+    return Exit(termination: Termination.ChildLost(), outputTruncated: truncated);
+}
+
+/// One Owner controls a persistent PTY. requestClose can wake a pending reader.
+class Session {
+    private const handle: Handle,
+    private const identity: Int,
+    private receiving: Bool,
+    private joining: Bool,
+    private pendingRead: Bool,
+    private closed: Option<CloseReport>
+
+    fn create(spec: LaunchSpec) -> Session {
+        let packed = launchBytes(spec);
+        let handle = rawCreate(
+            packed,
+            rinzu.bytes.byteLength(packed),
+            rinzu.list.length(spec.arguments),
+            rinzu.list.length(spec.environment),
+            spec.login,
+            spec.rows,
+            spec.columns
+        );
+        return Session(
+            handle: handle,
+            identity: rawIdentity(handle),
+            receiving: false,
+            joining: false,
+            pendingRead: false,
+            closed: Option<CloseReport>.None()
+        );
+    }
+
+    fn start(self: Session) {
+        switch self.closed {
+            case Option.Some(report): {}
+            case Option.None: {
+                let status = bridge.checkStatus(Int(rawStart(self.handle)), "pty.start");
+            }
+        }
+    }
+
+    /// Input, paste and VT replies use this one FIFO. An accepted ID has a settlement receipt.
+    fn submit(self: Session, data: ByteArray) -> Admission {
+        switch self.closed {
+            case Option.Some(report): {
+                return Admission.Unavailable();
+            }
+            case Option.None: {}
+        }
+        let id = rawSubmit(self.handle, data, rinzu.bytes.byteLength(data));
+        if id == -2 {
+            return Admission.InvalidSize();
+        }
+        if id == -1 {
+            return Admission.Unavailable();
+        }
+        if id == 0 {
+            return Admission.Full();
+        }
+        return Admission.Accepted(sequence: id);
+    }
+
+    async fn nextEvent(self: Session) -> Event {
+        switch self.closed {
+            case Option.Some(report): {
+                return Event.End();
+            }
+            case Option.None: {}
+        }
+        if self.receiving || self.joining || self.pendingRead {
+            throw failure("PTY receiver is busy or the previous read is unacknowledged");
+        }
+        self.receiving = true;
+        try {
+            let ready = rawBeginWait(self.handle);
+            try {
+                await bridge.completed(ready);
+                let event = NativeEvent(kind: 0, sequence: 0, value: 0, detail: 0, error: 0);
+                let status = bridge.checkStatus(Int(rawTake(self.handle, event)), "pty.nextEvent");
+                return self.decodeEvent(event);
+            }
+            finally {
+                rawEndWait(self.handle);
+            }
+        }
+        finally {
+            self.receiving = false;
+        }
+    }
+
+    private fn decodeEvent(self: Session, event: NativeEvent) -> Event {
+        if event.kind == 1 {
+            return Event.Started(pid: event.value);
+        }
+        if event.kind == 2 {
+            self.pendingRead = true;
+            let data = rawReadBytes(self.handle);
+            return Event.Output(chunk: ReadChunk(session: self.identity, sequence: event.sequence, data: data));
+        }
+        if event.kind == 3 {
+            return Event.WriteSettled(
+                receipt: WriteReceipt(
+                    sequence: event.sequence,
+                    requested: event.value,
+                    written: event.detail,
+                    systemError: event.error
+                )
+            );
+        }
+        if event.kind == 4 {
+            return Event.ReadEof(natural: event.value != 0);
+        }
+        if event.kind == 5 {
+            return Event.Failure(fault: decodeFault(event.value, event.error));
+        }
+        if event.kind == 6 {
+            return Event.Exited(exit: decodeExit(event.value, event.detail, event.sequence != 0));
+        }
+        return Event.End();
+    }
+
+    /// Exact session and sequence are required. A duplicate ACK has no effect.
+    fn acknowledge(self: Session, chunk: ReadChunk) -> Bool {
+        if !self.pendingRead {
+            return false;
+        }
+        let acknowledged = rawAck(self.handle, chunk.session, chunk.sequence);
+        if acknowledged {
+            self.pendingRead = false;
+        }
+        return acknowledged;
+    }
+
+    private fn requireLiveHandle(self: Session) {
+        switch self.closed {
+            case Option.Some(report): {
+                throw failure("PTY session is disposed");
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn resize(self: Session, rows: Int, columns: Int) {
+        self.requireLiveHandle();
+        let status = bridge.checkStatus(Int(rawResize(self.handle, rows, columns)), "pty.resize");
+    }
+
+    fn signalForeground(self: Session, signal: JobSignal) {
+        self.requireLiveHandle();
+        let signals = [
+            JobSignal.Interrupt(),
+            JobSignal.Suspend(),
+            JobSignal.Quit(),
+            JobSignal.Continue(),
+            JobSignal.Hangup(),
+            JobSignal.Terminate()
+        ];
+        var index = 0;
+        for candidate in signals {
+            if candidate == signal {
+                let status = bridge.checkStatus(Int(rawSignal(self.handle, index)), "pty.signalForeground");
+                return;
+            }
+            index = index + 1;
+        }
+    }
+
+    fn snapshot(self: Session) -> Snapshot {
+        self.requireLiveHandle();
+        let out = NativeSnapshot(child: 0, foreground: 0, echo: 0, cwdError: 0);
+        let status = bridge.checkStatus(Int(rawSnapshot(self.handle, out)), "pty.snapshot");
+        var foreground = Option<Int>.None();
+        if out.foreground > 0 {
+            foreground = Option<Int>.Some(value: out.foreground);
+        }
+        var cwd = Option<ByteArray>.None();
+        if out.cwdError == 0 {
+            cwd = Option<ByteArray>.Some(value: rawCwdBytes(self.handle));
+        }
+        return Snapshot(
+            childPid: out.child,
+            foregroundGroup: foreground,
+            echo: out.echo != 0,
+            cwd: cwd,
+            cwdError: out.cwdError
+        );
+    }
+
+    /// First request fixes the grace period. Consume events to retain queued data and receipts.
+    fn requestClose(self: Session, graceMs: Int) {
+        switch self.closed {
+            case Option.Some(report): {}
+            case Option.None: {
+                let status = bridge.checkStatus(Int(rawRequestClose(self.handle, graceMs)), "pty.requestClose");
+            }
+        }
+    }
+
+    /// Stop and join after the reader settles. Discard remaining buffered events and release ownership.
+    async fn close(self: Session, graceMs: Int) -> CloseReport {
+        switch self.closed {
+            case Option.Some(report): {
+                return report;
+            }
+            case Option.None: {}
+        }
+        if self.receiving || self.joining {
+            throw failure("PTY close needs the active reader or closer to settle first");
+        }
+        self.joining = true;
+        try {
+            self.requestClose(graceMs);
+            await bridge.completed(rawFinished(self.handle));
+            let out = NativeResult(kind: 0, status: 0, stage: 0, error: 0, truncated: 0);
+            let status = bridge.checkStatus(Int(rawDestroy(self.handle, out)), "pty.close");
+            var issue = Option<Fault>.None();
+            if out.stage != 0 {
+                issue = Option<Fault>.Some(value: decodeFault(out.stage, out.error));
+            }
+            let report = CloseReport(exit: decodeExit(out.kind, out.status, out.truncated != 0), fault: issue);
+            self.pendingRead = false;
+            self.closed = Option<CloseReport>.Some(value: report);
+            return report;
+        }
+        finally {
+            self.joining = false;
+        }
+    }
+}
+
+export maxBytes;
+export readSlots;
+export writeSlots;
+export EnvEntry;
+export LaunchSpec;
+export Admission;
+export ReadChunk;
+export WriteReceipt;
+export Stage;
+export Fault;
+export Termination;
+export Exit;
+export CloseReport;
+export Event;
+export JobSignal;
+export Snapshot;
+export Resources;
+export resources;
+export Session;

@@ -1,0 +1,155 @@
+import rinzu.bytes;
+import rinzu.core;
+import rinzu.error;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu_terminal.responder;
+
+async fn checkMetal(device: rinzu.macos.Device) {
+    let library = device.library(
+        r#"
+#include <metal_stdlib>
+using namespace metal;
+kernel void increment(device uchar *data [[buffer(0)]], uint index [[thread_position_in_grid]]) {
+    data[index] += 1;
+}
+"#
+    );
+    let pipeline = library.computePipeline("increment");
+    let command = device.command();
+    let buffer = device.buffer(rinzu.bytes.from(b"\x00\xff\x40\x7f"));
+    let begun = command.beginCompute(pipeline);
+    let bound = command.setComputeBuffer(0, buffer, 0);
+    let dispatched = command.dispatch(4, 1, 1, 4, 1, 1);
+    let committed = command.commit();
+    let completed = await command.wait();
+    if buffer.read(0, 4) != rinzu.bytes.from(b"\x01\x00\x41\x80") {
+        panic("Metal readback mismatch");
+    }
+    let commandClosed = command.destroy();
+    let bufferClosed = buffer.destroy();
+    let pipelineClosed = pipeline.destroy();
+    let libraryClosed = library.destroy();
+    // The application scope settles and closes these resources on failure.
+}
+
+fn showLabel(scope: rinzu.macos.UiScope, title: String) {
+    let label = scope.label(title, rinzu.macos.Rect(x: 20.0, y: 116.0, width: 340.0, height: 26.0));
+    let content = scope.window.contentView();
+    let added = content.addSubview(label.view);
+}
+
+async fn showWindow(app: rinzu.macos.UiApplication) {
+    showLabel(app.primary, "Rinzu Terminal");
+    await app.primary.dispatch(
+        async fn (scope: rinzu.macos.UiScope, event: rinzu.macos.UiEvent) {
+            if event.kind == rinzu.macos.eventCloseRequested || event.kind == rinzu.macos.eventQuitRequested {
+                scope.requestStop();
+            }
+        }
+    );
+}
+
+async fn smoke(app: rinzu.macos.UiApplication) {
+    let scope = app.primary;
+    let resource = "assets/phase0.txt";
+    var path = resource;
+    switch scope.session.resourceRoot() {
+        case Option.Some(root): {
+            path = scope.session.resourcePath(resource);
+        }
+        case Option.None: {}
+    }
+    let data = await rinzu.io.readBytes(path, 128);
+    let label = rinzu.string.decodeUtf8(data);
+    if label != "Rinzu Terminal / 日本語\n" {
+        panic("resource content mismatch");
+    }
+    showLabel(scope, "Rinzu Terminal / 日本語");
+    let device = scope.session.device();
+    let surface = device.surface(rinzu.macos.Rect(x: 20.0, y: 20.0, width: 340.0, height: 80.0));
+    let surfaceId = surface.identity();
+    let content = scope.window.contentView();
+    let added = content.addSubview(surface);
+    var sawKeyDown = false;
+    var sawKeyUp = false;
+    var hasIme = 0;
+    while !sawKeyUp {
+        let event = await scope.session.nextEvent();
+        if event.kind == rinzu.macos.eventStarted {
+            let focused = surface.focus();
+            hasIme = rinzu_terminal.responder.probeKeys();
+            if hasIme < 0 {
+                panic(f"AppKit Main, loop or responder check failed: {hasIme}");
+            }
+            await checkMetal(device);
+        }
+        else if event.kind == rinzu.macos.eventKeyDown || event.kind == rinzu.macos.eventKeyUp {
+            if event.viewId != surfaceId
+                || event.keyCode != 0
+                || event.modifiers != 131072
+                || event.text != ""
+                || event.flags != 0 {
+                panic("unexpected surface key packet");
+            }
+            if event.kind == rinzu.macos.eventKeyDown {
+                sawKeyDown = true;
+            }
+            else {
+                sawKeyUp = sawKeyDown;
+            }
+        }
+        else if event.kind == rinzu.macos.eventCloseRequested
+            || event.kind == rinzu.macos.eventQuitRequested
+            || event.kind == rinzu.macos.eventStopped {
+            panic("AppKit smoke interrupted");
+        }
+    }
+    scope.requestStop();
+    rinzu.stdio.writeLine(
+        f"phase0 appkit=main key=down/up raw_text=absent ime_client={hasIme} metal=readback resource=utf8"
+    );
+}
+
+async fn main() {
+    try {
+        let args = rinzu.process.arguments();
+        switch rinzu.list.get(args, 0) {
+            case Option.Some(arg): {
+                if arg != "--phase0-smoke" {
+                    panic("expected --phase0-smoke");
+                }
+                let ran = await rinzu.macos.application("Rinzu Terminal", 380.0, 168.0, smoke);
+                let stats = rinzu.macos.statistics();
+                if stats.sessions != 0
+                    || stats.windows != 0
+                    || stats.views != 0
+                    || stats.devices != 0
+                    || stats.commands != 0
+                    || stats.buffers != 0
+                    || stats.bufferBytes != 0
+                    || stats.libraries != 0
+                    || stats.pipelines != 0
+                    || stats.queuedEvents != 0
+                    || stats.eventPayloadBytes != 0
+                    || stats.snapshotBytes != 0
+                    || stats.retainedControls != 0 {
+                    panic("AppKit or Metal resources remained live");
+                }
+                rinzu.stdio.writeLine("phase0 appkit_resources=0");
+            }
+            case Option.None: {
+                let ran = await rinzu.macos.applicationWithSignals("Rinzu Terminal", 380.0, 168.0, showWindow);
+            }
+        }
+    }
+    catch [problem: Error, ...rest] {
+        let context = rinzu.error.context(problem);
+        let status = rinzu.error.nativeStatus(problem);
+        rinzu.core.panic(f"Rinzu Terminal: {problem.message}, {context}, {status}");
+    }
+}
