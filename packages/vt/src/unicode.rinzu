@@ -1,0 +1,309 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.map;
+import rinzu.string;
+import "support.rinzu" as util;
+import "unicode_tables.rinzu" as tables;
+
+let replacement = 0xfffd;
+
+class Decoder {
+    pending: Int,
+    private value: Int,
+    private minimum: Int
+
+    fn create() -> Decoder {
+        return Decoder(pending: 0, value: 0, minimum: 0);
+    }
+
+    /// The caller handles interrupted continuations and reprocesses that byte.
+    fn add(self: Decoder, byte: Int) -> Int {
+        if self.pending != 0 {
+            self.value = self.value * 64 + byte % 64;
+            self.pending = self.pending - 1;
+            if self.pending != 0 {
+                return -1;
+            }
+            if self.value < self.minimum || self.value > 0x10ffff || util.between(self.value, 0xd800, 0xdfff) {
+                return replacement;
+            }
+            return self.value;
+        }
+        if byte < 0x80 {
+            return byte;
+        }
+        if util.between(byte, 0xc2, 0xdf) {
+            self.pending = 1;
+            self.value = byte % 32;
+            self.minimum = 0x80;
+        }
+        else if util.between(byte, 0xe0, 0xef) {
+            self.pending = 2;
+            self.value = byte % 16;
+            self.minimum = 0x800;
+        }
+        else if util.between(byte, 0xf0, 0xf4) {
+            self.pending = 3;
+            self.value = byte % 8;
+            self.minimum = 0x10000;
+        }
+        else {
+            return replacement;
+        }
+        return -1;
+    }
+}
+
+fn encode(scalar: Int) -> ByteArray {
+    if scalar < 0x80 {
+        return rinzu.bytes.from([CUInt8(scalar)]);
+    }
+    let last = CUInt8(0x80 + scalar % 64);
+    if scalar < 0x800 {
+        return rinzu.bytes.from([CUInt8(0xc0 + scalar / 64), last]);
+    }
+    let middle = CUInt8(0x80 + scalar / 64 % 64);
+    if scalar < 0x10000 {
+        return rinzu.bytes.from([CUInt8(0xe0 + scalar / 4096), middle, last]);
+    }
+    return rinzu.bytes.from([CUInt8(0xf0 + scalar / 262144), CUInt8(0x80 + scalar / 4096 % 64), middle, last]);
+}
+
+class Tables {
+    const wide: ByteArray,
+    const breaks: ByteArray,
+    const pictographic: ByteArray,
+    const emoji: ByteArray,
+    const indic: ByteArray
+
+    fn create() -> Tables {
+        return Tables(
+            wide: tables.wideRanges(),
+            breaks: tables.breakRanges(),
+            pictographic: tables.pictographicRanges(),
+            emoji: tables.emojiRanges(),
+            indic: tables.indicRanges()
+        );
+    }
+}
+
+fn tableValue(data: ByteArray, offset: Int) -> Int {
+    return util.byte(data, offset) + 256 * util.byte(data, offset + 1) + 65536 * util.byte(data, offset + 2);
+}
+
+fn property(ranges: ByteArray, stride: Int, scalar: Int) -> Int {
+    var first = 0;
+    var last = rinzu.bytes.length(ranges) / (stride * 3);
+    while first < last {
+        let middle = (first + last) / 2;
+        let index = middle * stride * 3;
+        if scalar < tableValue(ranges, index) {
+            last = middle;
+        }
+        else if scalar >= tableValue(ranges, index + 3) {
+            first = middle + 1;
+        }
+        else if stride == 2 {
+            return 1;
+        }
+        else {
+            return tableValue(ranges, index + 6);
+        }
+    }
+    return 0;
+}
+
+let other = 0;
+
+let cr = 1;
+
+let lf = 2;
+
+let control = 3;
+
+let extend = 4;
+
+let zwj = 5;
+
+let regional = 6;
+
+let prepend = 7;
+
+let spacing = 8;
+
+let l = 9;
+
+let v = 10;
+
+let t = 11;
+
+let lv = 12;
+
+let lvt = 13;
+
+let consonant = 1;
+
+let indicExtend = 2;
+
+let linker = 3;
+
+fn width(data: Tables, scalar: Int) -> Int {
+    if util.between(scalar, 32, 126) {
+        return 1;
+    }
+    let kind = property(data.breaks, 3, scalar);
+    if util.between(kind, cr, zwj) || kind == prepend {
+        return 0;
+    }
+    if property(data.wide, 2, scalar) != 0 || property(data.emoji, 2, scalar) != 0 {
+        return 2;
+    }
+    return 1;
+}
+
+class Breaker {
+    private previous: Int,
+    private regionalCount: Int,
+    private emojiState: Int,
+    private indicState: Int,
+    private empty: Bool
+
+    fn create() -> Breaker {
+        return Breaker(previous: other, regionalCount: 0, emojiState: 0, indicState: 0, empty: true);
+    }
+
+    fn reset(self: Breaker) {
+        self.empty = true;
+        self.regionalCount = 0;
+        self.emojiState = 0;
+        self.indicState = 0;
+    }
+
+    private fn boundary(self: Breaker, next: Int, indic: Int, pictographic: Bool) -> Bool {
+        let last = self.previous;
+        if self.empty {
+            return true;
+        }
+        if last == cr && next == lf {
+            return false;
+        }
+        if util.between(next, cr, control) || util.between(last, cr, control) {
+            return true;
+        }
+        if last == l && (next == l || next == v || next == lv || next == lvt) {
+            return false;
+        }
+        if (last == lv || last == v) && (next == v || next == t) {
+            return false;
+        }
+        if (last == lvt || last == t) && next == t {
+            return false;
+        }
+        return !(
+            next == extend
+                || next == zwj
+                || next == spacing
+                || last == prepend
+                || (self.indicState == 2 && indic == consonant)
+                || (self.emojiState == 2 && pictographic)
+                || (last == regional && next == regional && self.regionalCount % 2 == 1)
+        );
+    }
+
+    fn add(self: Breaker, data: Tables, scalar: Int) -> Bool {
+        var kind = other;
+        var indic = 0;
+        var pictographic = false;
+        if !util.between(scalar, 32, 126) {
+            kind = property(data.breaks, 3, scalar);
+            indic = property(data.indic, 3, scalar);
+            pictographic = property(data.pictographic, 2, scalar) != 0;
+        }
+        let starts = self.boundary(kind, indic, pictographic);
+        if starts {
+            self.reset();
+        }
+        if kind == regional {
+            self.regionalCount = self.regionalCount + 1;
+        }
+        else {
+            self.regionalCount = 0;
+        }
+        if pictographic {
+            self.emojiState = 1;
+        }
+        else if kind == zwj && self.emojiState == 1 {
+            self.emojiState = 2;
+        }
+        else if kind != extend || self.emojiState != 1 {
+            self.emojiState = 0;
+        }
+        if indic == consonant {
+            self.indicState = 1;
+        }
+        else if indic == linker && self.indicState != 0 {
+            self.indicState = 2;
+        }
+        else if indic != indicExtend {
+            self.indicState = 0;
+        }
+        self.previous = kind;
+        self.empty = false;
+        return starts;
+    }
+}
+
+class Cluster {
+    const scalars: List<Int>,
+    const text: String,
+    const width: Int
+}
+
+class Clusters {
+    const tables: Tables,
+    private entries: Map<String, Cluster>,
+    private scalarCount: Int
+
+    fn create() -> Clusters {
+        return Clusters(tables: Tables.create(), entries: {}, scalarCount: 0);
+    }
+
+    fn intern(self: Clusters, scalars: List<Int>) -> Option<Cluster> {
+        let parts = rinzu.list.map(scalars, encode);
+        let text = rinzu.string.decodeUtf8(rinzu.bytes.concatAll(parts));
+        switch rinzu.map.get(self.entries, text) {
+            case Option.Some(cluster): {
+                return Option<Cluster>.Some(value: cluster);
+            }
+            case Option.None: {}
+        }
+        let count = rinzu.list.length(scalars);
+        if rinzu.map.length(self.entries) >= 4096 || count > 64 || self.scalarCount + count > 65536 {
+            return Option<Cluster>.None();
+        }
+        var columns = 0;
+        var regionalCount = 0;
+        for scalar in scalars {
+            if property(self.tables.breaks, 3, scalar) == regional {
+                regionalCount = regionalCount + 1;
+            }
+            columns = util.maximum(columns, width(self.tables, scalar));
+            if scalar == 0xfe0f || scalar == 0x20e3 || regionalCount >= 2 {
+                columns = 2;
+            }
+        }
+        let cluster = Cluster(scalars: scalars, text: text, width: columns);
+        self.entries = rinzu.map.insert(self.entries, text, cluster);
+        self.scalarCount = self.scalarCount + count;
+        return Option<Cluster>.Some(value: cluster);
+    }
+}
+
+export replacement;
+export Decoder;
+export encode;
+export width;
+export Breaker;
+export Tables;
+export Cluster;
+export Clusters;

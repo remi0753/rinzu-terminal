@@ -1,0 +1,191 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu_terminal.pty as pty;
+import rinzu_terminal.vt as vt;
+
+/// Owner-local PTY pump. An output event has already reached the screen and
+/// been acknowledged when nextEvent returns it.
+class Session {
+    private const transport: pty.Session,
+    private const core: vt.Terminal,
+    private rows: Int,
+    private columns: Int,
+    private ended: Bool,
+    private closing: Bool
+
+    fn create(spec: pty.LaunchSpec) throws(Error) -> Session {
+        let core = vt.Terminal.create(spec.rows, spec.columns);
+        var adopted = false;
+        try {
+            let transport = pty.Session.create(spec);
+            adopted = true;
+            return Session(
+                transport: transport,
+                core: core,
+                rows: spec.rows,
+                columns: spec.columns,
+                ended: false,
+                closing: false
+            );
+        }
+        finally {
+            if !adopted {
+                core.close();
+            }
+        }
+    }
+
+    fn start(self: Session) {
+        self.transport.start();
+    }
+
+    private fn flushReplies(self: Session) throws(Error) -> pty.Admission {
+        var frame = self.core.reply();
+        while rinzu.bytes.length(frame) != 0 {
+            let admission = self.transport.submit(frame);
+            switch admission {
+                case pty.Admission.Accepted(id): {
+                    self.core.acknowledgeReply();
+                    frame = self.core.reply();
+                }
+                case pty.Admission.Full: {
+                    return admission;
+                }
+                case pty.Admission.Unavailable: {
+                    return admission;
+                }
+                case pty.Admission.InvalidSize: {
+                    throw rinzu.error.create(1, "VT generated a frame outside the PTY write bound");
+                }
+            }
+        }
+        return pty.Admission.Accepted(sequence: 0);
+    }
+
+    /// Keyboard input, paste and generated reports use the PTY's same write FIFO.
+    fn submit(self: Session, data: ByteArray) throws(Error) -> pty.Admission {
+        if self.closing || self.ended {
+            return pty.Admission.Unavailable();
+        }
+        let length = rinzu.bytes.length(data);
+        if length == 0 || length > pty.maxBytes {
+            return pty.Admission.InvalidSize();
+        }
+        let pending = self.flushReplies();
+        switch pending {
+            case pty.Admission.Accepted(id): {
+                return self.transport.submit(data);
+            }
+            case pty.Admission.Full: {
+                return pending;
+            }
+            case pty.Admission.Unavailable: {
+                return pending;
+            }
+            case pty.Admission.InvalidSize: {
+                throw rinzu.error.create(1, "invalid reply admission");
+            }
+        }
+    }
+
+    async fn nextEvent(self: Session) -> pty.Event {
+        let event = await self.transport.nextEvent();
+        switch event {
+            case pty.Event.Output(chunk): {
+                try {
+                    self.core.feed(chunk.data);
+                }
+                finally {
+                    if !self.transport.acknowledge(chunk) {
+                        panic("PTY output acknowledgement failed");
+                    }
+                }
+                if !self.closing {
+                    let pending = self.flushReplies();
+                }
+            }
+            case pty.Event.WriteSettled(receipt): {
+                if !self.ended && !self.closing {
+                    let pending = self.flushReplies();
+                }
+            }
+            case pty.Event.ReadEof(natural): {
+                self.ended = true;
+                self.core.finish();
+            }
+            case pty.Event.Started(pid): {}
+            case pty.Event.Failure(issue): {}
+            case pty.Event.Exited(result): {}
+            case pty.Event.End: {}
+        }
+        return event;
+    }
+
+    fn resize(self: Session, rows: Int, columns: Int) throws(Error) {
+        if rows < 1 || rows > 1024 || columns < 1 || columns > 1024 || rows * columns > 262144 {
+            throw rinzu.error.create(1, "invalid VT screen dimensions");
+        }
+        self.transport.resize(rows, columns);
+        var resized = false;
+        try {
+            self.core.resize(rows, columns);
+            resized = true;
+        }
+        finally {
+            if !resized {
+                self.transport.resize(self.rows, self.columns);
+            }
+        }
+        self.rows = rows;
+        self.columns = columns;
+        if !self.ended && !self.closing {
+            let pending = self.flushReplies();
+        }
+    }
+
+    fn snapshot(self: Session) -> ByteArray {
+        return self.core.snapshot();
+    }
+
+    fn visibleText(self: Session) -> String {
+        return self.core.visibleText();
+    }
+
+    fn geometry(self: Session, width: Int, height: Int) {
+        self.core.geometry(width, height);
+    }
+
+    fn damage(self: Session, generation: Int, revision: Int) -> ByteArray {
+        return self.core.damage(generation, revision);
+    }
+
+    fn stats(self: Session) -> vt.Stats {
+        return self.core.stats();
+    }
+
+    fn copy(self: Session, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) -> ByteArray {
+        return self.core.copy(startRow, startColumn, endRow, endColumn);
+    }
+
+    fn request(self: Session) -> Option<vt.ProtocolRequest> {
+        return self.core.request();
+    }
+
+    fn acknowledgeRequest(self: Session) {
+        self.core.acknowledgeRequest();
+    }
+
+    fn requestClose(self: Session, graceMs: Int) {
+        self.transport.requestClose(graceMs);
+        self.closing = true;
+    }
+
+    async fn close(self: Session, graceMs: Int) -> pty.CloseReport {
+        self.requestClose(graceMs);
+        let report = await self.transport.close(graceMs);
+        self.core.close();
+        return report;
+    }
+}
+
+export Session;

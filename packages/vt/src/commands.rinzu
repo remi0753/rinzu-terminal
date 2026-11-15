@@ -1,0 +1,620 @@
+import rinzu.list;
+import rinzu.number;
+import "rendition.rinzu" as rendition;
+import "screen.rinzu" as grid;
+import "state.rinzu" as model;
+import "support.rinzu" as util;
+
+fn lineFeed(state: model.State, screen: grid.Screen, carriageReturn: Bool) {
+    screen.mark(state.semantic.phase);
+    if carriageReturn {
+        screen.move(screen.cursor.y, screen.lower());
+    }
+    screen.index(state.history, true, false);
+    state.semantic.lineFeed(screen, state.inactive());
+}
+
+fn control(state: model.State, byte: Int) {
+    let screen = state.screen();
+    screen.breakSequence();
+    if byte == 7 {
+        state.bell = state.bell + 1;
+    }
+    else if byte == 8 {
+        screen.move(screen.cursor.y, util.maximum(screen.lower(), screen.cursor.x - 1));
+    }
+    else if byte == 9 {
+        screen.tab(1, false);
+    }
+    else if util.between(byte, 10, 12) || byte == 0x85 {
+        lineFeed(state, screen, byte == 0x85);
+    }
+    else if byte == 13 {
+        screen.move(screen.cursor.y, screen.lower());
+    }
+    else if byte == 14 || byte == 15 {
+        screen.cursor.gl = byte == 14;
+    }
+    else if byte == 0x84 || byte == 0x8d {
+        screen.index(state.history, false, byte == 0x8d);
+    }
+    else if byte == 0x88 {
+        screen.tabs.put(screen.cursor.x, true);
+    }
+    else {
+        state.counters.unsupportedControls = state.counters.unsupportedControls + 1;
+    }
+}
+
+fn restore(screen: grid.Screen) {
+    screen.cursor = screen.saved.copy();
+    screen.move(screen.cursor.y, screen.cursor.x);
+}
+
+fn escape(state: model.State, header: model.Header) {
+    let screen = state.screen();
+    screen.breakSequence();
+    let count = rinzu.list.length(header.intermediates);
+    let finalByte = header.finalByte;
+    if count == 1 && (finalByte == 48 || finalByte == 66) {
+        let kind = util.get(header.intermediates, 0);
+        if kind == 40 {
+            screen.cursor.g0 = finalByte == 48;
+            return;
+        }
+        if kind == 41 {
+            screen.cursor.g1 = finalByte == 48;
+            return;
+        }
+    }
+    if count != 0 {
+        state.unsupported();
+    }
+    else if finalByte == 55 {
+        screen.saved = screen.cursor.copy();
+    }
+    else if finalByte == 56 {
+        restore(screen);
+    }
+    else if finalByte == 61 || finalByte == 62 {
+        state.keypad = finalByte == 61;
+    }
+    else if finalByte == 68 || finalByte == 77 {
+        screen.index(state.history, false, finalByte == 77);
+    }
+    else if finalByte == 69 {
+        lineFeed(state, screen, true);
+    }
+    else if finalByte == 72 {
+        screen.tabs.put(screen.cursor.x, true);
+    }
+    else if finalByte == 99 {
+        state.reset();
+    }
+    else {
+        state.unsupported();
+    }
+}
+
+fn knownMode(code: Int) -> Bool {
+    for mode in model.decModes {
+        if code == mode {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn storeExclusive(state: model.State, codes: List<Int>, code: Int) {
+    for candidate in codes {
+        if candidate == code {
+            for other in codes {
+                state.storeMode(other, false);
+            }
+            return;
+        }
+    }
+}
+
+fn setMode(state: model.State, code: Int, enabled: Bool) {
+    let screen = state.screen();
+    if code == 5 {
+        screen.reverse = enabled;
+    }
+    else if code == 6 {
+        screen.origin = enabled;
+        screen.position(0, 0);
+    }
+    else if code == 7 {
+        screen.autowrap = enabled;
+        if !enabled {
+            screen.wrap = false;
+        }
+    }
+    else if code == 12 {
+        screen.blink = enabled;
+    }
+    else if code == 25 {
+        screen.visible = enabled;
+    }
+    else if code == 47 || code == 1047 {
+        if code == 1047 && state.usingAlternate && !enabled {
+            state.alternate.reset();
+        }
+        state.activate(enabled);
+    }
+    else if code == 69 {
+        screen.horizontal = enabled;
+        if !enabled {
+            screen.left = 0;
+            screen.right = screen.columns - 1;
+        }
+        screen.position(0, 0);
+    }
+    else if code == 1048 {
+        if enabled {
+            screen.saved = screen.cursor.copy();
+        }
+        else {
+            restore(screen);
+        }
+    }
+    else if code == 1049 {
+        if enabled {
+            if !state.mode1049 {
+                state.primary.saved = state.primary.cursor.copy();
+                state.alternate.reset();
+            }
+            state.activate(true);
+        }
+        else if state.mode1049 {
+            state.activate(false);
+            restore(state.primary);
+        }
+        state.mode1049 = enabled;
+    }
+    else if code != 2027 {
+        if !knownMode(code) {
+            state.unsupported();
+            return;
+        }
+        if enabled {
+            storeExclusive(state, model.mouseTracking, code);
+            storeExclusive(state, model.mouseEncoding, code);
+        }
+        state.storeMode(code, enabled);
+        if code == 2048 && enabled {
+            state.sizeReply();
+        }
+    }
+}
+
+fn modes(state: model.State, header: model.Header, enabled: Bool) {
+    let count = header.count();
+    if count == 0 {
+        state.unsupported();
+    }
+    var index = 0;
+    while index < count {
+        let code = header.parameter(index, -1);
+        if header.marker == 63 {
+            setMode(state, code, enabled);
+        }
+        else if code == 4 {
+            let screen = state.screen();
+            screen.insert = enabled;
+        }
+        else {
+            state.unsupported();
+        }
+        index = index + 1;
+    }
+}
+
+fn erase(state: model.State, screen: grid.Screen, header: model.Header, mode: Int) {
+    if mode > 2 {
+        state.unsupported();
+        return;
+    }
+    let y = screen.cursor.y;
+    let x = screen.cursor.x;
+    let selective = header.marker != 0;
+    if header.finalByte == 75 {
+        var lineStart = screen.lower();
+        var lineEnd = screen.upper() + 1;
+        if mode == 0 {
+            lineStart = x;
+        }
+        if mode == 1 {
+            lineEnd = x + 1;
+        }
+        screen.erase(y, lineStart, lineEnd, selective);
+        return;
+    }
+    var row = 0;
+    var limit = screen.rows;
+    if mode == 0 {
+        row = y;
+    }
+    if mode == 1 {
+        limit = y + 1;
+    }
+    while row < limit {
+        var start = 0;
+        var end = screen.columns;
+        if mode == 0 && row == y {
+            start = x;
+        }
+        if mode == 1 && row == y {
+            end = x + 1;
+        }
+        screen.erase(row, start, end, selective);
+        row = row + 1;
+    }
+}
+
+fn privatePrefix(marker: Int) -> String {
+    if marker == 63 {
+        return "?";
+    }
+    return "";
+}
+
+fn intermediate(state: model.State, screen: grid.Screen, header: model.Header, value: Int) -> Bool {
+    if rinzu.list.length(header.intermediates) != 1 {
+        return false;
+    }
+    let kind = util.get(header.intermediates, 0);
+    if kind == 36
+        && header.finalByte == 112
+        && (header.marker == 0 || header.marker == 63)
+        && header.count() == 1
+        && header.parameter(0, -1) >= 0 {
+        var result = 0;
+        if header.marker == 0 {
+            if value == 4 {
+                result = 2 - util.bit(screen.insert);
+            }
+        }
+        else if value == 2027 {
+            result = 3;
+        }
+        else if value != 1048 && knownMode(value) {
+            result = 2 - util.bit(state.mode(value));
+        }
+        state.emit(f"\u{1b}[{privatePrefix(header.marker)}{value};{result}$y");
+        return true;
+    }
+    if header.marker != 0 || header.finalByte != 113 {
+        return false;
+    }
+    if kind == 34 && value <= 2 {
+        screen.cursor.protectedCell = value == 1;
+        return true;
+    }
+    if kind == 32 && value <= 6 {
+        screen.shape = 0;
+        if value >= 5 {
+            screen.shape = 2;
+        }
+        else if value >= 3 {
+            screen.shape = 1;
+        }
+        screen.blink = value == 0 || value % 2 == 1;
+        return true;
+    }
+    return false;
+}
+
+fn keyboard(state: model.State, header: model.Header, value: Int) -> Bool {
+    let count = header.count();
+    let marker = header.marker;
+    if header.finalByte == 109 {
+        let setting = header.parameter(1, 0);
+        if marker == 62 && count <= 2 && (value == 4 || count == 0) && setting <= 3 {
+            state.modifyKeys = setting;
+            return true;
+        }
+        if marker == 63 && count == 1 && value == 4 {
+            state.emit(f"\u{1b}[>4;{state.modifyKeys}m");
+            return true;
+        }
+        return false;
+    }
+    let keys = state.keyboard();
+    if marker == 63 && count == 0 {
+        state.emit(f"\u{1b}[?{keys.flags}u");
+        return true;
+    }
+    if marker == 62 && count <= 1 {
+        keys.push(value);
+        return true;
+    }
+    if marker == 60 && count <= 1 {
+        let pop = header.parameter(0, 1);
+        if pop <= 0 {
+            return false;
+        }
+        keys.pop(pop);
+        return true;
+    }
+    if marker == 61 && count <= 2 {
+        let operation = header.parameter(1, 1);
+        let flags = rinzu.number.bitAnd(value, 31);
+        if operation == 1 {
+            keys.flags = flags;
+        }
+        else if operation == 2 {
+            keys.flags = util.flag(keys.flags, flags, true);
+        }
+        else if operation == 3 {
+            keys.flags = util.flag(keys.flags, flags, false);
+        }
+        else {
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+fn titleStack(state: model.State, header: model.Header, operation: Int) -> Bool {
+    let target = header.parameter(1, 0);
+    if (operation != 22 && operation != 23) || header.count() > 3 || target > 2 || header.parameter(2, 0) != 0 {
+        return false;
+    }
+    if target != 2 {
+        if operation == 22 {
+            state.iconTitle.push();
+        }
+        else {
+            state.iconTitle.pop();
+        }
+    }
+    if target != 1 {
+        if operation == 22 {
+            state.windowTitle.push();
+        }
+        else {
+            state.windowTitle.pop();
+        }
+    }
+    return true;
+}
+
+fn query(state: model.State, screen: grid.Screen, header: model.Header, value: Int) -> Bool {
+    let marker = header.marker;
+    let count = header.count();
+    let code = header.finalByte;
+    if code == 99 && value == 0 && count <= 1 && (marker == 0 || marker == 62) {
+        if marker == 0 {
+            state.emit("\u{1b}[?62;22c");
+        }
+        else {
+            state.emit("\u{1b}[>1;0;0c");
+        }
+        return true;
+    }
+    if code == 110 && count == 1 && (marker == 0 || marker == 63) {
+        if value == 6 {
+            var y = screen.cursor.y + 1;
+            var x = screen.cursor.x + 1;
+            if screen.origin {
+                y = y - screen.top;
+                if screen.horizontal {
+                    x = x - screen.left;
+                }
+            }
+            state.emit(f"\u{1b}[{privatePrefix(marker)}{y};{x}R");
+            return true;
+        }
+        if marker == 0 && value == 5 {
+            state.emit("\u{1b}[0n");
+            return true;
+        }
+        if marker == 63 && value == 996 {
+            state.emit("\u{1b}[?997;1n");
+            return true;
+        }
+    }
+    if code == 113 && marker == 62 && count <= 1 && value == 0 {
+        // Preserve the Phase 0 compatibility reply on this selector.
+        state.emit("\u{1b}P>|DartTerminal(1)\u{1b}\\");
+        return true;
+    }
+    if code == 116 && marker == 0 {
+        if count == 1 && value == 18 {
+            state.emit(f"\u{1b}[8;{screen.rows};{screen.columns}t");
+            return true;
+        }
+        if count == 1 && state.width > 0 && state.height > 0 {
+            if value == 14 {
+                state.emit(f"\u{1b}[4;{state.height};{state.width}t");
+                return true;
+            }
+            if value == 16 {
+                state.emit(f"\u{1b}[6;{state.height / screen.rows};{state.width / screen.columns}t");
+                return true;
+            }
+        }
+        return titleStack(state, header, value);
+    }
+    return false;
+}
+
+fn edit(state: model.State, screen: grid.Screen, header: model.Header, value: Int) -> Bool {
+    let count = util.clamp(value, 1, 1025);
+    let code = header.finalByte;
+    let y = screen.cursor.y;
+    let x = screen.cursor.x;
+    let left = screen.lower();
+    let right = screen.upper();
+    let inside = util.between(y, screen.top, screen.bottom);
+    var top = 0;
+    var bottom = screen.rows - 1;
+    if inside {
+        top = screen.top;
+        bottom = screen.bottom;
+    }
+    if code == 64 || code == 80 {
+        screen.shift(count, code == 64);
+    }
+    else if code == 65 || code == 70 {
+        var upwardColumn = x;
+        if code == 70 {
+            upwardColumn = left;
+        }
+        screen.move(util.maximum(top, y - count), upwardColumn);
+    }
+    else if code == 66 || code == 69 {
+        var downwardColumn = x;
+        if code == 69 {
+            downwardColumn = left;
+        }
+        screen.move(util.minimum(bottom, y + count), downwardColumn);
+    }
+    else if code == 67 {
+        screen.move(y, util.minimum(right, x + count));
+    }
+    else if code == 68 {
+        screen.move(y, util.maximum(left, x - count));
+    }
+    else if code == 71 || code == 96 {
+        var column = count - 1;
+        if screen.origin && screen.horizontal {
+            column = util.minimum(screen.left + column, screen.right);
+        }
+        screen.move(y, column);
+    }
+    else if code == 72 || code == 102 {
+        screen.position(count - 1, util.clamp(header.parameter(1, 1), 1, 1025) - 1);
+    }
+    else if code == 73 || code == 90 {
+        screen.tab(count, code == 90);
+    }
+    else if code == 76 || code == 77 {
+        if inside {
+            var amount = count;
+            if code == 76 {
+                amount = -count;
+            }
+            screen.scroll(state.history, y, screen.bottom, left, right, amount, false);
+        }
+    }
+    else if code == 83 || code == 84 {
+        var first = 0;
+        var last = screen.columns - 1;
+        if screen.horizontal {
+            first = screen.left;
+            last = screen.right;
+        }
+        var scrollAmount = count;
+        if code == 84 {
+            scrollAmount = -count;
+        }
+        screen.scroll(state.history, screen.top, screen.bottom, first, last, scrollAmount, true);
+    }
+    else if code == 88 {
+        screen.erase(y, x, x + util.minimum(count, right - x + 1), false);
+    }
+    else if code == 100 {
+        var row = count - 1;
+        if screen.origin {
+            row = util.minimum(screen.top + row, screen.bottom);
+        }
+        screen.move(row, x);
+    }
+    else if code == 103 && value == 0 {
+        screen.tabs.put(x, false);
+    }
+    else if code == 103 && value == 3 {
+        var tab = 0;
+        while tab < screen.columns {
+            screen.tabs.put(tab, false);
+            tab = tab + 1;
+        }
+    }
+    else if code == 114 || code == 115 {
+        return margins(screen, header, count);
+    }
+    else if code == 117 {
+        restore(screen);
+    }
+    else {
+        return false;
+    }
+    return true;
+}
+
+fn margins(screen: grid.Screen, header: model.Header, first: Int) -> Bool {
+    let vertical = header.finalByte == 114;
+    if !vertical && !screen.horizontal {
+        if header.count() != 0 {
+            return false;
+        }
+        screen.saved = screen.cursor.copy();
+        return true;
+    }
+    var limit = screen.columns;
+    if vertical {
+        limit = screen.rows;
+    }
+    var last = header.parameter(1, 0);
+    if last == 0 {
+        last = limit;
+    }
+    if first < last && last <= limit {
+        if vertical {
+            screen.top = first - 1;
+            screen.bottom = last - 1;
+        }
+        else {
+            screen.left = first - 1;
+            screen.right = last - 1;
+        }
+        screen.position(0, 0);
+    }
+    return true;
+}
+
+fn csi(state: model.State, header: model.Header) {
+    let screen = state.screen();
+    screen.breakSequence();
+    let code = header.finalByte;
+    let marker = header.marker;
+    let hasIntermediate = rinzu.list.length(header.intermediates) != 0;
+    if marker == 0 && !hasIntermediate && code == 109 {
+        rendition.apply(state, screen, header);
+        return;
+    }
+    for part in header.parameters {
+        if part.sub {
+            state.unsupported();
+            return;
+        }
+    }
+    let value = header.parameter(0, 0);
+    if hasIntermediate {
+        if !intermediate(state, screen, header, value) {
+            state.unsupported();
+        }
+    }
+    else if marker != 0 && (code == 109 || code == 117) {
+        if !keyboard(state, header, value) {
+            state.unsupported();
+        }
+    }
+    else if (code == 74 || code == 75) && (marker == 0 || marker == 63) {
+        erase(state, screen, header, value);
+    }
+    else if (code == 104 || code == 108) && (marker == 0 || marker == 63) {
+        modes(state, header, code == 104);
+    }
+    else if !query(state, screen, header, value) && (marker != 0 || !edit(state, screen, header, value)) {
+        state.unsupported();
+    }
+}
+
+export control;
+export escape;
+export csi;

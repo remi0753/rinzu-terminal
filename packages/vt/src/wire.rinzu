@@ -1,0 +1,88 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.list;
+import rinzu.string;
+import "support.rinzu" as util;
+
+/// Bound encoded snapshots and group writes before concatenating.
+class Writer {
+    private chunks: List<ByteArray>,
+    private parts: List<ByteArray>,
+    private length: Int
+
+    fn create() -> Writer {
+        return Writer(chunks: [], parts: [], length: 0);
+    }
+
+    fn raw(self: Writer, data: ByteArray) {
+        let length = rinzu.bytes.length(data);
+        if length > 50331648 - self.length {
+            throw rinzu.error.create(1, "VT view exceeds the 48 MiB wire limit");
+        }
+        if length != 0 {
+            self.length = self.length + length;
+            self.parts = rinzu.list.append(self.parts, data);
+            if rinzu.list.length(self.parts) == 64 {
+                self.chunks = rinzu.list.append(self.chunks, rinzu.bytes.concatAll(self.parts));
+                self.parts = [];
+            }
+        }
+    }
+
+    fn text(self: Writer, text: String) {
+        self.raw(rinzu.string.encodeUtf8(text));
+    }
+
+    fn quote(self: Writer, value: String) {
+        self.text("\"");
+        let data = rinzu.string.encodeUtf8(value);
+        let escaped = rinzu.bytes.from(
+            b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\"\\"
+        );
+        let digits = rinzu.bytes.from(b"0123456789abcdef");
+        let size = rinzu.bytes.length(data);
+        var start = 0;
+        while start < size {
+            switch rinzu.bytes.findAny(data, escaped, start) {
+                case Option.Some(index): {
+                    self.raw(util.bytes(data, start, index));
+                    let byte = util.byte(data, index);
+                    if byte < 32 {
+                        let suffix = rinzu.bytes.from(
+                            [CUInt8(util.byte(digits, byte / 16)), CUInt8(util.byte(digits, byte % 16))]
+                        );
+                        self.text("\\u00");
+                        self.raw(suffix);
+                    }
+                    else {
+                        self.text("\\");
+                        self.raw(util.bytes(data, index, index + 1));
+                    }
+                    start = index + 1;
+                }
+                case Option.None: {
+                    self.raw(util.bytes(data, start, size));
+                    start = size;
+                }
+            }
+        }
+        self.text("\"");
+    }
+
+    fn optional(self: Writer, text: Option<String>) {
+        switch text {
+            case Option.Some(value): {
+                self.quote(value);
+            }
+            case Option.None: {
+                self.text("null");
+            }
+        }
+    }
+
+    fn finish(self: Writer) -> ByteArray {
+        return rinzu.bytes.concatAll(rinzu.list.append(self.chunks, rinzu.bytes.concatAll(self.parts)));
+    }
+}
+
+export Writer;

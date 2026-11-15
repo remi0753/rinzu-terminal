@@ -1,5 +1,0 @@
-native {
-    fn probeKeys() -> Int symbol "rinzu_terminal_probe_keys";
-}
-
-export probeKeys;

@@ -1,0 +1,531 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import "rendition.rinzu" as rendition;
+import "state.rinzu" as model;
+import "support.rinzu" as util;
+import "unicode.rinzu" as unicode;
+
+fn find(data: ByteArray, set: ByteArray, start: Int) -> Int {
+    switch rinzu.bytes.findAny(data, set, start) {
+        case Option.Some(index): {
+            return index;
+        }
+        case Option.None: {
+            return rinzu.bytes.length(data);
+        }
+    }
+}
+
+fn decimal(data: ByteArray, maximum: Int) -> Int {
+    let size = rinzu.bytes.length(data);
+    if size == 0 {
+        return -1;
+    }
+    var index = 0;
+    var value = 0;
+    while index < size {
+        let digit = util.byte(data, index) - 48;
+        if !util.between(digit, 0, 9) {
+            return -1;
+        }
+        value = value * 10 + digit;
+        if value > maximum {
+            return -1;
+        }
+        index = index + 1;
+    }
+    return value;
+}
+
+fn hexDigit(code: Int) -> Int {
+    if util.between(code, 48, 57) {
+        return code - 48;
+    }
+    if util.between(code, 65, 70) {
+        return code - 55;
+    }
+    if util.between(code, 97, 102) {
+        return code - 87;
+    }
+    return -1;
+}
+
+fn rgbComponent(data: ByteArray, start: Int, end: Int) -> Int {
+    if end <= start || end - start > 4 {
+        return -1;
+    }
+    var index = start;
+    var value = 0;
+    var base = 1;
+    while index < end {
+        let digit = hexDigit(util.byte(data, index));
+        if digit < 0 {
+            return -1;
+        }
+        value = value * 16 + digit;
+        base = base * 16;
+        index = index + 1;
+    }
+    let maximum = base - 1;
+    return (value * 255 + maximum / 2) / maximum;
+}
+
+fn parseColor(data: ByteArray) -> Int {
+    let end = rinzu.bytes.length(data);
+    if end < 4 {
+        return -1;
+    }
+    var first = 0;
+    var second = 0;
+    var third = 0;
+    var separator = 0;
+    if util.byte(data, 0) == 35 && end % 3 == 1 {
+        first = 1;
+        second = 1 + (end - 1) / 3;
+        third = 1 + (end - 1) / 3 * 2;
+    }
+    else if end > 4 && util.bytes(data, 0, 4) == rinzu.bytes.from(b"rgb:") {
+        first = 4;
+        let slash = rinzu.bytes.from(b"/");
+        second = find(data, slash, first) + 1;
+        if second >= end {
+            return -1;
+        }
+        third = find(data, slash, second) + 1;
+        if third >= end {
+            return -1;
+        }
+        separator = 1;
+    }
+    else {
+        return -1;
+    }
+    let r = rgbComponent(data, first, second - separator);
+    let g = rgbComponent(data, second, third - separator);
+    let b = rgbComponent(data, third, end);
+    if r < 0 || g < 0 || b < 0 {
+        return -1;
+    }
+    return r * 65536 + g * 256 + b;
+}
+
+fn hex4(value: Int) -> String {
+    let digits = rinzu.bytes.from(b"0123456789abcdef");
+    let bytes = rinzu.bytes.from(
+        [
+            CUInt8(util.byte(digits, value / 4096)),
+            CUInt8(util.byte(digits, value / 256 % 16)),
+            CUInt8(util.byte(digits, value / 16 % 16)),
+            CUInt8(util.byte(digits, value % 16))
+        ]
+    );
+    return rinzu.string.decodeUtf8(bytes);
+}
+
+fn colorReply(state: model.State, command: Int, index: Int, color: Int, end: String) {
+    let r = hex4(color / 65536 % 256 * 257);
+    let g = hex4(color / 256 % 256 * 257);
+    let b = hex4(color % 256 * 257);
+    if command == 4 {
+        state.emit(f"\u{1b}]4;{index};rgb:{r}/{g}/{b}{end}");
+    }
+    else {
+        state.emit(f"\u{1b}]{command};rgb:{r}/{g}/{b}{end}");
+    }
+}
+
+type PaletteEntry = { index: Int, color: Int };
+
+fn palette(state: model.State, data: ByteArray, end: String, reset: Bool) -> Bool {
+    let size = rinzu.bytes.length(data);
+    if size == 0 {
+        if !reset {
+            return false;
+        }
+        var slot = 0;
+        while slot < 256 {
+            state.palette.put(slot, model.paletteColor(slot));
+            slot = slot + 1;
+        }
+        state.clock.generation = state.clock.generation + 1;
+        return true;
+    }
+    let delimiter = rinzu.bytes.from(b";");
+    var offset = 0;
+    var entries: List<PaletteEntry> = [];
+    while offset < size {
+        if rinzu.list.length(entries) == 256 {
+            return false;
+        }
+        let stop = find(data, delimiter, offset);
+        let index = decimal(util.bytes(data, offset, stop), 255);
+        if index < 0 {
+            return false;
+        }
+        offset = stop + 1;
+        var color = -1;
+        if !reset {
+            if offset > size {
+                return false;
+            }
+            let finish = find(data, delimiter, offset);
+            let part = util.bytes(data, offset, finish);
+            if part != rinzu.bytes.from(b"?") {
+                color = parseColor(part);
+                if color < 0 {
+                    return false;
+                }
+            }
+            offset = finish + 1;
+        }
+        let parsed: PaletteEntry = { index = index, color = color };
+        entries = rinzu.list.append(entries, parsed);
+    }
+    var changed = false;
+    for entry in entries {
+        if reset {
+            state.palette.put(entry.index, model.paletteColor(entry.index));
+            changed = true;
+        }
+        else if entry.color >= 0 {
+            state.palette.put(entry.index, model.rgb(entry.color));
+            changed = true;
+        }
+    }
+    if changed {
+        state.clock.generation = state.clock.generation + 1;
+    }
+    if !reset {
+        for query in entries {
+            if query.color < 0 {
+                colorReply(state, 4, query.index, state.palette.at(query.index), end);
+            }
+        }
+    }
+    return true;
+}
+
+fn unsafe(scalar: Int, uri: Bool) -> Bool {
+    if scalar < 0x20 || util.between(scalar, 0x7f, 0x9f) || util.between(scalar, 0x2028, 0x202e) {
+        return true;
+    }
+    if uri {
+        return scalar == 0x20
+            || scalar == 0xa0
+            || scalar == 0x1680
+            || util.between(scalar, 0x2000, 0x200f)
+            || util.between(scalar, 0x205f, 0x206f)
+            || scalar == 0x3000
+            || scalar == 0xfeff;
+    }
+    return scalar == 0x061c || scalar == 0x200e || scalar == 0x200f || util.between(scalar, 0x2066, 0x2069);
+}
+
+fn safe(data: ByteArray, uri: Bool) -> Bool {
+    let decoder = unicode.Decoder.create();
+    let size = rinzu.bytes.length(data);
+    var index = 0;
+    var start = 0;
+    while index < size {
+        let byte = util.byte(data, index);
+        if decoder.pending != 0 && !util.between(byte, 0x80, 0xbf) {
+            return false;
+        }
+        if decoder.pending == 0 {
+            start = index;
+        }
+        let scalar = decoder.add(byte);
+        if scalar >= 0
+            && (
+                unsafe(scalar, uri)
+                    || (
+                        scalar == unicode.replacement
+                            && util.bytes(data, start, index + 1) != rinzu.bytes.from(b"\xef\xbf\xbd")
+                    )
+            ) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return decoder.pending == 0;
+}
+
+fn title(state: model.State, command: Int, data: ByteArray) -> Bool {
+    if rinzu.bytes.length(data) > 1024 || !safe(data, false) {
+        return false;
+    }
+    let text = Option<String>.Some(value: rinzu.string.decodeUtf8(data));
+    if command != 2 {
+        state.iconTitle.value = text;
+    }
+    if command != 1 {
+        state.windowTitle.value = text;
+    }
+    return true;
+}
+
+fn cwd(state: model.State, data: ByteArray) -> Bool {
+    let size = rinzu.bytes.length(data);
+    if size <= 7
+        || size > 4096
+        || util.bytes(data, 0, 7) != rinzu.bytes.from(b"file://")
+        || !safe(data, false)
+        || rinzu.bytes.containsAny(data, rinzu.bytes.from(b"?#")) {
+        return false;
+    }
+    var index = 7;
+    while index < size {
+        let code = util.byte(data, index);
+        if code == 47 {
+            state.cwd = Option<String>.Some(value: rinzu.string.decodeUtf8(data));
+            return true;
+        }
+        if !(
+            util.between(code, 48, 57)
+                || util.between(code, 65, 90)
+                || util.between(code, 97, 122)
+                || code == 45
+                || code == 46
+        ) {
+            return false;
+        }
+        index = index + 1;
+    }
+    return false;
+}
+
+type LinkId = {
+    valid: Bool,
+    name: Option<String>,
+    length: Int
+};
+
+fn linkId(data: ByteArray) -> LinkId {
+    let invalid: LinkId = {
+        valid = false,
+        name = Option<String>.None(),
+        length = 0
+    };
+    let size = rinzu.bytes.length(data);
+    if size > 0 && util.byte(data, size - 1) == 58 {
+        return invalid;
+    }
+    let colon = rinzu.bytes.from(b":");
+    let equals = rinzu.bytes.from(b"=");
+    var start = 0;
+    var name = Option<String>.None();
+    var length = 0;
+    while start < size {
+        let end = find(data, colon, start);
+        let middle = find(data, equals, start);
+        if middle == start || middle + 1 >= end {
+            return invalid;
+        }
+        var i = start;
+        while i < middle {
+            let code = util.byte(data, i);
+            if !(
+                util.between(code, 48, 57)
+                    || util.between(code, 65, 90)
+                    || util.between(code, 97, 122)
+                    || code == 45
+                    || code == 95
+            ) {
+                return invalid;
+            }
+            i = i + 1;
+        }
+        i = middle + 1;
+        while i < end {
+            if !util.between(util.byte(data, i), 33, 126) {
+                return invalid;
+            }
+            i = i + 1;
+        }
+        if util.bytes(data, start, middle) == rinzu.bytes.from(b"id") {
+            if name != Option<String>.None() || end - middle - 1 > 1024 {
+                return invalid;
+            }
+            length = end - middle - 1;
+            name = Option<String>.Some(value: rinzu.string.decodeUtf8(util.bytes(data, middle + 1, end)));
+        }
+        start = end + 1;
+    }
+    return {
+        valid = true,
+        name = name,
+        length = length
+    };
+}
+
+fn hyperlink(state: model.State, data: ByteArray) {
+    state.hyperlink = 0;
+    let size = rinzu.bytes.length(data);
+    let delimiter = find(data, rinzu.bytes.from(b";"), 0);
+    if delimiter + 1 >= size {
+        return;
+    }
+    let uriData = util.bytes(data, delimiter + 1, size);
+    if !safe(uriData, true) {
+        return;
+    }
+    let id = linkId(util.bytes(data, 0, delimiter));
+    if !id.valid {
+        return;
+    }
+    let uri = rinzu.string.decodeUtf8(uriData);
+    if id.length != 0 {
+        var index = 1;
+        for link in state.links {
+            if link.name == id.name && link.uri == uri {
+                state.hyperlink = index;
+                return;
+            }
+            index = index + 1;
+        }
+    }
+    let length = size - delimiter - 1 + id.length;
+    if rinzu.list.length(state.links) >= 4096 || state.linkBytes + length > 1048576 {
+        return;
+    }
+    state.links = rinzu.list.append(state.links, model.Link(uri: uri, name: id.name));
+    state.linkBytes = state.linkBytes + length;
+    state.hyperlink = rinzu.list.length(state.links);
+}
+
+fn clipboard(state: model.State, data: ByteArray, end: String, st: Bool) -> Bool {
+    let size = rinzu.bytes.length(data);
+    let separator = find(data, rinzu.bytes.from(b";"), 0);
+    if separator == size || separator > 12 {
+        return false;
+    }
+    let selection = util.bytes(data, 0, separator);
+    if !rinzu.bytes.allIn(selection, rinzu.bytes.from(b"cpqs01234567")) {
+        return false;
+    }
+    let read = util.bytes(data, separator + 1, size) == rinzu.bytes.from(b"?");
+    // Clipboard access is denied by default. The envelope omits write data.
+    if read {
+        let name = rinzu.string.decodeUtf8(selection);
+        state.emit(f"\u{1b}]52;{name};{end}");
+    }
+    state.request(model.oscFamily, 0, 52, util.bytes(data, 0, separator + 1 + util.bit(read)), st);
+    return true;
+}
+
+fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
+    let size = rinzu.bytes.length(data);
+    let separator = find(data, rinzu.bytes.from(b";"), 0);
+    let command = decimal(util.bytes(data, 0, separator), 999);
+    let hasPayload = separator != size;
+    let payload = util.bytes(data, separator + util.bit(hasPayload), size);
+    var end = "\u{7}";
+    if st {
+        end = "\u{1b}\\";
+    }
+    if util.between(command, 0, 2) {
+        return hasPayload && title(state, command, payload);
+    }
+    if command == 4 {
+        return hasPayload && palette(state, payload, end, false);
+    }
+    if command == 7 {
+        return hasPayload && cwd(state, payload);
+    }
+    if command == 8 && hasPayload {
+        hyperlink(state, payload);
+        return true;
+    }
+    if command == 9 || command == 99 {
+        if !hasPayload || rinzu.bytes.length(payload) == 0 || !safe(payload, false) {
+            return false;
+        }
+        state.request(model.oscFamily, 0, command, payload, st);
+        return true;
+    }
+    if util.between(command, 10, 12) {
+        if payload == rinzu.bytes.from(b"?") {
+            colorReply(state, command, 0, state.colors.at(command - 10), end);
+            return true;
+        }
+        let color = parseColor(payload);
+        if color < 0 {
+            return false;
+        }
+        state.colors.put(command - 10, model.rgb(color));
+        state.clock.generation = state.clock.generation + 1;
+        return true;
+    }
+    if command == 52 {
+        return hasPayload && clipboard(state, payload, end, st);
+    }
+    if command == 104 {
+        return palette(state, payload, end, true);
+    }
+    if util.between(command, 110, 112) && rinzu.bytes.length(payload) == 0 {
+        state.colors.put(command - 110, model.defaultColor(command - 100));
+        state.clock.generation = state.clock.generation + 1;
+        return true;
+    }
+    if command == 133 {
+        return hasPayload && state.semantic.apply(payload, state.screen(), state.inactive(), state.history);
+    }
+    return false;
+}
+
+fn dcs(state: model.State, header: model.Header, data: ByteArray) -> Bool {
+    if header.marker != 0
+        || header.count() != 0
+        || rinzu.list.length(header.intermediates) != 1
+        || header.finalByte != 113 {
+        return false;
+    }
+    let selector = util.get(header.intermediates, 0);
+    if selector == 36 && data == rinzu.bytes.from(b"m") {
+        rendition.report(state);
+        return true;
+    }
+    let size = rinzu.bytes.length(data);
+    if selector != 43 || size < 2 || util.byte(data, size - 1) == 59 {
+        return false;
+    }
+    let delimiter = rinzu.bytes.from(b";");
+    var i = 0;
+    while i < size {
+        let end = find(data, delimiter, i);
+        if end == i || (end - i) % 2 != 0 {
+            return false;
+        }
+        while i < end {
+            if hexDigit(util.byte(data, i)) < 0 {
+                return false;
+            }
+            i = i + 1;
+        }
+        i = end + 1;
+    }
+    state.emit("\u{1b}P0+r\u{1b}\\");
+    return true;
+}
+
+fn dispatch(state: model.State, family: Int, header: model.Header, payload: ByteArray, st: Bool) {
+    let screen = state.screen();
+    screen.breakSequence();
+    var accepted = false;
+    if family == model.oscFamily {
+        accepted = osc(state, payload, st);
+    }
+    else if family == model.dcsFamily {
+        accepted = dcs(state, header, payload);
+    }
+    else if family == model.apcFamily && rinzu.bytes.length(payload) > 1 && util.byte(payload, 0) == 71 {
+        state.request(model.apcFamily, 0, 71, payload, st);
+        accepted = true;
+    }
+    if !accepted {
+        state.unsupported();
+    }
+}
+
+export dispatch;

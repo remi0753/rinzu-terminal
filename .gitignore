@@ -1,9 +1,15 @@
 /modules/
-.rinzu/
 /build/
-/probes/headless/build/
-/probes/pty/build/
+.rinzu/
+rinzu.lock
 __pycache__/
 
 /AGENTS.md
+/assets/phase0.txt
 /docs/design/
+/docs/phase[0-9]*.md
+/fixtures/
+/packages/pty/tests/
+/packages/terminal-transport/
+/probes/
+/tools/phase*

@@ -7,10 +7,11 @@
       "source": {
         "path": "."
       },
-      "declarations_sha256": "7ca27b1df61535c8124101b75bff6a2c63954687412538eb84a9f296e607bd6d",
+      "declarations_sha256": "d274aae749d56b2d7416afbd3820899f1f52ca3f86fdf1b002b3f6ab634db431",
       "dependencies": {
         "rinzu.macos": 1,
-        "rinzu_terminal.responder": 2
+        "rinzu_terminal.pty": 2,
+        "rinzu_terminal.session": 3
       }
     },
     {
@@ -26,9 +27,28 @@
       "dependencies": {}
     },
     {
-      "name": "rinzu_terminal.responder",
+      "name": "rinzu_terminal.pty",
       "source": {
-        "path": "probes/macos"
+        "path": "packages/pty"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.session",
+      "source": {
+        "path": "packages/terminal-session"
+      },
+      "declarations_sha256": "939d0a66c287b9cb62663b837e0a869d243eca5d587eb2f33078b1cafab2706b",
+      "dependencies": {
+        "rinzu_terminal.pty": 2,
+        "rinzu_terminal.vt": 4
+      }
+    },
+    {
+      "name": "rinzu_terminal.vt",
+      "source": {
+        "path": "packages/vt"
       },
       "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
       "dependencies": {}

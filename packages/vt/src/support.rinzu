@@ -1,0 +1,175 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.list;
+import rinzu.number;
+
+fn between(value: Int, low: Int, high: Int) -> Bool {
+    return low <= value && value <= high;
+}
+
+fn minimum(a: Int, b: Int) -> Int {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn maximum(a: Int, b: Int) -> Int {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn clamp(value: Int, low: Int, high: Int) -> Int {
+    return minimum(maximum(value, low), high);
+}
+
+fn bit(value: Bool) -> Int {
+    if value {
+        return 1;
+    }
+    return 0;
+}
+
+fn has(value: Int, mask: Int) -> Bool {
+    return rinzu.number.bitAnd(value, mask) != 0;
+}
+
+fn flag(value: Int, mask: Int, enabled: Bool) -> Int {
+    if enabled {
+        return rinzu.number.bitOr(value, mask);
+    }
+    return rinzu.number.bitAnd(value, rinzu.number.bitNot(mask));
+}
+
+fn get<T>(values: List<T>, index: Int) -> T {
+    switch rinzu.list.get(values, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw rinzu.error.create(1, "VT list index is out of range");
+        }
+    }
+}
+
+fn byte(data: ByteArray, index: Int) -> Int {
+    switch rinzu.bytes.get(data, index) {
+        case Option.Some(value): {
+            return Int(value);
+        }
+        case Option.None: {
+            throw rinzu.error.create(1, "VT byte index is out of range");
+        }
+    }
+}
+
+fn bytes(data: ByteArray, start: Int, end: Int) -> ByteArray {
+    switch rinzu.bytes.slice(data, start, end) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw rinzu.error.create(1, "VT byte slice is out of range");
+        }
+    }
+}
+
+class Slot<T> {
+    value: T
+}
+
+/// The List has a fixed shape. Only its owner mutates the slots.
+class Slots<T> {
+    private const entries: List<Slot<T>>
+
+    fn create(length: Int, initial: fn (Int) -> T) -> Slots<T> {
+        var entries: List<Slot<T>> = [];
+        var index = 0;
+        while index < length {
+            entries = rinzu.list.append(entries, Slot<T>(value: initial(index)));
+            index = index + 1;
+        }
+        return Slots<T>(entries: entries);
+    }
+
+    fn at(self: Slots<T>, index: Int) -> T {
+        let slot = get(self.entries, index);
+        return slot.value;
+    }
+
+    fn put(self: Slots<T>, index: Int, value: T) {
+        let slot = get(self.entries, index);
+        slot.value = value;
+    }
+}
+
+/// Grow until the configured capacity is needed and release evicted references.
+class Ring<T> {
+    private slots: List<Slot<Option<T>>>,
+    private head: Int,
+    count: Int,
+    const capacity: Int
+
+    fn create(capacity: Int) -> Ring<T> {
+        return Ring<T>(slots: [], head: 0, count: 0, capacity: capacity);
+    }
+
+    fn at(self: Ring<T>, index: Int) -> T {
+        let slot = get(self.slots, (self.head + index) % self.capacity);
+        switch slot.value {
+            case Option.Some(value): {
+                return value;
+            }
+            case Option.None: {
+                throw rinzu.error.create(1, "VT ring entry is absent");
+            }
+        }
+    }
+
+    fn push(self: Ring<T>, value: T) -> Bool {
+        if self.count == self.capacity {
+            return false;
+        }
+        let index = (self.head + self.count) % self.capacity;
+        let entry = Option<T>.Some(value: value);
+        if index == rinzu.list.length(self.slots) {
+            self.slots = rinzu.list.append(self.slots, Slot<Option<T>>(value: entry));
+        }
+        else {
+            let slot = get(self.slots, index);
+            slot.value = entry;
+        }
+        self.count = self.count + 1;
+        return true;
+    }
+
+    fn drop(self: Ring<T>) {
+        if self.count > 0 {
+            let slot = get(self.slots, self.head);
+            slot.value = Option<T>.None();
+            self.head = (self.head + 1) % self.capacity;
+            self.count = self.count - 1;
+        }
+    }
+
+    fn clear(self: Ring<T>) {
+        self.slots = [];
+        self.head = 0;
+        self.count = 0;
+    }
+}
+
+export between;
+export minimum;
+export maximum;
+export clamp;
+export bit;
+export has;
+export flag;
+export get;
+export byte;
+export bytes;
+export Slots;
+export Ring;

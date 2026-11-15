@@ -1,0 +1,496 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.map;
+import rinzu.number;
+import rinzu.string;
+import "config.rinzu" as settings;
+import "screen.rinzu" as grid;
+import "semantic.rinzu" as marks;
+import "support.rinzu" as util;
+import "unicode.rinzu" as unicode;
+
+let oscFamily = 1;
+
+let dcsFamily = 2;
+
+let apcFamily = 3;
+
+let sosFamily = 4;
+
+let pmFamily = 5;
+
+type Parameter = {
+    value: Int,
+    present: Bool,
+    sub: Bool
+};
+
+class Header {
+    parameters: List<Parameter>,
+    intermediates: List<Int>,
+    marker: Int,
+    finalByte: Int
+
+    fn create() -> Header {
+        return Header(parameters: [], intermediates: [], marker: 0, finalByte: 0);
+    }
+
+    fn count(self: Header) -> Int {
+        return rinzu.list.length(self.parameters);
+    }
+
+    fn part(self: Header, i: Int) -> Parameter {
+        return util.get(self.parameters, i);
+    }
+
+    fn parameter(self: Header, i: Int, otherwise: Int) -> Int {
+        switch rinzu.list.get(self.parameters, i) {
+            case Option.Some(part): {
+                if part.present {
+                    return part.value;
+                }
+            }
+            case Option.None: {}
+        }
+        return otherwise;
+    }
+
+    fn updateLast(self: Header, value: Int) {
+        let index = self.count() - 1;
+        let current = self.part(index);
+        let next: Parameter = {
+            ...current,
+            value = value,
+            present = true
+        };
+        switch rinzu.list.set(self.parameters, index, next) {
+            case Option.Some(parts): {
+                self.parameters = parts;
+            }
+            case Option.None: {
+                panic("VT parameter list is empty");
+            }
+        }
+    }
+}
+
+enum Family {
+    Osc,
+    Dcs,
+    Apc
+}
+
+class ProtocolRequest {
+    const version: Int,
+    const family: Family,
+    const stringTerminator: Bool,
+    const marker: Int,
+    const finalByte: Int,
+    /// Payload starts at byte 5 in the versioned envelope.
+    const bytes: ByteArray
+}
+
+class Titles {
+    value: Option<String>,
+    const stack: util.Ring<Option<String>>
+
+    fn create() -> Titles {
+        return Titles(value: Option<String>.None(), stack: util.Ring<Option<String>>.create(10));
+    }
+
+    fn push(self: Titles) {
+        if self.stack.count == self.stack.capacity {
+            self.stack.drop();
+        }
+        let added = self.stack.push(self.value);
+    }
+
+    fn pop(self: Titles) {
+        if self.stack.count == 0 {
+            return;
+        }
+        let index = self.stack.count - 1;
+        self.value = self.stack.at(index);
+        // Title stacks are at most ten entries. Keep the saved order.
+        var kept: List<Option<String>> = [];
+        var i = 0;
+        while i < index {
+            kept = rinzu.list.append(kept, self.stack.at(i));
+            i = i + 1;
+        }
+        self.stack.clear();
+        for title in kept {
+            let added = self.stack.push(title);
+        }
+    }
+}
+
+class Link {
+    const uri: String,
+    const name: Option<String>
+}
+
+class Keyboard {
+    flags: Int,
+    stack: List<Int>
+
+    fn create() -> Keyboard {
+        return Keyboard(flags: 0, stack: []);
+    }
+
+    fn push(self: Keyboard, flags: Int) {
+        if rinzu.list.length(self.stack) == 16 {
+            switch rinzu.list.remove(self.stack, 0) {
+                case Option.Some(rest): {
+                    self.stack = rest;
+                }
+                case Option.None: {}
+            }
+        }
+        self.stack = rinzu.list.append(self.stack, self.flags);
+        self.flags = rinzu.number.bitAnd(flags, 31);
+    }
+
+    fn pop(self: Keyboard, count: Int) {
+        let depth = rinzu.list.length(self.stack);
+        if count > depth {
+            self.flags = 0;
+            self.stack = [];
+            return;
+        }
+        let kept = depth - count;
+        self.flags = util.get(self.stack, kept);
+        var stack: List<Int> = [];
+        var index = 0;
+        while index < kept {
+            stack = rinzu.list.append(stack, util.get(self.stack, index));
+            index = index + 1;
+        }
+        self.stack = stack;
+    }
+}
+
+let ansi: List<Int> = [
+    0x000000,
+    0xcd0000,
+    0x00cd00,
+    0xcdcd00,
+    0x0000ee,
+    0xcd00cd,
+    0x00cdcd,
+    0xe5e5e5,
+    0x7f7f7f,
+    0xff0000,
+    0x00ff00,
+    0xffff00,
+    0x5c5cff,
+    0xff00ff,
+    0x00ffff,
+    0xffffff
+];
+
+let levels: List<Int> = [0, 95, 135, 175, 215, 255];
+
+fn rgb(color: Int) -> Int {
+    return 0x80000000 + color;
+}
+
+fn defaultColor(command: Int) -> Int {
+    if command == 11 {
+        return rgb(0);
+    }
+    return rgb(0xe5e5e5);
+}
+
+fn paletteColor(index: Int) -> Int {
+    if index < 16 {
+        return rgb(util.get(ansi, index));
+    }
+    if index >= 232 {
+        return rgb((index - 232) * 10 * 0x010101 + 0x080808);
+    }
+    let cube = index - 16;
+    return rgb(util.get(levels, cube / 36) * 65536 + util.get(levels, cube / 6 % 6) * 256 + util.get(levels, cube % 6));
+}
+
+let decModes: List<Int> = [
+    1,
+    5,
+    6,
+    7,
+    9,
+    12,
+    25,
+    47,
+    69,
+    1000,
+    1002,
+    1003,
+    1004,
+    1005,
+    1006,
+    1015,
+    1016,
+    1047,
+    1048,
+    1049,
+    2004,
+    2026,
+    2027,
+    2031,
+    2048,
+    7727
+];
+
+let mouseTracking: List<Int> = [9, 1000, 1002, 1003];
+
+let mouseEncoding: List<Int> = [1005, 1006, 1016, 1015];
+
+class State {
+    const limits: settings.Config,
+    const counters: settings.Counters,
+    const clock: grid.Clock,
+    const clusters: unicode.Clusters,
+    primary: grid.Screen,
+    alternate: grid.Screen,
+    history: grid.History,
+    usingAlternate: Bool,
+    mode1049: Bool,
+    keypad: Bool,
+    private modes: Map<Int, Bool>,
+    primaryKeyboard: Keyboard,
+    alternateKeyboard: Keyboard,
+    modifyKeys: Int,
+    width: Int,
+    height: Int,
+    bell: Int,
+    const colors: util.Slots<Int>,
+    const palette: util.Slots<Int>,
+    iconTitle: Titles,
+    windowTitle: Titles,
+    cwd: Option<String>,
+    links: List<Link>,
+    linkBytes: Int,
+    hyperlink: Int,
+    const semantic: marks.Semantic,
+    const replies: util.Ring<ByteArray>,
+    const requests: util.Ring<ProtocolRequest>
+
+    fn create(config: settings.Config) -> State {
+        let clock = grid.Clock(generation: 1, revision: 0);
+        return State(
+            limits: config,
+            counters: settings.Counters.create(),
+            clock: clock,
+            clusters: unicode.Clusters.create(),
+            primary: grid.Screen.initial(clock, true, config.rows, config.columns),
+            alternate: grid.Screen.initial(clock, false, config.rows, config.columns),
+            history: grid.History.create(config.historyLines, config.historyBytes),
+            usingAlternate: false,
+            mode1049: false,
+            keypad: false,
+            modes: {},
+            primaryKeyboard: Keyboard.create(),
+            alternateKeyboard: Keyboard.create(),
+            modifyKeys: 0,
+            width: 0,
+            height: 0,
+            bell: 0,
+            colors: util.Slots<Int>.create(
+                3,
+                fn (index: Int) -> Int {
+                    return defaultColor(10 + index);
+                }
+            ),
+            palette: util.Slots<Int>.create(256, paletteColor),
+            iconTitle: Titles.create(),
+            windowTitle: Titles.create(),
+            cwd: Option<String>.None(),
+            links: [],
+            linkBytes: 0,
+            hyperlink: 0,
+            semantic: marks.Semantic.create(),
+            replies: util.Ring<ByteArray>.create(128),
+            requests: util.Ring<ProtocolRequest>.create(16)
+        );
+    }
+
+    fn screen(self: State) -> grid.Screen {
+        if self.usingAlternate {
+            return self.alternate;
+        }
+        return self.primary;
+    }
+
+    fn inactive(self: State) -> grid.Screen {
+        if self.usingAlternate {
+            return self.primary;
+        }
+        return self.alternate;
+    }
+
+    fn keyboard(self: State) -> Keyboard {
+        if self.usingAlternate {
+            return self.alternateKeyboard;
+        }
+        return self.primaryKeyboard;
+    }
+
+    fn activate(self: State, alternate: Bool) {
+        if self.usingAlternate != alternate {
+            self.primary.breakSequence();
+            self.alternate.breakSequence();
+            self.usingAlternate = alternate;
+            self.clock.generation = self.clock.generation + 1;
+        }
+    }
+
+    fn reset(self: State) {
+        self.primary.reset();
+        self.alternate.reset();
+        self.usingAlternate = false;
+        self.mode1049 = false;
+        self.keypad = false;
+        self.modes = {};
+        self.primaryKeyboard = Keyboard.create();
+        self.alternateKeyboard = Keyboard.create();
+        self.modifyKeys = 0;
+        self.iconTitle = Titles.create();
+        self.windowTitle = Titles.create();
+        self.cwd = Option<String>.None();
+        self.hyperlink = 0;
+        self.semantic.reset();
+        self.clock.generation = self.clock.generation + 1;
+    }
+
+    fn mode(self: State, code: Int) -> Bool {
+        let screen = self.screen();
+        if code == 5 {
+            return screen.reverse;
+        }
+        if code == 6 {
+            return screen.origin;
+        }
+        if code == 7 {
+            return screen.autowrap;
+        }
+        if code == 12 {
+            return screen.blink;
+        }
+        if code == 25 {
+            return screen.visible;
+        }
+        if code == 47 || code == 1047 {
+            return self.usingAlternate;
+        }
+        if code == 69 {
+            return screen.horizontal;
+        }
+        if code == 1049 {
+            return self.mode1049;
+        }
+        if code == 2027 {
+            return true;
+        }
+        return rinzu.map.get(self.modes, code) == Option<Bool>.Some(value: true);
+    }
+
+    fn storeMode(self: State, code: Int, enabled: Bool) {
+        if enabled {
+            self.modes = rinzu.map.insert(self.modes, code, true);
+        }
+        else {
+            self.modes = rinzu.map.remove(self.modes, code);
+        }
+    }
+
+    fn modeIndex(self: State, choices: List<Int>) -> Int {
+        var index = 1;
+        for code in choices {
+            if self.mode(code) {
+                return index;
+            }
+            index = index + 1;
+        }
+        return 0;
+    }
+
+    fn emit(self: State, text: String) {
+        let bytes = rinzu.string.encodeUtf8(text);
+        let length = rinzu.bytes.length(bytes);
+        if length > 0 && length < 128 && self.replies.push(bytes) {
+            self.counters.repliesAccepted = self.counters.repliesAccepted + 1;
+        }
+        else {
+            self.counters.repliesRejected = self.counters.repliesRejected + 1;
+        }
+    }
+
+    fn sizeReply(self: State) {
+        let screen = self.screen();
+        self.emit(f"\u{1b}[48;{screen.rows};{screen.columns};{self.height};{self.width}t");
+    }
+
+    fn request(self: State, family: Int, marker: Int, finalByte: Int, payload: ByteArray, st: Bool) {
+        if self.requests.count == self.requests.capacity {
+            self.counters.requestsDropped = self.counters.requestsDropped + 1;
+            return;
+        }
+        var kind = Family.Osc();
+        if family == dcsFamily {
+            kind = Family.Dcs();
+        }
+        if family == apcFamily {
+            kind = Family.Apc();
+        }
+        let header = rinzu.bytes.from(
+            [CUInt8(1), CUInt8(family), CUInt8(util.bit(st)), CUInt8(marker), CUInt8(finalByte)]
+        );
+        let added = self.requests.push(
+            ProtocolRequest(
+                version: 1,
+                family: kind,
+                stringTerminator: st,
+                marker: marker,
+                finalByte: finalByte,
+                bytes: rinzu.bytes.concat(header, payload)
+            )
+        );
+    }
+
+    fn print(self: State, scalar: Int) {
+        let screen = self.screen();
+        let phase = self.semantic.phase;
+        if phase != 0 {
+            screen.mark(phase);
+        }
+        screen.print(self.history, self.clusters, scalar, self.hyperlink);
+        if phase != 0 {
+            screen.mark(phase);
+        }
+    }
+
+    fn unsupported(self: State) {
+        self.counters.unsupportedSequences = self.counters.unsupportedSequences + 1;
+    }
+}
+
+export oscFamily;
+export dcsFamily;
+export apcFamily;
+export sosFamily;
+export pmFamily;
+export Parameter;
+export Header;
+export Family;
+export ProtocolRequest;
+export Titles;
+export Link;
+export Keyboard;
+export rgb;
+export defaultColor;
+export paletteColor;
+export decModes;
+export mouseTracking;
+export mouseEncoding;
+export State;

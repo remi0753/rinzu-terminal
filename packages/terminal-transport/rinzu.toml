@@ -1,9 +1,0 @@
-[package]
-name = "rinzu_terminal.transport"
-kind = "sdk"
-language = "0.5"
-entry = "src/transport.rinzu"
-
-[native]
-sources = ["native/transport.c"]
-headers = ["native/transport.h"]

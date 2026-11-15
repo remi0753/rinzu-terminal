@@ -1,0 +1,508 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.list;
+import rinzu.string;
+import "screen.rinzu" as grid;
+import "semantic.rinzu" as marks;
+import "state.rinzu" as model;
+import "support.rinzu" as util;
+import "unicode.rinzu" as unicode;
+import "wire.rinzu" as wire;
+
+fn viewport(state: model.State) -> Int {
+    if state.usingAlternate {
+        return 0;
+    }
+    return state.history.viewport;
+}
+
+fn historyRows(state: model.State, screen: grid.Screen) -> Int {
+    if screen.primary {
+        return state.history.rows.count;
+    }
+    return 0;
+}
+
+fn documentRow(state: model.State, screen: grid.Screen, y: Int) -> grid.Row {
+    let count = historyRows(state, screen);
+    if y < count {
+        return state.history.rows.at(y);
+    }
+    return screen.row(y - count);
+}
+
+fn joins(row: grid.Row, next: grid.Row) -> Bool {
+    return util.has(row.flags, grid.soft) && row.id == next.id;
+}
+
+fn glyph(cell: grid.Cell) -> ByteArray {
+    switch cell.cluster {
+        case Option.Some(cluster): {
+            return rinzu.string.encodeUtf8(cluster.text);
+        }
+        case Option.None: {}
+    }
+    if cell.scalar != 0 {
+        return unicode.encode(cell.scalar);
+    }
+    return rinzu.bytes.from(b" ");
+}
+
+fn rowText(writer: wire.Writer, row: grid.Row, from: Int, end: Int) {
+    var column = from;
+    while column < end {
+        let cell = row.cells.at(column);
+        if grid.width(cell) != grid.continuation {
+            writer.raw(glyph(cell));
+        }
+        column = column + 1;
+    }
+}
+
+fn visible(state: model.State) -> String {
+    let screen = state.screen();
+    let first = historyRows(state, screen) - viewport(state);
+    let writer = wire.Writer.create();
+    var y = 0;
+    while y < screen.rows {
+        if y != 0 {
+            writer.text("\n");
+        }
+        let row = documentRow(state, screen, first + y);
+        rowText(writer, row, 0, row.extent());
+        y = y + 1;
+    }
+    return rinzu.string.decodeUtf8(writer.finish());
+}
+
+fn copy(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> ByteArray {
+    let screen = state.screen();
+    let rows = screen.rows + historyRows(state, screen);
+    if !util.between(r1, 0, rows - 1) || !util.between(r2, 0, rows - 1) {
+        throw rinzu.error.create(1, "VT selection row is out of range");
+    }
+    let first = documentRow(state, screen, r1);
+    let last = documentRow(state, screen, r2);
+    if !util.between(c1, 0, first.columns - 1) || !util.between(c2, 0, last.columns - 1) {
+        throw rinzu.error.create(1, "VT selection column is out of range");
+    }
+    var startRow = r1;
+    var endRow = r2;
+    var startColumn = c1;
+    var endColumn = c2;
+    if r1 > r2 || (r1 == r2 && c1 > c2) {
+        startRow = r2;
+        endRow = r1;
+        startColumn = c2;
+        endColumn = c1;
+    }
+    let writer = wire.Writer.create();
+    var y = startRow;
+    while y <= endRow {
+        let row = documentRow(state, screen, y);
+        var x = 0;
+        var end = row.extent();
+        if y == startRow {
+            x = startColumn;
+        }
+        if x > 0 && grid.width(row.cells.at(x)) == grid.continuation {
+            x = x - 1;
+        }
+        if y == endRow {
+            end = util.minimum(end, endColumn + 1);
+        }
+        rowText(writer, row, x, end);
+        if y < endRow && !joins(row, documentRow(state, screen, y + 1)) {
+            writer.text("\n");
+        }
+        y = y + 1;
+    }
+    return writer.finish();
+}
+
+type Location = {
+    row: Int,
+    column: Int,
+    id: Int,
+    offset: Int
+};
+
+class Search {
+    const query: ByteArray,
+    const length: Int,
+    const failure: util.Slots<Int>,
+    const locations: util.Slots<Location>,
+    progress: Int,
+    index: Int,
+    count: Int
+
+    fn create(query: ByteArray) -> Search {
+        let length = rinzu.bytes.length(query);
+        if length == 0 || length > 1024 {
+            throw rinzu.error.create(1, "invalid VT search query size");
+        }
+        let failure = util.Slots<Int>.create(
+            length,
+            fn (index: Int) -> Int {
+                return 0;
+            }
+        );
+        var prefix = 0;
+        var i = 1;
+        while i < length {
+            let byte = util.byte(query, i);
+            while prefix > 0 && util.byte(query, prefix) != byte {
+                prefix = failure.at(prefix - 1);
+            }
+            if util.byte(query, prefix) == byte {
+                prefix = prefix + 1;
+            }
+            failure.put(i, prefix);
+            i = i + 1;
+        }
+        return Search(
+            query: query,
+            length: length,
+            failure: failure,
+            progress: 0,
+            index: 0,
+            count: 0,
+            locations: util.Slots<Location>.create(
+                length,
+                fn (index: Int) -> Location {
+                    return {
+                        row = 0,
+                        column = 0,
+                        id = 0,
+                        offset = 0
+                    };
+                }
+            )
+        );
+    }
+
+    fn add(self: Search, writer: wire.Writer, data: ByteArray, end: Location) {
+        var i = 0;
+        let length = rinzu.bytes.length(data);
+        while i < length && self.count < 256 {
+            let byte = util.byte(data, i);
+            self.locations.put(self.index % self.length, end);
+            self.index = self.index + 1;
+            while self.progress > 0 && util.byte(self.query, self.progress) != byte {
+                self.progress = self.failure.at(self.progress - 1);
+            }
+            if util.byte(self.query, self.progress) == byte {
+                self.progress = self.progress + 1;
+            }
+            if self.progress == self.length {
+                let start = self.locations.at((self.index - self.length) % self.length);
+                if self.count != 0 {
+                    writer.text(",");
+                }
+                writer.text(
+                    f"[{start.row},{start.column},{end.row},{end.column},{start.id},{start.offset},{end.id},{end.offset}]"
+                );
+                self.count = self.count + 1;
+                self.progress = self.failure.at(self.progress - 1);
+            }
+            i = i + 1;
+        }
+    }
+}
+
+fn find(state: model.State, query: ByteArray) -> ByteArray {
+    let search = Search.create(query);
+    let writer = wire.Writer.create();
+    let screen = state.screen();
+    let rows = screen.rows + historyRows(state, screen);
+    writer.text("[");
+    var y = 0;
+    while y < rows && search.count < 256 {
+        let row = documentRow(state, screen, y);
+        let end = row.extent();
+        var x = 0;
+        var offset = row.offset;
+        while x < end && search.count < 256 {
+            let cell = row.cells.at(x);
+            if grid.width(cell) != grid.continuation {
+                let location: Location = {
+                    row = y,
+                    column = x,
+                    id = row.id,
+                    offset = offset
+                };
+                search.add(writer, glyph(cell), location);
+                offset = offset + 1;
+            }
+            x = x + 1;
+        }
+        if y + 1 == rows || !joins(row, documentRow(state, screen, y + 1)) {
+            search.progress = 0;
+        }
+        y = y + 1;
+    }
+    writer.text("]");
+    return writer.finish();
+}
+
+fn writeCell(writer: wire.Writer, cell: grid.Cell) {
+    let text = grid.cellText(cell);
+    writer.text("[");
+    if text == "" {
+        writer.text("null");
+    }
+    else {
+        writer.quote(text);
+    }
+    let s = cell.style;
+    writer.text(f",{cell.flags},{s.foreground},{s.background},{s.attrs},{s.underline},{cell.link}]");
+}
+
+fn writeRow(writer: wire.Writer, row: grid.Row) {
+    writer.text(f"[{row.flags},{row.id},{row.offset},{row.revision},[");
+    let extent = row.extent();
+    var x = 0;
+    while x < extent {
+        if x != 0 {
+            writer.text(",");
+        }
+        writeCell(writer, row.cells.at(x));
+        x = x + 1;
+    }
+    writer.text(f"],{row.columns}]");
+}
+
+fn writeCursor(writer: wire.Writer, c: grid.Cursor) {
+    let s = c.style;
+    writer.text(f"[{c.y},{c.x},{s.foreground},{s.background},{s.attrs},{s.underline},");
+    writer.text(f"{util.bit(c.protectedCell)},{util.bit(c.g0)},{util.bit(c.g1)},{util.bit(c.gl)}]");
+}
+
+fn writeScreen(writer: wire.Writer, screen: grid.Screen) {
+    writer.text("{\"cursor\":[");
+    writeCursor(writer, screen.cursor);
+    writer.text(",");
+    writeCursor(writer, screen.saved);
+    writer.text(f"],\"margins\":[{screen.top},{screen.bottom},{screen.left},{screen.right}],");
+    writer.text(f"\"modes\":[{util.bit(screen.origin)},{util.bit(screen.insert)},{util.bit(screen.autowrap)},");
+    writer.text(f"{util.bit(screen.reverse)},{util.bit(screen.horizontal)}],");
+    writer.text(
+        f"\"presentation\":[{screen.shape},{util.bit(screen.visible)},{util.bit(screen.blink)},{util.bit(screen.wrap)}],\"tabs\":["
+    );
+    var x = 0;
+    var sep = "";
+    while x < screen.columns {
+        if screen.tabs.at(x) {
+            writer.text(f"{sep}{x}");
+            sep = ",";
+        }
+        x = x + 1;
+    }
+    writer.text("],\"rows\":[");
+    var y = 0;
+    while y < screen.rows {
+        if y != 0 {
+            writer.text(",");
+        }
+        writeRow(writer, screen.row(y));
+        y = y + 1;
+    }
+    writer.text("]}");
+}
+
+fn writeTitles(writer: wire.Writer, titles: model.Titles) {
+    writer.text("[");
+    var index = 0;
+    while index < titles.stack.count {
+        if index > 0 {
+            writer.text(",");
+        }
+        writer.optional(titles.stack.at(index));
+        index = index + 1;
+    }
+    writer.text("]");
+}
+
+fn writeMetadata(writer: wire.Writer, state: model.State) {
+    writer.text("\"metadata\":{\"titles\":[");
+    writer.optional(state.iconTitle.value);
+    writer.text(",");
+    writer.optional(state.windowTitle.value);
+    writer.text("],\"stacks\":[");
+    writeTitles(writer, state.iconTitle);
+    writer.text(",");
+    writeTitles(writer, state.windowTitle);
+    writer.text("],\"cwd\":");
+    writer.optional(state.cwd);
+    writer.text("},");
+}
+
+fn writeInput(writer: wire.Writer, state: model.State) {
+    let keyboard = state.keyboard();
+    writer.text(
+        f"\"input\":\{\"applicationCursor\":{util.bit(state.mode(1))},\"applicationKeypad\":{util.bit(state.keypad)},"
+    );
+    writer.text(f"\"applicationEscape\":{util.bit(state.mode(7727))},\"bracketedPaste\":{util.bit(state.mode(2004))},");
+    writer.text(
+        f"\"focusReporting\":{util.bit(state.mode(1004))},\"mouseTracking\":{state.modeIndex(model.mouseTracking)},"
+    );
+    writer.text(f"\"mouseEncoding\":{state.modeIndex(model.mouseEncoding)},\"modifyOtherKeys\":{state.modifyKeys},");
+    writer.text(f"\"kittyKeyboardFlags\":{keyboard.flags},\"kittyStackDepth\":{rinzu.list.length(keyboard.stack)},");
+    writer.text(
+        f"\"inBandSizeReporting\":{util.bit(state.mode(2048))},\"synchronizedOutput\":{util.bit(state.mode(2026))},"
+    );
+    writer.text(f"\"colorSchemeReporting\":{util.bit(state.mode(2031))}\},");
+}
+
+fn anchorRow(state: model.State, point: marks.Anchor) -> Int {
+    var screen = state.primary;
+    if point.alternate {
+        screen = state.alternate;
+    }
+    let history = historyRows(state, screen);
+    var index = history + screen.rows - 1;
+    while index >= 0 {
+        let row = documentRow(state, screen, index);
+        let y = index - history;
+        if row.id == point.id && point.offset >= row.offset {
+            var extent = row.extent();
+            if y == screen.cursor.y {
+                extent = util.maximum(extent, screen.cursor.x + 1);
+            }
+            if y == screen.saved.y {
+                extent = util.maximum(extent, screen.saved.x + 1);
+            }
+            if point.offset <= row.logicalOffset(extent) {
+                return index;
+            }
+        }
+        index = index - 1;
+    }
+    return -1;
+}
+
+fn writeRange(writer: wire.Writer, state: model.State, range: marks.Range, complete: Bool, sep: String) -> Bool {
+    let start = anchorRow(state, range.start);
+    let end = anchorRow(state, range.end);
+    if start < 0 || end < start || (start == end && range.end.offset < range.start.offset) {
+        return false;
+    }
+    writer.text(f"{sep}[{util.bit(range.start.alternate)},{range.command},{range.kind},");
+    writer.text(f"[{range.start.id},{range.start.offset}],[{range.end.id},{range.end.offset}],{util.bit(complete)}]");
+    return true;
+}
+
+fn writeSemantic(writer: wire.Writer, state: model.State) {
+    writer.text("{\"ranges\":[");
+    var index = 0;
+    var missing = 0;
+    var sep = "";
+    while index < state.semantic.completed.count {
+        if writeRange(writer, state, state.semantic.completed.at(index), true, sep) {
+            sep = ",";
+        }
+        else {
+            missing = missing + 1;
+        }
+        index = index + 1;
+    }
+    switch state.semantic.open {
+        case Option.Some(range): {
+            var screen = state.primary;
+            if range.start.alternate {
+                screen = state.alternate;
+            }
+            let current: marks.Range = {
+                ...range,
+                end = marks.boundary(screen)
+            };
+            if !writeRange(writer, state, current, false, sep) {
+                missing = missing + 1;
+            }
+        }
+        case Option.None: {}
+    }
+    writer.text(f"],\"evicted\":{state.semantic.evicted},\"unavailable\":{missing}\}");
+}
+
+fn snapshot(state: model.State) -> ByteArray {
+    let writer = wire.Writer.create();
+    writer.text(
+        f"\{\"version\":1,\"active\":{util.bit(state.usingAlternate)},\"mode1049\":{util.bit(state.mode1049)},"
+    );
+    writer.text(
+        f"\"viewport\":{state.history.viewport},\"generation\":{state.clock.generation},\"revision\":{state.clock.revision},\"bell\":{state.bell},"
+    );
+    writeMetadata(writer, state);
+    writeInput(writer, state);
+    writer.text(f"\"defaults\":[{state.colors.at(0)},{state.colors.at(1)},{state.colors.at(2)}],\"palette\":[");
+    var index = 0;
+    while index < 256 {
+        if index != 0 {
+            writer.text(",");
+        }
+        writer.text(f"{state.palette.at(index)}");
+        index = index + 1;
+    }
+    writer.text("],\"links\":[");
+    var sep = "";
+    for link in state.links {
+        writer.text(f"{sep}[");
+        writer.quote(link.uri);
+        writer.text(",");
+        writer.optional(link.name);
+        writer.text("]");
+        sep = ",";
+    }
+    writer.text("],\"history\":[");
+    index = 0;
+    while index < state.history.rows.count {
+        if index != 0 {
+            writer.text(",");
+        }
+        writeRow(writer, state.history.rows.at(index));
+        index = index + 1;
+    }
+    writer.text("],\"screens\":[");
+    writeScreen(writer, state.primary);
+    writer.text(",");
+    writeScreen(writer, state.alternate);
+    writer.text("],\"semantic\":");
+    writeSemantic(writer, state);
+    writer.text("}");
+    return writer.finish();
+}
+
+fn damage(state: model.State, generation: Int, revision: Int) -> ByteArray {
+    let writer = wire.Writer.create();
+    let screen = state.screen();
+    let full = generation != state.clock.generation || revision < 0 || revision > state.clock.revision;
+    writer.text(f"\{\"version\":1,\"generation\":{state.clock.generation},\"revision\":{state.clock.revision},");
+    writer.text(
+        f"\"active\":{util.bit(state.usingAlternate)},\"full\":{util.bit(full)},\"dimensions\":[{screen.rows},{screen.columns}],"
+    );
+    writer.text(f"\"historyRows\":{state.history.rows.count},\"viewport\":{viewport(state)},");
+    writer.text(
+        f"\"cursor\":[{screen.cursor.y},{screen.cursor.x},{screen.shape},{util.bit(screen.visible)},{util.bit(screen.blink)}],\"rows\":["
+    );
+    var y = 0;
+    var sep = "";
+    while y < screen.rows {
+        let row = screen.row(y);
+        if full || row.revision > revision {
+            writer.text(f"{sep}[{y},");
+            writeRow(writer, row);
+            writer.text("]");
+            sep = ",";
+        }
+        y = y + 1;
+    }
+    writer.text("]}");
+    return writer.finish();
+}
+
+export visible;
+export copy;
+export find;
+export snapshot;
+export damage;

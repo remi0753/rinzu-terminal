@@ -1,0 +1,108 @@
+import rinzu.error;
+import "support.rinzu" as bounds;
+
+class Config {
+    const rows: Int,
+    const columns: Int,
+    const historyLines: Int,
+    const historyBytes: Int,
+    const sequenceBytes: Int,
+    const stringBytes: Int,
+    const apcBytes: Int,
+    const parameters: Int,
+    const intermediates: Int,
+    const numericValue: Int
+
+    fn standard(rows: Int, columns: Int) -> Config {
+        return Config(
+            rows: rows,
+            columns: columns,
+            historyLines: 10000,
+            historyBytes: 67108864,
+            sequenceBytes: 8192,
+            stringBytes: 4096,
+            apcBytes: 4610,
+            parameters: 32,
+            intermediates: 8,
+            numericValue: 1000000
+        );
+    }
+
+    fn validate(self: Config) {
+        requireSize(self.rows, self.columns);
+        if !bounds.between(self.historyLines, 0, 10000)
+            || !bounds.between(self.historyBytes, 0, 67108864)
+            || !bounds.between(self.sequenceBytes, 4, 8192)
+            || !bounds.between(self.stringBytes, 1, 4096)
+            || self.stringBytes >= self.sequenceBytes
+            || !bounds.between(self.apcBytes, 1, 4610)
+            || !bounds.between(self.parameters, 1, 32)
+            || !bounds.between(self.intermediates, 1, 8)
+            || !bounds.between(self.numericValue, 1, 2147483647) {
+            throw rinzu.error.create(1, "invalid VT limits");
+        }
+    }
+}
+
+fn requireSize(rows: Int, columns: Int) {
+    if !bounds.between(rows, 1, 1024) || !bounds.between(columns, 1, 1024) || rows * columns > 262144 {
+        throw rinzu.error.create(1, "invalid VT screen dimensions");
+    }
+}
+
+class Stats {
+    const unsupportedControls: Int,
+    const unsupportedSequences: Int,
+    const cancelled: Int,
+    const limited: Int,
+    const malformed: Int,
+    const incomplete: Int,
+    const repliesAccepted: Int,
+    const repliesRejected: Int,
+    const requestsDropped: Int
+}
+
+class Counters {
+    unsupportedControls: Int,
+    unsupportedSequences: Int,
+    cancelled: Int,
+    limited: Int,
+    malformed: Int,
+    incomplete: Int,
+    repliesAccepted: Int,
+    repliesRejected: Int,
+    requestsDropped: Int
+
+    fn create() -> Counters {
+        return Counters(
+            unsupportedControls: 0,
+            unsupportedSequences: 0,
+            cancelled: 0,
+            limited: 0,
+            malformed: 0,
+            incomplete: 0,
+            repliesAccepted: 0,
+            repliesRejected: 0,
+            requestsDropped: 0
+        );
+    }
+
+    fn snapshot(self: Counters) -> Stats {
+        return Stats(
+            unsupportedControls: self.unsupportedControls,
+            unsupportedSequences: self.unsupportedSequences,
+            cancelled: self.cancelled,
+            limited: self.limited,
+            malformed: self.malformed,
+            incomplete: self.incomplete,
+            repliesAccepted: self.repliesAccepted,
+            repliesRejected: self.repliesRejected,
+            requestsDropped: self.requestsDropped
+        );
+    }
+}
+
+export Config;
+export Stats;
+export Counters;
+export requireSize;

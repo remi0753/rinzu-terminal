@@ -1,0 +1,162 @@
+import rinzu.bytes;
+import rinzu.error;
+import "config.rinzu" as settings;
+import "parser.rinzu" as parsing;
+import "reflow.rinzu" as reflow;
+import "state.rinzu" as model;
+import "support.rinzu" as util;
+import "view.rinzu" as view;
+
+class Engine {
+    const state: model.State,
+    const parser: parsing.Parser
+}
+
+/// A terminal is a mutable Rinzu value owned by one Domain.
+class Terminal {
+    private live: Option<Engine>
+
+    fn create(rows: Int, columns: Int) throws(Error) -> Terminal {
+        return Terminal.configured(settings.Config.standard(rows, columns));
+    }
+
+    fn configured(config: settings.Config) throws(Error) -> Terminal {
+        config.validate();
+        let state = model.State.create(config);
+        let engine = Engine(state: state, parser: parsing.Parser.create(state));
+        return Terminal(live: Option<Engine>.Some(value: engine));
+    }
+
+    private fn engine(self: Terminal) -> Engine {
+        switch self.live {
+            case Option.Some(engine): {
+                return engine;
+            }
+            case Option.None: {
+                throw rinzu.error.create(1, "VT terminal is closed");
+            }
+        }
+    }
+
+    fn feed(self: Terminal, data: ByteArray) throws(Error) {
+        let engine = self.engine();
+        engine.parser.feed(data);
+    }
+
+    fn finish(self: Terminal) throws(Error) {
+        let engine = self.engine();
+        engine.parser.finish();
+    }
+
+    fn resize(self: Terminal, rows: Int, columns: Int) throws(Error) {
+        settings.requireSize(rows, columns);
+        let engine = self.engine();
+        let state = engine.state;
+        if state.primary.rows == rows && state.primary.columns == columns {
+            return;
+        }
+        let primary = reflow.resize(state.primary, state.history, rows, columns);
+        let alternate = reflow.resize(state.alternate, state.history, rows, columns);
+        state.primary = primary.screen;
+        state.alternate = alternate.screen;
+        state.history = primary.history;
+        state.clock.generation = state.clock.generation + 1;
+        var y = 0;
+        while y < rows {
+            let first = state.primary.row(y);
+            let second = state.alternate.row(y);
+            first.touch(state.clock);
+            second.touch(state.clock);
+            y = y + 1;
+        }
+        if state.mode(2048) {
+            state.sizeReply();
+        }
+    }
+
+    fn geometry(self: Terminal, width: Int, height: Int) {
+        if !util.between(width, 0, 65535) || !util.between(height, 0, 65535) {
+            throw rinzu.error.create(1, "invalid VT pixel geometry");
+        }
+        let engine = self.engine();
+        engine.state.width = width;
+        engine.state.height = height;
+    }
+
+    fn stats(self: Terminal) -> settings.Stats {
+        let engine = self.engine();
+        return engine.state.counters.snapshot();
+    }
+
+    fn visibleText(self: Terminal) throws(Error) -> String {
+        let engine = self.engine();
+        return view.visible(engine.state);
+    }
+
+    fn snapshot(self: Terminal) throws(Error) -> ByteArray {
+        let engine = self.engine();
+        return view.snapshot(engine.state);
+    }
+
+    fn damage(self: Terminal, generation: Int, revision: Int) throws(Error) -> ByteArray {
+        let engine = self.engine();
+        return view.damage(engine.state, generation, revision);
+    }
+
+    /// Peek until the PTY accepts this frame.
+    fn reply(self: Terminal) -> ByteArray {
+        let engine = self.engine();
+        if engine.state.replies.count == 0 {
+            return rinzu.bytes.from(b"");
+        }
+        return engine.state.replies.at(0);
+    }
+
+    fn acknowledgeReply(self: Terminal) {
+        let engine = self.engine();
+        engine.state.replies.drop();
+    }
+
+    fn request(self: Terminal) -> Option<model.ProtocolRequest> {
+        let engine = self.engine();
+        if engine.state.requests.count == 0 {
+            return Option<model.ProtocolRequest>.None();
+        }
+        return Option<model.ProtocolRequest>.Some(value: engine.state.requests.at(0));
+    }
+
+    fn acknowledgeRequest(self: Terminal) {
+        let engine = self.engine();
+        engine.state.requests.drop();
+    }
+
+    fn scrollViewport(self: Terminal, rowsBack: Int) -> Int {
+        let engine = self.engine();
+        let state = engine.state;
+        if state.usingAlternate {
+            return 0;
+        }
+        state.history.viewport = util.clamp(rowsBack, 0, state.history.rows.count);
+        return state.history.viewport;
+    }
+
+    fn copy(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error) -> ByteArray {
+        let engine = self.engine();
+        return view.copy(engine.state, startRow, startColumn, endRow, endColumn);
+    }
+
+    fn find(self: Terminal, query: ByteArray) throws(Error) -> ByteArray {
+        let engine = self.engine();
+        return view.find(engine.state, query);
+    }
+
+    fn close(self: Terminal) {
+        self.live = Option<Engine>.None();
+    }
+}
+
+export settings.Config;
+export settings.Stats;
+export model.Family;
+export model.ProtocolRequest;
+export Terminal;

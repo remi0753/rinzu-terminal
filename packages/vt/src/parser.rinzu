@@ -1,0 +1,432 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.list;
+import "commands.rinzu" as commands;
+import "state.rinzu" as model;
+import "strings.rinzu" as strings;
+import "support.rinzu" as util;
+import "unicode.rinzu" as unicode;
+import "vt_parser_table.rinzu" as table;
+
+let ground = 0;
+
+let escape = 1;
+
+let printAction = 2;
+
+let executeAction = 3;
+
+let clearAction = 4;
+
+let collectAction = 5;
+
+let parameterAction = 6;
+
+let escapeAction = 7;
+
+let csiAction = 8;
+
+let dcsEnter = 9;
+
+let dcsPut = 10;
+
+let oscEnter = 12;
+
+let oscPut = 13;
+
+let stringEnter = 15;
+
+let stringPut = 16;
+
+let cancelAction = 18;
+
+let utf8Action = 19;
+
+let malformedAction = 20;
+
+class Parser {
+    private const sink: model.State,
+    private const transitions: ByteArray,
+    private const onEntry: ByteArray,
+    private const onExit: ByteArray,
+    private const utf8: unicode.Decoder,
+    private const header: model.Header,
+    private dcs: model.Header,
+    private state: Int,
+    private family: Int,
+    private sequence: Int,
+    private rejected: Bool,
+    private limited: Bool,
+    private malformed: Bool,
+    private length: Int,
+    private parts: List<ByteArray>,
+    private payload: List<CUInt8>,
+    private stringRejected: Bool,
+    private stringCancelled: Bool,
+    private stringEscape: Bool,
+    private stringUtf8: Int,
+    private utfMin: Int,
+    private utfMax: Int
+
+    fn create(sink: model.State) -> Parser {
+        return Parser(
+            sink: sink,
+            transitions: table.transitions(),
+            onEntry: table.onEntry(),
+            onExit: table.onExit(),
+            utf8: unicode.Decoder.create(),
+            header: model.Header.create(),
+            dcs: model.Header.create(),
+            state: ground,
+            family: 0,
+            sequence: 0,
+            rejected: false,
+            limited: false,
+            malformed: false,
+            length: 0,
+            parts: [],
+            payload: [],
+            stringRejected: false,
+            stringCancelled: false,
+            stringEscape: false,
+            stringUtf8: 0,
+            utfMin: 0x80,
+            utfMax: 0xbf
+        );
+    }
+
+    private fn resetHeader(self: Parser) {
+        self.header.parameters = [];
+        self.header.intermediates = [];
+        self.header.marker = 0;
+        self.header.finalByte = 0;
+    }
+
+    private fn endSequence(self: Parser, bytes: Int) {
+        self.sequence = bytes;
+        self.rejected = false;
+        self.limited = false;
+        self.malformed = false;
+        self.resetHeader();
+    }
+
+    private fn limit(self: Parser) {
+        if !self.limited {
+            self.limited = true;
+            self.rejected = true;
+            if self.family != 0 {
+                self.stringRejected = true;
+            }
+            self.sink.counters.limited = self.sink.counters.limited + 1;
+        }
+    }
+
+    private fn countByte(self: Parser) {
+        if self.sequence <= self.sink.limits.sequenceBytes {
+            self.sequence = self.sequence + 1;
+        }
+        if self.sequence > self.sink.limits.sequenceBytes {
+            self.limit();
+        }
+    }
+
+    private fn collect(self: Parser, byte: Int) {
+        if self.rejected {
+            return;
+        }
+        if util.between(byte, 0x3c, 0x3f) && self.header.marker == 0 {
+            self.header.marker = byte;
+        }
+        else if rinzu.list.length(self.header.intermediates) == self.sink.limits.intermediates {
+            self.limit();
+        }
+        else {
+            self.header.intermediates = rinzu.list.append(self.header.intermediates, byte);
+        }
+    }
+
+    private fn addParameter(self: Parser, sub: Bool) {
+        if self.header.count() == self.sink.limits.parameters {
+            self.limit();
+        }
+        else {
+            let part: model.Parameter = {
+                value = 0,
+                present = false,
+                sub = sub
+            };
+            self.header.parameters = rinzu.list.append(self.header.parameters, part);
+        }
+    }
+
+    private fn parameter(self: Parser, byte: Int) {
+        if self.rejected {
+            return;
+        }
+        if self.header.count() == 0 {
+            self.addParameter(false);
+        }
+        if !util.between(byte, 48, 57) {
+            self.addParameter(byte == 58);
+            return;
+        }
+        let part = self.header.part(self.header.count() - 1);
+        let value = part.value * 10 + byte - 48;
+        if value > self.sink.limits.numericValue {
+            self.limit();
+        }
+        else {
+            self.header.updateLast(value);
+        }
+    }
+
+    private fn discard(self: Parser) {
+        self.family = 0;
+        self.length = 0;
+        self.parts = [];
+        self.payload = [];
+        self.stringUtf8 = 0;
+        self.utfMin = 0x80;
+        self.utfMax = 0xbf;
+        self.stringRejected = false;
+        self.stringCancelled = false;
+        self.stringEscape = false;
+    }
+
+    private fn endString(self: Parser, st: Bool) {
+        if !self.stringRejected && !self.stringCancelled {
+            let parts = rinzu.list.append(self.parts, rinzu.bytes.from(self.payload));
+            strings.dispatch(self.sink, self.family, self.dcs, rinzu.bytes.concatAll(parts), st);
+        }
+        self.discard();
+    }
+
+    private fn put(self: Parser, byte: Int) {
+        if self.family == 0 || self.stringRejected {
+            return;
+        }
+        var bound = self.sink.limits.stringBytes;
+        if self.family == model.apcFamily {
+            bound = self.sink.limits.apcBytes;
+        }
+        if self.length == bound {
+            self.limit();
+        }
+        else {
+            self.payload = rinzu.list.append(self.payload, CUInt8(byte));
+            self.length = self.length + 1;
+            if rinzu.list.length(self.payload) == 64 {
+                self.parts = rinzu.list.append(self.parts, rinzu.bytes.from(self.payload));
+                self.payload = [];
+            }
+        }
+    }
+
+    private fn putStringUtf8(self: Parser, byte: Int) -> Bool {
+        if self.family == 0 || self.stringEscape {
+            return false;
+        }
+        if self.stringUtf8 != 0 && util.between(byte, self.utfMin, self.utfMax) {
+            self.stringUtf8 = self.stringUtf8 - 1;
+        }
+        else if util.between(byte, 0xc2, 0xdf) {
+            self.stringUtf8 = 1;
+        }
+        else if util.between(byte, 0xe0, 0xef) {
+            self.stringUtf8 = 2;
+        }
+        else if util.between(byte, 0xf0, 0xf4) {
+            self.stringUtf8 = 3;
+        }
+        else {
+            self.stringUtf8 = 0;
+            return false;
+        }
+        self.utfMin = 0x80;
+        self.utfMax = 0xbf;
+        if byte == 0xe0 {
+            self.utfMin = 0xa0;
+        }
+        if byte == 0xf0 {
+            self.utfMin = 0x90;
+        }
+        if byte == 0xed {
+            self.utfMax = 0x9f;
+        }
+        if byte == 0xf4 {
+            self.utfMax = 0x8f;
+        }
+        self.countByte();
+        self.put(byte);
+        return true;
+    }
+
+    private fn utf8Byte(self: Parser, byte: Int) {
+        let scalar = self.utf8.add(byte);
+        if scalar >= 0 {
+            self.sink.print(scalar);
+        }
+    }
+
+    private fn transition(self: Parser, byte: Int, action: Int) {
+        if action == printAction {
+            self.sink.print(byte);
+        }
+        else if action == executeAction {
+            commands.control(self.sink, byte);
+        }
+        else if action == collectAction {
+            self.collect(byte);
+        }
+        else if action == parameterAction {
+            self.parameter(byte);
+        }
+        else if action == escapeAction {
+            if self.stringEscape && byte == 92 {
+                self.endString(true);
+            }
+            else if !self.rejected {
+                self.header.finalByte = byte;
+                commands.escape(self.sink, self.header);
+            }
+        }
+        else if action == csiAction && !self.rejected {
+            self.header.finalByte = byte;
+            commands.csi(self.sink, self.header);
+        }
+        else if action == dcsPut || action == oscPut || action == stringPut {
+            self.put(byte);
+        }
+        else if action == cancelAction {
+            self.sink.counters.cancelled = self.sink.counters.cancelled + 1;
+            self.rejected = true;
+            self.stringCancelled = self.family != 0;
+        }
+        else if action == utf8Action {
+            self.utf8Byte(byte);
+        }
+        else if action == malformedAction && !self.rejected && !self.malformed {
+            self.malformed = true;
+            self.rejected = true;
+            self.sink.counters.malformed = self.sink.counters.malformed + 1;
+        }
+    }
+
+    private fn enter(self: Parser, action: Int, byte: Int) {
+        if action == clearAction {
+            self.resetHeader();
+        }
+        else if action != 0 {
+            self.discard();
+            if action == dcsEnter {
+                self.family = model.dcsFamily;
+                self.dcs = model.Header(
+                    parameters: self.header.parameters,
+                    intermediates: self.header.intermediates,
+                    marker: self.header.marker,
+                    finalByte: byte
+                );
+            }
+            else if action == oscEnter {
+                self.family = model.oscFamily;
+            }
+            else if action == stringEnter {
+                self.family = model.sosFamily;
+                if byte == 95 || byte == 0x9f {
+                    self.family = model.apcFamily;
+                }
+                else if byte == 94 || byte == 0x9e {
+                    self.family = model.pmFamily;
+                }
+            }
+            self.stringRejected = self.rejected;
+        }
+    }
+
+    private fn leave(self: Parser, byte: Int, restart: Bool) {
+        if self.family == 0 {
+            return;
+        }
+        if self.stringCancelled {
+            self.discard();
+        }
+        else if byte == 0x1b {
+            self.stringEscape = true;
+        }
+        else if byte == 0x9c || (byte == 7 && self.family == model.oscFamily) {
+            self.endString(byte == 0x9c);
+        }
+        else if restart {
+            self.sink.counters.cancelled = self.sink.counters.cancelled + util.bit(!self.stringRejected);
+            self.discard();
+        }
+    }
+
+    fn feed(self: Parser, data: ByteArray) {
+        let length = rinzu.bytes.length(data);
+        if length > 65536 {
+            throw rinzu.error.create(1, "VT input exceeds the 64 KiB chunk bound");
+        }
+        var index = 0;
+        while index < length {
+            let byte = util.byte(data, index);
+            index = index + 1;
+            if self.state == ground && self.utf8.pending == 0 && util.between(byte, 32, 126) {
+                self.sink.print(byte);
+                continue;
+            }
+            if self.utf8.pending != 0 {
+                if util.between(byte, 0x80, 0xbf) {
+                    self.utf8Byte(byte);
+                    continue;
+                }
+                self.utf8.pending = 0;
+                self.sink.print(unicode.replacement);
+            }
+            if self.putStringUtf8(byte) {
+                continue;
+            }
+            if self.stringEscape && self.state == escape && byte != 92 {
+                self.sink.counters.cancelled = self.sink.counters.cancelled + util.bit(!self.stringRejected);
+                self.discard();
+            }
+            let previous = self.state;
+            let offset = (previous * 256 + byte) * 2;
+            let packed = util.byte(self.transitions, offset) + 256 * util.byte(self.transitions, offset + 1);
+            let next = packed % 16;
+            let restart = packed >= 512;
+            if previous != ground {
+                self.countByte();
+            }
+            self.transition(byte, packed / 16 % 32);
+            if next != previous || restart {
+                if util.byte(self.onExit, previous) != 0 {
+                    self.leave(byte, restart);
+                }
+                if restart {
+                    self.endSequence(1);
+                }
+                self.state = next;
+                self.enter(util.byte(self.onEntry, next), byte);
+            }
+            if next == ground && previous != ground && !restart {
+                self.endSequence(0);
+            }
+        }
+    }
+
+    fn finish(self: Parser) {
+        if self.utf8.pending != 0 {
+            self.utf8.pending = 0;
+            self.sink.print(unicode.replacement);
+        }
+        if self.state != ground || self.stringEscape {
+            self.sink.counters.incomplete = self.sink.counters.incomplete + 1;
+        }
+        self.state = ground;
+        self.discard();
+        self.endSequence(0);
+    }
+}
+
+export Parser;

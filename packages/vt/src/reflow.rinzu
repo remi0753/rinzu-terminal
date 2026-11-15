@@ -1,0 +1,279 @@
+import rinzu.number;
+import "support.rinzu" as util;
+import "screen.rinzu" as grid;
+import "unicode.rinzu" as unicode;
+
+type Position = {
+    row: Int,
+    column: Int,
+    edge: Bool
+};
+
+class Flow {
+    const source: grid.Screen,
+    const history: grid.History,
+    const previousHistory: Int,
+    const columns: Int,
+    row: Int,
+    first: Int,
+    limit: Int,
+    kept: util.Slots<Option<grid.Row>>,
+    cursor: Position,
+    saved: Position
+
+    fn create(source: grid.Screen, history: grid.History, columns: Int) -> Flow {
+        var count = 0;
+        if source.primary {
+            count = history.rows.count;
+        }
+        let empty: Position = {
+            row = 0,
+            column = 0,
+            edge = false
+        };
+        return Flow(
+            source: source,
+            history: history,
+            previousHistory: count,
+            columns: columns,
+            row: 0,
+            first: 0,
+            limit: 0,
+            cursor: empty,
+            saved: empty,
+            kept: emptySlots(0)
+        );
+    }
+
+    private fn sourceRow(self: Flow, index: Int) -> grid.Row {
+        if index < self.previousHistory {
+            return self.history.rows.at(index);
+        }
+        return self.source.row(index - self.previousHistory);
+    }
+
+    private fn target(self: Flow, id: Int, offset: Int) -> Option<grid.Row> {
+        if self.row < self.first || self.row >= self.limit {
+            return Option<grid.Row>.None();
+        }
+        let row = grid.Row.create(self.columns, id, 0);
+        row.offset = offset;
+        let result = Option<grid.Row>.Some(value: row);
+        self.kept.put(self.row - self.first, result);
+        return result;
+    }
+
+    fn pack(self: Flow) {
+        let length = self.previousHistory + self.source.rows;
+        self.row = 0;
+        var first = 0;
+        while first < length {
+            let lead = self.sourceRow(first);
+            var end = first + 1;
+            var last = lead;
+            var marks = rinzu.number.bitAnd(last.flags, 14);
+            while end < length && util.has(last.flags, grid.soft) {
+                let next = self.sourceRow(end);
+                if next.id != lead.id {
+                    break;
+                }
+                last = next;
+                marks = rinzu.number.bitOr(marks, rinzu.number.bitAnd(last.flags, 14));
+                end = end + 1;
+            }
+            let finalFlags = rinzu.number.bitOr(marks, rinzu.number.bitAnd(last.flags, grid.soft + grid.hard));
+            self.packLine(first, end, lead, marks, finalFlags);
+            first = end;
+        }
+    }
+
+    private fn packLine(self: Flow, first: Int, end: Int, lead: grid.Row, marks: Int, finalFlags: Int) {
+        var offset = lead.offset;
+        var opened = false;
+        var column = 0;
+        var logical = 0;
+        var target = Option<grid.Row>.None();
+        var index = first;
+        while index < end {
+            let source = self.sourceRow(index);
+            let y = index - self.previousHistory;
+            var cursor = -1;
+            var saved = -1;
+            if y == self.source.cursor.y {
+                cursor = self.source.cursor.x;
+            }
+            if y == self.source.saved.y {
+                saved = self.source.saved.x;
+            }
+            let extent = util.maximum(source.extent(), util.maximum(cursor, saved) + 1);
+            if cursor > 0 && grid.width(source.cells.at(cursor)) == grid.continuation {
+                cursor = cursor - 1;
+            }
+            if saved > 0 && grid.width(source.cells.at(saved)) == grid.continuation {
+                saved = saved - 1;
+            }
+            var x = 0;
+            while x < extent {
+                var cell = source.cells.at(x);
+                var width = grid.width(cell);
+                if width != grid.continuation {
+                    if width > self.columns {
+                        cell = {
+                            ...cell,
+                            scalar = unicode.replacement,
+                            cluster = Option<unicode.Cluster>.None(),
+                            flags = rinzu.number.bitAnd(cell.flags, grid.protected) + grid.narrow
+                        };
+                        width = grid.narrow;
+                    }
+                    if opened && column + width > self.columns {
+                        setFlags(target, marks + grid.soft);
+                        offset = offset + logical;
+                        self.row = self.row + 1;
+                        opened = false;
+                    }
+                    if !opened {
+                        target = self.target(lead.id, offset);
+                        column = 0;
+                        logical = 0;
+                        opened = true;
+                    }
+                    if x == cursor {
+                        self.cursor = {
+                            row = self.row,
+                            column = column,
+                            edge = column + width == self.columns
+                        };
+                    }
+                    if x == saved {
+                        self.saved = {
+                            row = self.row,
+                            column = column,
+                            edge = false
+                        };
+                    }
+                    switch target {
+                        case Option.Some(row): {
+                            row.cells.put(column, cell);
+                            if width == grid.wide {
+                                row.cells.put(column + 1, grid.trailing(cell));
+                            }
+                        }
+                        case Option.None: {}
+                    }
+                    column = column + width;
+                    logical = logical + 1;
+                }
+                x = x + 1;
+            }
+            index = index + 1;
+        }
+        if !opened {
+            target = self.target(lead.id, offset);
+        }
+        setFlags(target, finalFlags);
+        self.row = self.row + 1;
+    }
+}
+
+fn emptySlots(count: Int) -> util.Slots<Option<grid.Row>> {
+    return util.Slots<Option<grid.Row>>.create(
+        count,
+        fn (index: Int) -> Option<grid.Row> {
+            return Option<grid.Row>.None();
+        }
+    );
+}
+
+fn setFlags(row: Option<grid.Row>, flags: Int) {
+    switch row {
+        case Option.Some(value): {
+            value.flags = flags;
+        }
+        case Option.None: {}
+    }
+}
+
+type Result = {
+    screen: grid.Screen,
+    history: grid.History
+};
+
+fn resize(source: grid.Screen, history: grid.History, rows: Int, columns: Int) -> Result {
+    let flow = Flow.create(source, history, columns);
+    flow.pack();
+    let start = util.minimum(util.maximum(0, flow.row - rows), flow.cursor.row);
+    var retained = 0;
+    if source.primary {
+        retained = util.minimum(history.rows.capacity, history.budget / grid.rowBytes(columns));
+    }
+    flow.first = util.maximum(0, start - retained);
+    flow.limit = start + rows;
+    flow.kept = emptySlots(flow.limit - flow.first);
+    flow.pack();
+    let result = grid.Screen.create(
+        source.clock,
+        source.primary,
+        rows,
+        columns,
+        fn (y: Int) -> grid.Row {
+            switch flow.kept.at(start + y - flow.first) {
+                case Option.Some(row): {
+                    return row;
+                }
+                case Option.None: {
+                    return grid.Row.create(columns, source.nextLine + y + 1, 0);
+                }
+            }
+        },
+        source.nextLine + rows
+    );
+    result.cursor = source.cursor.copy();
+    result.saved = source.saved.copy();
+    result.cursor.y = util.clamp(flow.cursor.row - start, 0, rows - 1);
+    result.cursor.x = flow.cursor.column;
+    result.saved.y = util.clamp(flow.saved.row - start, 0, rows - 1);
+    result.saved.x = flow.saved.column;
+    result.wrap = source.wrap && source.autowrap && flow.cursor.edge;
+    result.insert = source.insert;
+    result.autowrap = source.autowrap;
+    result.reverse = source.reverse;
+    result.visible = source.visible;
+    result.blink = source.blink;
+    result.shape = source.shape;
+    var x = 0;
+    while x < columns && x < source.columns {
+        result.tabs.put(x, source.tabs.at(x));
+        x = x + 1;
+    }
+    let kept = grid.History.create(history.rows.capacity, history.budget);
+    if source.primary {
+        var i = 0;
+        while i < start - flow.first {
+            switch flow.kept.at(i) {
+                case Option.Some(row): {
+                    kept.add(row);
+                }
+                case Option.None: {}
+            }
+            i = i + 1;
+        }
+        if history.viewport > 0 {
+            let anchor = history.rows.at(history.rows.count - history.viewport);
+            kept.viewport = kept.rows.count;
+            var n = kept.rows.count - 1;
+            while n >= 0 {
+                let row = kept.rows.at(n);
+                if row.id == anchor.id && row.offset <= anchor.offset {
+                    kept.viewport = kept.rows.count - n;
+                    break;
+                }
+                n = n - 1;
+            }
+        }
+    }
+    return { screen = result, history = kept };
+}
+
+export Result;
+export resize;

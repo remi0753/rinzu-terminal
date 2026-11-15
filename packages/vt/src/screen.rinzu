@@ -1,0 +1,816 @@
+import rinzu.list;
+import rinzu.number;
+import rinzu.string;
+import "support.rinzu" as util;
+import "unicode.rinzu" as unicode;
+
+let continuation = 0;
+
+let narrow = 1;
+
+let wide = 2;
+
+let clustered = 4;
+
+let protected = 8;
+
+let soft = 1;
+
+let prompt = 2;
+
+let command = 4;
+
+let output = 8;
+
+let hard = 16;
+
+type Style = {
+    foreground: Int,
+    background: Int,
+    underline: Int,
+    attrs: Int
+};
+
+let defaultStyle: Style = {
+    foreground = 0,
+    background = 0,
+    underline = 0,
+    attrs = 0
+};
+
+type Cell = {
+    scalar: Int,
+    cluster: Option<unicode.Cluster>,
+    flags: Int,
+    style: Style,
+    link: Int
+};
+
+fn blank(background: Int) -> Cell {
+    return {
+        scalar = 0,
+        cluster = Option<unicode.Cluster>.None(),
+        flags = narrow,
+        style = {
+            ...defaultStyle,
+            background = background
+        },
+        link = 0
+    };
+}
+
+fn width(cell: Cell) -> Int {
+    return cell.flags % 4;
+}
+
+fn trailing(cell: Cell) -> Cell {
+    return {
+        ...cell,
+        scalar = 0,
+        cluster = Option<unicode.Cluster>.None(),
+        flags = rinzu.number.bitAnd(cell.flags, protected)
+    };
+}
+
+fn cellText(cell: Cell) -> String {
+    switch cell.cluster {
+        case Option.Some(cluster): {
+            return cluster.text;
+        }
+        case Option.None: {}
+    }
+    if cell.scalar == 0 {
+        return "";
+    }
+    return rinzu.string.decodeUtf8(unicode.encode(cell.scalar));
+}
+
+class Clock {
+    revision: Int,
+    generation: Int
+}
+
+class Cursor {
+    y: Int,
+    x: Int,
+    style: Style,
+    protectedCell: Bool,
+    g0: Bool,
+    g1: Bool,
+    gl: Bool
+
+    fn create() -> Cursor {
+        return Cursor(y: 0, x: 0, style: defaultStyle, protectedCell: false, g0: false, g1: false, gl: false);
+    }
+
+    fn copy(self: Cursor) -> Cursor {
+        return Cursor(
+            y: self.y,
+            x: self.x,
+            style: self.style,
+            protectedCell: self.protectedCell,
+            g0: self.g0,
+            g1: self.g1,
+            gl: self.gl
+        );
+    }
+}
+
+class Row {
+    const cells: util.Slots<Cell>,
+    const columns: Int,
+    id: Int,
+    offset: Int,
+    revision: Int,
+    flags: Int
+
+    fn create(columns: Int, id: Int, background: Int) -> Row {
+        let fill = blank(background);
+        let cells = util.Slots<Cell>.create(
+            columns,
+            fn (index: Int) -> Cell {
+                return fill;
+            }
+        );
+        return Row(cells: cells, columns: columns, id: id, offset: 0, revision: 0, flags: 0);
+    }
+
+    fn touch(self: Row, clock: Clock) {
+        clock.revision = clock.revision + 1;
+        self.revision = clock.revision;
+    }
+
+    fn clear(self: Row, id: Int, background: Int) {
+        self.id = id;
+        self.flags = 0;
+        self.offset = 0;
+        let fill = blank(background);
+        var x = 0;
+        while x < self.columns {
+            self.cells.put(x, fill);
+            x = x + 1;
+        }
+    }
+
+    fn extent(self: Row) -> Int {
+        var column = self.columns - 1;
+        while column >= 0 {
+            let cell = self.cells.at(column);
+            if cell.scalar != 0
+                || cell.cluster != Option<unicode.Cluster>.None()
+                || cell.link != 0
+                || cell.flags != narrow
+                || cell.style != defaultStyle {
+                return column + 1;
+            }
+            column = column - 1;
+        }
+        return 0;
+    }
+
+    fn logicalOffset(self: Row, end: Int) -> Int {
+        var offset = self.offset;
+        var column = 0;
+        while column < end {
+            if width(self.cells.at(column)) != continuation {
+                offset = offset + 1;
+            }
+            column = column + 1;
+        }
+        return offset;
+    }
+
+    fn erase(self: Row, first: Int, end: Int, fill: Cell, selective: Bool) {
+        if first >= end {
+            return;
+        }
+        var x = first;
+        var limit = end;
+        if x > 0 && width(self.cells.at(x)) == continuation {
+            x = x - 1;
+        }
+        if limit < self.columns && width(self.cells.at(limit - 1)) == wide {
+            limit = limit + 1;
+        }
+        while x < limit {
+            let cell = self.cells.at(x);
+            if !selective || !util.has(cell.flags, protected) {
+                self.cells.put(x, fill);
+            }
+            x = x + 1;
+        }
+    }
+
+    fn fill(self: Row, start: Int, end: Int, cell: Cell) {
+        var x = start;
+        while x < end {
+            self.cells.put(x, cell);
+            x = x + 1;
+        }
+    }
+
+    fn repair(self: Row, fill: Cell) {
+        var x = 0;
+        while x < self.columns {
+            let cell = self.cells.at(x);
+            let kind = width(cell);
+            if kind == wide {
+                if x + 1 < self.columns && width(self.cells.at(x + 1)) == continuation {
+                    x = x + 1;
+                    self.cells.put(x, trailing(cell));
+                }
+                else {
+                    self.cells.put(x, fill);
+                }
+            }
+            else if kind == continuation {
+                self.cells.put(x, fill);
+            }
+            x = x + 1;
+        }
+    }
+}
+
+/// Account the serialized cell layout independently of the managed heap shape.
+fn rowBytes(columns: Int) -> Int {
+    return 32 + columns * 24;
+}
+
+class History {
+    const rows: util.Ring<Row>,
+    const budget: Int,
+    private used: Int,
+    viewport: Int
+
+    fn create(capacity: Int, budget: Int) -> History {
+        return History(rows: util.Ring<Row>.create(capacity), budget: budget, used: 0, viewport: 0);
+    }
+
+    fn add(self: History, row: Row) {
+        let amount = rowBytes(row.columns);
+        if self.rows.capacity == 0 || amount > self.budget {
+            return;
+        }
+        while self.rows.count != 0 && (self.rows.count == self.rows.capacity || amount > self.budget - self.used) {
+            let oldest = self.rows.at(0);
+            self.used = self.used - rowBytes(oldest.columns);
+            self.rows.drop();
+        }
+        if self.rows.push(row) {
+            self.used = self.used + amount;
+        }
+        if self.viewport != 0 {
+            self.viewport = util.minimum(self.viewport + 1, self.rows.count);
+        }
+    }
+}
+
+let graphics: List<Int> = [
+    0x25c6,
+    0x2592,
+    0x2409,
+    0x240c,
+    0x240d,
+    0x240a,
+    0x00b0,
+    0x00b1,
+    0x2424,
+    0x240b,
+    0x2518,
+    0x2510,
+    0x250c,
+    0x2514,
+    0x253c,
+    0x23ba,
+    0x23bb,
+    0x2500,
+    0x23bc,
+    0x23bd,
+    0x251c,
+    0x2524,
+    0x2534,
+    0x252c,
+    0x2502,
+    0x2264,
+    0x2265,
+    0x03c0,
+    0x2260,
+    0x00a3,
+    0x00b7
+];
+
+class Screen {
+    const clock: Clock,
+    const primary: Bool,
+    const lines: util.Slots<Row>,
+    const rows: Int,
+    const columns: Int,
+    const tabs: util.Slots<Bool>,
+    cursor: Cursor,
+    saved: Cursor,
+    top: Int,
+    bottom: Int,
+    left: Int,
+    right: Int,
+    origin: Bool,
+    insert: Bool,
+    autowrap: Bool,
+    reverse: Bool,
+    horizontal: Bool,
+    wrap: Bool,
+    visible: Bool,
+    blink: Bool,
+    shape: Int,
+    nextLine: Int,
+    private const breaker: unicode.Breaker,
+    private lastRow: Int,
+    private lastColumn: Int,
+    private pending: List<Int>
+
+    fn create(clock: Clock, primary: Bool, rows: Int, columns: Int, initial: fn (Int) -> Row, nextLine: Int) -> Screen {
+        let lines = util.Slots<Row>.create(rows, initial);
+        let tabs = util.Slots<Bool>.create(
+            columns,
+            fn (x: Int) -> Bool {
+                return x > 0 && x % 8 == 0;
+            }
+        );
+        return Screen(
+            clock: clock,
+            primary: primary,
+            lines: lines,
+            rows: rows,
+            columns: columns,
+            tabs: tabs,
+            cursor: Cursor.create(),
+            saved: Cursor.create(),
+            top: 0,
+            bottom: rows - 1,
+            left: 0,
+            right: columns - 1,
+            origin: false,
+            insert: false,
+            autowrap: true,
+            reverse: false,
+            horizontal: false,
+            wrap: false,
+            visible: true,
+            blink: true,
+            shape: 0,
+            nextLine: nextLine,
+            breaker: unicode.Breaker.create(),
+            lastRow: -1,
+            lastColumn: 0,
+            pending: []
+        );
+    }
+
+    fn initial(clock: Clock, primary: Bool, rows: Int, columns: Int) -> Screen {
+        return Screen.create(
+            clock,
+            primary,
+            rows,
+            columns,
+            fn (y: Int) -> Row {
+                let row = Row.create(columns, y + 1, 0);
+                row.touch(clock);
+                return row;
+            },
+            rows
+        );
+    }
+
+    fn row(self: Screen, index: Int) -> Row {
+        return self.lines.at(index);
+    }
+
+    fn reset(self: Screen) {
+        self.cursor = Cursor.create();
+        self.saved = Cursor.create();
+        self.origin = false;
+        self.insert = false;
+        self.reverse = false;
+        self.horizontal = false;
+        self.wrap = false;
+        self.autowrap = true;
+        self.visible = true;
+        self.blink = true;
+        self.shape = 0;
+        self.top = 0;
+        self.left = 0;
+        self.bottom = self.rows - 1;
+        self.right = self.columns - 1;
+        var x = 0;
+        while x < self.columns {
+            self.tabs.put(x, x > 0 && x % 8 == 0);
+            x = x + 1;
+        }
+        var y = 0;
+        while y < self.rows {
+            let row = self.row(y);
+            self.nextLine = self.nextLine + 1;
+            row.clear(self.nextLine, 0);
+            row.touch(self.clock);
+            y = y + 1;
+        }
+        self.breakSequence();
+    }
+
+    fn breakSequence(self: Screen) {
+        self.breaker.reset();
+        self.pending = [];
+        self.lastRow = -1;
+    }
+
+    fn lower(self: Screen) -> Int {
+        if self.horizontal && util.between(self.cursor.x, self.left, self.right) {
+            return self.left;
+        }
+        return 0;
+    }
+
+    fn upper(self: Screen) -> Int {
+        if self.horizontal && util.between(self.cursor.x, self.left, self.right) {
+            return self.right;
+        }
+        return self.columns - 1;
+    }
+
+    fn move(self: Screen, y: Int, x: Int) {
+        self.cursor.y = util.clamp(y, 0, self.rows - 1);
+        self.cursor.x = util.clamp(x, 0, self.columns - 1);
+        self.wrap = false;
+    }
+
+    fn position(self: Screen, y: Int, x: Int) {
+        if self.origin {
+            var left = 0;
+            var right = self.columns - 1;
+            if self.horizontal {
+                left = self.left;
+                right = self.right;
+            }
+            self.move(util.clamp(y + self.top, self.top, self.bottom), util.clamp(x + left, left, right));
+        }
+        else {
+            self.move(y, x);
+        }
+    }
+
+    fn tab(self: Screen, count: Int, backward: Bool) {
+        let lower = self.lower();
+        let upper = self.upper();
+        var limit = upper;
+        var step = 1;
+        if backward {
+            limit = lower;
+            step = -1;
+        }
+        var x = self.cursor.x;
+        var n = 0;
+        while n < count && x != limit {
+            x = x + step;
+            while x != limit && !self.tabs.at(x) {
+                x = x + step;
+            }
+            n = n + 1;
+        }
+        self.move(self.cursor.y, x);
+    }
+
+    fn erase(self: Screen, y: Int, start: Int, end: Int, selective: Bool) {
+        let row = self.row(y);
+        self.wrap = false;
+        row.erase(start, end, blank(self.cursor.style.background), selective);
+        row.touch(self.clock);
+    }
+
+    fn shift(self: Screen, requested: Int, insert: Bool) {
+        let row = self.row(self.cursor.y);
+        let first = self.cursor.x;
+        let last = self.upper();
+        let count = util.minimum(requested, last - first + 1);
+        let fill = blank(self.cursor.style.background);
+        var x = last;
+        if insert {
+            while x >= first + count {
+                row.cells.put(x, row.cells.at(x - count));
+                x = x - 1;
+            }
+            row.fill(first, first + count, fill);
+        }
+        else {
+            x = first;
+            while x <= last - count {
+                row.cells.put(x, row.cells.at(x + count));
+                x = x + 1;
+            }
+            row.fill(last - count + 1, last + 1, fill);
+        }
+        row.repair(fill);
+        self.wrap = false;
+        row.touch(self.clock);
+    }
+
+    fn scroll(self: Screen, history: History, top: Int, bottom: Int, left: Int, right: Int, amount: Int, save: Bool) {
+        let up = amount > 0;
+        var count = amount;
+        var step = 1;
+        if !up {
+            count = -amount;
+            step = -1;
+        }
+        count = util.clamp(count, 1, bottom - top + 1);
+        self.wrap = false;
+        if left == 0 && right == self.columns - 1 {
+            self.scrollRows(history, top, bottom, step, count, save);
+        }
+        else {
+            let fill = blank(self.cursor.style.background);
+            var y = top;
+            if !up {
+                y = bottom;
+            }
+            while util.between(y, top, bottom) {
+                let target = self.row(y);
+                let from = y + step * count;
+                target.erase(left, right + 1, fill, false);
+                if util.between(from, top, bottom) {
+                    let source = self.row(from);
+                    var x = left;
+                    while x <= right {
+                        target.cells.put(x, source.cells.at(x));
+                        x = x + 1;
+                    }
+                }
+                target.repair(fill);
+                y = y + step;
+            }
+        }
+        self.clock.revision = self.clock.revision + 1;
+        var changed = top;
+        while changed <= bottom {
+            let row = self.row(changed);
+            row.revision = self.clock.revision;
+            changed = changed + 1;
+        }
+    }
+
+    private fn scrollRows(self: Screen, history: History, top: Int, bottom: Int, step: Int, count: Int, save: Bool) {
+        var first = top;
+        var last = bottom;
+        if step < 0 {
+            first = bottom;
+            last = top;
+        }
+        let capture = save
+            && self.primary
+            && step > 0
+            && top == 0
+            && bottom == self.rows - 1
+            && history.rows.capacity != 0
+            && rowBytes(self.columns) <= history.budget;
+        var n = 0;
+        while n < count {
+            let discarded = self.row(first);
+            self.nextLine = self.nextLine + 1;
+            var next = discarded;
+            if capture {
+                next = Row.create(self.columns, self.nextLine, self.cursor.style.background);
+            }
+            else {
+                next.clear(self.nextLine, self.cursor.style.background);
+            }
+            var y = first;
+            while y != last {
+                self.lines.put(y, self.row(y + step));
+                y = y + step;
+            }
+            self.lines.put(last, next);
+            if capture {
+                history.add(discarded);
+            }
+            n = n + 1;
+        }
+    }
+
+    fn index(self: Screen, history: History, hardBreak: Bool, reverse: Bool) {
+        let y = self.cursor.y;
+        if hardBreak {
+            let row = self.row(y);
+            row.flags = util.flag(util.flag(row.flags, soft, false), hard, true);
+            row.touch(self.clock);
+        }
+        var edge = self.bottom;
+        var step = 1;
+        if reverse {
+            edge = self.top;
+            step = -1;
+        }
+        if y == edge {
+            var left = 0;
+            var right = self.columns - 1;
+            if self.horizontal {
+                left = self.left;
+                right = self.right;
+            }
+            self.scroll(history, self.top, self.bottom, left, right, step, true);
+        }
+        else {
+            self.move(y + step, self.cursor.x);
+        }
+    }
+
+    fn mark(self: Screen, flag: Int) {
+        if flag != 0 {
+            let row = self.row(self.cursor.y);
+            if !util.has(row.flags, flag) {
+                row.flags = util.flag(row.flags, flag, true);
+                row.touch(self.clock);
+            }
+        }
+    }
+
+    private fn nextWrap(self: Screen, history: History) {
+        let previous = self.row(self.cursor.y);
+        var extent = util.maximum(previous.extent(), self.cursor.x + 1);
+        if self.saved.y == self.cursor.y {
+            extent = util.maximum(extent, self.saved.x + 1);
+        }
+        let offset = previous.logicalOffset(extent);
+        let id = previous.id;
+        previous.flags = util.flag(util.flag(previous.flags, hard, false), soft, true);
+        previous.touch(self.clock);
+        self.cursor.x = self.lower();
+        self.index(history, false, false);
+        let row = self.row(self.cursor.y);
+        row.id = id;
+        row.offset = offset;
+        row.touch(self.clock);
+    }
+
+    private fn place(self: Screen, cell: Cell, columns: Int, insert: Bool) {
+        let y = self.cursor.y;
+        let x = self.cursor.x;
+        let right = self.upper();
+        if insert {
+            self.shift(columns, true);
+        }
+        let row = self.row(y);
+        row.erase(x, x + columns, blank(self.cursor.style.background), false);
+        row.cells.put(x, cell);
+        if columns == wide {
+            row.cells.put(x + 1, trailing(cell));
+        }
+        row.touch(self.clock);
+        self.lastRow = y;
+        self.lastColumn = x;
+        self.cursor.x = util.minimum(x + columns, right);
+        self.wrap = x + columns > right && self.autowrap;
+    }
+
+    private fn extend(self: Screen, history: History, clusters: unicode.Clusters, scalar: Int) {
+        let x = self.lastColumn;
+        let row = self.row(self.lastRow);
+        let cell = row.cells.at(x);
+        var scalars = [cell.scalar];
+        switch cell.cluster {
+            case Option.Some(previous): {
+                scalars = previous.scalars;
+            }
+            case Option.None: {}
+        }
+        if rinzu.list.length(scalars) == 64 {
+            self.breakSequence();
+            return;
+        }
+        switch clusters.intern(rinzu.list.append(scalars, scalar)) {
+            case Option.Some(cluster): {
+                if cluster.width == 0 {
+                    self.breakSequence();
+                    return;
+                }
+                let updated: Cell = {
+                    ...cell,
+                    scalar = 0,
+                    cluster = Option<unicode.Cluster>.Some(value: cluster),
+                    flags = rinzu.number.bitAnd(cell.flags, protected) + clustered + cluster.width
+                };
+                if cluster.width == width(cell) {
+                    row.cells.put(x, updated);
+                    row.touch(self.clock);
+                    return;
+                }
+                let right = self.upper();
+                if x >= right && (!self.autowrap || right == self.lower()) {
+                    self.breakSequence();
+                    return;
+                }
+                self.move(self.lastRow, x);
+                if x >= right {
+                    row.cells.put(x, blank(self.cursor.style.background));
+                    self.nextWrap(history);
+                }
+                self.place(updated, wide, false);
+            }
+            case Option.None: {
+                self.breakSequence();
+            }
+        }
+    }
+
+    fn print(self: Screen, history: History, clusters: unicode.Clusters, value: Int, link: Int) {
+        var scalar = value;
+        let selected = (self.cursor.gl && self.cursor.g1) || (!self.cursor.gl && self.cursor.g0);
+        if selected && util.between(scalar, 0x60, 0x7e) {
+            scalar = util.get(graphics, scalar - 0x60);
+        }
+        if self.breaker.add(clusters.tables, scalar) {
+            self.pending = [];
+            self.lastRow = -1;
+        }
+        else if self.lastRow >= 0 {
+            self.extend(history, clusters, scalar);
+            return;
+        }
+        var columns = unicode.width(clusters.tables, scalar);
+        if columns == 0 {
+            if rinzu.list.length(self.pending) < 63 {
+                self.pending = rinzu.list.append(self.pending, scalar);
+            }
+            else {
+                self.breakSequence();
+            }
+            return;
+        }
+        var cluster = Option<unicode.Cluster>.None();
+        if rinzu.list.length(self.pending) != 0 {
+            cluster = clusters.intern(rinzu.list.append(self.pending, scalar));
+            self.pending = [];
+            switch cluster {
+                case Option.Some(combined): {
+                    if combined.width != 0 {
+                        columns = combined.width;
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+        if self.wrap {
+            self.nextWrap(history);
+        }
+        var replaced = false;
+        if columns == wide && self.cursor.x == self.upper() {
+            if self.autowrap && self.upper() > self.lower() {
+                self.nextWrap(history);
+            }
+            else {
+                columns = narrow;
+                scalar = unicode.replacement;
+                cluster = Option<unicode.Cluster>.None();
+                replaced = true;
+            }
+        }
+        var flags = columns;
+        if cluster != Option<unicode.Cluster>.None() {
+            flags = flags + clustered;
+        }
+        if self.cursor.protectedCell {
+            flags = flags + protected;
+        }
+        let cell: Cell = {
+            scalar = scalar,
+            cluster = cluster,
+            flags = flags,
+            style = self.cursor.style,
+            link = link
+        };
+        self.place(cell, columns, self.insert);
+        if replaced {
+            self.breakSequence();
+        }
+    }
+}
+
+export continuation;
+export narrow;
+export wide;
+export clustered;
+export protected;
+export soft;
+export prompt;
+export command;
+export output;
+export hard;
+export Cell;
+export Style;
+export defaultStyle;
+export width;
+export trailing;
+export cellText;
+export Clock;
+export Cursor;
+export Row;
+export History;
+export Screen;
+export rowBytes;

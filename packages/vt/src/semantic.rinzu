@@ -1,0 +1,172 @@
+import rinzu.bytes;
+import "support.rinzu" as util;
+import "screen.rinzu" as grid;
+
+type Anchor = {
+    id: Int,
+    offset: Int,
+    alternate: Bool
+};
+
+type Range = {
+    command: Int,
+    kind: Int,
+    start: Anchor,
+    end: Anchor
+};
+
+fn boundary(screen: grid.Screen) -> Anchor {
+    let cursor = screen.cursor;
+    let row = screen.row(cursor.y);
+    var offset = row.logicalOffset(cursor.x);
+    if screen.wrap && grid.width(row.cells.at(cursor.x)) != grid.continuation {
+        offset = offset + 1;
+    }
+    return {
+        id = row.id,
+        offset = offset,
+        alternate = !screen.primary
+    };
+}
+
+class Semantic {
+    const completed: util.Ring<Range>,
+    open: Option<Range>,
+    private nextCommand: Int,
+    private command: Int,
+    phase: Int,
+    evicted: Int,
+    private inputUntilLf: Bool
+
+    fn create() -> Semantic {
+        return Semantic(
+            completed: util.Ring<Range>.create(128),
+            open: Option<Range>.None(),
+            nextCommand: 0,
+            command: 0,
+            phase: 0,
+            evicted: 0,
+            inputUntilLf: false
+        );
+    }
+
+    fn reset(self: Semantic) {
+        self.completed.clear();
+        self.open = Option<Range>.None();
+        self.command = 0;
+        self.phase = 0;
+        self.evicted = 0;
+        self.inputUntilLf = false;
+    }
+
+    private fn finish(self: Semantic, screen: grid.Screen, other: grid.Screen) {
+        switch self.open {
+            case Option.Some(range): {
+                var end = boundary(screen);
+                if end.alternate != range.start.alternate {
+                    end = boundary(other);
+                }
+                if self.completed.count == self.completed.capacity {
+                    self.completed.drop();
+                    self.evicted = self.evicted + 1;
+                }
+                let closed: Range = { ...range, end = end };
+                let stored = self.completed.push(closed);
+                self.open = Option<Range>.None();
+            }
+            case Option.None: {}
+        }
+    }
+
+    private fn begin(self: Semantic, screen: grid.Screen, other: grid.Screen, kind: Int, newCommand: Bool) {
+        let point = boundary(screen);
+        var differentScreen = false;
+        switch self.open {
+            case Option.Some(range): {
+                differentScreen = range.start.alternate != point.alternate;
+                if !newCommand && !differentScreen && range.kind == kind {
+                    return;
+                }
+            }
+            case Option.None: {}
+        }
+        self.finish(screen, other);
+        if newCommand || differentScreen || self.command == 0 {
+            self.nextCommand = self.nextCommand + 1;
+            self.command = self.nextCommand;
+        }
+        let range: Range = {
+            command = self.command,
+            kind = kind,
+            start = point,
+            end = point
+        };
+        self.open = Option<Range>.Some(value: range);
+    }
+
+    fn apply(self: Semantic, data: ByteArray, screen: grid.Screen, other: grid.Screen, history: grid.History) -> Bool {
+        let size = rinzu.bytes.length(data);
+        if size < 1 || size > 256 {
+            return false;
+        }
+        let marker = util.byte(data, 0);
+        // A/B/C/D, I, L, N and P are the privacy-safe shell markers.
+        if !(util.between(marker, 65, 68) || marker == 73 || marker == 76 || marker == 78 || marker == 80) {
+            return false;
+        }
+        if size > 1 && (util.byte(data, 1) != 59 || marker == 76) {
+            return false;
+        }
+        var index = 2;
+        while index < size {
+            if !util.between(util.byte(data, index), 32, 126) {
+                return false;
+            }
+            index = index + 1;
+        }
+        if marker == 65 || marker == 76 || marker == 78 {
+            let previous = screen.cursor.x;
+            let left = screen.lower();
+            screen.move(screen.cursor.y, left);
+            if left != previous {
+                screen.index(history, false, false);
+            }
+        }
+        if marker == 76 {
+            return true;
+        }
+        self.inputUntilLf = marker == 73;
+        if marker == 68 {
+            self.finish(screen, other);
+            self.command = 0;
+            self.phase = 0;
+            return true;
+        }
+        var phase = grid.prompt;
+        if marker == 66 || marker == 73 {
+            phase = grid.command;
+        }
+        else if marker == 67 {
+            phase = grid.output;
+        }
+        self.begin(screen, other, phase, marker == 65 || marker == 78 || (marker == 80 && self.phase == grid.output));
+        self.phase = phase;
+        if phase != grid.output {
+            screen.mark(phase);
+        }
+        return true;
+    }
+
+    fn lineFeed(self: Semantic, screen: grid.Screen, other: grid.Screen) {
+        if self.inputUntilLf {
+            self.inputUntilLf = false;
+            self.phase = grid.output;
+            self.begin(screen, other, grid.output, false);
+        }
+    }
+}
+
+export Anchor;
+export Range;
+export Semantic;
+export boundary;

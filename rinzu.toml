@@ -6,5 +6,6 @@ language = "0.5"
 version = "0.4.0"
 
 [dependencies]
-"rinzu_terminal.responder" = { path = "probes/macos" }
+"rinzu_terminal.pty" = { path = "packages/pty" }
+"rinzu_terminal.session" = { path = "packages/terminal-session" }
 "rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.0/rinzu-macos-0.1.0.tar.gz" }

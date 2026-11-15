@@ -1,155 +1,285 @@
 import rinzu.bytes;
-import rinzu.core;
 import rinzu.error;
-import rinzu.io;
-import rinzu.list;
-import rinzu.macos;
+import rinzu.macos as macos;
 import rinzu.process;
-import rinzu.stdio;
 import rinzu.string;
-import rinzu_terminal.responder;
+import rinzu_terminal.pty as pty;
+import rinzu_terminal.session as terminal;
 
-async fn checkMetal(device: rinzu.macos.Device) {
-    let library = device.library(
-        r#"
-#include <metal_stdlib>
-using namespace metal;
-kernel void increment(device uchar *data [[buffer(0)]], uint index [[thread_position_in_grid]]) {
-    data[index] += 1;
-}
-"#
-    );
-    let pipeline = library.computePipeline("increment");
-    let command = device.command();
-    let buffer = device.buffer(rinzu.bytes.from(b"\x00\xff\x40\x7f"));
-    let begun = command.beginCompute(pipeline);
-    let bound = command.setComputeBuffer(0, buffer, 0);
-    let dispatched = command.dispatch(4, 1, 1, 4, 1, 1);
-    let committed = command.commit();
-    let completed = await command.wait();
-    if buffer.read(0, 4) != rinzu.bytes.from(b"\x01\x00\x41\x80") {
-        panic("Metal readback mismatch");
+let windowWidth = 720;
+
+let windowHeight = 468;
+
+let sendAction = 1;
+
+let interruptAction = 2;
+
+type Size = {
+    rows: Int,
+    columns: Int,
+    width: Int,
+    height: Int
+};
+
+fn fittingUnits(extent: Float, unit: Int, limit: Int) -> Int {
+    var lower = 0;
+    var upper = limit + 1;
+    while upper - lower > 1 {
+        let middle = (lower + upper) / 2;
+        if Float(middle * unit) <= extent {
+            lower = middle;
+        }
+        else {
+            upper = middle;
+        }
     }
-    let commandClosed = command.destroy();
-    let bufferClosed = buffer.destroy();
-    let pipelineClosed = pipeline.destroy();
-    let libraryClosed = library.destroy();
-    // The application scope settles and closes these resources on failure.
+    return lower;
 }
 
-fn showLabel(scope: rinzu.macos.UiScope, title: String) {
-    let label = scope.label(title, rinzu.macos.Rect(x: 20.0, y: 116.0, width: 340.0, height: 26.0));
-    let content = scope.window.contentView();
-    let added = content.addSubview(label.view);
+fn terminalSize(width: Float, height: Float) -> Size {
+    return {
+        rows = fittingUnits(height - 74.0, 16, 256),
+        columns = fittingUnits(width - 38.0, 8, 1024),
+        width = fittingUnits(width - 24.0, 1, 65535),
+        height = fittingUnits(height - 64.0, 1, 65535)
+    };
 }
 
-async fn showWindow(app: rinzu.macos.UiApplication) {
-    showLabel(app.primary, "Rinzu Terminal");
-    await app.primary.dispatch(
-        async fn (scope: rinzu.macos.UiScope, event: rinzu.macos.UiEvent) {
-            if event.kind == rinzu.macos.eventCloseRequested || event.kind == rinzu.macos.eventQuitRequested {
-                scope.requestStop();
+fn loginShell(size: Size) -> pty.LaunchSpec {
+    let home = rinzu.process.setting("HOME", "/");
+    let shell = rinzu.process.setting("SHELL", "/bin/zsh");
+    let user = rinzu.process.setting("USER", "");
+    return pty.LaunchSpec(
+        executable: shell,
+        arguments: ["-i"],
+        environment: [
+            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "SHELL", value: shell),
+            pty.EnvEntry(name: "USER", value: user),
+            pty.EnvEntry(name: "LOGNAME", value: rinzu.process.setting("LOGNAME", user)),
+            pty.EnvEntry(name: "PATH", value: rinzu.process.setting("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")),
+            pty.EnvEntry(name: "LANG", value: rinzu.process.setting("LANG", "en_US.UTF-8")),
+            pty.EnvEntry(name: "TERM", value: "vt100")
+        ],
+        cwd: home,
+        login: true,
+        rows: size.rows,
+        columns: size.columns
+    );
+}
+
+class Pane {
+    const output: macos.TextView,
+    const input: macos.TextField,
+    const interrupt: macos.Button,
+    const status: macos.Label,
+    const terminal: terminal.Session,
+    width: Float,
+    height: Float,
+    size: Size,
+    ready: Bool
+
+    fn layout(self: Pane, width: Float, height: Float) throws(Error) {
+        if width < 300.0 || height < 160.0 {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        let display = self.output.view.setFrame(
+            macos.Rect(x: 12.0, y: 56.0, width: width - 24.0, height: height - 68.0)
+        );
+        let command = self.input.view.setFrame(macos.Rect(x: 12.0, y: 29.0, width: width - 124.0, height: 24.0));
+        let button = self.interrupt.view.setFrame(macos.Rect(x: width - 104.0, y: 27.0, width: 92.0, height: 26.0));
+        let caption = self.status.view.setFrame(macos.Rect(x: 12.0, y: 5.0, width: width - 24.0, height: 19.0));
+        if self.ready {
+            let next = terminalSize(width, height);
+            self.terminal.geometry(next.width, next.height);
+            if next.rows != self.size.rows || next.columns != self.size.columns {
+                self.terminal.resize(next.rows, next.columns);
+            }
+            self.size = next;
+            self.render();
+        }
+    }
+
+    fn render(self: Pane) throws(Error) {
+        let text = self.terminal.visibleText();
+        let displayed = self.output.setText(text);
+    }
+
+    fn message(self: Pane, value: String) {
+        let changed = self.status.setText(value);
+    }
+
+    fn submit(self: Pane, data: ByteArray, clear: Bool) {
+        if !self.ready {
+            return;
+        }
+        let result = self.terminal.submit(data);
+        switch result {
+            case pty.Admission.Accepted(sequence): {
+                if clear {
+                    let cleared = self.input.setText("");
+                }
+                self.message("");
+            }
+            case pty.Admission.Full: {
+                self.message("The shell is busy. Try again when output settles.");
+            }
+            case pty.Admission.InvalidSize: {
+                self.message("The input exceeds the 64 KiB limit.");
+            }
+            case pty.Admission.Unavailable: {
+                self.message("The shell is closing.");
             }
         }
-    );
+    }
+
+    async fn pump(self: Pane, job: macos.UiJob) {
+        try {
+            self.terminal.start();
+            var done = false;
+            while !done && !job.isStopping() {
+                let event = await self.terminal.nextEvent();
+                switch event {
+                    case pty.Event.Started(pid): {
+                        if !job.isStopping() {
+                            self.ready = true;
+                            self.layout(self.width, self.height);
+                            let enabled = self.input.setEnabled(true);
+                            let interruptible = self.interrupt.setEnabled(true);
+                            let focused = self.input.view.focus();
+                            self.message("");
+                        }
+                    }
+                    case pty.Event.Output(chunk): {
+                        if !job.isStopping() {
+                            self.render();
+                        }
+                    }
+                    case pty.Event.ReadEof(natural): {
+                        if !job.isStopping() {
+                            self.render();
+                        }
+                    }
+                    case pty.Event.Failure(fault): {
+                        if !job.isStopping() {
+                            self.message(f"Shell error {fault.systemError}");
+                        }
+                    }
+                    case pty.Event.WriteSettled(receipt): {
+                        if !job.isStopping() && receipt.systemError != 0 {
+                            self.message(f"Input error {receipt.systemError}");
+                        }
+                    }
+                    case pty.Event.Exited(exit): {}
+                    case pty.Event.End: {
+                        done = true;
+                    }
+                }
+            }
+        }
+        finally {
+            self.ready = false;
+            let report = await self.terminal.close(250);
+            if !job.isStopping() {
+                let disabled = self.input.setEnabled(false);
+                let stopped = self.interrupt.setEnabled(false);
+                self.message(f"Shell ended ({report.exit.termination})");
+            }
+        }
+    }
+
+    fn handle(self: Pane, scope: macos.UiScope, event: macos.UiEvent) throws(Error) {
+        if event.kind == macos.eventCloseRequested || event.kind == macos.eventQuitRequested {
+            self.terminal.requestClose(250);
+            scope.requestStop();
+        }
+        else if event.kind == macos.eventResized {
+            self.layout(event.width, event.height);
+        }
+        else if event.kind == macos.eventAction {
+            if event.action == sendAction {
+                let line = self.input.text();
+                self.submit(rinzu.string.encodeUtf8(f"{line}\r"), true);
+            }
+            else if event.action == interruptAction {
+                self.submit(rinzu.bytes.from(b"\x03"), false);
+            }
+        }
+    }
 }
 
-async fn smoke(app: rinzu.macos.UiApplication) {
+async fn showWindow(app: macos.UiApplication) {
     let scope = app.primary;
-    let resource = "assets/phase0.txt";
-    var path = resource;
-    switch scope.session.resourceRoot() {
-        case Option.Some(root): {
-            path = scope.session.resourcePath(resource);
-        }
-        case Option.None: {}
-    }
-    let data = await rinzu.io.readBytes(path, 128);
-    let label = rinzu.string.decodeUtf8(data);
-    if label != "Rinzu Terminal / 日本語\n" {
-        panic("resource content mismatch");
-    }
-    showLabel(scope, "Rinzu Terminal / 日本語");
-    let device = scope.session.device();
-    let surface = device.surface(rinzu.macos.Rect(x: 20.0, y: 20.0, width: 340.0, height: 80.0));
-    let surfaceId = surface.identity();
+    let placeholder = macos.Rect(x: 0.0, y: 0.0, width: 12.0, height: 12.0);
+    let output = scope.textView("", placeholder);
+    let input = scope.textField("", placeholder, sendAction);
+    let interrupt = scope.button("Interrupt", placeholder, interruptAction);
+    let status = scope.label("Starting the shell…", placeholder);
     let content = scope.window.contentView();
-    let added = content.addSubview(surface);
-    var sawKeyDown = false;
-    var sawKeyUp = false;
-    var hasIme = 0;
-    while !sawKeyUp {
-        let event = await scope.session.nextEvent();
-        if event.kind == rinzu.macos.eventStarted {
-            let focused = surface.focus();
-            hasIme = rinzu_terminal.responder.probeKeys();
-            if hasIme < 0 {
-                panic(f"AppKit Main, loop or responder check failed: {hasIme}");
+    let addedOutput = content.addSubview(output.view);
+    let addedInput = content.addSubview(input.view);
+    let addedInterrupt = content.addSubview(interrupt.view);
+    let addedStatus = content.addSubview(status.view);
+    let readOnly = output.setEnabled(false);
+    let waiting = input.setEnabled(false);
+    let disabled = interrupt.setEnabled(false);
+    let inputLabel = input.view.setAccessibility("Shell command", "Press Return to send the line", "shell-command");
+    let outputLabel = output.view.setAccessibility("Terminal output", "", "terminal-output");
+    let minimum = scope.window.setMinimumContentSize(520.0, 300.0);
+    let width = Float(windowWidth);
+    let height = Float(windowHeight);
+    let size = terminalSize(width, height);
+    let session = terminal.Session.create(loginShell(size));
+    var started = false;
+    try {
+        let pane = Pane(
+            output: output,
+            input: input,
+            interrupt: interrupt,
+            status: status,
+            terminal: session,
+            width: width,
+            height: height,
+            size: size,
+            ready: false
+        );
+        pane.layout(width, height);
+        let registered = scope.start(
+            async fn (job: macos.UiJob) {
+                await pane.pump(job);
             }
-            await checkMetal(device);
+        );
+        started = true;
+        await scope.dispatch(
+            async fn (owner: macos.UiScope, event: macos.UiEvent) {
+                pane.handle(owner, event);
+            }
+        );
+    }
+    finally {
+        session.requestClose(250);
+        if started {
+            let settled = await scope.join();
         }
-        else if event.kind == rinzu.macos.eventKeyDown || event.kind == rinzu.macos.eventKeyUp {
-            if event.viewId != surfaceId
-                || event.keyCode != 0
-                || event.modifiers != 131072
-                || event.text != ""
-                || event.flags != 0 {
-                panic("unexpected surface key packet");
-            }
-            if event.kind == rinzu.macos.eventKeyDown {
-                sawKeyDown = true;
-            }
-            else {
-                sawKeyUp = sawKeyDown;
-            }
-        }
-        else if event.kind == rinzu.macos.eventCloseRequested
-            || event.kind == rinzu.macos.eventQuitRequested
-            || event.kind == rinzu.macos.eventStopped {
-            panic("AppKit smoke interrupted");
+        else {
+            let report = await session.close(250);
         }
     }
-    scope.requestStop();
-    rinzu.stdio.writeLine(
-        f"phase0 appkit=main key=down/up raw_text=absent ime_client={hasIme} metal=readback resource=utf8"
-    );
 }
 
 async fn main() {
     try {
-        let args = rinzu.process.arguments();
-        switch rinzu.list.get(args, 0) {
-            case Option.Some(arg): {
-                if arg != "--phase0-smoke" {
-                    panic("expected --phase0-smoke");
-                }
-                let ran = await rinzu.macos.application("Rinzu Terminal", 380.0, 168.0, smoke);
-                let stats = rinzu.macos.statistics();
-                if stats.sessions != 0
-                    || stats.windows != 0
-                    || stats.views != 0
-                    || stats.devices != 0
-                    || stats.commands != 0
-                    || stats.buffers != 0
-                    || stats.bufferBytes != 0
-                    || stats.libraries != 0
-                    || stats.pipelines != 0
-                    || stats.queuedEvents != 0
-                    || stats.eventPayloadBytes != 0
-                    || stats.snapshotBytes != 0
-                    || stats.retainedControls != 0 {
-                    panic("AppKit or Metal resources remained live");
-                }
-                rinzu.stdio.writeLine("phase0 appkit_resources=0");
-            }
-            case Option.None: {
-                let ran = await rinzu.macos.applicationWithSignals("Rinzu Terminal", 380.0, 168.0, showWindow);
-            }
-        }
+        let ran = await macos.applicationWithSignals(
+            "Rinzu Terminal",
+            Float(windowWidth),
+            Float(windowHeight),
+            showWindow
+        );
     }
     catch [problem: Error, ...rest] {
         let context = rinzu.error.context(problem);
-        let status = rinzu.error.nativeStatus(problem);
-        rinzu.core.panic(f"Rinzu Terminal: {problem.message}, {context}, {status}");
+        panic(f"Rinzu Terminal: {problem.message} ({context})");
     }
 }
