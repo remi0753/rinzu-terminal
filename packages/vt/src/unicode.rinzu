@@ -69,12 +69,21 @@ fn encode(scalar: Int) -> ByteArray {
     return rinzu.bytes.from([CUInt8(0xf0 + scalar / 262144), CUInt8(0x80 + scalar / 4096 % 64), middle, last]);
 }
 
+class Properties {
+    const kind: Int,
+    const indic: Int,
+    const pictographic: Bool,
+    const columns: Int
+}
+
 class Tables {
-    const wide: ByteArray,
-    const breaks: ByteArray,
-    const pictographic: ByteArray,
-    const emoji: ByteArray,
-    const indic: ByteArray
+    private const wide: ByteArray,
+    private const breaks: ByteArray,
+    private const pictographic: ByteArray,
+    private const emoji: ByteArray,
+    private const indic: ByteArray,
+    private const ascii: Properties,
+    private cache: Map<Int, Properties>
 
     fn create() -> Tables {
         return Tables(
@@ -82,8 +91,41 @@ class Tables {
             breaks: tables.breakRanges(),
             pictographic: tables.pictographicRanges(),
             emoji: tables.emojiRanges(),
-            indic: tables.indicRanges()
+            indic: tables.indicRanges(),
+            ascii: Properties(kind: other, indic: 0, pictographic: false, columns: 1),
+            cache: {}
         );
+    }
+
+    fn get(self: Tables, scalar: Int) -> Properties {
+        if util.between(scalar, 32, 126) {
+            return self.ascii;
+        }
+        switch rinzu.map.get(self.cache, scalar) {
+            case Option.Some(cached): {
+                return cached;
+            }
+            case Option.None: {}
+        }
+        let kind = property(self.breaks, 3, scalar);
+        var columns = 1;
+        if util.between(kind, cr, zwj) || kind == prepend {
+            columns = 0;
+        }
+        else if property(self.wide, 2, scalar) != 0 || property(self.emoji, 2, scalar) != 0 {
+            columns = 2;
+        }
+        let result = Properties(
+            kind: kind,
+            indic: property(self.indic, 3, scalar),
+            pictographic: property(self.pictographic, 2, scalar) != 0,
+            columns: columns
+        );
+        // Bound the map and avoid copying it on misses after it fills.
+        if rinzu.map.length(self.cache) < 256 {
+            self.cache = rinzu.map.insert(self.cache, scalar, result);
+        }
+        return result;
     }
 }
 
@@ -147,20 +189,6 @@ let indicExtend = 2;
 
 let linker = 3;
 
-fn width(data: Tables, scalar: Int) -> Int {
-    if util.between(scalar, 32, 126) {
-        return 1;
-    }
-    let kind = property(data.breaks, 3, scalar);
-    if util.between(kind, cr, zwj) || kind == prepend {
-        return 0;
-    }
-    if property(data.wide, 2, scalar) != 0 || property(data.emoji, 2, scalar) != 0 {
-        return 2;
-    }
-    return 1;
-}
-
 class Breaker {
     private previous: Int,
     private regionalCount: Int,
@@ -210,15 +238,10 @@ class Breaker {
         );
     }
 
-    fn add(self: Breaker, data: Tables, scalar: Int) -> Bool {
-        var kind = other;
-        var indic = 0;
-        var pictographic = false;
-        if !util.between(scalar, 32, 126) {
-            kind = property(data.breaks, 3, scalar);
-            indic = property(data.indic, 3, scalar);
-            pictographic = property(data.pictographic, 2, scalar) != 0;
-        }
+    fn add(self: Breaker, properties: Properties) -> Bool {
+        let kind = properties.kind;
+        let indic = properties.indic;
+        let pictographic = properties.pictographic;
         let starts = self.boundary(kind, indic, pictographic);
         if starts {
             self.reset();
@@ -284,10 +307,11 @@ class Clusters {
         var columns = 0;
         var regionalCount = 0;
         for scalar in scalars {
-            if property(self.tables.breaks, 3, scalar) == regional {
+            let properties = self.tables.get(scalar);
+            if properties.kind == regional {
                 regionalCount = regionalCount + 1;
             }
-            columns = util.maximum(columns, width(self.tables, scalar));
+            columns = util.maximum(columns, properties.columns);
             if scalar == 0xfe0f || scalar == 0x20e3 || regionalCount >= 2 {
                 columns = 2;
             }
@@ -302,7 +326,7 @@ class Clusters {
 export replacement;
 export Decoder;
 export encode;
-export width;
+export Properties;
 export Breaker;
 export Tables;
 export Cluster;

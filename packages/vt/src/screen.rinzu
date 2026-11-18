@@ -302,7 +302,8 @@ let graphics: List<Int> = [
 class Screen {
     const clock: Clock,
     const primary: Bool,
-    const lines: util.Slots<Row>,
+    private const lines: util.Slots<Row>,
+    private firstLine: Int,
     const rows: Int,
     const columns: Int,
     const tabs: util.Slots<Bool>,
@@ -339,6 +340,7 @@ class Screen {
             clock: clock,
             primary: primary,
             lines: lines,
+            firstLine: 0,
             rows: rows,
             columns: columns,
             tabs: tabs,
@@ -380,8 +382,16 @@ class Screen {
         );
     }
 
+    private fn lineIndex(self: Screen, index: Int) -> Int {
+        let physical = self.firstLine + index;
+        if physical >= self.rows {
+            return physical - self.rows;
+        }
+        return physical;
+    }
+
     fn row(self: Screen, index: Int) -> Row {
-        return self.lines.at(index);
+        return self.lines.at(self.lineIndex(index));
     }
 
     fn reset(self: Screen) {
@@ -563,11 +573,11 @@ class Screen {
             first = bottom;
             last = top;
         }
+        let fullScreen = top == 0 && bottom == self.rows - 1;
         let capture = save
             && self.primary
             && step > 0
-            && top == 0
-            && bottom == self.rows - 1
+            && fullScreen
             && history.rows.capacity != 0
             && rowBytes(self.columns) <= history.budget;
         var n = 0;
@@ -581,12 +591,17 @@ class Screen {
             else {
                 next.clear(self.nextLine, self.cursor.style.background);
             }
-            var y = first;
-            while y != last {
-                self.lines.put(y, self.row(y + step));
-                y = y + step;
+            if fullScreen {
+                self.firstLine = (self.firstLine + self.rows + step) % self.rows;
             }
-            self.lines.put(last, next);
+            else {
+                var y = first;
+                while y != last {
+                    self.lines.put(self.lineIndex(y), self.row(y + step));
+                    y = y + step;
+                }
+            }
+            self.lines.put(self.lineIndex(last), next);
             if capture {
                 history.add(discarded);
             }
@@ -657,7 +672,20 @@ class Screen {
             self.shift(columns, true);
         }
         let row = self.row(y);
-        row.erase(x, x + columns, blank(self.cursor.style.background), false);
+        let end = x + columns;
+        let first = width(row.cells.at(x));
+        if x > 0 && first == continuation {
+            row.cells.put(x - 1, blank(self.cursor.style.background));
+        }
+        if end < row.columns {
+            var last = first;
+            if columns == wide {
+                last = width(row.cells.at(end - 1));
+            }
+            if last == wide {
+                row.cells.put(end, blank(self.cursor.style.background));
+            }
+        }
         row.cells.put(x, cell);
         if columns == wide {
             row.cells.put(x + 1, trailing(cell));
@@ -665,8 +693,8 @@ class Screen {
         row.touch(self.clock);
         self.lastRow = y;
         self.lastColumn = x;
-        self.cursor.x = util.minimum(x + columns, right);
-        self.wrap = x + columns > right && self.autowrap;
+        self.cursor.x = util.minimum(end, right);
+        self.wrap = end > right && self.autowrap;
     }
 
     private fn extend(self: Screen, history: History, clusters: unicode.Clusters, scalar: Int) {
@@ -725,7 +753,8 @@ class Screen {
         if selected && util.between(scalar, 0x60, 0x7e) {
             scalar = util.get(graphics, scalar - 0x60);
         }
-        if self.breaker.add(clusters.tables, scalar) {
+        let properties = clusters.tables.get(scalar);
+        if self.breaker.add(properties) {
             self.pending = [];
             self.lastRow = -1;
         }
@@ -733,7 +762,7 @@ class Screen {
             self.extend(history, clusters, scalar);
             return;
         }
-        var columns = unicode.width(clusters.tables, scalar);
+        var columns = properties.columns;
         if columns == 0 {
             if rinzu.list.length(self.pending) < 63 {
                 self.pending = rinzu.list.append(self.pending, scalar);
