@@ -1,0 +1,343 @@
+import rinzu.map;
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.macos as macos;
+import rinzu.number;
+import rinzu.stdio;
+import rinzu.testing;
+import rinzu_terminal.session as terminal;
+
+let cellWidth = 8;
+
+let cellHeight = 16;
+
+let inset = 6;
+
+// Two quads per cell, a clear and a cursor fit in the SDK's 65,536-quad batch.
+let maximumRows = 128;
+
+let maximumColumns = 255;
+
+fn color(rgb: Int, alpha: Float) -> macos.Color {
+    return macos.Color(
+        red: Float(rgb / 65536 % 256) / 255.0,
+        green: Float(rgb / 256 % 256) / 255.0,
+        blue: Float(rgb % 256) / 255.0,
+        alpha: alpha
+    );
+}
+
+class Glyph {
+    const image: macos.Text2D,
+    const next: Option<Glyph>
+}
+
+/// Initial fixed-cell renderer. The scope settles the previous GPU frame before
+/// calling draw again, and joins its drawing job before close releases fonts.
+class Renderer {
+    private const device: macos.Device,
+    private const regular: macos.Font,
+    private const bold: macos.Font,
+    private latest: Option<terminal.Frame>,
+    private glyphs: Option<Glyph>,
+    private cache: Map<String, macos.Text2D>
+
+    fn create(session: macos.Session, device: macos.Device) -> Renderer {
+        let regular = session.font("Menlo", 13.0, false);
+        var retained = false;
+        try {
+            let bold = session.font("Menlo", 13.0, true);
+            let renderer = Renderer(
+                device: device,
+                regular: regular,
+                bold: bold,
+                latest: Option<terminal.Frame>.None(),
+                glyphs: Option<Glyph>.None(),
+                cache: {}
+            );
+            retained = true;
+            return renderer;
+        }
+        finally {
+            if !retained {
+                let released = regular.destroy();
+            }
+        }
+    }
+
+    fn update(self: Renderer, frame: terminal.Frame) {
+        self.latest = Option<terminal.Frame>.Some(value: frame);
+    }
+
+    private fn retire(self: Renderer) {
+        self.cache = {};
+        var glyph = self.glyphs;
+        self.glyphs = Option<Glyph>.None();
+        while true {
+            switch glyph {
+                case Option.Some(value): {
+                    value.image.destroy();
+                    glyph = value.next;
+                }
+                case Option.None: {
+                    return;
+                }
+            }
+        }
+    }
+
+    private fn glyph(self: Renderer, text: String, bold: Bool, scale: Float) -> macos.Text2D {
+        let key = f"{bold}:{text}";
+        switch rinzu.map.get(self.cache, key) {
+            case Option.Some(image): {
+                return image;
+            }
+            case Option.None: {}
+        }
+        var font = self.regular;
+        if bold {
+            font = self.bold;
+        }
+        let image = self.device.text2D(font, text, 0.0, macos.textLeft, scale);
+        self.glyphs = Option<Glyph>.Some(value: Glyph(image: image, next: self.glyphs));
+        if rinzu.map.length(self.cache) < 256 {
+            self.cache = rinzu.map.insert(self.cache, key, image);
+        }
+        return image;
+    }
+
+    private fn paint(
+        self: Renderer,
+        batch: macos.Batch2D,
+        frame: terminal.Frame,
+        scale: Float,
+        width: Float,
+        height: Float
+    ) {
+        // Every texture from the preceding callback has physically settled.
+        self.retire();
+        batch.fillRect(macos.Rect(x: 0.0, y: 0.0, width: width, height: height), color(frame.background, 1.0));
+        var y = 0;
+        for row in frame.rows {
+            for cell in row.cells {
+                if cell.background != frame.background {
+                    batch.fillRect(
+                        macos.Rect(
+                            x: Float(inset + cell.column * cellWidth),
+                            y: Float(inset + y * cellHeight),
+                            width: Float(cell.columns * cellWidth),
+                            height: Float(cellHeight)
+                        ),
+                        color(cell.background, 1.0)
+                    );
+                }
+            }
+            y = y + 1;
+        }
+        let cursor = frame.cursor;
+        if cursor.visible {
+            var rect = macos.Rect(
+                x: Float(inset + cursor.column * cellWidth),
+                y: Float(inset + cursor.row * cellHeight),
+                width: Float(cursor.columns * cellWidth),
+                height: Float(cellHeight)
+            );
+            if cursor.shape == 1 {
+                rect = macos.Rect(x: rect.x, y: rect.y + Float(cellHeight - 2), width: rect.width, height: 2.0);
+            }
+            else if cursor.shape == 2 {
+                rect = macos.Rect(x: rect.x, y: rect.y, width: 2.0, height: rect.height);
+            }
+            batch.fillRect(rect, color(cursor.color, 1.0));
+        }
+        y = 0;
+        for row in frame.rows {
+            for cell in row.cells {
+                if cell.text != "" && cell.text != " " && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
+                    let image = self.glyph(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0, scale);
+                    var foreground = cell.foreground;
+                    var alpha = 1.0;
+                    if rinzu.number.bitAnd(cell.attrs, 2) != 0 {
+                        alpha = 0.5;
+                    }
+                    if cursor.visible && cursor.shape == 0 && cursor.row == y && cursor.column == cell.column {
+                        foreground = cell.background;
+                        alpha = 1.0;
+                    }
+                    batch.text(
+                        image,
+                        Float(inset + cell.column * cellWidth),
+                        Float(inset + y * cellHeight + 13) - image.metrics.baseline,
+                        color(foreground, alpha)
+                    );
+                }
+            }
+            y = y + 1;
+        }
+    }
+
+    fn draw(self: Renderer, frame: macos.Frame2D) {
+        switch self.latest {
+            case Option.Some(snapshot): {
+                self.paint(frame.batch, snapshot, frame.info.scale, frame.width, frame.height);
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn close(self: Renderer) {
+        self.latest = Option<terminal.Frame>.None();
+        try {
+            self.retire();
+        }
+        finally {
+            try {
+                let regular = self.regular.destroy();
+            }
+            finally {
+                let bold = self.bold.destroy();
+            }
+        }
+    }
+}
+
+async fn test_renderer_offscreen_and_cleanup() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let renderer = Renderer.create(session, device);
+        try {
+            let batch = device.batch2D(32);
+            try {
+                let target = device.texture2D(128, 64, macos.pixelRGBA8, macos.textureRenderTarget);
+                try {
+                    let frame = terminal.Frame(
+                        generation: 1,
+                        revision: 1,
+                        columns: 4,
+                        rows: [
+                            terminal.PaintRow(
+                                id: 1,
+                                offset: 0,
+                                revision: 1,
+                                cells: [
+                                    {
+                                        column = 0,
+                                        columns = 1,
+                                        text = "",
+                                        foreground = 0xffffff,
+                                        background = 0xff0000,
+                                        underline = 0xffffff,
+                                        attrs = 0
+                                    },
+                                    {
+                                        column = 1,
+                                        columns = 2,
+                                        text = "日",
+                                        foreground = 0xffffff,
+                                        background = 0,
+                                        underline = 0xffffff,
+                                        attrs = 1
+                                    }
+                                ]
+                            )
+                        ],
+                        background: 0,
+                        cursor: {
+                            row = 0,
+                            column = 3,
+                            columns = 1,
+                            shape = 0,
+                            visible = true,
+                            blink = false,
+                            color = 0x00ff00
+                        }
+                    );
+                    var iteration = 0;
+                    while iteration < 2 {
+                        let scale = iteration + 1;
+                        batch.reset(128, 64);
+                        batch.setTransform(macos.scale2D(Float(scale), Float(scale)));
+                        renderer.update(frame);
+                        renderer.draw(
+                            macos.Frame2D(
+                                info: macos.FrameInfo(
+                                    sequence: iteration + 1,
+                                    width: 128,
+                                    height: 64,
+                                    scale: Float(scale),
+                                    time: 0.0,
+                                    delta: 0.0
+                                ),
+                                batch: batch,
+                                width: 128.0 / Float(scale),
+                                height: 64.0 / Float(scale)
+                            )
+                        );
+                        let drawn = await batch.renderTexture(target, color(0, 1.0));
+                        let background = target.read(macos.Scissor(x: 6 * scale, y: 6 * scale, width: 1, height: 1));
+                        let cursor = target.read(macos.Scissor(x: 30 * scale, y: 6 * scale, width: 1, height: 1));
+                        rinzu.testing.assertEqual<ByteArray>(
+                            background,
+                            rinzu.bytes.from(b"\xff\x00\x00\xff"),
+                            "cell background readback"
+                        );
+                        rinzu.testing.assertEqual<ByteArray>(
+                            cursor,
+                            rinzu.bytes.from(b"\x00\xff\x00\xff"),
+                            "cursor readback"
+                        );
+                        let glyph = target.read(
+                            macos.Scissor(x: 14 * scale, y: 6 * scale, width: 16 * scale, height: 16 * scale)
+                        );
+                        var ink = false;
+                        var pixel = 0;
+                        while pixel < rinzu.bytes.length(glyph) {
+                            if rinzu.bytes.get(glyph, pixel) != Option<CUInt8>.Some(value: CUInt8(0)) {
+                                ink = true;
+                            }
+                            pixel = pixel + 4;
+                        }
+                        rinzu.testing.assertTrue(ink, "Unicode glyph readback is empty");
+                        iteration = iteration + 1;
+                    }
+                }
+                finally {
+                    let released = target.destroy();
+                }
+            }
+            finally {
+                batch.destroy();
+            }
+        }
+        finally {
+            renderer.close();
+        }
+    }
+    catch [problem: Error, ...rest] {
+        let context = rinzu.error.context(problem);
+        let status = rinzu.error.nativeStatus(problem);
+        rinzu.stdio.writeLine(f"Renderer test: {problem.message}; {context}; {status}");
+        rethrow [problem];
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let resources = macos.statistics();
+    rinzu.testing.assertTrue(
+        resources.sessions == 0
+            && resources.commands == 0
+            && resources.bufferBytes == 0
+            && resources.textures == 0
+            && resources.fonts == 0
+            && resources.textLayouts == 0,
+        "renderer resources remained live"
+    );
+}
+
+export cellWidth;
+export cellHeight;
+export inset;
+export maximumRows;
+export maximumColumns;
+export Renderer;

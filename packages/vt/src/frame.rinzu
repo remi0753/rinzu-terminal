@@ -1,0 +1,135 @@
+import rinzu.list;
+import "screen.rinzu" as grid;
+import "state.rinzu" as model;
+import "support.rinzu" as util;
+
+type PaintCell = {
+    column: Int,
+    columns: Int,
+    text: String,
+    foreground: Int,
+    background: Int,
+    underline: Int,
+    attrs: Int
+};
+
+class PaintRow {
+    const id: Int,
+    const offset: Int,
+    const revision: Int,
+    const cells: List<PaintCell>
+}
+
+type PaintCursor = {
+    row: Int,
+    column: Int,
+    columns: Int,
+    shape: Int,
+    visible: Bool,
+    blink: Bool,
+    color: Int
+};
+
+/// An immutable, resolved RGB snapshot. It retains no mutable screen storage.
+class Frame {
+    const generation: Int,
+    const revision: Int,
+    const columns: Int,
+    const rows: List<PaintRow>,
+    const background: Int,
+    const cursor: PaintCursor
+}
+
+fn color(state: model.State, token: Int, defaultIndex: Int) -> Int {
+    if token == 0 {
+        return state.colors.at(defaultIndex) % 0x1000000;
+    }
+    if token <= 256 {
+        return state.palette.at(token - 1) % 0x1000000;
+    }
+    return token % 0x1000000;
+}
+
+fn snapshot(state: model.State) -> Frame {
+    let screen = state.screen();
+    var history = 0;
+    var viewport = 0;
+    if screen.primary {
+        history = state.history.rows.count;
+        viewport = state.history.viewport;
+    }
+    var rows: List<PaintRow> = [];
+    var y = 0;
+    while y < screen.rows {
+        let index = history - viewport + y;
+        var row = screen.row(util.maximum(0, index - history));
+        if index < history {
+            row = state.history.rows.at(index);
+        }
+        var cells: List<PaintCell> = [];
+        var x = 0;
+        while x < screen.columns {
+            let cell = row.cells.at(x);
+            let columns = grid.width(cell);
+            if columns != grid.continuation {
+                var foreground = color(state, cell.style.foreground, 0);
+                var background = color(state, cell.style.background, 1);
+                if screen.reverse != util.has(cell.style.attrs, 128) {
+                    let previous = foreground;
+                    foreground = background;
+                    background = previous;
+                }
+                var underline = foreground;
+                if cell.style.underline != 0 {
+                    underline = color(state, cell.style.underline, 0);
+                }
+                cells = rinzu.list.append(
+                    cells,
+                    {
+                        column = x,
+                        columns = columns,
+                        text = grid.cellText(cell),
+                        foreground = foreground,
+                        background = background,
+                        underline = underline,
+                        attrs = cell.style.attrs
+                    }
+                );
+            }
+            x = x + 1;
+        }
+        rows = rinzu.list.append(rows, PaintRow(id: row.id, offset: row.offset, revision: row.revision, cells: cells));
+        y = y + 1;
+    }
+    let active = screen.row(screen.cursor.y);
+    var column = screen.cursor.x;
+    if column > 0 && grid.width(active.cells.at(column)) == grid.continuation {
+        column = column - 1;
+    }
+    var clear = color(state, 0, 1);
+    if screen.reverse {
+        clear = color(state, 0, 0);
+    }
+    return Frame(
+        generation: state.clock.generation,
+        revision: state.clock.revision,
+        columns: screen.columns,
+        rows: rows,
+        background: clear,
+        cursor: {
+            row = screen.cursor.y,
+            column = column,
+            columns = grid.width(active.cells.at(column)),
+            shape = screen.shape,
+            visible = screen.visible && viewport == 0,
+            blink = screen.blink,
+            color = color(state, 0, 2)
+        }
+    );
+}
+
+export PaintCell;
+export PaintRow;
+export PaintCursor;
+export Frame;
+export snapshot;

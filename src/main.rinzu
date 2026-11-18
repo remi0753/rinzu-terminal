@@ -5,6 +5,7 @@ import rinzu.process;
 import rinzu.string;
 import rinzu_terminal.pty as pty;
 import rinzu_terminal.session as terminal;
+import "renderer.rinzu" as painting;
 
 let windowWidth = 720;
 
@@ -37,11 +38,13 @@ fn fittingUnits(extent: Float, unit: Int, limit: Int) -> Int {
 }
 
 fn terminalSize(width: Float, height: Float) -> Size {
+    let rows = fittingUnits(height - 68.0 - Float(2 * painting.inset), painting.cellHeight, painting.maximumRows);
+    let columns = fittingUnits(width - 24.0 - Float(2 * painting.inset), painting.cellWidth, painting.maximumColumns);
     return {
-        rows = fittingUnits(height - 74.0, 16, 256),
-        columns = fittingUnits(width - 38.0, 8, 1024),
-        width = fittingUnits(width - 24.0, 1, 65535),
-        height = fittingUnits(height - 64.0, 1, 65535)
+        rows = rows,
+        columns = columns,
+        width = columns * painting.cellWidth,
+        height = rows * painting.cellHeight
     };
 }
 
@@ -69,7 +72,8 @@ fn loginShell(size: Size) -> pty.LaunchSpec {
 }
 
 class Pane {
-    const output: macos.TextView,
+    const output: macos.Canvas2D,
+    const renderer: painting.Renderer,
     const input: macos.TextField,
     const interrupt: macos.Button,
     const status: macos.Label,
@@ -103,8 +107,8 @@ class Pane {
     }
 
     fn render(self: Pane) throws(Error) {
-        let text = self.terminal.visibleText();
-        let displayed = self.output.setText(text);
+        self.renderer.update(self.terminal.frame());
+        let requested = self.output.invalidate();
     }
 
     fn message(self: Pane, value: String) {
@@ -213,16 +217,40 @@ class Pane {
 async fn showWindow(app: macos.UiApplication) {
     let scope = app.primary;
     let placeholder = macos.Rect(x: 0.0, y: 0.0, width: 12.0, height: 12.0);
-    let output = scope.textView("", placeholder);
+    let device = scope.session.device();
+    let renderer = painting.Renderer.create(scope.session, device);
+    try {
+        await showPane(scope, renderer, placeholder, device);
+    }
+    finally {
+        scope.requestStop();
+        try {
+            let settled = await scope.join();
+        }
+        finally {
+            renderer.close();
+        }
+    }
+}
+
+async fn showPane(scope: macos.UiScope, renderer: painting.Renderer, placeholder: macos.Rect, device: macos.Device) {
+    let output = scope.canvas2D(
+        device,
+        placeholder,
+        65536,
+        60,
+        macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0),
+        async fn (frame: macos.Frame2D) {
+            renderer.draw(frame);
+        }
+    );
     let input = scope.textField("", placeholder, sendAction);
     let interrupt = scope.button("Interrupt", placeholder, interruptAction);
     let status = scope.label("Starting the shell…", placeholder);
     let content = scope.window.contentView();
-    let addedOutput = content.addSubview(output.view);
     let addedInput = content.addSubview(input.view);
     let addedInterrupt = content.addSubview(interrupt.view);
     let addedStatus = content.addSubview(status.view);
-    let readOnly = output.setEnabled(false);
     let waiting = input.setEnabled(false);
     let disabled = interrupt.setEnabled(false);
     let inputLabel = input.view.setAccessibility("Shell command", "Press Return to send the line", "shell-command");
@@ -236,6 +264,7 @@ async fn showWindow(app: macos.UiApplication) {
     try {
         let pane = Pane(
             output: output,
+            renderer: renderer,
             input: input,
             interrupt: interrupt,
             status: status,
@@ -260,6 +289,7 @@ async fn showWindow(app: macos.UiApplication) {
     }
     finally {
         session.requestClose(250);
+        scope.requestStop();
         if started {
             let settled = await scope.join();
         }

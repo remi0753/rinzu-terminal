@@ -1,6 +1,9 @@
 import rinzu.bytes;
 import rinzu.error;
+import rinzu.string;
+import rinzu.testing;
 import "config.rinzu" as settings;
+import "frame.rinzu" as painting;
 import "parser.rinzu" as parsing;
 import "reflow.rinzu" as reflow;
 import "state.rinzu" as model;
@@ -93,6 +96,11 @@ class Terminal {
         return view.visible(engine.state);
     }
 
+    fn frame(self: Terminal) throws(Error) -> painting.Frame {
+        let engine = self.engine();
+        return painting.snapshot(engine.state);
+    }
+
     fn snapshot(self: Terminal) throws(Error) -> ByteArray {
         let engine = self.engine();
         return view.snapshot(engine.state);
@@ -155,8 +163,98 @@ class Terminal {
     }
 }
 
+fn test_frame_detaches_wide_cells_and_cursor() {
+    let terminal = Terminal.create(2, 5);
+    try {
+        terminal.feed(rinzu.string.encodeUtf8("日a\u{1b}[1;2H"));
+        let frame = terminal.frame();
+        let row = util.get(frame.rows, 0);
+        let cell = util.get(row.cells, 0);
+        rinzu.testing.assertTrue(cell.column == 0 && cell.columns == 2 && cell.text == "日", "wide frame cell");
+        rinzu.testing.assertTrue(frame.cursor.column == 0 && frame.cursor.columns == 2, "cursor covers its wide cell");
+        terminal.feed(rinzu.string.encodeUtf8("X\r\nnext\r\nscroll"));
+        terminal.resize(3, 4);
+        terminal.close();
+        let retained = util.get(row.cells, 0);
+        rinzu.testing.assertEqual<String>(retained.text, "日", "retained frame changed after mutation and close");
+        rinzu.testing.assertEqual<Int>(frame.columns, 5, "retained frame dimensions changed");
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn test_frame_resolves_palette_defaults_and_reverse() {
+    let terminal = Terminal.create(1, 5);
+    try {
+        let colors = "\u{1b}]4;1;#102030\u{7}\u{1b}]10;#112233\u{7}\u{1b}]11;#040506\u{7}";
+        terminal.feed(rinzu.string.encodeUtf8(f"{colors}\u{1b}[38;2;1;2;3;48;5;1mA\u{1b}[7mB\u{1b}[0mC"));
+        let frame = terminal.frame();
+        let row = util.get(frame.rows, 0);
+        let first = util.get(row.cells, 0);
+        let inverse = util.get(row.cells, 1);
+        let normal = util.get(row.cells, 2);
+        rinzu.testing.assertTrue(
+            first.foreground == 0x010203 && first.background == 0x102030,
+            "RGB and palette frame colors"
+        );
+        rinzu.testing.assertTrue(
+            inverse.foreground == 0x102030 && inverse.background == 0x010203,
+            "inverse frame colors"
+        );
+        rinzu.testing.assertTrue(
+            normal.foreground == 0x112233 && normal.background == 0x040506,
+            "default frame colors"
+        );
+        terminal.feed(rinzu.string.encodeUtf8("\u{1b}[?5h"));
+        let reversed = terminal.frame();
+        let changed = util.get(reversed.rows, 0);
+        let changedFirst = util.get(changed.cells, 0);
+        let changedInverse = util.get(changed.cells, 1);
+        rinzu.testing.assertEqual<Int>(reversed.background, 0x112233, "reverse default background");
+        rinzu.testing.assertEqual<Int>(changedFirst.foreground, 0x102030, "global reverse applies to regular cells");
+        rinzu.testing.assertEqual<Int>(changedInverse.foreground, 0x010203, "global reverse cancels cell inverse");
+        rinzu.testing.assertEqual<Int>(frame.background, 0x040506, "old frame colors changed");
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn test_frame_tracks_viewport_and_alternate_screen() {
+    let terminal = Terminal.create(2, 4);
+    try {
+        terminal.feed(rinzu.string.encodeUtf8("one\r\ntwo\r\ntri"));
+        let back = terminal.scrollViewport(1);
+        let frame = terminal.frame();
+        rinzu.testing.assertTrue(back == 1 && !frame.cursor.visible, "history viewport hides the live cursor");
+        rinzu.testing.assertEqual<String>(firstPaintText(frame), "o", "history frame row");
+        terminal.feed(rinzu.string.encodeUtf8("\u{1b}[?1049hQ"));
+        let alternate = terminal.frame();
+        rinzu.testing.assertTrue(alternate.cursor.visible, "alternate frame cursor is independent of history viewport");
+        rinzu.testing.assertEqual<String>(firstPaintText(alternate), "Q", "alternate frame row");
+        terminal.resize(3, 3);
+        let resized = terminal.frame();
+        rinzu.testing.assertEqual<Int>(resized.columns, 3, "resized frame columns");
+        rinzu.testing.assertEqual<String>(firstPaintText(frame), "o", "retained history frame changed");
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn firstPaintText(frame: painting.Frame) -> String {
+    let row = util.get(frame.rows, 0);
+    let cell = util.get(row.cells, 0);
+    return cell.text;
+}
+
 export settings.Config;
 export settings.Stats;
 export model.Family;
 export model.ProtocolRequest;
+export painting.PaintCell;
+export painting.PaintRow;
+export painting.PaintCursor;
+export painting.Frame;
 export Terminal;

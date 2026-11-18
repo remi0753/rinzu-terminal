@@ -151,6 +151,10 @@ class Session {
         return self.core.visibleText();
     }
 
+    fn frame(self: Session) -> vt.Frame {
+        return self.core.frame();
+    }
+
     fn geometry(self: Session, width: Int, height: Int) {
         self.core.geometry(width, height);
     }
@@ -189,3 +193,5 @@ class Session {
 }
 
 export Session;
+export vt.Frame;
+export vt.PaintRow;
