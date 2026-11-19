@@ -1,0 +1,334 @@
+import rinzu.bytes;
+import rinzu.map;
+import rinzu.macos as macos;
+import rinzu.string;
+import rinzu.testing;
+import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
+
+class Raster {
+    const image: macos.Text2D,
+    const colored: Bool,
+    const bytes: Int,
+    used: Int
+}
+
+/// One cache belongs to one renderer/device/font set. begin runs after GPU settlement.
+/// Current-frame entries are pinned; pressure spills into a bounded frame-local set.
+class GlyphCache {
+    private const device: macos.Device,
+    private const regular: macos.Font,
+    private const bold: macos.Font,
+    private const capacity: Int,
+    private const budget: Int,
+    private const transientBudget: Int,
+    private cached: Map<String, Raster>,
+    private transient: Map<String, Raster>,
+    private scale: Float,
+    private epoch: Int,
+    private pinned: Int,
+    private closed: Bool,
+    generation: Int,
+    bytes: Int,
+    transientBytes: Int,
+    rasterized: Int,
+    hits: Int,
+    evicted: Int
+
+    fn create(device: macos.Device, regular: macos.Font, bold: macos.Font) -> GlyphCache {
+        return GlyphCache.bounded(device, regular, bold, 512, 8388608, 67108864);
+    }
+
+    fn bounded(
+        device: macos.Device,
+        regular: macos.Font,
+        bold: macos.Font,
+        capacity: Int,
+        budget: Int,
+        transientBudget: Int
+    ) -> GlyphCache {
+        if capacity < 1
+            || capacity > 4096
+            || budget < 1
+            || budget > 16777216
+            || transientBudget < 1
+            || transientBudget > 67108864 {
+            throw error(1, "invalid terminal glyph cache budget");
+        }
+        return GlyphCache(
+            device: device,
+            regular: regular,
+            bold: bold,
+            capacity: capacity,
+            budget: budget,
+            transientBudget: transientBudget,
+            cached: {},
+            transient: {},
+            scale: 0.0,
+            epoch: 0,
+            pinned: 0,
+            closed: false,
+            generation: 0,
+            bytes: 0,
+            transientBytes: 0,
+            rasterized: 0,
+            hits: 0,
+            evicted: 0
+        );
+    }
+
+    private fn retireTransient(self: GlyphCache) {
+        for entry in rinzu.map.entries(self.transient) {
+            entry.value.image.destroy();
+        }
+        self.transient = {};
+        self.transientBytes = 0;
+    }
+
+    private fn retireCached(self: GlyphCache) {
+        for entry in rinzu.map.entries(self.cached) {
+            entry.value.image.destroy();
+            self.evicted = self.evicted + 1;
+        }
+        self.cached = {};
+        self.bytes = 0;
+    }
+
+    fn begin(self: GlyphCache, scale: Float) {
+        if self.closed || !(scale >= 0.25 && scale <= 4.0) {
+            throw error(1, "invalid terminal glyph cache frame");
+        }
+        self.retireTransient();
+        if scale != self.scale {
+            self.retireCached();
+            self.scale = scale;
+            self.generation = self.generation + 1;
+        }
+        self.epoch = self.epoch + 1;
+        self.pinned = 0;
+    }
+
+    private fn reserve(self: GlyphCache, bytes: Int) -> Bool {
+        if bytes > self.budget {
+            return false;
+        }
+        while rinzu.map.length(self.cached) >= self.capacity || self.bytes + bytes > self.budget {
+            if self.pinned == rinzu.map.length(self.cached) {
+                return false;
+            }
+            var candidate = "";
+            var oldest = self.epoch;
+            for entry in rinzu.map.entries(self.cached) {
+                if entry.value.used < oldest {
+                    candidate = entry.key;
+                    oldest = entry.value.used;
+                }
+            }
+            if candidate == "" {
+                return false;
+            }
+            switch rinzu.map.get(self.cached, candidate) {
+                case Option.Some(raster): {
+                    raster.image.destroy();
+                    self.cached = rinzu.map.remove(self.cached, candidate);
+                    self.bytes = self.bytes - raster.bytes;
+                    self.evicted = self.evicted + 1;
+                }
+                case Option.None: {
+                    throw error(1, "missing terminal glyph cache entry");
+                }
+            }
+        }
+        return true;
+    }
+
+    fn get(self: GlyphCache, text: String, bold: Bool) -> Raster {
+        if self.closed || self.epoch == 0 || text == "" || rinzu.string.utf8ByteLength(text) > 8192 {
+            throw error(1, "invalid terminal glyph request");
+        }
+        let key = f"{bold}:{text}";
+        switch rinzu.map.get(self.cached, key) {
+            case Option.Some(raster): {
+                if raster.used != self.epoch {
+                    self.pinned = self.pinned + 1;
+                }
+                raster.used = self.epoch;
+                self.hits = self.hits + 1;
+                return raster;
+            }
+            case Option.None: {}
+        }
+        switch rinzu.map.get(self.transient, key) {
+            case Option.Some(raster): {
+                self.hits = self.hits + 1;
+                return raster;
+            }
+            case Option.None: {}
+        }
+        var font = self.regular;
+        if bold {
+            font = self.bold;
+        }
+        let layout = font.layout(text, 0.0, macos.textLeft);
+        var retained = false;
+        try {
+            let metrics = layout.metrics();
+            let width = geometry.ceiling(metrics.rasterWidth * self.scale);
+            let height = geometry.ceiling(metrics.rasterHeight * self.scale);
+            let bytes = width * height * 4;
+            if bytes < 1 || bytes > 4194304 {
+                throw error(1, "terminal glyph raster exceeds 4 MiB");
+            }
+            let cached = self.reserve(bytes);
+            if !cached
+                && (bytes > self.transientBudget - self.transientBytes || rinzu.map.length(self.transient) >= 32768) {
+                throw error(1, "terminal frame glyph budget exhausted");
+            }
+            let texture = self.device.rasterText(layout, self.scale);
+            try {
+                let pixels = texture.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
+                var colored = false;
+                var offset = 0;
+                while offset < rinzu.bytes.length(pixels) && !colored {
+                    colored = util.byte(pixels, offset) != util.byte(pixels, offset + 1)
+                        || util.byte(pixels, offset + 1) != util.byte(pixels, offset + 2);
+                    offset = offset + 4;
+                }
+                let raster = Raster(
+                    image: macos.Text2D(
+                        layout: layout,
+                        texture: texture,
+                        metrics: metrics,
+                        scale: self.scale,
+                        width: width,
+                        height: height
+                    ),
+                    colored: colored,
+                    bytes: bytes,
+                    used: self.epoch
+                );
+                if cached {
+                    self.cached = rinzu.map.insert(self.cached, key, raster);
+                    self.bytes = self.bytes + bytes;
+                    self.pinned = self.pinned + 1;
+                }
+                else {
+                    self.transient = rinzu.map.insert(self.transient, key, raster);
+                    self.transientBytes = self.transientBytes + bytes;
+                }
+                self.rasterized = self.rasterized + 1;
+                retained = true;
+                return raster;
+            }
+            finally {
+                if !retained {
+                    let textureRetired = texture.destroy();
+                }
+            }
+        }
+        finally {
+            if !retained {
+                let layoutRetired = layout.destroy();
+            }
+        }
+    }
+
+    fn close(self: GlyphCache) {
+        if !self.closed {
+            self.closed = true;
+            try {
+                self.retireTransient();
+            }
+            finally {
+                self.retireCached();
+            }
+        }
+    }
+}
+
+fn identity(raster: Raster) -> Int {
+    return raster.image.texture.identity();
+}
+
+async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let font = session.font("Menlo", 13.0, false);
+        try {
+            let cache = GlyphCache.bounded(device, font, font, 2, 4194304, 4194304);
+            try {
+                cache.begin(1.0);
+                let a = identity(cache.get("A", false));
+                let b = identity(cache.get("B", false));
+                let c = identity(cache.get("C", false));
+                rinzu.testing.assertTrue(
+                    cache.transientBytes > 0,
+                    "all pinned cache entries spill into bounded frame storage"
+                );
+                rinzu.testing.assertTrue(
+                    identity(cache.get("A", false)) == a
+                        && identity(cache.get("B", false)) == b
+                        && identity(cache.get("C", false)) == c,
+                    "pressure cannot evict current-frame glyphs"
+                );
+                cache.begin(1.0);
+                rinzu.testing.assertTrue(cache.transientBytes == 0, "settlement retires frame-local glyphs");
+                rinzu.testing.assertEqual<Int>(identity(cache.get("A", false)), a, "warm frame reuses its raster");
+                let replaced = identity(cache.get("C", false));
+                rinzu.testing.assertTrue(replaced != c && cache.evicted == 1, "unpinned old entries can be evicted");
+                rinzu.testing.assertEqual<Int>(
+                    identity(cache.get("A", false)),
+                    a,
+                    "newly pinned glyph survives LRU eviction"
+                );
+                cache.begin(2.0);
+                let retina = identity(cache.get("A", false));
+                rinzu.testing.assertTrue(
+                    retina != a && cache.generation == 2 && cache.rasterized == 5,
+                    "backing scale invalidates cached rasters once"
+                );
+                let emoji = cache.get("😀", false);
+                rinzu.testing.assertTrue(emoji.colored, "emoji retains its native color pixels");
+            }
+            finally {
+                cache.close();
+                cache.close();
+            }
+            let before = macos.statistics();
+            let limited = GlyphCache.bounded(device, font, font, 1, 1, 1);
+            try {
+                limited.begin(1.0);
+                var rejected = false;
+                try {
+                    let image = limited.get("A", false);
+                }
+                catch [problem: Error, ...rest] {
+                    rejected = true;
+                }
+                let after = macos.statistics();
+                rinzu.testing.assertTrue(
+                    rejected && after.textures == before.textures && after.textLayouts == before.textLayouts,
+                    "budget rejection releases its layout without allocating a texture"
+                );
+            }
+            finally {
+                limited.close();
+            }
+        }
+        finally {
+            let released = font.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let resources = macos.statistics();
+    rinzu.testing.assertTrue(
+        resources.sessions == 0 && resources.textures == 0 && resources.fonts == 0 && resources.textLayouts == 0,
+        "cache resources remained live"
+    );
+}
+
+export GlyphCache;
+export Raster;

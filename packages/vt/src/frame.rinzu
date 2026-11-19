@@ -37,6 +37,7 @@ class Frame {
     const columns: Int,
     const rows: List<PaintRow>,
     const background: Int,
+    const synchronized: Bool,
     const cursor: PaintCursor
 }
 
@@ -116,6 +117,7 @@ fn snapshot(state: model.State) -> Frame {
         columns: screen.columns,
         rows: rows,
         background: clear,
+        synchronized: state.mode(2026),
         cursor: {
             row = screen.cursor.y,
             column = column,

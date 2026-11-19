@@ -1,11 +1,14 @@
-import rinzu.map;
 import rinzu.bytes;
 import rinzu.error;
+import rinzu.io;
 import rinzu.macos as macos;
 import rinzu.number;
 import rinzu.stdio;
 import rinzu.testing;
 import rinzu_terminal.session as terminal;
+import "geometry.rinzu" as geometry;
+import "glyph-cache.rinzu" as caching;
+import "presentation.rinzu" as presentation;
 
 let cellWidth = 8;
 
@@ -27,83 +30,68 @@ fn color(rgb: Int, alpha: Float) -> macos.Color {
     );
 }
 
-class Glyph {
-    const image: macos.Text2D,
-    const next: Option<Glyph>
+fn rectangle(pixels: geometry.Pixels) -> macos.Rect {
+    return macos.Rect(x: Float(pixels.x), y: Float(pixels.y), width: Float(pixels.width), height: Float(pixels.height));
 }
 
-/// Initial fixed-cell renderer. The scope settles the previous GPU frame before
-/// calling draw again, and joins its drawing job before close releases fonts.
+/// One renderer owns its font grid and a bounded, frame-pinned glyph cache.
+/// Canvas2D settles the previous physical GPU frame before calling draw again.
 class Renderer {
-    private const device: macos.Device,
     private const regular: macos.Font,
     private const bold: macos.Font,
-    private latest: Option<terminal.Frame>,
-    private glyphs: Option<Glyph>,
-    private cache: Map<String, macos.Text2D>
+    private const state: presentation.Presentation,
+    const cache: caching.GlyphCache,
+    const grid: geometry.Grid
 
     fn create(session: macos.Session, device: macos.Device) -> Renderer {
         let regular = session.font("Menlo", 13.0, false);
         var retained = false;
         try {
             let bold = session.font("Menlo", 13.0, true);
-            let renderer = Renderer(
-                device: device,
-                regular: regular,
-                bold: bold,
-                latest: Option<terminal.Frame>.None(),
-                glyphs: Option<Glyph>.None(),
-                cache: {}
-            );
-            retained = true;
-            return renderer;
+            var adopted = false;
+            try {
+                let sample = regular.layout("M", 0.0, macos.textLeft);
+                try {
+                    let metrics = sample.metrics();
+                    let grid = geometry.Grid.create(metrics.width, metrics.height, metrics.baseline, Float(inset));
+                    let renderer = Renderer(
+                        regular: regular,
+                        bold: bold,
+                        state: presentation.Presentation.create(),
+                        cache: caching.GlyphCache.create(device, regular, bold),
+                        grid: grid
+                    );
+                    adopted = true;
+                    retained = true;
+                    return renderer;
+                }
+                finally {
+                    let sampleRetired = sample.destroy();
+                }
+            }
+            finally {
+                if !adopted {
+                    let boldRetired = bold.destroy();
+                }
+            }
         }
         finally {
             if !retained {
-                let released = regular.destroy();
+                let regularRetired = regular.destroy();
             }
         }
     }
 
-    fn update(self: Renderer, frame: terminal.Frame) {
-        self.latest = Option<terminal.Frame>.Some(value: frame);
+    fn update(self: Renderer, frame: terminal.Frame) -> Bool {
+        return self.state.offer(frame, rinzu.io.monotonicMillis());
     }
 
-    private fn retire(self: Renderer) {
-        self.cache = {};
-        var glyph = self.glyphs;
-        self.glyphs = Option<Glyph>.None();
-        while true {
-            switch glyph {
-                case Option.Some(value): {
-                    value.image.destroy();
-                    glyph = value.next;
-                }
-                case Option.None: {
-                    return;
-                }
-            }
-        }
+    fn waiting(self: Renderer) -> Bool {
+        return self.state.waiting();
     }
 
-    private fn glyph(self: Renderer, text: String, bold: Bool, scale: Float) -> macos.Text2D {
-        let key = f"{bold}:{text}";
-        switch rinzu.map.get(self.cache, key) {
-            case Option.Some(image): {
-                return image;
-            }
-            case Option.None: {}
-        }
-        var font = self.regular;
-        if bold {
-            font = self.bold;
-        }
-        let image = self.device.text2D(font, text, 0.0, macos.textLeft, scale);
-        self.glyphs = Option<Glyph>.Some(value: Glyph(image: image, next: self.glyphs));
-        if rinzu.map.length(self.cache) < 256 {
-            self.cache = rinzu.map.insert(self.cache, key, image);
-        }
-        return image;
+    fn flush(self: Renderer) -> Bool {
+        return self.state.flush(rinzu.io.monotonicMillis());
     }
 
     private fn paint(
@@ -114,39 +102,27 @@ class Renderer {
         width: Float,
         height: Float
     ) {
-        // Every texture from the preceding callback has physically settled.
-        self.retire();
+        self.cache.begin(scale);
         batch.fillRect(macos.Rect(x: 0.0, y: 0.0, width: width, height: height), color(frame.background, 1.0));
         var y = 0;
         for row in frame.rows {
             for cell in row.cells {
                 if cell.background != frame.background {
-                    batch.fillRect(
-                        macos.Rect(
-                            x: Float(inset + cell.column * cellWidth),
-                            y: Float(inset + y * cellHeight),
-                            width: Float(cell.columns * cellWidth),
-                            height: Float(cellHeight)
-                        ),
-                        color(cell.background, 1.0)
-                    );
+                    let pixels = self.grid.cell(y, cell.column, cell.columns, scale);
+                    batch.fillRect(rectangle(pixels), color(cell.background, 1.0));
                 }
             }
             y = y + 1;
         }
         let cursor = frame.cursor;
         if cursor.visible {
-            var rect = macos.Rect(
-                x: Float(inset + cursor.column * cellWidth),
-                y: Float(inset + cursor.row * cellHeight),
-                width: Float(cursor.columns * cellWidth),
-                height: Float(cellHeight)
-            );
+            var rect = rectangle(self.grid.cell(cursor.row, cursor.column, cursor.columns, scale));
+            let stroke = Float(geometry.ceiling(scale));
             if cursor.shape == 1 {
-                rect = macos.Rect(x: rect.x, y: rect.y + Float(cellHeight - 2), width: rect.width, height: 2.0);
+                rect = macos.Rect(x: rect.x, y: rect.y + rect.height - stroke, width: rect.width, height: stroke);
             }
             else if cursor.shape == 2 {
-                rect = macos.Rect(x: rect.x, y: rect.y, width: 2.0, height: rect.height);
+                rect = macos.Rect(x: rect.x, y: rect.y, width: stroke, height: rect.height);
             }
             batch.fillRect(rect, color(cursor.color, 1.0));
         }
@@ -154,7 +130,8 @@ class Renderer {
         for row in frame.rows {
             for cell in row.cells {
                 if cell.text != "" && cell.text != " " && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
-                    let image = self.glyph(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0, scale);
+                    let raster = self.cache.get(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0);
+                    let image = raster.image;
                     var foreground = cell.foreground;
                     var alpha = 1.0;
                     if rinzu.number.bitAnd(cell.attrs, 2) != 0 {
@@ -164,10 +141,25 @@ class Renderer {
                         foreground = cell.background;
                         alpha = 1.0;
                     }
-                    batch.text(
-                        image,
-                        Float(inset + cell.column * cellWidth),
-                        Float(inset + y * cellHeight + 13) - image.metrics.baseline,
+                    if raster.colored {
+                        foreground = 0xffffff;
+                    }
+                    batch.image(
+                        image.texture,
+                        macos.Rect(
+                            x: Float(
+                                geometry.pixel(Float(self.grid.x(cell.column, scale)) + image.metrics.left * scale)
+                            ),
+                            y: Float(
+                                geometry.pixel(
+                                    Float(self.grid.textBaseline(y, scale)) + (
+                                        image.metrics.top - image.metrics.baseline
+                                    ) * scale
+                                )
+                            ),
+                            width: Float(image.width),
+                            height: Float(image.height)
+                        ),
                         color(foreground, alpha)
                     );
                 }
@@ -177,18 +169,19 @@ class Renderer {
     }
 
     fn draw(self: Renderer, frame: macos.Frame2D) {
-        switch self.latest {
+        frame.usePixels();
+        switch self.state.frame() {
             case Option.Some(snapshot): {
-                self.paint(frame.batch, snapshot, frame.info.scale, frame.width, frame.height);
+                self.paint(frame.batch, snapshot, frame.info.scale, Float(frame.info.width), Float(frame.info.height));
             }
             case Option.None: {}
         }
     }
 
     fn close(self: Renderer) {
-        self.latest = Option<terminal.Frame>.None();
+        self.state.close();
         try {
-            self.retire();
+            self.cache.close();
         }
         finally {
             try {
@@ -214,7 +207,7 @@ async fn test_renderer_offscreen_and_cleanup() {
                     let frame = terminal.Frame(
                         generation: 1,
                         revision: 1,
-                        columns: 4,
+                        columns: 6,
                         rows: [
                             terminal.PaintRow(
                                 id: 1,
@@ -238,11 +231,21 @@ async fn test_renderer_offscreen_and_cleanup() {
                                         background = 0,
                                         underline = 0xffffff,
                                         attrs = 1
+                                    },
+                                    {
+                                        column = 4,
+                                        columns = 2,
+                                        text = "😀",
+                                        foreground = 0xff0000,
+                                        background = 0,
+                                        underline = 0xffffff,
+                                        attrs = 0
                                     }
                                 ]
                             )
                         ],
                         background: 0,
+                        synchronized: false,
                         cursor: {
                             row = 0,
                             column = 3,
@@ -254,11 +257,15 @@ async fn test_renderer_offscreen_and_cleanup() {
                         }
                     );
                     var iteration = 0;
-                    while iteration < 2 {
-                        let scale = iteration + 1;
+                    var firstPixels = rinzu.bytes.from(b"");
+                    while iteration < 3 {
+                        var scale = 1;
+                        if iteration == 2 {
+                            scale = 2;
+                        }
                         batch.reset(128, 64);
                         batch.setTransform(macos.scale2D(Float(scale), Float(scale)));
-                        renderer.update(frame);
+                        let changed = renderer.update(frame);
                         renderer.draw(
                             macos.Frame2D(
                                 info: macos.FrameInfo(
@@ -275,6 +282,28 @@ async fn test_renderer_offscreen_and_cleanup() {
                             )
                         );
                         let drawn = await batch.renderTexture(target, color(0, 1.0));
+                        let pixels = target.read(macos.Scissor(x: 0, y: 0, width: 128, height: 64));
+                        if iteration == 0 {
+                            firstPixels = pixels;
+                        }
+                        else if iteration == 1 {
+                            rinzu.testing.assertEqual<ByteArray>(
+                                pixels,
+                                firstPixels,
+                                "warm cached frame is byte-identical"
+                            );
+                            rinzu.testing.assertEqual<Int>(
+                                renderer.cache.rasterized,
+                                2,
+                                "unchanged text is not rasterized again"
+                            );
+                        }
+                        else {
+                            rinzu.testing.assertTrue(
+                                renderer.cache.rasterized == 4 && renderer.cache.generation == 2,
+                                "retina frame uses a fresh scale generation"
+                            );
+                        }
                         let background = target.read(macos.Scissor(x: 6 * scale, y: 6 * scale, width: 1, height: 1));
                         let cursor = target.read(macos.Scissor(x: 30 * scale, y: 6 * scale, width: 1, height: 1));
                         rinzu.testing.assertEqual<ByteArray>(
@@ -299,6 +328,20 @@ async fn test_renderer_offscreen_and_cleanup() {
                             pixel = pixel + 4;
                         }
                         rinzu.testing.assertTrue(ink, "Unicode glyph readback is empty");
+                        let emoji = target.read(
+                            macos.Scissor(x: 38 * scale, y: 6 * scale, width: 16 * scale, height: 16 * scale)
+                        );
+                        var naturalColor = false;
+                        var colorOffset = 0;
+                        while colorOffset < rinzu.bytes.length(emoji) {
+                            let green = rinzu.bytes.get(emoji, colorOffset + 1);
+                            if green != Option<CUInt8>.Some(value: CUInt8(0))
+                                && green != rinzu.bytes.get(emoji, colorOffset + 2) {
+                                naturalColor = true;
+                            }
+                            colorOffset = colorOffset + 4;
+                        }
+                        rinzu.testing.assertTrue(naturalColor, "color emoji was incorrectly tinted red");
                         iteration = iteration + 1;
                     }
                 }
@@ -341,3 +384,7 @@ export inset;
 export maximumRows;
 export maximumColumns;
 export Renderer;
+export geometry.Grid;
+export caching.GlyphCache;
+export caching.Raster;
+export presentation.Presentation;

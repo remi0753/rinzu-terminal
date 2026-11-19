@@ -1,0 +1,159 @@
+import rinzu.list;
+import rinzu.testing;
+import rinzu_terminal.session as terminal;
+import rinzu_terminal.vt as vt;
+import rinzu.bytes;
+import rinzu_terminal.vt.support as util;
+
+fn same(a: terminal.Frame, b: terminal.Frame) -> Bool {
+    if a.generation != b.generation
+        || a.columns != b.columns
+        || a.background != b.background
+        || a.cursor != b.cursor
+        || rinzu.list.length(a.rows) != rinzu.list.length(b.rows) {
+        return false;
+    }
+    var index = 0;
+    for row in a.rows {
+        let previous = util.get(b.rows, index);
+        if row.id != previous.id || row.offset != previous.offset || row.revision != previous.revision {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+/// Keep synchronized output atomic, with a bounded hold even if the peer stalls.
+/// Metadata-only output does not request another physical frame.
+class Presentation {
+    private current: Option<terminal.Frame>,
+    private pending: Option<terminal.Frame>,
+    private deadline: Int,
+    private expired: Bool,
+    commits: Int,
+    suppressed: Int
+
+    fn create() -> Presentation {
+        return Presentation(
+            current: Option<terminal.Frame>.None(),
+            pending: Option<terminal.Frame>.None(),
+            deadline: 0,
+            expired: false,
+            commits: 0,
+            suppressed: 0
+        );
+    }
+
+    fn frame(self: Presentation) -> Option<terminal.Frame> {
+        return self.current;
+    }
+
+    fn waiting(self: Presentation) -> Bool {
+        return self.pending != Option<terminal.Frame>.None();
+    }
+
+    private fn publish(self: Presentation, frame: terminal.Frame) -> Bool {
+        var changed = true;
+        switch self.current {
+            case Option.Some(previous): {
+                changed = !same(frame, previous);
+            }
+            case Option.None: {}
+        }
+        self.current = Option<terminal.Frame>.Some(value: frame);
+        if changed {
+            self.commits = self.commits + 1;
+        }
+        else {
+            self.suppressed = self.suppressed + 1;
+        }
+        return changed;
+    }
+
+    fn offer(self: Presentation, frame: terminal.Frame, now: Int) -> Bool {
+        if frame.synchronized && !self.expired {
+            if !self.waiting() {
+                self.deadline = now + 1000;
+            }
+            self.pending = Option<terminal.Frame>.Some(value: frame);
+            return self.flush(now);
+        }
+        self.pending = Option<terminal.Frame>.None();
+        if !frame.synchronized {
+            self.expired = false;
+        }
+        return self.publish(frame);
+    }
+
+    fn flush(self: Presentation, now: Int) -> Bool {
+        if now < self.deadline {
+            return false;
+        }
+        switch self.pending {
+            case Option.Some(frame): {
+                self.pending = Option<terminal.Frame>.None();
+                self.expired = true;
+                return self.publish(frame);
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    fn close(self: Presentation) {
+        self.current = Option<terminal.Frame>.None();
+        self.pending = Option<terminal.Frame>.None();
+    }
+}
+
+fn test_presentation_damage_and_synchronized_timeout() {
+    let core = vt.Terminal.create(2, 8);
+    try {
+        let state = Presentation.create();
+        rinzu.testing.assertTrue(state.offer(core.frame(), 10), "initial frame is published");
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 20), "unchanged frame is suppressed");
+        core.feed(rinzu.bytes.from(b"\x1b[31m"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 30), "SGR metadata without painted cells does not redraw");
+        core.feed(rinzu.bytes.from(b"\x1b[?2026hA"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 40) && state.waiting(), "synchronized output is held");
+        core.feed(rinzu.bytes.from(b"B"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 1039), "new output does not extend the first deadline");
+        rinzu.testing.assertTrue(
+            state.flush(1040) && !state.waiting(),
+            "stalled synchronized output is released at its deadline"
+        );
+        core.feed(rinzu.bytes.from(b"C"));
+        rinzu.testing.assertTrue(
+            state.offer(core.frame(), 1041),
+            "expired synchronization cannot repeatedly stall the renderer"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+        rinzu.testing.assertTrue(
+            !state.offer(core.frame(), 1042),
+            "ending synchronization without a paint change does not redraw"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?2026hD"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 1100), "the next synchronization interval is independent");
+        core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+        rinzu.testing.assertTrue(state.offer(core.frame(), 1101), "reset publishes the complete latest frame");
+        core.feed(rinzu.bytes.from(b"\x1b[1D"));
+        rinzu.testing.assertTrue(state.offer(core.frame(), 1102), "cursor-only movement redraws");
+        core.feed(rinzu.bytes.from(b"\x1b]4;1;#00ff00\x07"));
+        rinzu.testing.assertTrue(
+            state.offer(core.frame(), 1103),
+            "palette generation invalidates unchanged row revisions"
+        );
+        state.close();
+        rinzu.testing.assertTrue(
+            state.frame() == Option<terminal.Frame>.None() && !state.waiting(),
+            "closing releases retained frames"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+export Presentation;

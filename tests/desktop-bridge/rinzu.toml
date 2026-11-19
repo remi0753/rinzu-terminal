@@ -7,4 +7,4 @@ entry = "src/bridge.rinzu"
 [native.platform.macos]
 sources = ["native/desktop_test.m"]
 headers = ["native/desktop_test.h"]
-frameworks = ["AppKit"]
+frameworks = ["AppKit", "QuartzCore"]

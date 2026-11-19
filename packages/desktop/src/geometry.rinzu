@@ -1,0 +1,157 @@
+import rinzu.testing;
+
+let maximumRows = 128;
+
+let maximumColumns = 255;
+
+type Pixels = {
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int
+};
+
+type Size = {
+    rows: Int,
+    columns: Int,
+    width: Int,
+    height: Int
+};
+
+/// Bounded conversions keep NaN, infinity and excessive geometry out of native calls.
+fn ceiling(value: Float) -> Int {
+    if !(value >= 0.0 && value <= 65535.0) {
+        throw error(1, "invalid terminal pixel extent");
+    }
+    var lower = 0;
+    var upper = 65535;
+    while lower < upper {
+        let middle = (lower + upper) / 2;
+        if Float(middle) < value {
+            lower = middle + 1;
+        }
+        else {
+            upper = middle;
+        }
+    }
+    return lower;
+}
+
+fn pixel(value: Float) -> Int {
+    if value < 0.0 {
+        return -pixel(-value);
+    }
+    let rounded = ceiling(value + 0.5);
+    if Float(rounded) == value + 0.5 {
+        return rounded;
+    }
+    return rounded - 1;
+}
+
+fn fitting(extent: Float, unit: Float, limit: Int) -> Int {
+    var lower = 0;
+    var upper = limit + 1;
+    while upper - lower > 1 {
+        let middle = (lower + upper) / 2;
+        if Float(middle) * unit <= extent {
+            lower = middle;
+        }
+        else {
+            upper = middle;
+        }
+    }
+    return lower;
+}
+
+/// Logical font points are shared by layout, PTY size and device-pixel painting.
+class Grid {
+    const width: Float,
+    const height: Float,
+    const baseline: Float,
+    const inset: Float
+
+    fn create(width: Float, height: Float, baseline: Float, inset: Float) -> Grid {
+        if !(
+            width >= 1.0
+                && width <= 512.0
+                && height >= 1.0
+                && height <= 1024.0
+                && baseline >= 0.0
+                && baseline <= height
+                && inset >= 0.0
+                && inset <= 64.0
+        ) {
+            throw error(1, "invalid terminal font grid");
+        }
+        return Grid(width: width, height: height, baseline: baseline, inset: inset);
+    }
+
+    fn standard() -> Grid {
+        return Grid.create(8.0, 16.0, 13.0, 6.0);
+    }
+
+    fn x(self: Grid, column: Int, scale: Float) -> Int {
+        return pixel((self.inset + Float(column) * self.width) * scale);
+    }
+
+    fn y(self: Grid, row: Int, scale: Float) -> Int {
+        return pixel((self.inset + Float(row) * self.height) * scale);
+    }
+
+    fn textBaseline(self: Grid, row: Int, scale: Float) -> Int {
+        return pixel((self.inset + Float(row) * self.height + self.baseline) * scale);
+    }
+
+    fn cell(self: Grid, row: Int, column: Int, columns: Int, scale: Float) -> Pixels {
+        let x = self.x(column, scale);
+        let y = self.y(row, scale);
+        return {
+            x = x,
+            y = y,
+            width = self.x(column + columns, scale) - x,
+            height = self.y(row + 1, scale) - y
+        };
+    }
+
+    fn fit(self: Grid, width: Float, height: Float) -> Size {
+        let columns = fitting(width - 24.0 - 2.0 * self.inset, self.width, maximumColumns);
+        let rows = fitting(height - 40.0 - 2.0 * self.inset, self.height, maximumRows);
+        return {
+            rows = rows,
+            columns = columns,
+            width = pixel(Float(columns) * self.width),
+            height = pixel(Float(rows) * self.height)
+        };
+    }
+}
+
+fn test_fractional_grid_rounds_edges_and_preserves_wide_cells() {
+    let grid = Grid.create(7.25, 15.5, 12.25, 0.25);
+    rinzu.testing.assertEqual<Int>(grid.x(1, 1.0), 8, "half pixel rounds up");
+    rinzu.testing.assertEqual<Int>(grid.x(2, 1.0), 15, "each grid edge rounds independently");
+    rinzu.testing.assertEqual<Int>(grid.x(3, 1.0), 22, "fractional drift is not accumulated");
+    rinzu.testing.assertEqual<Int>(grid.textBaseline(1, 2.0), 56, "baseline uses device pixels");
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        var column = 0;
+        while column < 200 {
+            let first = grid.cell(1, column, 1, scale);
+            let next = grid.cell(1, column + 1, 1, scale);
+            let wide = grid.cell(1, column, 2, scale);
+            rinzu.testing.assertTrue(first.x + first.width == next.x, "adjacent cells have no gap or overlap");
+            rinzu.testing.assertTrue(wide.width == first.width + next.width, "wide cells span both exact rectangles");
+            column = column + 1;
+        }
+    }
+    rinzu.testing.assertEqual<Int>(pixel(-1.5), -2, "negative glyph overhang rounds symmetrically");
+    let standard = Grid.standard();
+    let size = standard.fit(816.0, 548.0);
+    rinzu.testing.assertTrue(size.rows == 31 && size.columns == 97, "initial window grid remains compatible");
+}
+
+export Grid;
+export Size;
+export Pixels;
+export maximumRows;
+export maximumColumns;
+export ceiling;
+export pixel;

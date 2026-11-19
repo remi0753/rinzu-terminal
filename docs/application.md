@@ -19,7 +19,7 @@ are later work.
 ## Build and package
 
 Use Apple Silicon macOS with Xcode and the published Rinzu v0.4.0
-toolchain. The portable module lock pins the external rinzu.macos v0.1.1
+toolchain. The portable module lock pins the external rinzu.macos v0.1.2
 SDK.
 
 ```sh
@@ -37,10 +37,22 @@ open "build/Rinzu Terminal.app"
   content-view resize events change terminal dimensions.
 - **Initial renderer** lives in [renderer.rinzu](../packages/desktop/src/renderer.rinzu).
   The renderer and canvas share one Metal device. Textures are rasterized
-  at the current backing scale, and released after GPU completion. The
+  at the current backing scale and cached across completed frames. The
   scope stops and joins drawing before fonts are released. Output and
   resize invalidate the canvas; its frame clock pauses while idle or hidden.
-  The initial 8 by 16 point grid is capped at 128 rows and 255 columns.
+  A shared grid uses CoreText layout metrics and rounds each device-pixel
+  edge independently. It is capped at 128 rows and 255 columns.
+- **Glyph storage** lives in [glyph-cache.rinzu](../packages/desktop/src/glyph-cache.rinzu).
+  The persistent cache holds at most 512 rasters and 8 MiB. Current-frame
+  entries are pinned against eviction. Overflow uses at most 64 MiB of
+  frame-local rasters, retired after GPU completion. A scale change starts
+  a new generation, and color glyphs retain their native colors.
+- **Presentation admission** lives in [presentation.rinzu](../packages/desktop/src/presentation.rinzu).
+  Row identity/revision, palette generation and cursor state determine
+  whether output needs a new frame. DEC 2026 holds the latest complete
+  snapshot until reset or a one-second timeout. Only an active hold needs
+  the scope-owned timeout job. A physical resize still requests a frame
+  when its row and column counts remain unchanged.
 - **Keyboard input** lives in [input.rinzu](../packages/desktop/src/input.rinzu).
   Legacy key encoding is terminal code. The macOS SDK supplies owned raw
   text, native key codes, modifiers and repeat state. Up to 256 unaccepted
@@ -69,3 +81,6 @@ The title resource is resolved through the bundle in AOT. For JIT, run
 from the repository directory or set `RINZU_TERMINAL_RESOURCE_ROOT` to its
 absolute path. [Desktop acceptance](desktop-acceptance.md) describes the
 isolated JIT/AOT and `open` checks.
+
+[Rendering work](rendering.md) records the phase 4 implementation and remaining
+CoreText, atlas, color, recovery and performance gates.

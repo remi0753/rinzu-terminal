@@ -10,45 +10,18 @@ import rinzu_terminal.pty as pty;
 import rinzu_terminal.session as terminal;
 import "input.rinzu" as keyboard;
 import "renderer.rinzu" as painting;
+import "geometry.rinzu" as geometry;
 
 let windowWidth = 720;
 
 let windowHeight = 468;
 
-type Size = {
-    rows: Int,
-    columns: Int,
-    width: Int,
-    height: Int
-};
-
-fn fittingUnits(extent: Float, unit: Int, limit: Int) -> Int {
-    var lower = 0;
-    var upper = limit + 1;
-    while upper - lower > 1 {
-        let middle = (lower + upper) / 2;
-        if Float(middle * unit) <= extent {
-            lower = middle;
-        }
-        else {
-            upper = middle;
-        }
-    }
-    return lower;
+fn terminalSize(width: Float, height: Float) -> geometry.Size {
+    let grid = geometry.Grid.standard();
+    return grid.fit(width, height);
 }
 
-fn terminalSize(width: Float, height: Float) -> Size {
-    let rows = fittingUnits(height - 40.0 - Float(2 * painting.inset), painting.cellHeight, painting.maximumRows);
-    let columns = fittingUnits(width - 24.0 - Float(2 * painting.inset), painting.cellWidth, painting.maximumColumns);
-    return {
-        rows = rows,
-        columns = columns,
-        width = columns * painting.cellWidth,
-        height = rows * painting.cellHeight
-    };
-}
-
-fn loginShell(size: Size) -> pty.LaunchSpec {
+fn loginShell(size: geometry.Size) -> pty.LaunchSpec {
     let home = rinzu.process.setting("HOME", "/");
     let shell = rinzu.process.setting("SHELL", "/bin/zsh");
     let user = rinzu.process.setting("USER", "");
@@ -82,9 +55,10 @@ class Pane {
     private const contentId: Int,
     private const surfaceId: Int,
     private latest: Option<terminal.Frame>,
+    private flushScheduled: Bool,
     width: Float,
     height: Float,
-    size: Size,
+    size: geometry.Size,
     ready: Bool,
     ended: Bool,
     private closing: Bool
@@ -108,7 +82,7 @@ class Pane {
         );
         let caption = self.status.view.setFrame(macos.Rect(x: 12.0, y: 5.0, width: displayWidth - 24.0, height: 19.0));
         if self.ready {
-            let next = terminalSize(displayWidth, displayHeight);
+            let next = self.dimensions(displayWidth, displayHeight);
             try {
                 self.terminal.geometry(next.width, next.height);
                 if next.rows != self.size.rows || next.columns != self.size.columns {
@@ -121,6 +95,7 @@ class Pane {
             }
             self.size = next;
             self.render();
+            let requested = self.output.invalidate();
         }
     }
 
@@ -135,16 +110,47 @@ class Pane {
         }
     }
 
+    fn dimensions(self: Pane, width: Float, height: Float) -> geometry.Size {
+        return self.renderer.grid.fit(width, height);
+    }
+
+    private fn flushLater(self: Pane) {
+        if self.renderer.waiting() && !self.flushScheduled && !self.closing {
+            self.flushScheduled = true;
+            let started = self.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        while self.renderer.waiting() && !job.isStopping() && !self.closing {
+                            if self.renderer.flush() {
+                                let requested = self.output.invalidate();
+                            }
+                            if self.renderer.waiting() {
+                                await rinzu.timer.sleep(25);
+                            }
+                        }
+                    }
+                    finally {
+                        self.flushScheduled = false;
+                    }
+                }
+            );
+        }
+    }
+
     fn redraw(self: Pane) {
         if !self.closing {
-            self.renderer.update(self.frame());
+            let changed = self.renderer.update(self.frame());
+            self.flushLater();
             let requested = self.output.invalidate();
         }
     }
 
     private fn render(self: Pane) {
         self.latest = Option<terminal.Frame>.Some(value: self.terminal.frame());
-        self.redraw();
+        if self.renderer.update(self.frame()) {
+            let requested = self.output.invalidate();
+        }
+        self.flushLater();
     }
 
     private fn message(self: Pane, value: String) {
@@ -347,6 +353,7 @@ class Pane {
                     contentId: content.identity(),
                     surfaceId: output.view.identity(),
                     latest: Option<terminal.Frame>.None(),
+                    flushScheduled: false,
                     width: width,
                     height: height,
                     size: terminalSize(width, height),
@@ -436,7 +443,7 @@ async fn run() {
     let ran = await macos.applicationWithSignals("Rinzu Terminal", Float(windowWidth), Float(windowHeight), showWindow);
 }
 
-export Size;
+export geometry.Size;
 export Pane;
 export terminalSize;
 export loginShell;
@@ -447,3 +454,8 @@ export windowHeight;
 export run;
 export keyboard.Queue;
 export painting.Renderer;
+export geometry.Grid;
+export geometry.Pixels;
+export painting.GlyphCache;
+export painting.Raster;
+export painting.Presentation;

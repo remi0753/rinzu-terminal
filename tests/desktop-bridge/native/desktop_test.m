@@ -1,6 +1,8 @@
 // Test-only injection into this process's own AppKit window and responder.
 #include "desktop_test.h"
 #import <AppKit/AppKit.h>
+#import <QuartzCore/CAMetalLayer.h>
+#include <stdio.h>
 
 static NSWindow *test_window(void) {
   if (![NSThread isMainThread])
@@ -9,6 +11,41 @@ static NSWindow *test_window(void) {
     if (window.visible && window.contentView)
       return window;
   return nil;
+}
+
+static NSView *test_surface(NSView *view) {
+  if ([view.accessibilityIdentifier isEqualToString:@"terminal-output"])
+    return view;
+  for (NSView *child in view.subviews) {
+    NSView *surface = test_surface(child);
+    if (surface)
+      return surface;
+  }
+  return nil;
+}
+
+int64_t rinzu_terminal_test_describe_surface(void) {
+  @autoreleasepool {
+    NSWindow *window = test_window();
+    NSView *surface = test_surface(window.contentView);
+    if (!window || !surface) {
+      fprintf(stderr, "DESKTOP_SURFACE: window=%d surface=%d\n", window != nil,
+              surface != nil);
+      return -1;
+    }
+    CGSize pixels = CGSizeZero;
+    if ([surface.layer isKindOfClass:CAMetalLayer.class])
+      pixels = ((CAMetalLayer *)surface.layer).drawableSize;
+    fprintf(stderr,
+            "DESKTOP_SURFACE: active=%d visible=%d minimized=%d on-space=%d "
+            "occluded=%d hidden=%d bounds=%.2fx%.2f drawable=%.2fx%.2f\n",
+            NSApp.active, window.visible, window.miniaturized,
+            window.onActiveSpace,
+            !(window.occlusionState & NSWindowOcclusionStateVisible),
+            surface.hiddenOrHasHiddenAncestor, surface.bounds.size.width,
+            surface.bounds.size.height, pixels.width, pixels.height);
+    return 0;
+  }
 }
 
 int64_t rinzu_terminal_test_focused(void) {

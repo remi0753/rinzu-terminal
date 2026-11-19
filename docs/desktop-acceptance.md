@@ -36,6 +36,9 @@ The acceptance checks:
   display, wide Japanese cells, and SGR foreground color.
 - Presented Metal frames, window/grid/PTY resize, and application-mode
   cursor-key bytes read back by the shell.
+- Sub-cell window resize, atomic synchronized output and release of a
+  stalled synchronized update. [Rendering work](rendering.md) records
+  these phase 4 additions and their focused tests.
 - Ctrl-C during output, close and quit during continuous output, startup
   cancellation, rejected late input, and zero PTY/native/GPU resources.
 - The same title asset in JIT and a moved, signed AOT bundle after the
@@ -52,7 +55,7 @@ frame counts are not compared as terminal output. This is automated
 desktop acceptance; it does not qualify IME, VoiceOver, pointer selection
 or the phase 4 performance and rendering gates.
 
-## Verification record: 2026-11-19
+## Phase 3 baseline: 2026-11-19 (`9db84b4`)
 
 Environment: Apple Silicon arm64, macOS 26.6.2 (25G83), Xcode 27.2 (27B52),
 and a toolchain bundle exported from the local Rinzu 0.4.0 debug build.

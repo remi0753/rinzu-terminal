@@ -97,8 +97,9 @@ async fn presented(pane: desktop.Pane) {
         if now >= deadline {
             let statistics = pane.output.clock.statistics();
             rinzu.stdio.writeLine(
-                f"frame requests={statistics.requests} ticks={statistics.ticks} retries={statistics.retries}"
+                f"frame requests={statistics.requests} ticks={statistics.ticks} retries={statistics.retries} pending={statistics.pending} visible={statistics.visible} stopped={statistics.stopped}"
             );
+            let described = fixture.describeSurface();
             expect(false, "terminal frame was not presented");
         }
         if now >= nextShow {
@@ -125,6 +126,37 @@ async fn waitPrompt(pane: desktop.Pane) {
         expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "shell prompt did not return");
         await rinzu.timer.sleep(5);
     }
+}
+
+async fn waitNewFrame(pane: desktop.Pane, before: Int) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while pane.output.frames <= before {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "pending terminal frame was not presented");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn synchronizedOutput(pane: desktop.Pane) {
+    line("unsetopt zle; stty -echo; printf 'PH4:%s\\n' QUIET");
+    await waitText(pane, "PH4:QUIET");
+    await waitPrompt(pane);
+    await presented(pane);
+    await rinzu.timer.sleep(100);
+    let before = pane.output.frames;
+    line("printf '\\033[?2026hPH4:%s' HOLD; sleep 0.5; printf '%s\\033[?2026l\\n' RELEASE");
+    await waitText(pane, "PH4:HOLD");
+    await rinzu.timer.sleep(50);
+    expect(pane.output.frames == before, "synchronized output presented an incomplete update");
+    await waitText(pane, "PH4:HOLDRELEASE");
+    await waitNewFrame(pane, before);
+    await waitPrompt(pane);
+    await rinzu.timer.sleep(100);
+    let stalled = pane.output.frames;
+    line("printf '\\033[?2026hPH4:%s\\n' STALL");
+    await waitText(pane, "PH4:STALL");
+    await waitNewFrame(pane, stalled);
+    line("printf '\\033[?2026lPH4:%s\\n' RESUMED; stty echo; setopt zle");
+    await waitText(pane, "PH4:RESUMED");
 }
 
 fn unicodeAndColor(frame: terminal.Frame) -> Bool {
@@ -174,7 +206,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
         await rinzu.timer.sleep(1);
     }
     let changed = pane.scope.window.setContentSize(816.0, 548.0);
-    let wanted = desktop.terminalSize(816.0, 548.0);
+    let wanted = pane.dimensions(816.0, 548.0);
     let deadline = rinzu.io.monotonicMillis() + 15000;
     while pane.size.rows != wanted.rows || pane.size.columns != wanted.columns {
         expect(rinzu.io.monotonicMillis() < deadline, "window resize did not reach the grid");
@@ -184,6 +216,27 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.width == 816.0 && pane.height == 548.0, "surface resize was mistaken for window resize");
     line("printf 'PH3:SIZE:%s\\n' \"$(stty size)\"");
     await waitText(pane, f"PH3:SIZE:{wanted.rows} {wanted.columns}");
+    await presented(pane);
+    while pane.output.drawing {
+        await rinzu.timer.sleep(1);
+    }
+    let resizedFrames = pane.output.frames;
+    let fractional = pane.scope.window.setContentSize(817.0, 549.0);
+    let layoutDeadline = rinzu.io.monotonicMillis() + 15000;
+    while pane.width != 817.0 || pane.height != 549.0 {
+        expect(rinzu.io.monotonicMillis() < layoutDeadline, "sub-cell window resize did not reach layout");
+        await rinzu.timer.sleep(5);
+    }
+    await waitNewFrame(pane, resizedFrames);
+    expect(
+        pane.size.rows == wanted.rows && pane.size.columns == wanted.columns,
+        "sub-cell window resize changed the terminal grid"
+    );
+    while pane.output.drawing {
+        await rinzu.timer.sleep(1);
+    }
+    let restored = pane.scope.window.setContentSize(816.0, 548.0);
+    await synchronizedOutput(pane);
     let raw = "stty -icanon -echo min 1 time 0; printf '\\033[?1hPH3:%s\\n' RAW;";
     let read = "bytes=$(dd bs=1 count=3 2>/dev/null | od -An -tx1 | tr -d ' \\n');";
     line(f"{raw} {read} printf '\\033[?1lPH3:KEY:%s\\n' \"$bytes\"; stty sane");
@@ -194,7 +247,9 @@ async fn drive(pane: desktop.Pane, result: Result) {
     await waitText(pane, "PH3:DONE");
     await presented(pane);
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
-    result.transcript = f"READY;kept:sub;NAV;日本語:red:wide;{wanted.rows}x{wanted.columns};SS3-A;DONE";
+    result
+        .transcript =
+        f"READY;kept:sub;NAV;日本語:red:wide;{wanted.rows}x{wanted.columns};sync:release:timeout;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);
@@ -202,7 +257,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     line("printf 'PH3:%s\\n' AFTERINT");
     await waitText(pane, "PH3:AFTERINT");
     result.transcript = f"{result.transcript};Ctrl-C";
-    line("while true; do printf 'PH3:%s\\n' CLOSELOAD; done");
+    line("printf '\\033[?2026h'; while true; do printf 'PH3:%s\\n' CLOSELOAD; done");
     await waitText(pane, "PH3:CLOSELOAD");
     var quit = 0;
     if result.mode == "quit" {

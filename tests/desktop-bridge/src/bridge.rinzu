@@ -5,8 +5,11 @@ native {
     fn focused() -> Int symbol "rinzu_terminal_test_focused";
 
     fn closeWindow(quit: Int) -> Int symbol "rinzu_terminal_test_close";
+
+    fn describeSurface() -> Int symbol "rinzu_terminal_test_describe_surface";
 }
 
 export injectKey;
 export focused;
 export closeWindow;
+export describeSurface;
