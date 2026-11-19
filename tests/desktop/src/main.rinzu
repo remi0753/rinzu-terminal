@@ -1,0 +1,303 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing;
+import rinzu.timer;
+import rinzu_terminal.desktop as desktop;
+import rinzu_terminal.desktop_test as fixture;
+import rinzu_terminal.pty as pty;
+import rinzu_terminal.session as terminal;
+
+fn expect(ok: Bool, message: String) {
+    rinzu.testing.assertTrue(ok, message);
+}
+
+fn key(code: Int, text: String, modifiers: Int, repeat: Int) {
+    let data = rinzu.string.encodeUtf8(text);
+    expect(fixture.injectKey(code, modifiers, data, rinzu.bytes.byteLength(data), repeat) == 0, "native key injection");
+}
+
+fn typeText(text: String) {
+    var index = 0;
+    while index < rinzu.string.length(text) {
+        switch rinzu.string.get(text, index) {
+            case Option.Some(scalar): {
+                key(0, scalar, 0, 0);
+            }
+            case Option.None: {
+                throw error(1, "missing fixture character");
+            }
+        }
+        index = index + 1;
+    }
+}
+
+fn line(text: String) {
+    typeText(text);
+    key(36, "\r", 0, 0);
+}
+
+fn rowText(row: terminal.PaintRow) -> String {
+    var text = "";
+    for cell in row.cells {
+        var scalar = cell.text;
+        if scalar == "" {
+            scalar = " ";
+        }
+        text = f"{text}{scalar}";
+    }
+    return text;
+}
+
+fn contains(frame: terminal.Frame, needle: String) -> Bool {
+    for row in frame.rows {
+        if rinzu.string.find(rowText(row), needle, 0) != Option<Int>.None() {
+            return true;
+        }
+    }
+    return false;
+}
+
+async fn waitReady(pane: desktop.Pane) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while !pane.ready || fixture.focused() != 1 {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "shell and surface did not become ready");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn waitText(pane: desktop.Pane, text: String) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while !contains(pane.frame(), text) {
+        if pane.ended || rinzu.io.monotonicMillis() >= deadline {
+            let frame = pane.frame();
+            for row in frame.rows {
+                rinzu.stdio.writeLine(rowText(row));
+            }
+            expect(false, f"missing screen output: {text}");
+        }
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn presented(pane: desktop.Pane) {
+    let shown = pane.scope.window.show();
+    let focused = pane.output.view.focus();
+    let frames = pane.output.frames;
+    pane.redraw();
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    var nextShow = rinzu.io.monotonicMillis() + 500;
+    while pane.output.frames <= frames {
+        let now = rinzu.io.monotonicMillis();
+        if now >= deadline {
+            let statistics = pane.output.clock.statistics();
+            rinzu.stdio.writeLine(
+                f"frame requests={statistics.requests} ticks={statistics.ticks} retries={statistics.retries}"
+            );
+            expect(false, "terminal frame was not presented");
+        }
+        if now >= nextShow {
+            let visible = pane.scope.window.show();
+            nextShow = now + 500;
+        }
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn waitPrompt(pane: desktop.Pane) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while true {
+        let frame = pane.frame();
+        switch rinzu.list.get(frame.rows, frame.cursor.row) {
+            case Option.Some(row): {
+                if frame.cursor.column == 4
+                    && rinzu.string.find(rowText(row), "RZ> ", 0) == Option<Int>.Some(value: 0) {
+                    return;
+                }
+            }
+            case Option.None: {}
+        }
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "shell prompt did not return");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+fn unicodeAndColor(frame: terminal.Frame) -> Bool {
+    for row in frame.rows {
+        if rinzu.string.find(rowText(row), "PH3:日本語", 0) != Option<Int>.None() {
+            for cell in row.cells {
+                if cell.text == "日" && cell.columns == 2 && cell.foreground == 0xcd0000 {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+class Result {
+    asset: String,
+    transcript: String,
+    mode: String,
+    accepted: Bool
+}
+
+async fn drive(pane: desktop.Pane, result: Result) {
+    if result.mode == "cancel" {
+        result.accepted = true;
+        pane.stop();
+        return;
+    }
+    await waitReady(pane);
+    let boot = "PS1='RZ> '; unset HISTFILE; bindkey '^[[3~' delete-char; printf 'PH3:%s\\n' READY";
+    line(boot);
+    await waitText(pane, "PH3:READY");
+    line("cd sub; export PHASE3_VALUE=kept; printf 'PH3:%s:%s\\n' \"$PHASE3_VALUE\" \"${PWD:t}\"");
+    await waitText(pane, "PH3:kept:sub");
+    typeText("printf 'PH3:%s\\n' NAVX");
+    key(51, "\u{7f}", 0, 0);
+    key(123, "\u{f702}", 0, 0);
+    key(117, "\u{f728}", 0, 0);
+    key(0, "V", 0, 1);
+    key(36, "\r", 0, 0);
+    await waitText(pane, "PH3:NAV");
+    line("printf '\\033[31mPH3:%s\\033[0m\\n' '日本語'");
+    await waitText(pane, "PH3:日本語");
+    expect(unicodeAndColor(pane.frame()), "Unicode width and SGR color did not reach the renderer frame");
+    await presented(pane);
+    while pane.output.drawing {
+        await rinzu.timer.sleep(1);
+    }
+    let changed = pane.scope.window.setContentSize(816.0, 548.0);
+    let wanted = desktop.terminalSize(816.0, 548.0);
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while pane.size.rows != wanted.rows || pane.size.columns != wanted.columns {
+        expect(rinzu.io.monotonicMillis() < deadline, "window resize did not reach the grid");
+        await rinzu.timer.sleep(5);
+    }
+    await rinzu.timer.sleep(30);
+    expect(pane.width == 816.0 && pane.height == 548.0, "surface resize was mistaken for window resize");
+    line("printf 'PH3:SIZE:%s\\n' \"$(stty size)\"");
+    await waitText(pane, f"PH3:SIZE:{wanted.rows} {wanted.columns}");
+    let raw = "stty -icanon -echo min 1 time 0; printf '\\033[?1hPH3:%s\\n' RAW;";
+    let read = "bytes=$(dd bs=1 count=3 2>/dev/null | od -An -tx1 | tr -d ' \\n');";
+    line(f"{raw} {read} printf '\\033[?1lPH3:KEY:%s\\n' \"$bytes\"; stty sane");
+    await waitText(pane, "PH3:RAW");
+    key(126, "\u{f700}", 0, 0);
+    await waitText(pane, "PH3:KEY:1b4f41");
+    line("printf 'PH3:%s\\n' DONE");
+    await waitText(pane, "PH3:DONE");
+    await presented(pane);
+    expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
+    result.transcript = f"READY;kept:sub;NAV;日本語:red:wide;{wanted.rows}x{wanted.columns};SS3-A;DONE";
+    line("while true; do printf 'PH3:%s\\n' LOAD; done");
+    await waitText(pane, "PH3:LOAD");
+    key(0, "\u{3}", 0x40000, 0);
+    await waitPrompt(pane);
+    line("printf 'PH3:%s\\n' AFTERINT");
+    await waitText(pane, "PH3:AFTERINT");
+    result.transcript = f"{result.transcript};Ctrl-C";
+    line("while true; do printf 'PH3:%s\\n' CLOSELOAD; done");
+    await waitText(pane, "PH3:CLOSELOAD");
+    var quit = 0;
+    if result.mode == "quit" {
+        quit = 1;
+    }
+    result.accepted = true;
+    expect(fixture.closeWindow(quit) == 0, "native close request");
+}
+
+async fn application(app: macos.UiApplication, result: Result) {
+    result.asset = await desktop.title(app.session, rinzu.process.setting("RINZU_TERMINAL_RESOURCE_ROOT", "."));
+    expect(result.asset == "Rinzu Terminal", "JIT/AOT resource fixture differs");
+    let home = rinzu.process.setting("RINZU_PHASE3_HOME", "");
+    expect(home != "", "fixture HOME is required");
+    let width = Float(desktop.windowWidth);
+    let height = Float(desktop.windowHeight);
+    let size = desktop.terminalSize(width, height);
+    let spec = pty.LaunchSpec(
+        executable: "/bin/zsh",
+        arguments: ["-d", "-f", "-i"],
+        environment: [
+            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "ZDOTDIR", value: home),
+            pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin"),
+            pty.EnvEntry(name: "TERM", value: "vt100"),
+            pty.EnvEntry(name: "LANG", value: "en_US.UTF-8")
+        ],
+        cwd: home,
+        login: false,
+        rows: size.rows,
+        columns: size.columns
+    );
+    await desktop.withPane(
+        app,
+        spec,
+        width,
+        height,
+        async fn (pane: desktop.Pane) {
+            let started = pane.scope.start(
+                async fn (job: macos.UiJob) {
+                    await drive(pane, result);
+                }
+            );
+            await pane.dispatch();
+            expect(!pane.ready && pane.queuedBytes() == 0, "close did not stop input");
+            pane.submit(rinzu.bytes.from(b"late input"));
+            expect(pane.queuedBytes() == 0, "late input was admitted");
+        }
+    );
+}
+
+async fn main() {
+    try {
+        let result = Result(
+            asset: "",
+            transcript: "",
+            mode: rinzu.process.setting("RINZU_PHASE3_MODE", "close"),
+            accepted: false
+        );
+        let ran = await macos.application(
+            "Rinzu Terminal Acceptance",
+            Float(desktop.windowWidth),
+            Float(desktop.windowHeight),
+            async fn (app: macos.UiApplication) {
+                await application(app, result);
+            }
+        );
+        expect(result.accepted, "desktop scenario did not finish");
+        let resources = macos.statistics();
+        let transport = pty.resources();
+        expect(
+            resources.sessions == 0
+                && resources.windows == 0
+                && resources.views == 0
+                && resources.devices == 0
+                && resources.commands == 0
+                && resources.bufferBytes == 0
+                && resources.textures == 0
+                && resources.fonts == 0
+                && resources.textLayouts == 0
+                && resources.frameClocks == 0
+                && resources.frameTimers == 0
+                && resources.frameWaiters == 0
+                && transport.sessions == 0
+                && transport.descriptors == 0
+                && transport.children == 0
+                && transport.reactors == 0
+                && transport.waits == 0,
+            "desktop or PTY resources remained live"
+        );
+        rinzu.stdio.writeLine(f"PHASE3:mode={result.mode};asset={result.asset};{result.transcript};resources=0");
+    }
+    catch [problem: Error, ...rest] {
+        let context = rinzu.error.context(problem);
+        let status = rinzu.error.nativeStatus(problem);
+        panic(f"Desktop acceptance: {problem.message}; {context}; {status}");
+    }
+}

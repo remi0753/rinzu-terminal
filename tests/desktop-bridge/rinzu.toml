@@ -1,0 +1,10 @@
+[package]
+name = "rinzu_terminal.desktop_test"
+kind = "sdk"
+language = "0.5"
+entry = "src/bridge.rinzu"
+
+[native.platform.macos]
+sources = ["native/desktop_test.m"]
+headers = ["native/desktop_test.h"]
+frameworks = ["AppKit"]

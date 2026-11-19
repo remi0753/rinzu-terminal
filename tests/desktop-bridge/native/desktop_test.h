@@ -1,0 +1,13 @@
+#ifndef RINZU_TERMINAL_DESKTOP_TEST_H
+#define RINZU_TERMINAL_DESKTOP_TEST_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+int64_t rinzu_terminal_test_key(int64_t code, int64_t modifiers,
+                                const uint8_t *text, size_t length,
+                                int64_t repeat);
+int64_t rinzu_terminal_test_focused(void);
+int64_t rinzu_terminal_test_close(int64_t quit);
+
+#endif

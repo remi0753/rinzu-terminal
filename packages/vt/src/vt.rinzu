@@ -101,6 +101,11 @@ class Terminal {
         return painting.snapshot(engine.state);
     }
 
+    fn applicationCursor(self: Terminal) -> Bool {
+        let engine = self.engine();
+        return engine.state.mode(1);
+    }
+
     fn snapshot(self: Terminal) throws(Error) -> ByteArray {
         let engine = self.engine();
         return view.snapshot(engine.state);

@@ -21,9 +21,8 @@ this directory.
 RINZU_COMPILE_TIMINGS=1 ../../rinzu/target/debug/rinzu run .
 ```
 
-Type a command in the field below the output and press Return. Use
-**Interrupt** to send Ctrl-C to the shell's foreground process. Closing
-the window ends the session.
+Type directly in the terminal and press Return. Backspace, arrow keys and
+Ctrl-C go to the persistent shell. Closing the window ends the session.
 
 The [application guide](docs/application.md) shows how to build a macOS
 app bundle that launches directly from Finder.

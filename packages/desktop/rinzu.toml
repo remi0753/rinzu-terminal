@@ -1,0 +1,11 @@
+[package]
+name = "rinzu_terminal.desktop"
+kind = "sdk"
+language = "0.5"
+entry = "src/desktop.rinzu"
+
+[dependencies]
+"rinzu_terminal.pty" = { path = "../pty" }
+"rinzu_terminal.session" = { path = "../terminal-session" }
+"rinzu_terminal.vt" = { path = "../vt" }
+"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.1/rinzu-macos-0.1.1.tar.gz", integrity = "sha256:d4a1a835cb7eef51ff9fd070e1a6a6ba4e0df584f43759a6232e2aa4cbc9d8b9" }

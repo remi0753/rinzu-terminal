@@ -155,6 +155,10 @@ class Session {
         return self.core.frame();
     }
 
+    fn applicationCursor(self: Session) -> Bool {
+        return self.core.applicationCursor();
+    }
+
     fn geometry(self: Session, width: Int, height: Int) {
         self.core.geometry(width, height);
     }

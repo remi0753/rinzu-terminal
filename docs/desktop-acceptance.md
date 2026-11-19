@@ -1,0 +1,100 @@
+# Phase 3 desktop acceptance
+
+Use Apple Silicon macOS, an unlocked desktop, Metal, Xcode and Rinzu 0.4.0.
+Run all repository formatters and their checks before running tests, as
+required by AGENTS.md. The runner stages inputs and owns all temporary
+applications, logs, reports, compiler caches and synthetic shell homes.
+It removes them and verifies removal on success and failure.
+
+```sh
+rinzu modules sync
+python3 tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu
+```
+
+The product, desktop SDK and fixture have separate portable module locks.
+The runner restores their installed sources offline and requires identical
+macOS SDK locator, archive digest and source inventory pins. It does not
+use a local SDK checkout unless `--sdk` is supplied.
+
+To verify an SDK candidate before publishing it:
+
+```sh
+python3 tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu \
+  --sdk /path/to/rinzu-macos
+```
+
+The fixture uses the same `Pane`, input queue and renderer as the product.
+Its test-only native package sends NSEvents to its own AppKit window and
+focused surface. It never controls another application. That package is
+not a dependency of the product and is not shipped in its app bundle.
+
+The acceptance checks:
+
+- ASCII, Return, Backspace, forward Delete, arrows and repeat delivery
+  through the native event stream and PTY.
+- Multiple real zsh commands, retained environment and cwd, UTF-8 input and
+  display, wide Japanese cells, and SGR foreground color.
+- Presented Metal frames, window/grid/PTY resize, and application-mode
+  cursor-key bytes read back by the shell.
+- Ctrl-C during output, close and quit during continuous output, startup
+  cancellation, rejected late input, and zero PTY/native/GPU resources.
+- The same title asset in JIT and a moved, signed AOT bundle after the
+  source and compiler cache are removed. The AOT bundle is also launched
+  through `open` with a synthetic HOME and an invalid development asset
+  path to verify bundled resource resolution.
+- The signed product bundle excludes the native test injector. After the
+  source and cache are removed, it starts its login shell with a synthetic
+  HOME and exits cleanly on SIGTERM with zero final runtime resources.
+
+The canonical scenario markers and final runtime resource reports must
+match between JIT, direct AOT and `open` AOT. Runtime-dependent timings and
+frame counts are not compared as terminal output. This is automated
+desktop acceptance; it does not qualify IME, VoiceOver, pointer selection
+or the phase 4 performance and rendering gates.
+
+## Verification record: 2026-11-19
+
+Environment: Apple Silicon arm64, macOS 26.6.2 (25G83), Xcode 27.2 (27B52),
+and a toolchain bundle exported from the local Rinzu 0.4.0 debug build.
+All repository formatters and format checks passed before the tests.
+
+The published dependency is
+[rinzu-macos v0.1.1](https://github.com/remi0753/rinzu-macos/releases/tag/v0.1.1),
+tagged at `60caec1`. Its archive SHA-256 is
+`d4a1a835cb7eef51ff9fd070e1a6a6ba4e0df584f43759a6232e2aa4cbc9d8b9`.
+The SDK adds owned raw UTF-8 key text and repeat state in `a149d9f`.
+Terminal key encoding, queues, PTY ownership and rendering stay in this
+repository.
+
+Before pushing and publishing that SDK version, the local SDK, GUI,
+sheets, interrupt and distribution integration suites passed, including
+ASan/UBSan, GPU, cancellation, callback and relocated AOT coverage. The
+distribution suite consumed the exact candidate archive. All nine desktop
+scenarios below also passed against the local candidate before publication.
+One SDK `native-frames` case skipped its presentation check while occluded;
+the multi-window SDK frame case passed. Desktop acceptance requires actual
+completed frames and skipped no scenario.
+
+After publication, the command above restored all three module locks
+offline without `--sdk`. Each lock selected the same published archive and
+source inventory. Product and fixture checks passed, along with all six
+unit tests: three VT frame tests, keyboard mapping, bounded FIFO, and
+1x/2x offscreen GPU rendering and cleanup.
+
+| Scenario             | JIT  | Moved signed AOT | `open` AOT |
+| -------------------- | ---- | ---------------- | ---------- |
+| Close during output  | Pass | Pass             | Pass       |
+| Quit during output   | Pass | Pass             | Pass       |
+| Startup cancellation | Pass | Pass             | Pass       |
+
+The close and quit cases each confirmed retained shell state, native key
+editing and repeat, Japanese UTF-8 with wide red cells, a 31 by 97 grid and
+PTY resize, application-mode Up (`1b4f41`), and Ctrl-C followed by another
+command. Canonical markers matched across all three execution paths.
+Final PTY, native and runtime resource counts were zero.
+
+The separate product bundle passed signature/inventory verification,
+contained no test injector, resolved its bundled title after source/cache
+removal, started its login shell, and exited on SIGTERM with zero final
+runtime resources. The runner removed and verified removal of every staged
+input, application, cache and log after each attempt.

@@ -1,0 +1,449 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.string;
+import rinzu.timer;
+import rinzu_terminal.pty as pty;
+import rinzu_terminal.session as terminal;
+import "input.rinzu" as keyboard;
+import "renderer.rinzu" as painting;
+
+let windowWidth = 720;
+
+let windowHeight = 468;
+
+type Size = {
+    rows: Int,
+    columns: Int,
+    width: Int,
+    height: Int
+};
+
+fn fittingUnits(extent: Float, unit: Int, limit: Int) -> Int {
+    var lower = 0;
+    var upper = limit + 1;
+    while upper - lower > 1 {
+        let middle = (lower + upper) / 2;
+        if Float(middle * unit) <= extent {
+            lower = middle;
+        }
+        else {
+            upper = middle;
+        }
+    }
+    return lower;
+}
+
+fn terminalSize(width: Float, height: Float) -> Size {
+    let rows = fittingUnits(height - 40.0 - Float(2 * painting.inset), painting.cellHeight, painting.maximumRows);
+    let columns = fittingUnits(width - 24.0 - Float(2 * painting.inset), painting.cellWidth, painting.maximumColumns);
+    return {
+        rows = rows,
+        columns = columns,
+        width = columns * painting.cellWidth,
+        height = rows * painting.cellHeight
+    };
+}
+
+fn loginShell(size: Size) -> pty.LaunchSpec {
+    let home = rinzu.process.setting("HOME", "/");
+    let shell = rinzu.process.setting("SHELL", "/bin/zsh");
+    let user = rinzu.process.setting("USER", "");
+    return pty.LaunchSpec(
+        executable: shell,
+        arguments: ["-i"],
+        environment: [
+            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "SHELL", value: shell),
+            pty.EnvEntry(name: "USER", value: user),
+            pty.EnvEntry(name: "LOGNAME", value: rinzu.process.setting("LOGNAME", user)),
+            pty.EnvEntry(name: "PATH", value: rinzu.process.setting("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")),
+            pty.EnvEntry(name: "LANG", value: rinzu.process.setting("LANG", "en_US.UTF-8")),
+            pty.EnvEntry(name: "TERM", value: "vt100")
+        ],
+        cwd: home,
+        login: true,
+        rows: size.rows,
+        columns: size.columns
+    );
+}
+
+/// One window, one PTY and one input owner. All mutable state stays on Main.
+class Pane {
+    const scope: macos.UiScope,
+    const output: macos.Canvas2D,
+    private const renderer: painting.Renderer,
+    private const status: macos.Label,
+    private const terminal: terminal.Session,
+    private const pending: keyboard.Queue,
+    private const contentId: Int,
+    private const surfaceId: Int,
+    private latest: Option<terminal.Frame>,
+    width: Float,
+    height: Float,
+    size: Size,
+    ready: Bool,
+    ended: Bool,
+    private closing: Bool
+
+    async fn layout(self: Pane, width: Float, height: Float) {
+        if width < 300.0 || height < 160.0 || self.closing {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        while self.output.drawing && !self.closing && !self.scope.isStopping() {
+            await rinzu.timer.sleep(1);
+        }
+        if self.closing || self.scope.isStopping() {
+            return;
+        }
+        let displayWidth = self.width;
+        let displayHeight = self.height;
+        let display = self.output.view.setFrame(
+            macos.Rect(x: 12.0, y: 28.0, width: displayWidth - 24.0, height: displayHeight - 40.0)
+        );
+        let caption = self.status.view.setFrame(macos.Rect(x: 12.0, y: 5.0, width: displayWidth - 24.0, height: 19.0));
+        if self.ready {
+            let next = terminalSize(displayWidth, displayHeight);
+            try {
+                self.terminal.geometry(next.width, next.height);
+                if next.rows != self.size.rows || next.columns != self.size.columns {
+                    self.terminal.resize(next.rows, next.columns);
+                }
+            }
+            catch [problem: Error, ...rest] {
+                self.terminal.geometry(self.size.width, self.size.height);
+                rethrow [problem];
+            }
+            self.size = next;
+            self.render();
+        }
+    }
+
+    fn frame(self: Pane) -> terminal.Frame {
+        switch self.latest {
+            case Option.Some(frame): {
+                return frame;
+            }
+            case Option.None: {
+                throw error(1, "terminal frame is not ready");
+            }
+        }
+    }
+
+    fn redraw(self: Pane) {
+        if !self.closing {
+            self.renderer.update(self.frame());
+            let requested = self.output.invalidate();
+        }
+    }
+
+    private fn render(self: Pane) {
+        self.latest = Option<terminal.Frame>.Some(value: self.terminal.frame());
+        self.redraw();
+    }
+
+    private fn message(self: Pane, value: String) {
+        let changed = self.status.setText(value);
+    }
+
+    fn queuedBytes(self: Pane) -> Int {
+        return self.pending.bytes();
+    }
+
+    private fn flush(self: Pane) {
+        while self.ready && self.pending.count() != 0 {
+            switch self.terminal.submit(self.pending.first()) {
+                case pty.Admission.Accepted(sequence): {
+                    self.pending.accepted();
+                }
+                case pty.Admission.Full: {
+                    return;
+                }
+                case pty.Admission.InvalidSize: {
+                    throw error(1, "invalid desktop input frame");
+                }
+                case pty.Admission.Unavailable: {
+                    self.ready = false;
+                    self.pending.close();
+                    self.message("The shell is closing.");
+                    return;
+                }
+            }
+        }
+        if self.ready && self.pending.count() == 0 {
+            self.message("");
+        }
+    }
+
+    fn submit(self: Pane, data: ByteArray) {
+        if !self.ready || self.closing || rinzu.bytes.length(data) == 0 {
+            return;
+        }
+        if !self.pending.append(data) {
+            self.message("Input could not be queued. The shell is busy.");
+            return;
+        }
+        self.flush();
+    }
+
+    async fn pump(self: Pane, job: macos.UiJob) {
+        try {
+            if self.closing || job.isStopping() {
+                return;
+            }
+            self.terminal.start();
+            var done = false;
+            while !done && !job.isStopping() {
+                let event = await self.terminal.nextEvent();
+                switch event {
+                    case pty.Event.Started(pid): {
+                        if !job.isStopping() {
+                            self.ready = true;
+                            await self.layout(self.width, self.height);
+                            if job.isStopping() {
+                                continue;
+                            }
+                            let focused = self.output.view.focus();
+                            self.message("");
+                        }
+                    }
+                    case pty.Event.Output(chunk): {
+                        if !job.isStopping() {
+                            self.render();
+                            self.flush();
+                        }
+                    }
+                    case pty.Event.ReadEof(natural): {
+                        self.ready = false;
+                        self.pending.close();
+                        if !job.isStopping() {
+                            self.render();
+                        }
+                    }
+                    case pty.Event.Failure(fault): {
+                        if !job.isStopping() {
+                            self.message(f"Shell error {fault.systemError}");
+                        }
+                    }
+                    case pty.Event.WriteSettled(receipt): {
+                        if !job.isStopping() {
+                            if receipt.systemError != 0 {
+                                self.message(f"Input error {receipt.systemError}");
+                            }
+                            else {
+                                self.flush();
+                            }
+                        }
+                    }
+                    case pty.Event.Exited(exit): {}
+                    case pty.Event.End: {
+                        done = true;
+                    }
+                }
+            }
+        }
+        finally {
+            self.ready = false;
+            self.pending.close();
+            let report = await self.terminal.close(250);
+            self.ended = true;
+            if !job.isStopping() {
+                self.message(f"Shell ended ({report.exit.termination})");
+            }
+        }
+    }
+
+    fn stop(self: Pane) {
+        if !self.closing {
+            self.closing = true;
+            self.ready = false;
+            self.pending.close();
+            self.terminal.requestClose(250);
+        }
+        self.scope.requestStop();
+    }
+
+    async fn handle(self: Pane, event: macos.UiEvent) {
+        if event.kind == macos.eventQuitRequested {
+            self.stop();
+        }
+        else if event.windowId == self.scope.windowId {
+            if event.kind == macos.eventCloseRequested {
+                self.stop();
+            }
+            else if event.kind == macos.eventResized && event.viewId == self.contentId {
+                // Surface resize events describe the inner view, not the window.
+                await self.layout(event.width, event.height);
+            }
+            else if event.kind == macos.eventKeyDown && event.viewId == self.surfaceId && self.ready && !self.closing {
+                self.submit(
+                    keyboard.encode(event.keyCode, event.text, event.modifiers, self.terminal.applicationCursor())
+                );
+            }
+        }
+    }
+
+    async fn dispatch(self: Pane) {
+        try {
+            await self.scope.dispatch(
+                async fn (owner: macos.UiScope, event: macos.UiEvent) {
+                    await self.handle(event);
+                }
+            );
+        }
+        finally {
+            self.stop();
+        }
+    }
+
+    /// Own the PTY and drawing jobs until the dispatcher and physical GPU work stop.
+    /// A desktop acceptance program can drive the same Pane and native event route.
+    async fn serve(
+        app: macos.UiApplication,
+        spec: pty.LaunchSpec,
+        width: Float,
+        height: Float,
+        body: fn (Pane) -> Future<Unit>
+    ) {
+        let scope = app.primary;
+        let device = scope.session.device();
+        let renderer = painting.Renderer.create(scope.session, device);
+        try {
+            let placeholder = macos.Rect(x: 0.0, y: 0.0, width: 12.0, height: 12.0);
+            let output = scope.canvas2D(
+                device,
+                placeholder,
+                65536,
+                60,
+                macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0),
+                async fn (frame: macos.Frame2D) {
+                    renderer.draw(frame);
+                }
+            );
+            let status = scope.label("Starting the shell…", placeholder);
+            let content = scope.window.contentView();
+            let added = content.addSubview(status.view);
+            let outputLabel = output.view.setAccessibility(
+                "Terminal",
+                "Type to send input to the shell",
+                "terminal-output"
+            );
+            let minimum = scope.window.setMinimumContentSize(520.0, 300.0);
+            let session = terminal.Session.create(spec);
+            var started = false;
+            try {
+                let pane = Pane(
+                    scope: scope,
+                    output: output,
+                    renderer: renderer,
+                    status: status,
+                    terminal: session,
+                    pending: keyboard.Queue.create(),
+                    contentId: content.identity(),
+                    surfaceId: output.view.identity(),
+                    latest: Option<terminal.Frame>.None(),
+                    width: width,
+                    height: height,
+                    size: terminalSize(width, height),
+                    ready: false,
+                    ended: false,
+                    closing: false
+                );
+                await pane.layout(width, height);
+                let registered = scope.start(
+                    async fn (job: macos.UiJob) {
+                        await pane.pump(job);
+                    }
+                );
+                started = true;
+                await body(pane);
+            }
+            finally {
+                session.requestClose(250);
+                scope.requestStop();
+                if started {
+                    let ptySettled = await scope.join();
+                }
+                else {
+                    let report = await session.close(250);
+                }
+            }
+        }
+        finally {
+            scope.requestStop();
+            try {
+                let drawingSettled = await scope.join();
+            }
+            finally {
+                renderer.close();
+            }
+        }
+    }
+}
+
+async fn withPane(
+    app: macos.UiApplication,
+    spec: pty.LaunchSpec,
+    width: Float,
+    height: Float,
+    body: fn (Pane) -> Future<Unit>
+) {
+    await Pane.serve(app, spec, width, height, body);
+}
+
+async fn title(session: macos.Session, developmentRoot: String) -> String {
+    var path = f"{developmentRoot}/assets/title.txt";
+    switch session.resourceRoot() {
+        case Option.Some(root): {
+            path = session.resourcePath("assets/title.txt");
+        }
+        case Option.None: {}
+    }
+    let text = await rinzu.io.readText(path, 128);
+    switch rinzu.list.get(rinzu.string.split(text, "\n"), 0) {
+        case Option.Some(value): {
+            if value != "" && rinzu.string.length(value) <= 64 {
+                return value;
+            }
+        }
+        case Option.None: {}
+    }
+    throw error(1, "invalid terminal title resource");
+}
+
+async fn showWindow(app: macos.UiApplication) {
+    let heading = await title(app.session, rinzu.process.setting("RINZU_TERMINAL_RESOURCE_ROOT", "."));
+    let changed = app.primary.window.setTitle(heading);
+    let width = Float(windowWidth);
+    let height = Float(windowHeight);
+    await withPane(
+        app,
+        loginShell(terminalSize(width, height)),
+        width,
+        height,
+        async fn (pane: Pane) {
+            await pane.dispatch();
+        }
+    );
+}
+
+async fn run() {
+    let ran = await macos.applicationWithSignals("Rinzu Terminal", Float(windowWidth), Float(windowHeight), showWindow);
+}
+
+export Size;
+export Pane;
+export terminalSize;
+export loginShell;
+export title;
+export withPane;
+export windowWidth;
+export windowHeight;
+export run;
+export keyboard.Queue;
+export painting.Renderer;

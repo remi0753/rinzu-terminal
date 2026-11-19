@@ -1,0 +1,58 @@
+{
+  "schema": "rinzu.modules-lock",
+  "version": 1,
+  "packages": [
+    {
+      "name": "rinzu_terminal.desktop",
+      "source": {
+        "path": "."
+      },
+      "declarations_sha256": "d97abe832a7486e0ae1ff8d48b03c8aefbf7d7c9dc35c461dc05c6f304d7c2e1",
+      "dependencies": {
+        "rinzu.macos": 1,
+        "rinzu_terminal.pty": 2,
+        "rinzu_terminal.session": 3,
+        "rinzu_terminal.vt": 4
+      }
+    },
+    {
+      "name": "rinzu.macos",
+      "source": {
+        "archive": {
+          "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.1/rinzu-macos-0.1.1.tar.gz",
+          "sha256": "d4a1a835cb7eef51ff9fd070e1a6a6ba4e0df584f43759a6232e2aa4cbc9d8b9",
+          "tree_sha256": "10475998fa41c199f34caadcc13a42c2129f6365839876a9bae3757943618db1"
+        }
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.pty",
+      "source": {
+        "path": "../pty"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.session",
+      "source": {
+        "path": "../terminal-session"
+      },
+      "declarations_sha256": "939d0a66c287b9cb62663b837e0a869d243eca5d587eb2f33078b1cafab2706b",
+      "dependencies": {
+        "rinzu_terminal.pty": 2,
+        "rinzu_terminal.vt": 4
+      }
+    },
+    {
+      "name": "rinzu_terminal.vt",
+      "source": {
+        "path": "../vt"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    }
+  ]
+}

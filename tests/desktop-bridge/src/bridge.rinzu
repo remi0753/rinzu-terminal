@@ -1,0 +1,12 @@
+native {
+    fn injectKey(code: Int, modifiers: Int, text: ByteArray, length: CSize, repeat: Int)
+        -> Int symbol "rinzu_terminal_test_key";
+
+    fn focused() -> Int symbol "rinzu_terminal_test_focused";
+
+    fn closeWindow(quit: Int) -> Int symbol "rinzu_terminal_test_close";
+}
+
+export injectKey;
+export focused;
+export closeWindow;

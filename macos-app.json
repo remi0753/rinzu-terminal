@@ -4,5 +4,6 @@
   "name": "Rinzu Terminal",
   "version": "0.1.0",
   "build": "1",
-  "minimumSystemVersion": "14.0"
+  "minimumSystemVersion": "14.0",
+  "resources": ["assets/title.txt"]
 }
