@@ -9,6 +9,7 @@ fn same(a: terminal.Frame, b: terminal.Frame) -> Bool {
     if a.generation != b.generation
         || a.columns != b.columns
         || a.background != b.background
+        || a.bell != b.bell
         || a.cursor != b.cursor
         || rinzu.list.length(a.rows) != rinzu.list.length(b.rows) {
         return false;
@@ -51,6 +52,13 @@ class Presentation {
 
     fn waiting(self: Presentation) -> Bool {
         return self.pending != Option<terminal.Frame>.None();
+    }
+
+    fn nextDeadline(self: Presentation) -> Int {
+        if self.waiting() {
+            return self.deadline;
+        }
+        return 0;
     }
 
     private fn publish(self: Presentation, frame: terminal.Frame) -> Bool {
@@ -140,6 +148,8 @@ fn test_presentation_damage_and_synchronized_timeout() {
         rinzu.testing.assertTrue(state.offer(core.frame(), 1101), "reset publishes the complete latest frame");
         core.feed(rinzu.bytes.from(b"\x1b[1D"));
         rinzu.testing.assertTrue(state.offer(core.frame(), 1102), "cursor-only movement redraws");
+        core.feed(rinzu.bytes.from(b"\x07"));
+        rinzu.testing.assertTrue(state.offer(core.frame(), 1102), "bell-only output is presentation damage");
         core.feed(rinzu.bytes.from(b"\x1b]4;1;#00ff00\x07"));
         rinzu.testing.assertTrue(
             state.offer(core.frame(), 1103),

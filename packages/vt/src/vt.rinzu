@@ -173,16 +173,21 @@ fn test_frame_detaches_wide_cells_and_cursor() {
     try {
         terminal.feed(rinzu.string.encodeUtf8("日a\u{1b}[1;2H"));
         let frame = terminal.frame();
+        rinzu.testing.assertEqual<Int>(frame.bell, 0, "initial immutable frame has no bell");
         let row = util.get(frame.rows, 0);
         let cell = util.get(row.cells, 0);
         rinzu.testing.assertTrue(cell.column == 0 && cell.columns == 2 && cell.text == "日", "wide frame cell");
         rinzu.testing.assertTrue(frame.cursor.column == 0 && frame.cursor.columns == 2, "cursor covers its wide cell");
         terminal.feed(rinzu.string.encodeUtf8("X\r\nnext\r\nscroll"));
+        terminal.feed(rinzu.bytes.from(b"\x07\x1b]2;title\x07\x07"));
+        let ringing = terminal.frame();
+        rinzu.testing.assertEqual<Int>(ringing.bell, 2, "BEL controls advance presentation; OSC terminators do not");
         terminal.resize(3, 4);
         terminal.close();
         let retained = util.get(row.cells, 0);
         rinzu.testing.assertEqual<String>(retained.text, "日", "retained frame changed after mutation and close");
         rinzu.testing.assertEqual<Int>(frame.columns, 5, "retained frame dimensions changed");
+        rinzu.testing.assertEqual<Int>(frame.bell, 0, "retained frame bell generation changed");
     }
     finally {
         terminal.close();

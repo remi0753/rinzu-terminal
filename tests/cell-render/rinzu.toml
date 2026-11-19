@@ -8,4 +8,4 @@ version = "0.4.0"
 [dependencies]
 "rinzu_terminal.desktop" = { path = "../../packages/desktop" }
 "rinzu_terminal.cell_mask" = { path = "../../packages/cell-mask" }
-"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.3/rinzu-macos-0.1.3.tar.gz" }
+"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.4/rinzu-macos-0.1.4.tar.gz" }

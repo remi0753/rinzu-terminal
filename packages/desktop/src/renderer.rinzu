@@ -4,6 +4,7 @@ import rinzu.io;
 import rinzu.macos as macos;
 import rinzu.number;
 import rinzu.stdio;
+import rinzu.string;
 import rinzu.testing;
 import rinzu_terminal.session as terminal;
 import rinzu_terminal.cell_mask as cells;
@@ -12,6 +13,7 @@ import rinzu_terminal.vt as vt;
 import "geometry.rinzu" as geometry;
 import "glyph-cache.rinzu" as caching;
 import "presentation.rinzu" as presentation;
+import "presentation-clock.rinzu" as timing;
 
 let cellWidth = 8;
 
@@ -43,6 +45,7 @@ class Renderer {
     private const regular: macos.Font,
     private const bold: macos.Font,
     private const state: presentation.Presentation,
+    const presentationClock: timing.PresentationClock,
     const cache: caching.GlyphCache,
     private const lineThickness: Float,
     const grid: geometry.Grid
@@ -63,6 +66,7 @@ class Renderer {
                         regular: regular,
                         bold: bold,
                         state: presentation.Presentation.create(),
+                        presentationClock: timing.PresentationClock.create(),
                         cache: caching.GlyphCache.create(device, regular, bold),
                         lineThickness: face.underlineThickness,
                         grid: grid
@@ -88,16 +92,65 @@ class Renderer {
         }
     }
 
-    fn update(self: Renderer, frame: terminal.Frame) -> Bool {
-        return self.state.offer(frame, rinzu.io.monotonicMillis());
+    fn update(self: Renderer, frame: terminal.Frame) throws(Error) -> Bool {
+        let now = rinzu.io.monotonicMillis();
+        let changed = self.state.offer(frame, now);
+        if changed {
+            self.synchronize(now);
+        }
+        return changed;
     }
 
     fn waiting(self: Renderer) -> Bool {
-        return self.state.waiting();
+        return self.nextDeadline() != 0;
     }
 
-    fn flush(self: Renderer) -> Bool {
-        return self.state.flush(rinzu.io.monotonicMillis());
+    fn flush(self: Renderer) throws(Error) -> Bool {
+        let now = rinzu.io.monotonicMillis();
+        let changed = self.state.flush(now);
+        if changed {
+            self.synchronize(now);
+        }
+        let animated = self.presentationClock.advance(now);
+        return changed || animated;
+    }
+
+    private fn synchronize(self: Renderer, now: Int) throws(Error) {
+        switch self.state.frame() {
+            case Option.Some(frame): {
+                self.presentationClock.synchronize(frame, now);
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn nextDeadline(self: Renderer) -> Int {
+        if !self.presentationClock.isVisible() {
+            return 0;
+        }
+        let synchronized = self.state.nextDeadline();
+        let animated = self.presentationClock.nextDeadline();
+        if synchronized == 0 || (animated != 0 && animated < synchronized) {
+            return animated;
+        }
+        return synchronized;
+    }
+
+    fn visibility(self: Renderer, visible: Bool, active: Bool) throws(Error) -> Bool {
+        let now = rinzu.io.monotonicMillis();
+        // Expire a hidden synchronized hold before resuming the newest content.
+        let published = self.state.flush(now);
+        if published {
+            self.synchronize(now);
+        }
+        let changed = self.presentationClock.visibility(visible, active, now);
+        return published || changed;
+    }
+
+    fn releaseHiddenFrame(self: Renderer) throws(Error) {
+        if !self.presentationClock.isVisible() {
+            self.cache.releaseFrame();
+        }
     }
 
     private fn glyph(self: Renderer, cell: vt.PaintCell, row: Int, scale: Float) throws(Error) -> caching.Raster {
@@ -124,7 +177,7 @@ class Renderer {
         scale: Float,
         width: Float,
         height: Float
-    ) {
+    ) throws(Error) {
         self.cache.begin(scale);
         batch.setFilter(macos.filterNearest);
         batch.fillRect(macos.Rect(x: 0.0, y: 0.0, width: width, height: height), color(frame.background, 1.0));
@@ -139,7 +192,8 @@ class Renderer {
             y = y + 1;
         }
         let cursor = frame.cursor;
-        if cursor.visible {
+        let cursorDrawn = cursor.visible && self.presentationClock.cursorDrawn();
+        if cursorDrawn {
             var rect = rectangle(self.grid.cell(cursor.row, cursor.column, cursor.columns, scale));
             let stroke = Float(geometry.ceiling(scale));
             if cursor.shape == 1 {
@@ -153,7 +207,10 @@ class Renderer {
         y = 0;
         for row in frame.rows {
             for cell in row.cells {
-                if cell.text != "" && cell.text != " " && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
+                if cell.text != ""
+                    && cell.text != " "
+                    && rinzu.number.bitAnd(cell.attrs, 256) == 0
+                    && (rinzu.number.bitAnd(cell.attrs, 64) == 0 || self.presentationClock.textDrawn()) {
                     let raster = self.glyph(cell, y, scale);
                     let region = raster.region;
                     let metrics = raster.metrics;
@@ -162,7 +219,7 @@ class Renderer {
                     if rinzu.number.bitAnd(cell.attrs, 2) != 0 {
                         alpha = 0.5;
                     }
-                    if cursor.visible && cursor.shape == 0 && cursor.row == y && cursor.column == cell.column {
+                    if cursorDrawn && cursor.shape == 0 && cursor.row == y && cursor.column == cell.column {
                         foreground = cell.background;
                         alpha = 1.0;
                     }
@@ -192,9 +249,12 @@ class Renderer {
             }
             y = y + 1;
         }
+        if self.presentationClock.bellActive() {
+            batch.fillRect(macos.Rect(x: 0.0, y: 0.0, width: width, height: height), color(0xffffff, 48.0 / 255.0));
+        }
     }
 
-    fn draw(self: Renderer, frame: macos.Frame2D) {
+    fn draw(self: Renderer, frame: macos.Frame2D) throws(Error) {
         frame.usePixels();
         switch self.state.frame() {
             case Option.Some(snapshot): {
@@ -205,6 +265,7 @@ class Renderer {
     }
 
     fn close(self: Renderer) {
+        self.presentationClock.close();
         self.state.close();
         try {
             self.cache.close();
@@ -217,6 +278,101 @@ class Renderer {
                 let bold = self.bold.destroy();
             }
         }
+    }
+}
+
+async fn verifyPresentationPixels(session: macos.Session, device: macos.Device) {
+    let core = vt.Terminal.create(1, 2);
+    let renderer = Renderer.create(session, device);
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}[5;38;2;255;0;0;48;2;0;0;255m█\u{1b}[0m\u{1b}[1 q"));
+        let changed = renderer.update(core.frame());
+        let initial = rinzu.io.monotonicMillis();
+        let batch = device.batch2D(16);
+        try {
+            let target = device.texture2D(64, 64, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                var scale = 1;
+                while scale <= 2 {
+                    let now = initial + scale * 1000;
+                    let paused = renderer.presentationClock.visibility(false, true, now);
+                    let resumed = renderer.presentationClock.visibility(true, true, now);
+                    var phase = 0;
+                    while phase < 4 {
+                        if phase == 1 {
+                            let advanced = renderer.presentationClock.advance(now + 500);
+                        }
+                        else if phase == 2 {
+                            core.feed(rinzu.bytes.from(b"\x07"));
+                            renderer.presentationClock.synchronize(core.frame(), now + 501);
+                        }
+                        else if phase == 3 {
+                            let settled = renderer.presentationClock.advance(now + 601);
+                        }
+                        batch.reset(64, 64);
+                        renderer.draw(
+                            macos.Frame2D(
+                                info: macos.FrameInfo(
+                                    sequence: phase + 1,
+                                    width: 64,
+                                    height: 64,
+                                    scale: Float(scale),
+                                    time: 0.0,
+                                    delta: 0.0
+                                ),
+                                batch: batch,
+                                width: 64.0 / Float(scale),
+                                height: 64.0 / Float(scale)
+                            )
+                        );
+                        let rendered = await batch.renderTexture(target, color(0, 1.0));
+                        let cell = renderer.grid.cell(0, 0, 1, Float(scale));
+                        let cursor = renderer.grid.cell(0, 1, 1, Float(scale));
+                        if phase == 0 || phase == 1 || phase == 3 {
+                            var expected = rinzu.bytes.from(b"\x00\x00\xff\xff");
+                            var cursorExpected = rinzu.bytes.from(b"\x00\x00\x00\xff");
+                            if phase == 0 {
+                                expected = rinzu.bytes.from(b"\xff\x00\x00\xff");
+                                cursorExpected = rinzu.bytes.from(b"\xe5\xe5\xe5\xff");
+                            }
+                            rinzu.testing.assertEqual<ByteArray>(
+                                target.read(macos.Scissor(x: cell.x, y: cell.y, width: 1, height: 1)),
+                                expected,
+                                "blink hides foreground while preserving the cell background at both scales"
+                            );
+                            rinzu.testing.assertEqual<ByteArray>(
+                                target.read(macos.Scissor(x: cursor.x, y: cursor.y, width: 1, height: 1)),
+                                cursorExpected,
+                                "cursor pixels follow the presentation phase"
+                            );
+                        }
+                        let corner = target.read(macos.Scissor(x: 0, y: 0, width: 1, height: 1));
+                        var overlay = rinzu.bytes.from(b"\x00\x00\x00\xff");
+                        if phase == 2 {
+                            overlay = rinzu.bytes.from(b"\x30\x30\x30\xff");
+                        }
+                        rinzu.testing.assertEqual<ByteArray>(corner, overlay, "bell is a transient final overlay");
+                        phase = phase + 1;
+                    }
+                    rinzu.testing.assertEqual<Int>(
+                        renderer.cache.rasterized,
+                        scale,
+                        "presentation-only frames reuse the existing raster"
+                    );
+                    scale = scale + 1;
+                }
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        renderer.close();
+        core.close();
     }
 }
 
@@ -281,6 +437,7 @@ async fn test_renderer_offscreen_and_cleanup() {
                         ],
                         background: 0,
                         synchronized: false,
+                        bell: 0,
                         cursor: {
                             row = 0,
                             column = 3,
@@ -396,6 +553,7 @@ async fn test_renderer_offscreen_and_cleanup() {
         finally {
             renderer.close();
         }
+        await verifyPresentationPixels(session, device);
     }
     catch [problem: Error, ...rest] {
         let context = rinzu.error.context(problem);
@@ -432,3 +590,4 @@ export caching.Atlas;
 export caching.AtlasPage;
 export caching.AtlasRegion;
 export presentation.Presentation;
+export timing.PresentationClock;

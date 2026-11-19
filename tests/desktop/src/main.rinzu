@@ -3,6 +3,7 @@ import rinzu.error;
 import rinzu.io;
 import rinzu.list;
 import rinzu.macos as macos;
+import rinzu.number;
 import rinzu.process;
 import rinzu.stdio;
 import rinzu.string;
@@ -137,7 +138,7 @@ async fn waitNewFrame(pane: desktop.Pane, before: Int) {
 }
 
 async fn synchronizedOutput(pane: desktop.Pane) {
-    line("unsetopt zle; stty -echo; printf 'PH4:%s\\n' QUIET");
+    line("unsetopt zle; stty -echo; printf '\\033[2 qPH4:%s\\n' QUIET");
     await waitText(pane, "PH4:QUIET");
     await waitPrompt(pane);
     await presented(pane);
@@ -157,6 +158,86 @@ async fn synchronizedOutput(pane: desktop.Pane) {
     await waitNewFrame(pane, stalled);
     line("printf '\\033[?2026lPH4:%s\\n' RESUMED; stty echo; setopt zle");
     await waitText(pane, "PH4:RESUMED");
+}
+
+async fn presentationScheduling(pane: desktop.Pane) {
+    line("unsetopt zle; stty -echo; printf '\\033[1 q\\033[5mX\\033[25mPH4:%s\\n' BLINK");
+    await waitText(pane, "PH4:BLINK");
+    await waitPrompt(pane);
+    await presented(pane);
+    let blinking = pane.output.frames;
+    await waitNewFrame(pane, blinking);
+    expect(pane.presentationPending(), "visible blinking content did not own a presentation deadline");
+    // A second ordinary SDK window covers this process's terminal window.
+    // The covered terminal remains ordered in; only AppKit occlusion changes.
+    let cover = pane.scope.session.window("Presentation occlusion probe", 1600.0, 1000.0);
+    var coveredFrames = pane.output.frames;
+    try {
+        let covering = cover.show();
+        let deadline = rinzu.io.monotonicMillis() + 15000;
+        while rinzu.number.bitAnd(pane.scope.window.state(), macos.windowOccluded) == 0
+            || pane.presentationPending()
+            || pane.presentationPins() != 0
+            || pane.output.drawing {
+            expect(rinzu.io.monotonicMillis() < deadline, "covered pane retained its presentation deadline");
+            await rinzu.timer.sleep(5);
+        }
+        await rinzu.timer.sleep(100);
+        coveredFrames = pane.output.frames;
+        pane.submit(rinzu.string.encodeUtf8("printf '\\007PH4:%s\\n' COVERED\n"));
+        await waitText(pane, "PH4:COVERED");
+        await rinzu.timer.sleep(600);
+        expect(
+            pane.output.frames == coveredFrames && !pane.presentationPending() && pane.presentationPins() == 0,
+            "occluded output produced frames or timers"
+        );
+    }
+    finally {
+        let retired = cover.destroy();
+    }
+    let uncovered = pane.scope.window.show();
+    let refocused = pane.output.view.focus();
+    await waitNewFrame(pane, coveredFrames);
+    expect(!pane.visualBellActive() && pane.presentationPending(), "uncover did not resume without replaying bells");
+    let hidden = pane.scope.window.hide();
+    await rinzu.timer.sleep(100);
+    let pauseDeadline = rinzu.io.monotonicMillis() + 15000;
+    while pane.presentationPending() || pane.presentationPins() != 0 || pane.output.drawing {
+        expect(rinzu.io.monotonicMillis() < pauseDeadline, "hidden pane retained a frame, pin, job or deadline");
+        await rinzu.timer.sleep(5);
+    }
+    let frames = pane.output.frames;
+    pane.submit(rinzu.string.encodeUtf8("printf '\\007PH4:%s\\n' HIDDEN\n"));
+    await waitText(pane, "PH4:HIDDEN");
+    await rinzu.timer.sleep(600);
+    expect(
+        pane.output.frames == frames && !pane.presentationPending() && pane.presentationPins() == 0,
+        "hidden output produced frames, pins or timers"
+    );
+    let shown = pane.scope.window.show();
+    let focused = pane.output.view.focus();
+    await waitNewFrame(pane, frames);
+    expect(!pane.visualBellActive(), "hidden bell replayed after resume");
+    expect(pane.presentationPending(), "resume did not restart visible blink deadlines");
+    // Remove the blinking cell and cursor before the idle observation window.
+    line("printf '\\033[2J\\033[H\\033[2 qPH4:%s\\n' STEADY");
+    await waitText(pane, "PH4:STEADY");
+    await waitPrompt(pane);
+    await presented(pane);
+    await rinzu.timer.sleep(100);
+    expect(!pane.presentationPending(), "steady visible content retained a presentation timer");
+    let idle = pane.output.frames;
+    await rinzu.timer.sleep(600);
+    expect(pane.output.frames == idle, "steady idle content requested a frame");
+    line("printf '\\007PH4:%s\\n' BELL");
+    await waitText(pane, "PH4:BELL");
+    expect(pane.visualBellActive(), "BEL-only presentation did not start its overlay");
+    let bell = pane.output.frames;
+    await waitNewFrame(pane, bell);
+    await rinzu.timer.sleep(150);
+    expect(!pane.visualBellActive() && !pane.presentationPending(), "bell did not settle without more terminal output");
+    line("stty echo; setopt zle");
+    await waitPrompt(pane);
 }
 
 fn unicodeAndColor(frame: terminal.Frame) -> Bool {
@@ -262,6 +343,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     }
     let restored = pane.scope.window.setContentSize(816.0, 548.0);
     await synchronizedOutput(pane);
+    await presentationScheduling(pane);
     let raw = "stty -icanon -echo min 1 time 0; printf '\\033[?1hPH3:%s\\n' RAW;";
     let read = "bytes=$(dd bs=1 count=3 2>/dev/null | od -An -tx1 | tr -d ' \\n');";
     line(f"{raw} {read} printf '\\033[?1lPH3:KEY:%s\\n' \"$bytes\"; stty sane");
@@ -274,7 +356,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;{wanted.rows}x{wanted.columns};sync:release:timeout;SS3-A;DONE";
+        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);

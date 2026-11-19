@@ -1,0 +1,313 @@
+import rinzu.number;
+import rinzu.testing;
+import rinzu.bytes;
+import rinzu_terminal.session as terminal;
+import rinzu_terminal.vt as vt;
+
+let maximumTime = 9223372036854775807;
+
+fn deadline(now: Int, duration: Int) -> Int {
+    if now == maximumTime {
+        return 0;
+    }
+    if now > maximumTime - duration {
+        return maximumTime;
+    }
+    return now + duration;
+}
+
+fn first(a: Int, b: Int) -> Int {
+    if a == 0 || (b != 0 && b < a) {
+        return b;
+    }
+    return a;
+}
+
+fn blinking(frame: terminal.Frame) -> Bool {
+    for row in frame.rows {
+        for cell in row.cells {
+            if cell.text != ""
+                && cell.text != " "
+                && rinzu.number.bitAnd(cell.attrs, 64) != 0
+                && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Product presentation policy, separate from the SDK's physical frame clock.
+/// No catch-up ticks or hidden bell replay; deadlines exist only for visible work.
+class PresentationClock {
+    private cursor: Option<vt.PaintCursor>,
+    private hasTextBlink: Bool,
+    private lastBell: Int,
+    private cursorDeadline: Int,
+    private textDeadline: Int,
+    private bellDeadline: Int,
+    private lastTime: Int,
+    private observed: Bool,
+    private visible: Bool,
+    private active: Bool,
+    private motionReduced: Bool,
+    private cursorOn: Bool,
+    private textOn: Bool,
+    private bellOn: Bool
+
+    fn create() -> PresentationClock {
+        return PresentationClock(
+            cursor: Option<vt.PaintCursor>.None(),
+            hasTextBlink: false,
+            lastBell: 0,
+            cursorDeadline: 0,
+            textDeadline: 0,
+            bellDeadline: 0,
+            lastTime: 0,
+            observed: false,
+            visible: true,
+            active: true,
+            motionReduced: false,
+            cursorOn: false,
+            textOn: true,
+            bellOn: false
+        );
+    }
+
+    private fn time(self: PresentationClock, now: Int) {
+        if now < 0 || (self.observed && now < self.lastTime) {
+            throw error(1, "presentation time must be monotonic");
+        }
+        self.lastTime = now;
+        self.observed = true;
+    }
+
+    fn isVisible(self: PresentationClock) -> Bool {
+        return self.visible;
+    }
+
+    fn cursorDrawn(self: PresentationClock) -> Bool {
+        return self.visible && self.active && self.cursorOn;
+    }
+
+    fn textDrawn(self: PresentationClock) -> Bool {
+        return !self.visible || self.textOn;
+    }
+
+    fn bellActive(self: PresentationClock) -> Bool {
+        return self.visible && self.bellOn;
+    }
+
+    fn nextDeadline(self: PresentationClock) -> Int {
+        if !self.visible {
+            return 0;
+        }
+        return first(first(self.cursorDeadline, self.textDeadline), self.bellDeadline);
+    }
+
+    private fn resetCursor(self: PresentationClock, now: Int) {
+        self.cursorOn = false;
+        self.cursorDeadline = 0;
+        switch self.cursor {
+            case Option.Some(cursor): {
+                if self.visible && self.active && cursor.visible {
+                    self.cursorOn = true;
+                    if cursor.blink {
+                        self.cursorDeadline = deadline(now, 500);
+                    }
+                }
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn synchronize(self: PresentationClock, frame: terminal.Frame, now: Int) throws(Error) {
+        self.time(now);
+        let cursor = Option<vt.PaintCursor>.Some(value: frame.cursor);
+        let changed = self.cursor != cursor;
+        self.cursor = cursor;
+        if changed {
+            self.resetCursor(now);
+        }
+        let textBlink = blinking(frame);
+        if textBlink != self.hasTextBlink {
+            self.hasTextBlink = textBlink;
+            self.textOn = true;
+            self.textDeadline = 0;
+            if textBlink && self.visible {
+                self.textDeadline = deadline(now, 500);
+            }
+        }
+        if frame.bell < self.lastBell {
+            throw error(1, "presentation bell generation regressed");
+        }
+        if frame.bell > self.lastBell && self.visible && !self.motionReduced {
+            self.bellOn = true;
+            self.bellDeadline = deadline(now, 100);
+        }
+        self.lastBell = frame.bell;
+    }
+
+    fn visibility(self: PresentationClock, visible: Bool, active: Bool, now: Int) throws(Error) -> Bool {
+        self.time(now);
+        if visible == self.visible && active == self.active {
+            return false;
+        }
+        let resumed = visible && !self.visible;
+        self.visible = visible;
+        self.active = active;
+        self.resetCursor(now);
+        if !visible || resumed {
+            self.bellOn = false;
+            self.bellDeadline = 0;
+            self.textOn = true;
+            self.textDeadline = 0;
+            if visible && self.hasTextBlink {
+                self.textDeadline = deadline(now, 500);
+            }
+        }
+        return true;
+    }
+
+    fn reduceMotion(self: PresentationClock, reduced: Bool, now: Int) throws(Error) -> Bool {
+        self.time(now);
+        if self.motionReduced == reduced {
+            return false;
+        }
+        self.motionReduced = reduced;
+        if reduced {
+            self.bellOn = false;
+            self.bellDeadline = 0;
+        }
+        return true;
+    }
+
+    fn advance(self: PresentationClock, now: Int) throws(Error) -> Bool {
+        self.time(now);
+        if !self.visible {
+            return false;
+        }
+        var changed = false;
+        if self.cursorDeadline != 0 && now >= self.cursorDeadline {
+            self.cursorOn = !self.cursorOn;
+            self.cursorDeadline = deadline(now, 500);
+            changed = true;
+        }
+        if self.textDeadline != 0 && now >= self.textDeadline {
+            self.textOn = !self.textOn;
+            self.textDeadline = deadline(now, 500);
+            changed = true;
+        }
+        if self.bellDeadline != 0 && now >= self.bellDeadline {
+            self.bellOn = false;
+            self.bellDeadline = 0;
+            changed = true;
+        }
+        return changed;
+    }
+
+    fn close(self: PresentationClock) {
+        self.visible = false;
+        self.cursor = Option<vt.PaintCursor>.None();
+        self.cursorOn = false;
+        self.bellOn = false;
+        self.textOn = true;
+        self.cursorDeadline = 0;
+        self.textDeadline = 0;
+        self.bellDeadline = 0;
+    }
+}
+
+fn test_presentation_deadlines_blink_bell_pause_and_resume() {
+    let core = vt.Terminal.create(2, 8);
+    let clock = PresentationClock.create();
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[1 q\x1b[5mA"));
+        clock.synchronize(core.frame(), 10);
+        rinzu.testing.assertTrue(clock.cursorDrawn() && clock.textDrawn(), "blink starts visible");
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 510, "cursor and text share their first deadline");
+        rinzu.testing.assertTrue(!clock.advance(509), "no frame before the deadline");
+        rinzu.testing.assertTrue(
+            clock.advance(510) && !clock.cursorDrawn() && !clock.textDrawn(),
+            "both blink phases turn off"
+        );
+        core.feed(rinzu.bytes.from(b"\x07"));
+        clock.synchronize(core.frame(), 520);
+        rinzu.testing.assertTrue(clock.bellActive(), "BEL is presentation damage without a row edit");
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 620, "bell can preempt the blink deadline");
+        clock.synchronize(core.frame(), 600);
+        rinzu.testing.assertTrue(clock.advance(620) && !clock.bellActive(), "repeated snapshots do not extend a bell");
+        rinzu.testing.assertTrue(
+            clock.advance(5000) && clock.cursorDrawn() && clock.textDrawn(),
+            "late tick advances once without catch-up bursts"
+        );
+        let paused = clock.visibility(false, true, 5001);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "hidden presentation owns no deadline");
+        core.feed(rinzu.bytes.from(b"\x07\x07"));
+        clock.synchronize(core.frame(), 5100);
+        rinzu.testing.assertTrue(
+            !clock.advance(6000) && !clock.bellActive(),
+            "hidden bells are consumed without replay"
+        );
+        let resumed = clock.visibility(true, true, 6100);
+        rinzu.testing.assertTrue(
+            clock.cursorDrawn() && clock.textDrawn() && !clock.bellActive(),
+            "resume starts a visible phase"
+        );
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 6600, "resume has a fresh deadline");
+        let inactive = clock.visibility(true, false, 6200);
+        rinzu.testing.assertTrue(!clock.cursorDrawn(), "inactive panes have no cursor");
+        core.feed(rinzu.bytes.from(b"\r\x1b[25mA\x1b[2 q"));
+        clock.synchronize(core.frame(), 6300);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "steady inactive content needs no timer");
+        let active = clock.visibility(true, true, 6400);
+        rinzu.testing.assertTrue(clock.cursorDrawn(), "steady cursor is restored on activation");
+        let reduced = clock.reduceMotion(true, 6500);
+        core.feed(rinzu.bytes.from(b"\x07"));
+        clock.synchronize(core.frame(), 6600);
+        rinzu.testing.assertTrue(
+            !clock.bellActive() && clock.nextDeadline() == 0,
+            "reduced motion suppresses bell animation"
+        );
+        let normal = clock.reduceMotion(false, 6700);
+        clock.synchronize(core.frame(), 6800);
+        rinzu.testing.assertTrue(!clock.bellActive(), "changing preferences does not replay bells");
+        var rejected = false;
+        try {
+            let regressed = clock.advance(6799);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "regressing time is rejected");
+        clock.close();
+        rinzu.testing.assertTrue(
+            !clock.cursorDrawn() && clock.nextDeadline() == 0,
+            "close clears all presentation work"
+        );
+    }
+    finally {
+        clock.close();
+        core.close();
+    }
+}
+
+fn test_presentation_deadline_saturates_without_overflow() {
+    let core = vt.Terminal.create(1, 2);
+    let clock = PresentationClock.create();
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[1 q\x07"));
+        clock.synchronize(core.frame(), maximumTime - 1);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), maximumTime, "deadline saturates at the signed bound");
+        let advanced = clock.advance(maximumTime);
+        rinzu.testing.assertTrue(advanced && !clock.bellActive(), "the final representable tick settles the bell");
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "no deadline can be armed beyond the time domain");
+        rinzu.testing.assertTrue(!clock.advance(maximumTime), "the maximum tick does not spin");
+    }
+    finally {
+        clock.close();
+        core.close();
+    }
+}
+
+export PresentationClock;

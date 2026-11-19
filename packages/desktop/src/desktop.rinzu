@@ -3,6 +3,7 @@ import rinzu.error;
 import rinzu.io;
 import rinzu.list;
 import rinzu.macos as macos;
+import rinzu.number;
 import rinzu.process;
 import rinzu.string;
 import rinzu.timer;
@@ -135,6 +136,41 @@ class Pane {
                 }
             );
         }
+    }
+
+    /// Pause product deadlines along with the SDK's physical frame admission.
+    async fn refreshPresentation(self: Pane) {
+        let flags = self.scope.window.state();
+        let visible = rinzu.number.bitAnd(flags, macos.windowVisible) != 0
+            && rinzu.number.bitAnd(flags, macos.windowMinimized) == 0
+            && rinzu.number.bitAnd(flags, macos.windowOccluded) == 0
+            && !self.output.view.isHidden();
+        let active = rinzu.number.bitAnd(flags, macos.windowKey) != 0;
+        let changed = self.renderer.visibility(visible, active);
+        if !visible {
+            while self.output.drawing && !self.closing && !self.scope.isStopping() {
+                await rinzu.timer.sleep(1);
+            }
+            if !self.output.drawing {
+                self.renderer.releaseHiddenFrame();
+            }
+        }
+        if changed && visible && !self.closing {
+            let requested = self.output.invalidate();
+        }
+        self.flushLater();
+    }
+
+    fn presentationPending(self: Pane) -> Bool {
+        return self.renderer.waiting() || self.flushScheduled;
+    }
+
+    fn visualBellActive(self: Pane) -> Bool {
+        return self.renderer.presentationClock.bellActive();
+    }
+
+    fn presentationPins(self: Pane) -> Int {
+        return self.renderer.cache.pinnedCount();
     }
 
     fn redraw(self: Pane) {
@@ -286,6 +322,9 @@ class Pane {
                 // Surface resize events describe the inner view, not the window.
                 await self.layout(event.width, event.height);
             }
+            else if event.kind == macos.eventWindowState {
+                await self.refreshPresentation();
+            }
             else if event.kind == macos.eventKeyDown && event.viewId == self.surfaceId && self.ready && !self.closing {
                 self.submit(
                     keyboard.encode(event.keyCode, event.text, event.modifiers, self.terminal.applicationCursor())
@@ -361,6 +400,7 @@ class Pane {
                     ended: false,
                     closing: false
                 );
+                await pane.refreshPresentation();
                 await pane.layout(width, height);
                 let registered = scope.start(
                     async fn (job: macos.UiJob) {
@@ -463,3 +503,4 @@ export painting.Atlas;
 export painting.AtlasPage;
 export painting.AtlasRegion;
 export painting.Presentation;
+export painting.PresentationClock;

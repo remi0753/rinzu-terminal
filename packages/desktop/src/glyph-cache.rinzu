@@ -56,6 +56,7 @@ class GlyphCache {
     private scale: Float,
     private epoch: Int,
     private pinned: Int,
+    private frameOpen: Bool,
     private closed: Bool,
     generation: Int,
     bytes: Int,
@@ -98,6 +99,7 @@ class GlyphCache {
             scale: 0.0,
             epoch: 0,
             pinned: 0,
+            frameOpen: false,
             closed: false,
             generation: 0,
             bytes: 0,
@@ -139,6 +141,23 @@ class GlyphCache {
         }
         self.epoch = self.epoch + 1;
         self.pinned = 0;
+        self.frameOpen = true;
+    }
+
+    /// The caller must settle physical GPU work before releasing the frame.
+    /// Keep reusable atlas pages, but retire overflow and all current-frame pins.
+    fn releaseFrame(self: GlyphCache) throws(Error) {
+        if self.closed || !self.frameOpen {
+            return;
+        }
+        self.retireTransient();
+        self.epoch = self.epoch + 1;
+        self.pinned = 0;
+        self.frameOpen = false;
+    }
+
+    fn pinnedCount(self: GlyphCache) -> Int {
+        return self.pinned + rinzu.map.length(self.transient);
     }
 
     private fn evictOldest(self: GlyphCache) throws(Error) -> Bool {
@@ -264,7 +283,7 @@ class GlyphCache {
     }
 
     fn cell(self: GlyphCache, scalar: Int, width: Int, height: Int, thickness: Int) throws(Error) -> Raster {
-        if self.closed || self.epoch == 0 {
+        if self.closed || !self.frameOpen {
             throw error(1, "invalid terminal cell mask frame");
         }
         let key = f"cell:{scalar}:{width}:{height}:{thickness}";
@@ -295,7 +314,7 @@ class GlyphCache {
     }
 
     fn get(self: GlyphCache, text: String, bold: Bool) throws(Error) -> Raster {
-        if self.closed || self.epoch == 0 || text == "" || rinzu.string.utf8ByteLength(text) > 8192 {
+        if self.closed || !self.frameOpen || text == "" || rinzu.string.utf8ByteLength(text) > 8192 {
             throw error(1, "invalid terminal glyph request");
         }
         let key = f"text:{bold}:{text}";
@@ -356,6 +375,8 @@ class GlyphCache {
     fn close(self: GlyphCache) throws(Error) {
         if !self.closed {
             self.closed = true;
+            self.frameOpen = false;
+            self.pinned = 0;
             try {
                 self.retireTransient();
             }
@@ -425,8 +446,21 @@ async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
                         && identity(cache.get("C", false)) == c,
                     "pressure cannot evict current-frame glyphs"
                 );
+                cache.releaseFrame();
+                cache.releaseFrame();
+                rinzu.testing.assertTrue(
+                    cache.transientBytes == 0 && cache.pinnedCount() == 0,
+                    "a settled hidden frame retires overflow and pins without another draw"
+                );
+                var pausedRejected = false;
+                try {
+                    let paused = cache.get("A", false);
+                }
+                catch [problem: Error, ...rest] {
+                    pausedRejected = true;
+                }
+                rinzu.testing.assertTrue(pausedRejected, "paused frames cannot acquire new pins");
                 cache.begin(1.0);
-                rinzu.testing.assertTrue(cache.transientBytes == 0, "settlement retires frame-local glyphs");
                 rinzu.testing.assertEqual<Int>(identity(cache.get("A", false)), a, "warm frame reuses its raster");
                 let replaced = identity(cache.get("C", false));
                 rinzu.testing.assertTrue(replaced != c && cache.evicted == 1, "unpinned old entries can be evicted");

@@ -3,7 +3,7 @@
 Phase 4 is in progress. Rendering uses shared glyph atlases, bounded raster
 reuse, common grid geometry and synchronized presentation. It uses the
 macOS SDK's generic texture and text APIs. Terminal grid, atlas/cache placement and
-synchronized-output policy live in this repository.
+synchronized-output, cursor/text blink and visual-bell policy live in this repository.
 
 ## Grid geometry
 
@@ -107,10 +107,52 @@ one-second deadline; later output cannot postpone it. After timeout,
 updates publish normally until synchronization resets. The timeout is
 checked on Main, so it is not a real-time scheduling guarantee.
 
-A scope-owned job checks the deadline only while a hold exists and stops
-with the pane. Physical window resizing explicitly invalidates the canvas,
-even when no terminal cell count changes. Idle output requires no polling
-job. Cursor/text blinking and bell overlays are still pending.
+A scope-owned job checks active deadlines and stops with the pane. Physical
+window resizing explicitly invalidates the canvas, even when no terminal cell
+count changes. Steady idle output requires no polling job.
+
+`presentation-clock.rinzu` owns 500 ms cursor/text phases and a 100 ms visual
+bell. The immutable VT frame carries the monotonic BEL counter; OSC BEL
+terminators do not increment it. Bell-only output is presentation damage. A
+cursor move or style change starts a visible phase. Unchanged frames preserve
+their existing deadlines. Late ticks advance once from the observed time, with
+no catch-up burst. The bell is the final white overlay (alpha 48/255), and
+blinking foreground preserves the cell background. These frames reuse cached
+rasters.
+
+The window's visible, minimized, occluded and key state control the product
+clock. A hidden view also pauses when `Pane.refreshPresentation()` is called
+after changing its visibility. Paused panes own no presentation deadline or
+continuing timeout job, and consume hidden bell generations. Resume presents
+the newest complete frame with a fresh visible blink phase. An inactive pane
+keeps text/bell presentation but owns no cursor deadline. The current single
+scope job checks active deadlines at most every 25 ms; this remains a Main
+scheduler, with no display-link or hard real-time guarantee. It stops entirely
+when no synchronization hold, blinking foreground/cursor or bell remains.
+Clock arithmetic rejects regressing time and saturates at the signed time bound.
+The clock supports suppressing visual bells for reduced motion; wiring system
+accessibility preferences remains later application work.
+
+After physical drawing settles, pause also releases the frame's glyph pins and
+overflow atlas. Reusable persistent pages remain cached. Acquiring a glyph while
+the frame is released is rejected until the next `begin`; resume re-pins warm
+entries without rasterizing them again. The visibility handler waits for canvas
+settlement before touching these resources.
+
+Renderer and clock operations declare their ordinary `throws(Error)` boundary.
+Sampling the local debug compiler showed its Future responsibility analysis
+replaying synchronous drawing bodies inside nested test loops when those
+boundaries were inferred. Explicit contracts let that analysis use checked
+summaries. This changes static analysis cost; the drawing algorithm and runtime
+resource ownership remain Rinzu.
+
+The SDK addition for this path is generic AppKit occlusion state in
+`Window.state()` and `eventWindowState.flags` (`windowOccluded`). Previously
+occlusion-only notifications refreshed the physical frame clock but were
+deduplicated out of the public event queue. Rinzu could therefore inspect
+physical visibility only by polling, without a notification to re-arm a paused
+product clock. The new state bit preserves those transitions; all terminal
+deadlines, cursor policy, blink and bell logic remain Rinzu.
 
 ## Drawable resize admission
 
@@ -357,12 +399,54 @@ excluded the test injector and legacy native mask entries, and passed shell
 startup and SIGTERM teardown. Each isolated run removed its copied inputs,
 generated binaries, caches, readbacks and reports and verified their absence.
 
+### Rinzu presentation clock continuation: 2026-11-20
+
+All fifteen unit contracts passed on the same local toolchain, including 64-bit
+time saturation, monotonic clocks, cursor/text phase changes, bell coalescing,
+pause/resume, inactive cursor policy, reduced-motion suppression and closing.
+The actual Metal renderer checked opaque foreground/background/cursor pixels
+and bell overlay/expiry at 1x/2x, with no extra rasterization for phase-only
+frames. The glyph-cache contract checked idempotent settled-frame release,
+zero pins/overflow and rejection of new pins until the next frame.
+
+Before SDK publication, all nine JIT/relocated signed AOT/`open` scenarios
+passed against the local candidate. In each close/quit scenario, a second
+ordinary SDK window fully covered the terminal window while it remained
+ordered in. Covered and hidden output, including BEL, produced no continuing
+frames, pins or presentation deadlines after settlement. Uncover/show restored
+content and visible phases without replaying hidden bells. Steady idle content
+requested no frames, and a visible bell expired without further PTY output.
+The existing resize, synchronized release/timeout, input, shell and shutdown
+contracts also passed. Canonical state/output matched and final PTY/native/
+runtime resources were zero. The separate product bundle passed signature,
+inventory, source/cache removal, shell-startup and SIGTERM checks.
+
+The generic SDK candidate passed 65 integration, 42 GUI and 47 sheets/window-
+state cases without skips, plus 12 interrupt modes, including real Metal and
+ASan/UBSan. API comparison found zero breaking candidates. Its exact seven-file
+source archive passed registration, offline restoration, all eight samples,
+JIT, relocated signed AOT and tamper rejection before publication.
+
+[SDK v0.1.4](https://github.com/remi0753/rinzu-macos/releases/tag/v0.1.4) is tagged
+at `ee4b11e`. Its tested and published archive SHA-256 is
+`2ab4e5bf073e61491f104ecdb363d5ac1eb6ab41efe264fe28b2d1c1adb67f60`.
+All four consumers select that public URL, digest and source inventory.
+
+After publication, all nine desktop scenarios and the relocated product's
+startup/teardown passed again using those public pins without a local SDK
+override. Output and terminal state matched; all final resources were zero.
+The 434-scalar Metal corpus also passed against the public archive in JIT and
+relocated AOT at both scales, with channel delta zero, byte-identical warm
+frames and no extra rasterization. All isolated source copies, executables,
+bundles, compiler caches, readbacks and reports were removed and removal verified.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs the font catalog, run/glyph/cluster metrics,
 instance draws and sRGB targets/surfaces. Product
 work includes font fallback/axes and shaping boundaries, packed instances, partial
-damage and overlays, automatic device/font recovery, blink/bell scheduling,
-and multi-pane fairness. P3 and linear-light CPU/GPU goldens and GPU failure
+damage and selection/preedit/decorative overlays, automatic device/font recovery,
+and multi-pane fairness. System accessibility preferences still need application
+integration. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements
 and final performance gates have not been measured by these tests.

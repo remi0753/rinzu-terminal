@@ -43,6 +43,9 @@ The acceptance checks:
   text and SGR color, plus an adjacent private-use scalar that retains the
   CoreText fallback path. The full 434-scalar image corpus is checked by
   `tools/test_cell_render.py` in JIT and relocated AOT at 1x/2x.
+- Cursor/text blink, visual-bell expiry without further output, hidden/occluded output
+  with zero frames and presentation timers, visible-phase resume without bell
+  replay, and a steady idle observation window with no requested frames.
 - Ctrl-C during output, close and quit during continuous output, startup
   cancellation, rejected late input, and zero PTY/native/GPU resources.
 - The same title asset in JIT and a moved, signed AOT bundle after the
