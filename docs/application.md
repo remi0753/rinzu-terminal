@@ -31,6 +31,11 @@ open "build/Rinzu Terminal.app"
 
 ## Application structure
 
+Application behavior and rendering geometry are implemented in Rinzu so that
+this project can measure the language's current capabilities. Native code is
+reserved for necessary OS/FFI operations exposed through general-purpose SDK
+APIs. Cell-mask selection and rasterization are Rinzu application code.
+
 - **Application entry** lives in [src/main.rinzu](../src/main.rinzu).
   The entry runs the shared [desktop package](../packages/desktop), which
   owns the one-window/one-pane lifecycle and routes native events. Only

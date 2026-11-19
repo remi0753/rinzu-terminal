@@ -122,6 +122,8 @@ def product_smoke(bundle, work, env):
             for forbidden in (
                 b"rinzu_terminal.desktop_test",
                 b"rinzu_terminal_test_key",
+                b"rinzu_terminal_cell_mask_create",
+                b"rinzu_terminal_cell_mask_destroy",
             ):
                 assert forbidden not in data, (path, forbidden)
     home = Path(env["HOME"])

@@ -473,7 +473,6 @@ async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
                     !fontOwned.gridAligned && fontOwned.serial != mask.serial,
                     "font and cell geometry use separate cache namespaces"
                 );
-                rinzu.testing.assertEqual<Int>(cells.liveBytes(), 0, "native coverage buffers retire after upload");
             }
             finally {
                 cache.close();

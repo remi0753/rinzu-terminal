@@ -146,8 +146,7 @@ async fn run() {
             && stats.textLayouts == 0
             && stats.textureBytes == 0
             && stats.bufferBytes == 0
-            && stats.commands == 0
-            && cells.liveBytes() == 0,
+            && stats.commands == 0,
         "corpus resources retired completely"
     );
     rinzu.stdio.writeLine("CELL-RENDER:434:1x:2x:warm:alpha8:resources=0");

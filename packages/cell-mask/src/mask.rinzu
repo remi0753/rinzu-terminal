@@ -1,20 +1,8 @@
 import rinzu.bytes;
 import rinzu.string;
 import rinzu.testing;
-
-native {
-    opaque Handle;
-
-    fn create(scalar: Int, width: Int, height: Int, thickness: Int) -> Handle symbol "rinzu_terminal_cell_mask_create";
-
-    fn size(handle: Handle) -> Int symbol "rinzu_terminal_cell_mask_size";
-
-    fn bytes(handle: Handle) -> ByteArray symbol "rinzu_terminal_cell_mask_bytes";
-
-    fn destroy(handle: Handle) -> Unit symbol "rinzu_terminal_cell_mask_destroy";
-
-    fn liveBytes() -> Int symbol "rinzu_terminal_cell_mask_live_bytes";
-}
+import "canvas.rinzu" as draw;
+import "glyphs.rinzu" as glyphs;
 
 type Mask = {
     width: Int,
@@ -71,21 +59,13 @@ fn raster(scalar: Int, width: Int, height: Int, thickness: Int) throws(Error) ->
         || thickness > height {
         throw error(1, "invalid terminal cell mask request");
     }
-    let handle = create(scalar, width, height, thickness);
-    try {
-        if size(handle) != width * height {
-            throw error(1, "terminal cell mask allocation failed");
-        }
-        let coverage = bytes(handle);
-        return {
-            width = width,
-            height = height,
-            coverage = coverage
-        };
-    }
-    finally {
-        destroy(handle);
-    }
+    let canvas = draw.create(width, height, thickness);
+    glyphs.paint(canvas, scalar);
+    return {
+        width = width,
+        height = height,
+        coverage = draw.bytes(canvas)
+    };
 }
 
 fn test_cell_masks_classification_owned_bytes_and_bounds() {
@@ -120,19 +100,71 @@ fn test_cell_masks_classification_owned_bytes_and_bounds() {
         rinzu.bytes.allIn(blank.coverage, rinzu.bytes.from(b"\x00")),
         "blank braille is transparent"
     );
-    rinzu.testing.assertEqual<Int>(liveBytes(), 0, "native input buffers retire before the owned bytes are returned");
-    var rejected = false;
-    try {
-        let invalid = raster(0xe0c0, 8, 16, 1);
+    let maximum = raster(0x2588, 4096, 4096, 1);
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(maximum.coverage) == 16777216
+            && rinzu.bytes.allIn(maximum.coverage, rinzu.bytes.from(b"\xff"))
+            && rinzu.bytes.allIn(full.coverage, rinzu.bytes.from(b"\xff")),
+        "maximum coverage is bounded and older immutable snapshots remain valid"
+    );
+    let invalids: List<
+        {
+            code: Int,
+            width: Int,
+            height: Int,
+            thickness: Int
+        }
+    > = [
+        {
+            code = 0xe0c0,
+            width = 8,
+            height = 16,
+            thickness = 1
+        },
+        {
+            code = 0x2588,
+            width = 0,
+            height = 15,
+            thickness = 1
+        },
+        {
+            code = 0x2588,
+            width = 4097,
+            height = 15,
+            thickness = 1
+        },
+        {
+            code = 0x2588,
+            width = 9223372036854775807,
+            height = 9223372036854775807,
+            thickness = 1
+        },
+        {
+            code = 0x2588,
+            width = 7,
+            height = 15,
+            thickness = 8
+        },
+        {
+            code = 0x2588,
+            width = 7,
+            height = 15,
+            thickness = 0
+        }
+    ];
+    for request in invalids {
+        var rejected = false;
+        try {
+            let invalid = raster(request.code, request.width, request.height, request.thickness);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid geometry is rejected before rasterization");
     }
-    catch [problem: Error, ...rest] {
-        rejected = true;
-    }
-    rinzu.testing.assertTrue(rejected && liveBytes() == 0, "invalid requests allocate no mask");
 }
 
 export Mask;
 export supports;
 export scalar;
 export raster;
-export liveBytes;

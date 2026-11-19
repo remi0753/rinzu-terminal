@@ -1,0 +1,669 @@
+import rinzu.list;
+import rinzu.number;
+import "canvas.rinzu" as draw;
+
+fn fraction(numerator: Int, denominator: Int, extent: Int) -> Int {
+    return (numerator * extent * 2 + denominator) / (denominator * 2);
+}
+
+fn steps(canvas: draw.Canvas) -> Int {
+    return draw.maximum(8, draw.minimum(128, draw.maximum(canvas.width, canvas.height)));
+}
+
+fn powerline(canvas: draw.Canvas, scalar: Int) throws(Error) {
+    let w = Float(canvas.width);
+    let h = Float(canvas.height);
+    var points: List<draw.Point> = [];
+    var base = scalar;
+    let mirror = scalar == 0xe0b2
+        || scalar == 0xe0b3
+        || scalar == 0xe0b6
+        || scalar == 0xe0b7
+        || scalar == 0xe0ba
+        || scalar == 0xe0bb
+        || scalar == 0xe0bd
+        || scalar == 0xe0be
+        || scalar == 0xe0d4;
+    if scalar == 0xe0b2
+        || scalar == 0xe0b3
+        || scalar == 0xe0b6
+        || scalar == 0xe0b7
+        || scalar == 0xe0ba
+        || scalar == 0xe0bb
+        || scalar == 0xe0be {
+        base = base - 2;
+    }
+    if scalar == 0xe0bd || scalar == 0xe0bf {
+        base = 0xe0b9;
+    }
+    if scalar == 0xe0d4 {
+        base = 0xe0d2;
+    }
+    if base == 0xe0b0 || base == 0xe0b1 {
+        points = [{ x = 0.0, y = 0.0 }, { x = w, y = h / 2.0 }, { x = 0.0, y = h }];
+        if base == 0xe0b0 {
+            draw.polygon(canvas, points);
+            draw.rect(canvas, 0, 0, 1, canvas.height, 255);
+        }
+        else {
+            draw.polyline(canvas, points);
+        }
+    }
+    else if base == 0xe0b4 || base == 0xe0b5 {
+        let radius = draw.low(w, h / 2.0);
+        var inset = 0.0;
+        if base == 0xe0b5 {
+            inset = draw.low(1.0, w);
+        }
+        let k = 0.5522847498307936;
+        let count = steps(canvas);
+        points = rinzu.list.append(points, { x = 0.0, y = 0.0 });
+        if base == 0xe0b5 {
+            points = rinzu.list.append(points, { x = inset, y = 0.0 });
+        }
+        var first = 1;
+        while first <= count {
+            points = rinzu.list.append(
+                points,
+                draw.cubic(
+                    { x = inset, y = 0.0 },
+                    { x = radius * k, y = 0.0 },
+                    { x = radius, y = radius - radius * k },
+                    { x = radius, y = radius },
+                    Float(first) / Float(count)
+                )
+            );
+            first = first + 1;
+        }
+        points = rinzu.list.append(points, { x = radius, y = h - radius });
+        var second = 1;
+        while second <= count {
+            points = rinzu.list.append(
+                points,
+                draw.cubic(
+                    { x = radius, y = h - radius },
+                    {
+                        x = radius,
+                        y = h - radius + radius * k
+                    },
+                    { x = radius * k, y = h },
+                    { x = inset, y = h },
+                    Float(second) / Float(count)
+                )
+            );
+            second = second + 1;
+        }
+        if base == 0xe0b5 {
+            points = rinzu.list.append(points, { x = 0.0, y = h });
+            draw.polyline(canvas, points);
+        }
+        else {
+            draw.polygon(canvas, points);
+            draw.rect(canvas, 0, 0, 1, canvas.height, 255);
+        }
+    }
+    else if base == 0xe0b8 || base == 0xe0bc {
+        var tip = 0.0;
+        if base == 0xe0b8 {
+            tip = h;
+        }
+        draw.polygon(canvas, [{ x = 0.0, y = 0.0 }, { x = w, y = tip }, { x = 0.0, y = h }]);
+        draw.rect(canvas, 0, 0, 1, canvas.height, 255);
+    }
+    else if base == 0xe0b9 {
+        draw.line(canvas, -0.5, -0.5, w + 0.5, h + 0.5, Float(canvas.thickness));
+    }
+    else if base == 0xe0d2 {
+        let upper = h / 2.0 - Float(canvas.thickness) / 2.0;
+        let lower = h / 2.0 + Float(canvas.thickness) / 2.0;
+        draw.polygon(
+            canvas,
+            [{ x = 0.0, y = 0.0 }, { x = w, y = 0.0 }, { x = w / 2.0, y = upper }, { x = 0.0, y = upper }]
+        );
+        draw.polygon(
+            canvas,
+            [{ x = 0.0, y = h }, { x = w, y = h }, { x = w / 2.0, y = lower }, { x = 0.0, y = lower }]
+        );
+    }
+    if mirror {
+        draw.flip(canvas);
+    }
+}
+
+fn block(canvas: draw.Canvas, scalar: Int) throws(Error) {
+    let w = canvas.width;
+    let h = canvas.height;
+    if scalar == 0x2580 {
+        draw.rect(canvas, 0, 0, w, fraction(1, 2, h), 255);
+    }
+    else if scalar <= 0x2587 {
+        draw.rect(canvas, 0, h - fraction(scalar - 0x2580, 8, h), w, h, 255);
+    }
+    else if scalar == 0x2588 {
+        draw.rect(canvas, 0, 0, w, h, 255);
+    }
+    else if scalar <= 0x258f {
+        draw.rect(canvas, 0, 0, fraction(0x2590 - scalar, 8, w), h, 255);
+    }
+    else if scalar == 0x2590 {
+        draw.rect(canvas, w - fraction(1, 2, w), 0, w, h, 255);
+    }
+    else if scalar <= 0x2593 {
+        draw.rect(canvas, 0, 0, w, h, (scalar - 0x2590) * 64);
+    }
+    else if scalar == 0x2594 {
+        draw.rect(canvas, 0, 0, w, fraction(1, 8, h), 255);
+    }
+    else if scalar == 0x2595 {
+        draw.rect(canvas, w - fraction(1, 8, w), 0, w, h, 255);
+    }
+    else {
+        let masks = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14];
+        let mask = draw.at(masks, scalar - 0x2596);
+        let left = w - fraction(1, 2, w);
+        let right = fraction(1, 2, w);
+        let top = h - fraction(1, 2, h);
+        let bottom = fraction(1, 2, h);
+        if rinzu.number.bitAnd(mask, 1) != 0 {
+            draw.rect(canvas, 0, 0, right, bottom, 255);
+        }
+        if rinzu.number.bitAnd(mask, 2) != 0 {
+            draw.rect(canvas, left, 0, w, bottom, 255);
+        }
+        if rinzu.number.bitAnd(mask, 4) != 0 {
+            draw.rect(canvas, 0, top, right, h, 255);
+        }
+        if rinzu.number.bitAnd(mask, 8) != 0 {
+            draw.rect(canvas, left, top, w, h, 255);
+        }
+    }
+}
+
+fn braille(canvas: draw.Canvas, scalar: Int) throws(Error) {
+    let w = canvas.width;
+    let h = canvas.height;
+    var dot = draw.minimum(w / 4, h / 8);
+    var xs = w / 4;
+    var ys = h / 8;
+    var xm = xs / 2;
+    var ym = ys / 2;
+    var xl = w - 2 * xm - xs - 2 * dot;
+    var yl = h - 2 * ym - 3 * ys - 4 * dot;
+    if xl >= 2 && yl >= 4 && dot == 0 {
+        dot = dot + 1;
+        xl = xl - 2;
+        yl = yl - 4;
+    }
+    if xl >= 2 && xm == 0 {
+        xm = xm + 1;
+        xl = xl - 2;
+    }
+    if yl >= 2 && ym == 0 {
+        ym = ym + 1;
+        yl = yl - 2;
+    }
+    if xl >= 1 {
+        xs = xs + 1;
+        xl = xl - 1;
+    }
+    if yl >= 3 {
+        ys = ys + 1;
+        yl = yl - 3;
+    }
+    if xl >= 2 {
+        xm = xm + 1;
+        xl = xl - 2;
+    }
+    if yl >= 2 {
+        ym = ym + 1;
+        yl = yl - 2;
+    }
+    if xl >= 2 && yl >= 4 {
+        dot = dot + 1;
+    }
+    let columns = [0, 0, 0, 1, 1, 1, 0, 1];
+    let rows = [0, 1, 2, 0, 1, 2, 3, 3];
+    var index = 0;
+    while index < 8 {
+        if rinzu.number.bitAnd(scalar, rinzu.number.shiftLeft(1, index)) != 0 {
+            let x = xm + draw.at(columns, index) * (dot + xs);
+            let y = ym + draw.at(rows, index) * (dot + ys);
+            draw.rect(canvas, x, y, x + dot, y + dot, 255);
+        }
+        index = index + 1;
+    }
+}
+
+// Packed two-bit up/right/down/left styles: none, light, heavy, double.
+let topologies: List<Int> = [
+    0x11,
+    0x22,
+    0x44,
+    0x88,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x14,
+    0x24,
+    0x18,
+    0x28,
+    0x05,
+    0x06,
+    0x09,
+    0x0a,
+    0x50,
+    0x60,
+    0x90,
+    0xa0,
+    0x41,
+    0x42,
+    0x81,
+    0x82,
+    0x54,
+    0x64,
+    0x94,
+    0x58,
+    0x98,
+    0xa4,
+    0x68,
+    0xa8,
+    0x45,
+    0x46,
+    0x85,
+    0x49,
+    0x89,
+    0x86,
+    0x4a,
+    0x8a,
+    0x15,
+    0x16,
+    0x25,
+    0x26,
+    0x19,
+    0x1a,
+    0x29,
+    0x2a,
+    0x51,
+    0x52,
+    0x61,
+    0x62,
+    0x91,
+    0x92,
+    0xa1,
+    0xa2,
+    0x55,
+    0x56,
+    0x65,
+    0x66,
+    0x95,
+    0x59,
+    0x99,
+    0x96,
+    0xa5,
+    0x5a,
+    0x69,
+    0xa6,
+    0x6a,
+    0x9a,
+    0xa9,
+    0xaa,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x33,
+    0xcc,
+    0x34,
+    0x1c,
+    0x3c,
+    0x07,
+    0x0d,
+    0x0f,
+    0x70,
+    0xd0,
+    0xf0,
+    0x43,
+    0xc1,
+    0xc3,
+    0x74,
+    0xdc,
+    0xfc,
+    0x47,
+    0xcd,
+    0xcf,
+    0x37,
+    0x1d,
+    0x3f,
+    0x73,
+    0xd1,
+    0xf3,
+    0x77,
+    0xdd,
+    0xff,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x40,
+    0x10,
+    0x04,
+    0x02,
+    0x80,
+    0x20,
+    0x08,
+    0x21,
+    0x48,
+    0x12,
+    0x84
+];
+
+fn boxLines(canvas: draw.Canvas, packed: Int) throws(Error) {
+    let u = packed / 64;
+    let r = packed / 16 % 4;
+    let d = packed / 4 % 4;
+    let l = packed % 4;
+    let a = canvas.thickness;
+    let b = a * 2;
+    let w = canvas.width;
+    let h = canvas.height;
+    let ht = draw.maximum(0, h - a) / 2;
+    let hb = ht + a;
+    let hht = draw.maximum(0, h - b) / 2;
+    let hhb = hht + b;
+    let hdt = draw.maximum(0, ht - a);
+    let hdb = hb + a;
+    let vl = draw.maximum(0, w - a) / 2;
+    let vr = vl + a;
+    let vhl = draw.maximum(0, w - b) / 2;
+    let vhr = vhl + b;
+    let vdl = draw.maximum(0, vl - a);
+    let vdr = vr + a;
+    var ub = ht;
+    if l == 2 || r == 2 {
+        ub = hhb;
+    }
+    else if l != r || d == u {
+        ub = hb;
+        if l == 3 || r == 3 {
+            ub = hdb;
+        }
+    }
+    else if l == 0 && r == 0 {
+        ub = hb;
+    }
+    var dt = hb;
+    if l == 2 || r == 2 {
+        dt = hht;
+    }
+    else if l != r || u == d {
+        dt = ht;
+        if l == 3 || r == 3 {
+            dt = hdt;
+        }
+    }
+    else if l == 0 && r == 0 {
+        dt = ht;
+    }
+    var lr = vl;
+    if u == 2 || d == 2 {
+        lr = vhr;
+    }
+    else if u != d || l == r {
+        lr = vr;
+        if u == 3 || d == 3 {
+            lr = vdr;
+        }
+    }
+    else if u == 0 && d == 0 {
+        lr = vr;
+    }
+    var rl = vr;
+    if u == 2 || d == 2 {
+        rl = vhl;
+    }
+    else if u != d || r == l {
+        rl = vl;
+        if u == 3 || d == 3 {
+            rl = vdl;
+        }
+    }
+    else if u == 0 && d == 0 {
+        rl = vl;
+    }
+    if u == 1 {
+        draw.rect(canvas, vl, 0, vr, ub, 255);
+    }
+    if u == 2 {
+        draw.rect(canvas, vhl, 0, vhr, ub, 255);
+    }
+    if u == 3 {
+        var leftEnd = ub;
+        var rightEnd = ub;
+        if l == 3 {
+            leftEnd = ht;
+        }
+        if r == 3 {
+            rightEnd = ht;
+        }
+        draw.rect(canvas, vdl, 0, vl, leftEnd, 255);
+        draw.rect(canvas, vr, 0, vdr, rightEnd, 255);
+    }
+    if r == 1 {
+        draw.rect(canvas, rl, ht, w, hb, 255);
+    }
+    if r == 2 {
+        draw.rect(canvas, rl, hht, w, hhb, 255);
+    }
+    if r == 3 {
+        var upperStart = rl;
+        var lowerStart = rl;
+        if u == 3 {
+            upperStart = vr;
+        }
+        if d == 3 {
+            lowerStart = vr;
+        }
+        draw.rect(canvas, upperStart, hdt, w, ht, 255);
+        draw.rect(canvas, lowerStart, hb, w, hdb, 255);
+    }
+    if d == 1 {
+        draw.rect(canvas, vl, dt, vr, h, 255);
+    }
+    if d == 2 {
+        draw.rect(canvas, vhl, dt, vhr, h, 255);
+    }
+    if d == 3 {
+        var leftStart = dt;
+        var rightStart = dt;
+        if l == 3 {
+            leftStart = hb;
+        }
+        if r == 3 {
+            rightStart = hb;
+        }
+        draw.rect(canvas, vdl, leftStart, vl, h, 255);
+        draw.rect(canvas, vr, rightStart, vdr, h, 255);
+    }
+    if l == 1 {
+        draw.rect(canvas, 0, ht, lr, hb, 255);
+    }
+    if l == 2 {
+        draw.rect(canvas, 0, hht, lr, hhb, 255);
+    }
+    if l == 3 {
+        var upperEnd = lr;
+        var lowerEnd = lr;
+        if u == 3 {
+            upperEnd = vl;
+        }
+        if d == 3 {
+            lowerEnd = vl;
+        }
+        draw.rect(canvas, 0, hdt, upperEnd, ht, 255);
+        draw.rect(canvas, 0, hb, lowerEnd, hdb, 255);
+    }
+}
+
+fn dashes(canvas: draw.Canvas, horizontal: Bool, count: Int, thickness: Int, desired: Int) throws(Error) {
+    var extent = canvas.height;
+    if horizontal {
+        extent = canvas.width;
+    }
+    if extent < count * 2 {
+        if horizontal {
+            let y = draw.maximum(0, canvas.height - canvas.thickness) / 2;
+            draw.rect(canvas, 0, y, canvas.width, y + canvas.thickness, 255);
+        }
+        else {
+            let x = draw.maximum(0, canvas.width - canvas.thickness) / 2;
+            draw.rect(canvas, x, 0, x + canvas.thickness, canvas.height, 255);
+        }
+        return;
+    }
+    let gap = draw.minimum(desired, extent / (2 * count));
+    let total = extent - count * gap;
+    let size = total / count;
+    var remaining = total % count;
+    var at = 0;
+    var crossExtent = canvas.width;
+    if horizontal {
+        at = gap / 2;
+        crossExtent = canvas.height;
+    }
+    let cross = draw.maximum(0, crossExtent - thickness) / 2;
+    var index = 0;
+    while index < count {
+        var end = at + size;
+        if remaining > 0 {
+            remaining = remaining - 1;
+            end = end + 1;
+        }
+        if horizontal {
+            draw.rect(canvas, at, cross, end, cross + thickness, 255);
+        }
+        else {
+            draw.rect(canvas, cross, at, cross + thickness, end, 255);
+        }
+        at = end + gap;
+        index = index + 1;
+    }
+}
+
+fn arc(canvas: draw.Canvas, corner: Int) throws(Error) {
+    let a = Float(canvas.thickness);
+    let x = Float(draw.maximum(0, canvas.width - canvas.thickness) / 2) + a / 2.0;
+    let y = Float(draw.maximum(0, canvas.height - canvas.thickness) / 2) + a / 2.0;
+    let radius = Float(draw.minimum(canvas.width, canvas.height)) / 2.0;
+    let down = corner <= 1;
+    let right = corner == 0 || corner == 3;
+    let count = steps(canvas);
+    var vy = y - radius;
+    var hx = x - radius;
+    var startY = -0.5;
+    var endX = -0.5;
+    var firstY = y - 0.25 * radius;
+    var secondX = x - 0.25 * radius;
+    if down {
+        vy = y + radius;
+        startY = Float(canvas.height) + 0.5;
+        firstY = y + 0.25 * radius;
+    }
+    if right {
+        hx = x + radius;
+        endX = Float(canvas.width) + 0.5;
+        secondX = x + 0.25 * radius;
+    }
+    draw.line(canvas, x, startY, x, vy, a);
+    let start: draw.Point = { x = x, y = vy };
+    let first: draw.Point = { x = x, y = firstY };
+    let second: draw.Point = { x = secondX, y = y };
+    let end: draw.Point = { x = hx, y = y };
+    var previous = start;
+    var index = 1;
+    while index <= count {
+        let next = draw.cubic(start, first, second, end, Float(index) / Float(count));
+        draw.line(canvas, previous.x, previous.y, next.x, next.y, a);
+        previous = next;
+        index = index + 1;
+    }
+    draw.line(canvas, hx, y, endX, y, a);
+}
+
+fn box(canvas: draw.Canvas, scalar: Int) throws(Error) {
+    if scalar >= 0x2504 && scalar <= 0x250b {
+        var count = 4;
+        var thickness = canvas.thickness;
+        if scalar < 0x2508 {
+            count = 3;
+        }
+        if scalar % 2 != 0 {
+            thickness = thickness * 2;
+        }
+        dashes(canvas, scalar % 2 == 0, count, thickness, draw.maximum(4, canvas.thickness));
+    }
+    else if scalar >= 0x254c && scalar <= 0x254f {
+        var doubleThickness = canvas.thickness;
+        var desired = canvas.thickness * 2;
+        if scalar % 2 != 0 {
+            doubleThickness = doubleThickness * 2;
+        }
+        if scalar == 0x254c {
+            desired = canvas.thickness;
+        }
+        dashes(canvas, scalar < 0x254e, 2, doubleThickness, desired);
+    }
+    else if scalar >= 0x256d && scalar <= 0x2570 {
+        arc(canvas, scalar - 0x256d);
+    }
+    else if scalar >= 0x2571 && scalar <= 0x2573 {
+        if scalar != 0x2572 {
+            draw.line(
+                canvas,
+                Float(canvas.width) + 0.5,
+                -0.5,
+                -0.5,
+                Float(canvas.height) + 0.5,
+                Float(canvas.thickness)
+            );
+        }
+        if scalar != 0x2571 {
+            draw.line(
+                canvas,
+                -0.5,
+                -0.5,
+                Float(canvas.width) + 0.5,
+                Float(canvas.height) + 0.5,
+                Float(canvas.thickness)
+            );
+        }
+    }
+    else {
+        boxLines(canvas, draw.at(topologies, scalar - 0x2500));
+    }
+}
+
+fn paint(canvas: draw.Canvas, scalar: Int) throws(Error) {
+    if scalar <= 0x257f {
+        box(canvas, scalar);
+    }
+    else if scalar <= 0x259f {
+        block(canvas, scalar);
+    }
+    else if scalar <= 0x28ff {
+        braille(canvas, scalar);
+    }
+    else {
+        powerline(canvas, scalar);
+    }
+}
+
+export paint;

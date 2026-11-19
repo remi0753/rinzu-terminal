@@ -75,11 +75,13 @@ in a plain narrow cell uses that path. Wide cells, preedit, multi-scalar
 graphemes and adjacent private-use characters such as U+E0C0 remain owned
 by CoreText. The renderer never changes canonical VT cells for this choice.
 
-Rinzu owns classification and cache admission. A bounded portable C rasterizer
-in this product package generates deterministic tightly packed alpha coverage
-using a mutable buffer. Its source wrapper returns owned immutable bytes and
-frees the native buffer before returning. No scalar allow-list or cell geometry
-is implemented in the generic macOS SDK.
+Rinzu owns classification, all shape calculations, rasterization and cache
+admission. The package has no native source or native binding. Rectangular
+shapes use sorted interval boundaries and reuse immutable byte rows while the
+active rectangles remain unchanged. Curves, diagonals and polygons combine
+coverage in at most one row of managed pixels, then return owned immutable bytes.
+The 4,096-pixel dimension and 16 MiB output bounds remain unchanged. No scalar
+allow-list or cell geometry is implemented in the generic macOS SDK.
 
 The cache uses a separate cell namespace keyed by scalar, exact rounded
 device width/height and line thickness, within its font/device/scale owner.
@@ -126,7 +128,7 @@ Run all repository formatters and checks before the isolated desktop runner:
 ```sh
 rinzu modules sync
 python3 tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu
-python3 tools/test_cell_masks.py --include /path/to/toolchain/share/rinzu/include
+python3 tools/test_cell_masks.py --rinzu /path/to/toolchain/bin/rinzu
 python3 tools/test_cell_render.py --rinzu /path/to/toolchain/bin/rinzu
 ```
 
@@ -243,6 +245,50 @@ the public SDK, including white/grayscale/chromatic admission, pressure, pins,
 scale retirement and cleanup. The final desktop acceptance run used that fix.
 Every isolated input, binary, bundle, compiler cache, readback and log was removed
 and removal was verified.
+
+### Rinzu rasterizer continuation: 2026-11-20
+
+The previous C rasterizer in `6379307` did not call OS APIs. It used a mutable
+coverage buffer for convenient, fast pixel updates; it was not a demonstrated
+language requirement. To measure the current Rinzu implementation, the product
+now implements the entire cell-mask algorithm in Rinzu. The existing generic
+SDK v0.1.3 supplies the same textures and GPU transfer operations.
+
+The implementation uses the existing Rinzu APIs: ByteArray is immutable,
+mutable class fields hold the working row, and `rinzu.number.sqrt` handles
+distances. Checked Float-to-Int conversion requires an integral value, so
+floor/ceiling and coverage rounding use bounded integer searches. No new native
+math or buffer API was added. These operations are included in the measurements.
+
+The CPU runner also reports three samples per geometry. The same fixture was
+run sequentially against the frozen C-backed package from `6379307`, including
+its real Rinzu/native calls and byte copies. Times below are medians for all
+434 freshly generated masks plus concatenation; compilation, file I/O, atlas
+upload and GPU rendering are excluded. The clock resolution is one millisecond.
+This uses the local Rinzu 0.4.0 toolchain exported from `target/debug/rinzu`,
+on arm64 macOS 26.6.2 / Xcode 27.2; it does not measure an optimized release
+toolchain's ceiling.
+
+| Geometry                 | C-backed JIT | Rinzu JIT | C-backed relocated AOT | Rinzu relocated AOT |
+| ------------------------ | -----------: | --------: | ---------------------: | ------------------: |
+| 1x: 7 × 15, thickness 1  |         1 ms |     23 ms |                   1 ms |               20 ms |
+| 2x: 14 × 30, thickness 2 |         1 ms |     39 ms |                   2 ms |               33 ms |
+
+Fresh generation is slower than C in this environment. A complete cold corpus
+can exceed a 60 Hz frame budget; these timings do not qualify the frame-rate
+gate. The existing cache avoids rerasterizing unchanged glyphs, and the pure
+function can run in a Worker. Presentation and cold-load scheduling still need
+the remaining phase 4 performance work.
+
+The actual Metal corpus passed at 1x/2x in JIT and relocated AOT, with a maximum
+channel delta of zero. Warm frames were byte-identical with no rerasterization;
+all 434 masks still shared one 256 KiB alpha page and draw span. All eleven unit
+tests and all nine JIT/relocated signed AOT/`open` desktop scenarios passed using
+the public SDK. Canonical output and terminal state matched, and final runtime,
+PTY and native resources were zero. The relocated product passed login-shell
+startup and signal teardown. Product and corpus AOT checks confirmed that the
+removed native cell-mask entry points were absent. Every staged input, binary,
+bundle, compiler cache, readback, report and log was removed and removal verified.
 
 ## Remaining phase 4 work
 
