@@ -6,6 +6,9 @@ import rinzu.number;
 import rinzu.stdio;
 import rinzu.testing;
 import rinzu_terminal.session as terminal;
+import rinzu_terminal.cell_mask as cells;
+import rinzu_terminal.vt.support as util;
+import rinzu_terminal.vt as vt;
 import "geometry.rinzu" as geometry;
 import "glyph-cache.rinzu" as caching;
 import "presentation.rinzu" as presentation;
@@ -41,6 +44,7 @@ class Renderer {
     private const bold: macos.Font,
     private const state: presentation.Presentation,
     const cache: caching.GlyphCache,
+    private const lineThickness: Float,
     const grid: geometry.Grid
 
     fn create(session: macos.Session, device: macos.Device) -> Renderer {
@@ -53,12 +57,14 @@ class Renderer {
                 let sample = regular.layout("M", 0.0, macos.textLeft);
                 try {
                     let metrics = sample.metrics();
+                    let face = regular.metrics();
                     let grid = geometry.Grid.create(metrics.width, metrics.height, metrics.baseline, Float(inset));
                     let renderer = Renderer(
                         regular: regular,
                         bold: bold,
                         state: presentation.Presentation.create(),
                         cache: caching.GlyphCache.create(device, regular, bold),
+                        lineThickness: face.underlineThickness,
                         grid: grid
                     );
                     adopted = true;
@@ -92,6 +98,23 @@ class Renderer {
 
     fn flush(self: Renderer) -> Bool {
         return self.state.flush(rinzu.io.monotonicMillis());
+    }
+
+    private fn glyph(self: Renderer, cell: vt.PaintCell, row: Int, scale: Float) throws(Error) -> caching.Raster {
+        switch cells.scalar(cell.text, cell.columns, false) {
+            case Option.Some(scalar): {
+                let pixels = self.grid.cell(row, cell.column, cell.columns, scale);
+                let thickness = util.clamp(
+                    geometry.ceiling(self.lineThickness * scale),
+                    1,
+                    util.minimum(pixels.width, pixels.height)
+                );
+                return self.cache.cell(scalar, pixels.width, pixels.height, thickness);
+            }
+            case Option.None: {
+                return self.cache.get(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0);
+            }
+        }
     }
 
     private fn paint(
@@ -131,7 +154,7 @@ class Renderer {
         for row in frame.rows {
             for cell in row.cells {
                 if cell.text != "" && cell.text != " " && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
-                    let raster = self.cache.get(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0);
+                    let raster = self.glyph(cell, y, scale);
                     let region = raster.region;
                     let metrics = raster.metrics;
                     var foreground = cell.foreground;
@@ -146,15 +169,19 @@ class Renderer {
                     if raster.colored {
                         foreground = 0xffffff;
                     }
+                    var originX = geometry.pixel(Float(self.grid.x(cell.column, scale)) + metrics.left * scale);
+                    var originY = geometry.pixel(
+                        Float(self.grid.textBaseline(y, scale)) + (metrics.top - metrics.baseline) * scale
+                    );
+                    if raster.gridAligned {
+                        originX = self.grid.x(cell.column, scale);
+                        originY = self.grid.y(y, scale);
+                    }
                     batch.imageRegion(
                         region.page.texture,
                         macos.Rect(
-                            x: Float(geometry.pixel(Float(self.grid.x(cell.column, scale)) + metrics.left * scale)),
-                            y: Float(
-                                geometry.pixel(
-                                    Float(self.grid.textBaseline(y, scale)) + (metrics.top - metrics.baseline) * scale
-                                )
-                            ),
+                            x: Float(originX),
+                            y: Float(originY),
                             width: Float(region.width),
                             height: Float(region.height)
                         ),
@@ -206,7 +233,7 @@ async fn test_renderer_offscreen_and_cleanup() {
                     let frame = terminal.Frame(
                         generation: 1,
                         revision: 1,
-                        columns: 6,
+                        columns: 7,
                         rows: [
                             terminal.PaintRow(
                                 id: 1,
@@ -236,6 +263,15 @@ async fn test_renderer_offscreen_and_cleanup() {
                                         columns = 2,
                                         text = "😀",
                                         foreground = 0xff0000,
+                                        background = 0,
+                                        underline = 0xffffff,
+                                        attrs = 0
+                                    },
+                                    {
+                                        column = 6,
+                                        columns = 1,
+                                        text = "█",
+                                        foreground = 0x00ffff,
                                         background = 0,
                                         underline = 0xffffff,
                                         attrs = 0
@@ -293,13 +329,13 @@ async fn test_renderer_offscreen_and_cleanup() {
                             );
                             rinzu.testing.assertEqual<Int>(
                                 renderer.cache.rasterized,
-                                2,
+                                3,
                                 "unchanged text is not rasterized again"
                             );
                         }
                         else {
                             rinzu.testing.assertTrue(
-                                renderer.cache.rasterized == 4 && renderer.cache.generation == 2,
+                                renderer.cache.rasterized == 6 && renderer.cache.generation == 2,
                                 "retina frame uses a fresh scale generation"
                             );
                         }
@@ -341,6 +377,11 @@ async fn test_renderer_offscreen_and_cleanup() {
                             colorOffset = colorOffset + 4;
                         }
                         rinzu.testing.assertTrue(naturalColor, "color emoji was incorrectly tinted red");
+                        rinzu.testing.assertEqual<ByteArray>(
+                            target.read(macos.Scissor(x: 54 * scale, y: 6 * scale, width: 1, height: 1)),
+                            rinzu.bytes.from(b"\x00\xff\xff\xff"),
+                            "synthetic full block covers the exact cell edge"
+                        );
                         iteration = iteration + 1;
                     }
                 }
@@ -386,6 +427,7 @@ export Renderer;
 export geometry.Grid;
 export caching.GlyphCache;
 export caching.Raster;
+export caching.RasterMetrics;
 export caching.Atlas;
 export caching.AtlasPage;
 export caching.AtlasRegion;

@@ -172,6 +172,28 @@ fn unicodeAndColor(frame: terminal.Frame) -> Bool {
     return false;
 }
 
+fn cellGeometry(frame: terminal.Frame) -> Bool {
+    for row in frame.rows {
+        if rinzu.string.find(rowText(row), "PH4:CELLS:", 0) != Option<Int>.None() {
+            var accepted = 0;
+            for cell in row.cells {
+                if cell.text == "─"
+                    || cell.text == "█"
+                    || cell.text == "⣿"
+                    || cell.text == "\u{e0b0}"
+                    || cell.text == "\u{e0c0}" {
+                    if cell.columns != 1 || cell.foreground != 0x00cd00 {
+                        return false;
+                    }
+                    accepted = accepted + 1;
+                }
+            }
+            return accepted == 5;
+        }
+    }
+    return false;
+}
+
 class Result {
     asset: String,
     transcript: String,
@@ -201,6 +223,9 @@ async fn drive(pane: desktop.Pane, result: Result) {
     line("printf '\\033[31mPH3:%s\\033[0m\\n' '日本語'");
     await waitText(pane, "PH3:日本語");
     expect(unicodeAndColor(pane.frame()), "Unicode width and SGR color did not reach the renderer frame");
+    line("printf '\\033[32mPH4:%s\\033[0m\\n' 'CELLS:─█⣿\u{e0b0}\u{e0c0}'");
+    await waitText(pane, "PH4:CELLS:─█⣿\u{e0b0}\u{e0c0}");
+    expect(cellGeometry(pane.frame()), "synthetic and fallback scalars changed canonical cells");
     await presented(pane);
     while pane.output.drawing {
         await rinzu.timer.sleep(1);
@@ -249,7 +274,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;{wanted.rows}x{wanted.columns};sync:release:timeout;SS3-A;DONE";
+        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;{wanted.rows}x{wanted.columns};sync:release:timeout;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);

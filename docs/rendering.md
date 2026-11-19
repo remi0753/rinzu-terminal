@@ -2,7 +2,7 @@
 
 Phase 4 is in progress. Rendering uses shared glyph atlases, bounded raster
 reuse, common grid geometry and synchronized presentation. It uses the
-pinned macOS SDK v0.1.2. Terminal grid, atlas/cache placement and
+macOS SDK's generic texture and text APIs. Terminal grid, atlas/cache placement and
 synchronized-output policy live in this repository.
 
 ## Grid geometry
@@ -33,8 +33,9 @@ Native color glyphs use a white tint to preserve their RGB values. Layouts
 and temporary raster textures retire immediately after atlas upload; a
 cached entry retains its placement and copied metrics.
 
-`atlas.rinzu` owns separate mask and color pages, both currently using
-premultiplied RGBA8. A normal page is 512 by 512 pixels. Slots use
+`atlas.rinzu` owns separate R8-backed alpha-mask and premultiplied RGBA8
+color pages. A normal page is 512 by 512 pixels: 256 KiB for coverage and
+1 MiB for color. Slots use
 power-of-two size classes including a transparent one-pixel gutter on each edge.
 Larger rasters use a page dimension that fits their padded extent. The byte
 budget charges the complete texture allocation, including empty slots and
@@ -43,15 +44,19 @@ padding. An empty page can be retired to admit a different size class.
 The renderer samples atlas UV regions at integer device-pixel destinations
 with nearest filtering. Consecutive glyphs on the same page become a single
 SDK draw span; their paint order remains unchanged. Packed instance drawing
-and single-channel R8 mask storage remain later work. The current atlas
-uses existing generic SDK uploads and UV drawing without SDK changes.
+remains later work. The SDK's generic `pixelAlpha8` format samples a single
+R8 channel as `(a,a,a,a)`, so the ordinary premultiplied batch shader applies
+foreground color and alpha once. Only CoreText premultiplied white coverage
+uses the generic stored-channel read API to extract alpha. Intrinsic grayscale
+and chromatic color pixels retain RGBA, preserving their original RGB values.
 
 A frame pins every cache entry it uses. Cache pressure can evict entries
 from older frames; it cannot retire a texture referenced by the batch
 currently being built. If all candidates are pinned, a frame-local map
 deduplicates overflow rasters in a separate atlas. That map is bounded to
 32,768 entries and 64 MiB of allocated pages. A source raster is limited to
-4 MiB and each dimension to 4,096 pixels before texture allocation.
+4 MiB for CoreText RGBA or 16 MiB for synthetic coverage, and each dimension
+to 4,096 pixels before texture allocation.
 Exceeding a bound reports a rendering error. An upload failure releases
 its reserved slot; a page leased by a GPU command cannot be overwritten.
 
@@ -60,6 +65,29 @@ The next frame retires overflow rasters and releases pins. A scale change
 also retires the persistent cache and increments its generation. Window
 shutdown joins drawing and timeout jobs before releasing rasters and
 fonts. Replacing a device or font set requires a new renderer owner.
+
+## Synthetic cell geometry
+
+The product-owned `packages/cell-mask` package accepts exactly 434 scalars:
+U+2500–U+257F Box Drawing, U+2580–U+259F Block Elements, U+2800–U+28FF
+Braille, and Powerline U+E0B0–U+E0BF plus U+E0D2 and U+E0D4. Only one scalar
+in a plain narrow cell uses that path. Wide cells, preedit, multi-scalar
+graphemes and adjacent private-use characters such as U+E0C0 remain owned
+by CoreText. The renderer never changes canonical VT cells for this choice.
+
+Rinzu owns classification and cache admission. A bounded portable C rasterizer
+in this product package generates deterministic tightly packed alpha coverage
+using a mutable buffer. Its source wrapper returns owned immutable bytes and
+frees the native buffer before returning. No scalar allow-list or cell geometry
+is implemented in the generic macOS SDK.
+
+The cache uses a separate cell namespace keyed by scalar, exact rounded
+device width/height and line thickness, within its font/device/scale owner.
+Thickness comes from unrounded generic CoreText face metrics and is clamped
+to the cell. Each mask uses its exact grid rectangle rather than font raster
+bounds. It shares atlas budgets, pins, overflow, generation and GPU lifetime
+with ordinary text. Color, faint, inverse and cursor policy remain renderer
+operations.
 
 ## Presentation
 
@@ -98,6 +126,8 @@ Run all repository formatters and checks before the isolated desktop runner:
 ```sh
 rinzu modules sync
 python3 tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu
+python3 tools/test_cell_masks.py --include /path/to/toolchain/share/rinzu/include
+python3 tools/test_cell_render.py --rinzu /path/to/toolchain/bin/rinzu
 ```
 
 Focused unit contracts cover fractional edge adjacency and wide cells,
@@ -178,12 +208,47 @@ Every isolated input, application, cache and report was removed and its
 absence verified. All three module locks still select the published SDK
 v0.1.2 archive; this continuation changes no SDK code or version.
 
+### Single-channel masks and synthetic corpus continuation
+
+The full colored corpus passes actual Metal readback at 1x and 2x in JIT
+and relocated AOT, with a maximum CPU/GPU channel delta of zero. Warm frames
+are byte-identical, all 434 masks share one 256 KiB alpha page/draw span,
+and final resources are zero. Sources and compiler cache are removed before
+the AOT execution.
+
+Before SDK publication, all 65 SDK integration cases passed without skips,
+including native GPU/UI, JIT/AOT and ASan/UBSan. API comparison reported zero
+breaking candidates. The exact distribution archive passed registration,
+offline restore, native locks, all eight example checks, JIT, relocated
+signed AOT and tamper rejection. Terminal checking, all eleven unit tests
+and all nine JIT/relocated signed AOT/`open` acceptance cases also passed
+against the local candidate. Canonical output matched, final resources
+were zero, and the relocated product passed shell startup and signal teardown.
+
+[SDK v0.1.3](https://github.com/remi0753/rinzu-macos/releases/tag/v0.1.3)
+is tagged at `13b23ca`. Its archive SHA-256 is
+`470459c14ba448cd3d801e583437e34324df79477c3a367badbf50b88b1160b1`.
+The product, desktop package, desktop acceptance fixture and full-corpus
+fixture now pin the same published archive, source inventory and declarations.
+The uploaded asset digest matches the locally tested archive. All four
+public pins restored offline. Without a local SDK override, all nine
+desktop acceptance cases and the relocated product's startup/signal teardown
+passed again, with matching canonical output and zero final resources.
+The full 1x/2x corpus also passed in JIT and relocated AOT against those pins,
+with a maximum channel delta of zero.
+
+Final review tightened mask admission to premultiplied white pixels: intrinsic
+grayscale color also retains RGBA. The cache regression passed again against
+the public SDK, including white/grayscale/chromatic admission, pressure, pins,
+scale retirement and cleanup. The final desktop acceptance run used that fix.
+Every isolated input, binary, bundle, compiler cache, readback and log was removed
+and removal was verified.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs the font catalog, run/glyph/cluster metrics,
-instance draws, single-channel uploads and sRGB targets/surfaces. Product
-work includes font fallback/axes and shaping boundaries, the synthetic
-434-scalar rasterizer, R8 masks and packed instances, partial
+instance draws and sRGB targets/surfaces. Product
+work includes font fallback/axes and shaping boundaries, packed instances, partial
 damage and overlays, automatic device/font recovery, blink/bell scheduling,
 and multi-pane fairness. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements

@@ -1,0 +1,165 @@
+import rinzu.bytes;
+import rinzu.error as err;
+import rinzu.io;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.testing;
+import rinzu_terminal.cell_mask as cells;
+import rinzu_terminal.desktop as desktop;
+
+async fn save(path: String, data: ByteArray) {
+    let file = await rinzu.io.openWrite(path);
+    try {
+        var offset = 0;
+        let length = rinzu.bytes.length(data);
+        while offset < length {
+            var end = offset + 65536;
+            if end > length {
+                end = length;
+            }
+            switch rinzu.bytes.slice(data, offset, end) {
+                case Option.Some(chunk): {
+                    let written = await rinzu.io.writeAll(file, chunk);
+                    rinzu.testing.assertEqual<Int>(written, end - offset, "complete GPU readback chunk was written");
+                    offset = end;
+                }
+                case Option.None: {
+                    throw error(1, "invalid GPU readback chunk");
+                }
+            }
+        }
+    }
+    finally {
+        let closed = await rinzu.io.close(file);
+    }
+}
+
+async fn scene(cache: desktop.GlyphCache, batch: macos.Batch2D, target: macos.Texture, scale: Int) -> ByteArray {
+    let width = 31 * 7 * scale;
+    let height = 14 * 15 * scale;
+    batch.reset(width, height);
+    batch.setFilter(macos.filterNearest);
+    cache.begin(Float(scale));
+    var scalar = 0;
+    var index = 0;
+    while scalar <= 0xe0d4 {
+        if cells.supports(scalar) {
+            let raster = cache.cell(scalar, 7 * scale, 15 * scale, scale);
+            var red = 0.0;
+            var green = 0.0;
+            var blue = 0.0;
+            if index % 4 == 0 || index % 4 == 3 {
+                red = 1.0;
+            }
+            if index % 4 == 1 || index % 4 == 3 {
+                green = 1.0;
+            }
+            if index % 4 == 2 || index % 4 == 3 {
+                blue = 1.0;
+            }
+            batch.imageRegion(
+                raster.region.page.texture,
+                macos.Rect(
+                    x: Float(index % 31 * 7 * scale),
+                    y: Float(index / 31 * 15 * scale),
+                    width: Float(7 * scale),
+                    height: Float(15 * scale)
+                ),
+                raster.region.uv(),
+                macos.Color(red: red, green: green, blue: blue, alpha: 1.0)
+            );
+            index = index + 1;
+        }
+        scalar = scalar + 1;
+    }
+    rinzu.testing.assertTrue(
+        index == 434 && batch.drawCallCount() == 1,
+        "the full synthetic corpus shares one single-channel atlas span"
+    );
+    let drawn = await batch.renderTexture(target, macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0));
+    return target.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
+}
+
+async fn run() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let regular = session.font("Menlo", 13.0, false);
+        try {
+            let bold = session.font("Menlo", 13.0, true);
+            try {
+                let cache = desktop.GlyphCache.create(device, regular, bold);
+                try {
+                    let batch = device.batch2D(434);
+                    try {
+                        var scale = 1;
+                        while scale <= 2 {
+                            let target = device.texture2D(
+                                31 * 7 * scale,
+                                14 * 15 * scale,
+                                macos.pixelRGBA8,
+                                macos.textureRenderTarget
+                            );
+                            try {
+                                let first = await scene(cache, batch, target, scale);
+                                let count = cache.rasterized;
+                                let warm = await scene(cache, batch, target, scale);
+                                rinzu.testing.assertEqual<ByteArray>(warm, first, "warm atlas frame is byte identical");
+                                rinzu.testing.assertTrue(
+                                    count == 434 * scale && cache.rasterized == count && cache.bytes == 262144,
+                                    "scale generations rasterize once and use a 256 KiB alpha page"
+                                );
+                                let output = rinzu.process.setting("RINZU_CELL_RENDER_OUTPUT", "");
+                                await save(f"{output}-{scale}.rgba", first);
+                            }
+                            finally {
+                                let targetRetired = target.destroy();
+                            }
+                            scale = scale + 1;
+                        }
+                    }
+                    finally {
+                        batch.destroy();
+                    }
+                }
+                finally {
+                    cache.close();
+                }
+            }
+            finally {
+                let boldRetired = bold.destroy();
+            }
+        }
+        finally {
+            let regularRetired = regular.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.textures == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textureBytes == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0
+            && cells.liveBytes() == 0,
+        "corpus resources retired completely"
+    );
+    rinzu.stdio.writeLine("CELL-RENDER:434:1x:2x:warm:alpha8:resources=0");
+}
+
+async fn main() {
+    try {
+        await run();
+    }
+    catch [problem: Error, ...rest] {
+        let context = err.context(problem);
+        let status = err.nativeStatus(problem);
+        panic(f"Cell render: {problem.message}; {context}; {status}");
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "rinzu_terminal.cell_mask"
+kind = "sdk"
+language = "0.5"
+entry = "src/mask.rinzu"
+
+[native.platform.macos]
+sources = ["native/mask.c"]
+headers = ["native/mask.h"]

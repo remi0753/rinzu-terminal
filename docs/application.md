@@ -19,7 +19,7 @@ are later work.
 ## Build and package
 
 Use Apple Silicon macOS with Xcode and the published Rinzu v0.4.0
-toolchain. The portable module lock pins the external rinzu.macos v0.1.2
+toolchain. The portable module lock pins the external rinzu.macos v0.1.3
 SDK.
 
 ```sh
@@ -47,8 +47,13 @@ open "build/Rinzu Terminal.app"
   pages. Current-frame entries are pinned against eviction. Overflow uses
   at most 64 MiB of frame-local atlas pages, retired after GPU completion.
   [Atlas placement](../packages/desktop/src/atlas.rinzu) separates mask and
-  color pages, clears gutters and reuses retired slots. A scale change starts
+  color pages, clears gutters and reuses retired slots. Coverage uses R8
+  storage; native color uses RGBA8. A scale change starts
   a new generation, and color glyphs retain their native colors.
+- **Cell geometry** lives in [packages/cell-mask](../packages/cell-mask).
+  A reviewed 434-scalar Box/Block/Braille/Powerline set uses exact device-cell
+  alpha geometry. Wide cells, multi-scalar graphemes and other text keep
+  CoreText fallback. The same atlas and GPU lifetime apply to both paths.
 - **Presentation admission** lives in [presentation.rinzu](../packages/desktop/src/presentation.rinzu).
   Row identity/revision, palette generation and cursor state determine
   whether output needs a new frame. DEC 2026 holds the latest complete

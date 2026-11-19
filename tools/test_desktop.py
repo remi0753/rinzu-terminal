@@ -255,7 +255,11 @@ def main():
         if args.check_only:
             return
         if not args.skip_unit:
-            for package in (project / "packages/vt", project / "packages/desktop"):
+            for package in (
+                project / "packages/cell-mask",
+                project / "packages/vt",
+                project / "packages/desktop",
+            ):
                 stdout, stderr = run(
                     [cli, "test", package, "--unit", "--timeout-ms", "180000"],
                     project,

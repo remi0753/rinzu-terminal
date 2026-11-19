@@ -39,6 +39,10 @@ The acceptance checks:
 - Sub-cell window resize, atomic synchronized output and release of a
   stalled synchronized update. [Rendering work](rendering.md) records
   these phase 4 additions and their focused tests.
+- Narrow box, block, Braille and Powerline cells with preserved canonical
+  text and SGR color, plus an adjacent private-use scalar that retains the
+  CoreText fallback path. The full 434-scalar image corpus is checked by
+  `tools/test_cell_render.py` in JIT and relocated AOT at 1x/2x.
 - Ctrl-C during output, close and quit during continuous output, startup
   cancellation, rejected late input, and zero PTY/native/GPU resources.
 - The same title asset in JIT and a moved, signed AOT bundle after the
