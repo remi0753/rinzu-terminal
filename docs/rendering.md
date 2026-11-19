@@ -77,8 +77,10 @@ by CoreText. The renderer never changes canonical VT cells for this choice.
 
 Rinzu owns classification, all shape calculations, rasterization and cache
 admission. The package has no native source or native binding. Rectangular
-shapes use sorted interval boundaries and reuse immutable byte rows while the
-active rectangles remain unchanged. Curves, diagonals and polygons combine
+shapes compute active intervals only at vertical rectangle edges and reuse one
+immutable byte row across each band. Braille composes four two-dot row patterns
+directly, including clipped tiny grids, without constructing rectangle commands.
+Curves, diagonals and polygons combine
 coverage in at most one row of managed pixels, then return owned immutable bytes.
 The 4,096-pixel dimension and 16 MiB output bounds remain unchanged. No scalar
 allow-list or cell geometry is implemented in the generic macOS SDK.
@@ -257,7 +259,8 @@ SDK v0.1.3 supplies the same textures and GPU transfer operations.
 The implementation uses the existing Rinzu APIs: ByteArray is immutable,
 mutable class fields hold the working row, and `rinzu.number.sqrt` handles
 distances. Checked Float-to-Int conversion requires an integral value, so
-floor/ceiling and coverage rounding use bounded integer searches. No new native
+floor/ceiling originally used bounded integer searches, as did byte coverage
+rounding. No new native
 math or buffer API was added. These operations are included in the measurements.
 
 The CPU runner also reports three samples per geometry. The same fixture was
@@ -289,6 +292,70 @@ PTY and native resources were zero. The relocated product passed login-shell
 startup and signal teardown. Product and corpus AOT checks confirmed that the
 removed native cell-mask entry points were absent. Every staged input, binary,
 bundle, compiler cache, readback, report and log was removed and removal verified.
+
+### Rinzu cold-mask optimization: 2026-11-20
+
+`tools/benchmark_cell_masks.py` stages the same fixture and toolchain against
+either a frozen package (`--ref 66aedef`) or the working implementation. It
+builds an AOT executable, removes source/cache and runs it after relocation.
+Each family sample batches five fresh corpus generations; the table reports
+the median of five samples divided by the batch count. Compilation, file I/O,
+atlas upload and GPU rendering are excluded. The environment remains the local
+Rinzu 0.4.0 debug toolchain on arm64 macOS 26.6.2 / Xcode 27.2.
+
+| Fresh corpus   | 1x before | 1x after | 2x before | 2x after |
+| -------------- | --------: | -------: | --------: | -------: |
+| All 434        |   19.2 ms |   9.6 ms |   33.0 ms |  16.2 ms |
+| Box (128)      |    5.8 ms |   4.0 ms |   10.2 ms |   6.2 ms |
+| Block (32)     |    0.8 ms |   0.4 ms |    1.2 ms |   0.4 ms |
+| Braille (256)  |   10.2 ms |   2.6 ms |   14.0 ms |   3.2 ms |
+| Powerline (18) |    2.4 ms |   2.0 ms |    7.4 ms |   6.2 ms |
+
+Separate diagnostic hooks, injected only into the disposable benchmark copy,
+split the original generic Canvas path into command construction and byte
+materialization. Before optimization those phases took 3/18 ms at 1x and
+4/31 ms at 2x. Retaining all command objects changes allocation/lifetime, so
+these diagnostic times are not additive components of the ordinary raster call.
+They identify materialization as the main cost. Braille alone accounted for
+more than half of the initial 1x family cost.
+
+The changes remove per-row active-rectangle collection, repeated rectangle
+sorting for Braille, unnecessary record field reads, full-range coordinate
+searches and Int-to-Float conversion inside byte rounding. Rectangle bands
+alone reduced the full corpus to 15.8/23.8 ms. Direct Braille composition then
+reduced it to 10.2/18.4 ms. Bounding the remaining searches to the actual cell
+dimensions and hoisting immutable geometry produced the final 9.6/16.2 ms.
+Coverage uses eight fixed floating-point thresholds; powers-of-two subtraction
+preserves half-up ties without the precision change caused by adding 0.5.
+All algorithms and byte generation remain Rinzu; no SDK or native change is
+needed for this optimization.
+
+The unchanged eight-geometry corpus remains byte-exact in JIT and relocated
+AOT, including the maximum allocation and Worker ownership checks. Additional
+units compare every Braille combination against the generic rectangle path
+over twelve edge-case grids and check all byte-rounding ties, clipped coordinate
+conversion and overlapping mixed-alpha rectangle bands. The benchmark checks
+the fixed 1x/2x goldens and zero final runtime resources on every run.
+
+```sh
+python3 tools/benchmark_cell_masks.py --rinzu /path/to/rinzu --ref 66aedef
+python3 tools/benchmark_cell_masks.py --rinzu /path/to/rinzu
+```
+
+This roughly halves cold corpus time. The 2x cold corpus still approaches a
+60 Hz frame budget and exceeds a 120 Hz budget before upload and drawing.
+Warm-cache reuse is unchanged; these CPU measurements do not qualify the
+end-to-end frame-rate gate.
+
+The optimized rasterizer also passed the real Metal 1x/2x corpus in JIT and
+relocated AOT with channel delta zero, byte-identical warm frames, no extra
+rasterization and zero final resources. All thirteen existing unit contracts
+and the nine JIT/relocated signed AOT/`open` desktop cases passed against public
+SDK v0.1.3. Canonical output and terminal state matched; PTY/native/runtime
+resources were zero. The product bundle passed signature/inventory checks,
+excluded the test injector and legacy native mask entries, and passed shell
+startup and SIGTERM teardown. Each isolated run removed its copied inputs,
+generated binaries, caches, readbacks and reports and verified their absence.
 
 ## Remaining phase 4 work
 

@@ -1,5 +1,7 @@
 import rinzu.list;
 import rinzu.number;
+import rinzu.bytes;
+import rinzu.testing;
 import "canvas.rinzu" as draw;
 
 fn fraction(numerator: Int, denominator: Int, extent: Int) -> Int {
@@ -179,9 +181,15 @@ fn block(canvas: draw.Canvas, scalar: Int) throws(Error) {
     }
 }
 
-fn braille(canvas: draw.Canvas, scalar: Int) throws(Error) {
-    let w = canvas.width;
-    let h = canvas.height;
+type BrailleLayout = {
+    dot: Int,
+    xs: Int,
+    ys: Int,
+    xm: Int,
+    ym: Int
+};
+
+fn brailleLayout(w: Int, h: Int) -> BrailleLayout {
     var dot = draw.minimum(w / 4, h / 8);
     var xs = w / 4;
     var ys = h / 8;
@@ -221,16 +229,98 @@ fn braille(canvas: draw.Canvas, scalar: Int) throws(Error) {
     if xl >= 2 && yl >= 4 {
         dot = dot + 1;
     }
+    return {
+        dot = dot,
+        xs = xs,
+        ys = ys,
+        xm = xm,
+        ym = ym
+    };
+}
+
+fn braille(canvas: draw.Canvas, scalar: Int) throws(Error) {
+    let layout = brailleLayout(canvas.width, canvas.height);
     let columns = [0, 0, 0, 1, 1, 1, 0, 1];
     let rows = [0, 1, 2, 0, 1, 2, 3, 3];
     var index = 0;
     while index < 8 {
         if rinzu.number.bitAnd(scalar, rinzu.number.shiftLeft(1, index)) != 0 {
-            let x = xm + draw.at(columns, index) * (dot + xs);
-            let y = ym + draw.at(rows, index) * (dot + ys);
-            draw.rect(canvas, x, y, x + dot, y + dot, 255);
+            let x = layout.xm + draw.at(columns, index) * (layout.dot + layout.xs);
+            let y = layout.ym + draw.at(rows, index) * (layout.dot + layout.ys);
+            draw.rect(canvas, x, y, x + layout.dot, y + layout.dot, 255);
         }
         index = index + 1;
+    }
+}
+
+/// Braille has four possible two-dot row patterns. Compose those immutable
+/// patterns directly, avoiding eight rectangles and repeated interval sorting.
+fn brailleBytes(scalar: Int, width: Int, height: Int) throws(Error) -> ByteArray {
+    let layout = brailleLayout(width, height);
+    if layout.dot == 0 || scalar == 0x2800 {
+        return draw.repeated(0, width * height);
+    }
+    let leftMargin = draw.repeated(0, layout.xm);
+    let gap = draw.repeated(0, layout.xs);
+    let rightMargin = draw.repeated(0, width - layout.xm - layout.dot * 2 - layout.xs);
+    let off = draw.repeated(0, layout.dot);
+    let on = draw.repeated(255, layout.dot);
+    let patterns: List<ByteArray> = [
+        draw.repeated(0, width),
+        rinzu.bytes.concatAll([leftMargin, on, gap, off, rightMargin]),
+        rinzu.bytes.concatAll([leftMargin, off, gap, on, rightMargin]),
+        rinzu.bytes.concatAll([leftMargin, on, gap, on, rightMargin])
+    ];
+    let left = [1, 2, 4, 64];
+    let right = [8, 16, 32, 128];
+    let blankGap = draw.repeated(0, width * layout.ys);
+    var parts = [draw.repeated(0, width * layout.ym)];
+    var index = 0;
+    while index < 4 {
+        var pattern = 0;
+        if rinzu.number.bitAnd(scalar, draw.at(left, index)) != 0 {
+            pattern = pattern + 1;
+        }
+        if rinzu.number.bitAnd(scalar, draw.at(right, index)) != 0 {
+            pattern = pattern + 2;
+        }
+        parts = rinzu.list.append(parts, draw.repeatBytes(draw.at(patterns, pattern), layout.dot));
+        if index < 3 {
+            parts = rinzu.list.append(parts, blankGap);
+        }
+        index = index + 1;
+    }
+    parts = rinzu.list.append(parts, draw.repeated(0, width * (height - layout.ym - layout.dot * 4 - layout.ys * 3)));
+    return rinzu.bytes.concatAll(parts);
+}
+
+fn test_braille_composition_matches_rectangle_geometry() {
+    let grids: List<{ width: Int, height: Int }> = [
+        { width = 1, height = 1 },
+        { width = 1, height = 15 },
+        { width = 2, height = 4 },
+        { width = 3, height = 5 },
+        { width = 3, height = 7 },
+        { width = 4, height = 8 },
+        { width = 5, height = 9 },
+        { width = 6, height = 11 },
+        { width = 7, height = 15 },
+        { width = 8, height = 16 },
+        { width = 9, height = 17 },
+        { width = 10, height = 18 }
+    ];
+    for grid in grids {
+        var scalar = 0x2800;
+        while scalar <= 0x28ff {
+            let canvas = draw.create(grid.width, grid.height, 1);
+            braille(canvas, scalar);
+            rinzu.testing.assertEqual<ByteArray>(
+                brailleBytes(scalar, grid.width, grid.height),
+                draw.bytes(canvas),
+                "direct Braille rows preserve all dot combinations, margins and tiny grids"
+            );
+            scalar = scalar + 1;
+        }
     }
 }
 
@@ -667,3 +757,4 @@ fn paint(canvas: draw.Canvas, scalar: Int) throws(Error) {
 }
 
 export paint;
+export brailleBytes;

@@ -59,6 +59,13 @@ fn raster(scalar: Int, width: Int, height: Int, thickness: Int) throws(Error) ->
         || thickness > height {
         throw error(1, "invalid terminal cell mask request");
     }
+    if scalar >= 0x2800 && scalar <= 0x28ff {
+        return {
+            width = width,
+            height = height,
+            coverage = glyphs.brailleBytes(scalar, width, height)
+        };
+    }
     let canvas = draw.create(width, height, thickness);
     glyphs.paint(canvas, scalar);
     return {
@@ -99,6 +106,20 @@ fn test_cell_masks_classification_owned_bytes_and_bounds() {
     rinzu.testing.assertTrue(
         rinzu.bytes.allIn(blank.coverage, rinzu.bytes.from(b"\x00")),
         "blank braille is transparent"
+    );
+    let bands = draw.create(4, 4, 1);
+    draw.rect(bands, 0, 0, 3, 2, 64);
+    draw.rect(bands, 1, 1, 4, 3, 128);
+    rinzu.testing.assertEqual<ByteArray>(
+        draw.bytes(bands),
+        rinzu.bytes.from(b"\x40\x40\x40\x00\x40\x80\x80\x80\x00\x80\x80\x80\x00\x00\x00\x00"),
+        "rectangle bands preserve overlapping alpha and empty rows"
+    );
+    draw.flip(bands);
+    rinzu.testing.assertEqual<ByteArray>(
+        draw.bytes(bands),
+        rinzu.bytes.from(b"\x00\x40\x40\x40\x80\x80\x80\x40\x80\x80\x80\x00\x00\x00\x00\x00"),
+        "mirrored bands keep exact cell edges"
     );
     let maximum = raster(0x2588, 4096, 4096, 1);
     rinzu.testing.assertTrue(

@@ -1,6 +1,7 @@
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.number;
+import rinzu.testing;
 
 type Point = { x: Float, y: Float };
 
@@ -69,12 +70,18 @@ fn unit(value: Float) -> Float {
 
 /// All geometry comes from validated dimensions <= 4096. Rinzu's numeric
 /// conversion requires an integral value, so use bounded integer searches.
-fn ceiling(value: Float) -> Int {
+fn ceiling(value: Float, limit: Int) -> Int {
     if !(value >= -16384.0 && value <= 16384.0) {
         throw error(1, "cell geometry is out of range");
     }
-    var lower = -16384;
-    var upper = 16384;
+    if value <= 0.0 {
+        return 0;
+    }
+    if value >= Float(limit) {
+        return limit;
+    }
+    var lower = 0;
+    var upper = limit;
     while lower < upper {
         let middle = lower + (upper - lower) / 2;
         if Float(middle) < value {
@@ -87,8 +94,28 @@ fn ceiling(value: Float) -> Int {
     return lower;
 }
 
-fn floor(value: Float) -> Int {
-    return -ceiling(-value);
+fn floor(value: Float, limit: Int) -> Int {
+    if !(value >= -16384.0 && value <= 16384.0) {
+        throw error(1, "cell geometry is out of range");
+    }
+    if value <= 0.0 {
+        return 0;
+    }
+    if value >= Float(limit) {
+        return limit;
+    }
+    var lower = 0;
+    var upper = limit;
+    while lower < upper {
+        let middle = lower + (upper - lower + 1) / 2;
+        if Float(middle) <= value {
+            lower = middle;
+        }
+        else {
+            upper = middle - 1;
+        }
+    }
+    return lower;
 }
 
 fn alpha(value: Float) -> Int {
@@ -98,18 +125,78 @@ fn alpha(value: Float) -> Int {
     if value >= 255.0 {
         return 255;
     }
-    var lower = 0;
-    var upper = 255;
-    while lower < upper {
-        let middle = (lower + upper) / 2;
-        if Float(middle) + 0.5 <= value {
-            lower = middle + 1;
-        }
-        else {
-            upper = middle;
+    // Fixed byte coverage needs eight decisions, without a loop or repeated
+    // Int-to-Float conversions. Power-of-two subtraction preserves fractions.
+    var remaining = value;
+    var rounded = 0;
+    if remaining >= 127.5 {
+        remaining = remaining - 128.0;
+        rounded = rounded + 128;
+    }
+    if remaining >= 63.5 {
+        remaining = remaining - 64.0;
+        rounded = rounded + 64;
+    }
+    if remaining >= 31.5 {
+        remaining = remaining - 32.0;
+        rounded = rounded + 32;
+    }
+    if remaining >= 15.5 {
+        remaining = remaining - 16.0;
+        rounded = rounded + 16;
+    }
+    if remaining >= 7.5 {
+        remaining = remaining - 8.0;
+        rounded = rounded + 8;
+    }
+    if remaining >= 3.5 {
+        remaining = remaining - 4.0;
+        rounded = rounded + 4;
+    }
+    if remaining >= 1.5 {
+        remaining = remaining - 2.0;
+        rounded = rounded + 2;
+    }
+    if remaining >= 0.5 {
+        rounded = rounded + 1;
+    }
+    return rounded;
+}
+
+fn test_coverage_rounding_preserves_half_up_ties() {
+    rinzu.testing.assertEqual<Int>(alpha(-1.0), 0, "negative coverage clips to transparent");
+    rinzu.testing.assertEqual<Int>(alpha(256.0), 255, "excess coverage clips to opaque");
+    rinzu.testing.assertEqual<Int>(alpha(0.49999999999999994), 0, "rounding does not add a half before truncation");
+    var value = 0;
+    while value < 255 {
+        let tie = Float(value) + 0.5;
+        rinzu.testing.assertEqual<Int>(alpha(tie), value + 1, "exact half coverage rounds upward");
+        rinzu.testing.assertEqual<Int>(alpha(tie - 0.000000001), value, "values below a tie stay below");
+        rinzu.testing.assertEqual<Int>(alpha(tie + 0.000000001), value + 1, "values above a tie stay above");
+        value = value + 1;
+    }
+    for limit in [1, 7, 14, 15, 30, 4096] {
+        rinzu.testing.assertEqual<Int>(floor(-0.5, limit), 0, "negative floor clips at the cell edge");
+        rinzu.testing.assertEqual<Int>(ceiling(Float(limit) + 0.5, limit), limit, "ceiling clips at the far edge");
+        var integer = 0;
+        while integer <= limit {
+            rinzu.testing.assertEqual<Int>(floor(Float(integer), limit), integer, "exact pixel floors are preserved");
+            rinzu.testing.assertEqual<Int>(
+                ceiling(Float(integer), limit),
+                integer,
+                "exact pixel ceilings are preserved"
+            );
+            if integer < limit {
+                rinzu.testing.assertEqual<Int>(floor(Float(integer) + 0.25, limit), integer, "fractional floor");
+                rinzu.testing.assertEqual<Int>(
+                    ceiling(Float(integer) + 0.25, limit),
+                    integer + 1,
+                    "fractional ceiling"
+                );
+            }
+            integer = integer + 1;
         }
     }
-    return lower;
 }
 
 fn at<T>(values: List<T>, index: Int) -> T {
@@ -123,9 +210,9 @@ fn at<T>(values: List<T>, index: Int) -> T {
     }
 }
 
-fn repeated(value: Int, length: Int) -> ByteArray {
-    var block = rinzu.bytes.from([CUInt8(value)]);
-    var remaining = length;
+fn repeatBytes(pattern: ByteArray, count: Int) -> ByteArray {
+    var block = pattern;
+    var remaining = count;
     var parts: List<ByteArray> = [];
     while remaining > 0 {
         if remaining % 2 == 1 {
@@ -137,6 +224,10 @@ fn repeated(value: Int, length: Int) -> ByteArray {
         }
     }
     return rinzu.bytes.concatAll(parts);
+}
+
+fn repeated(value: Int, length: Int) -> ByteArray {
+    return repeatBytes(rinzu.bytes.from([CUInt8(value)]), length);
 }
 
 fn integers(values: List<Int>) -> List<Int> {
@@ -254,17 +345,25 @@ fn paintLine(row: Row, y: Int, line: Segment) throws(Error) {
     if y < line.top || y >= line.bottom {
         return;
     }
+    let end = line.right;
+    let originX = line.x;
+    let originY = line.y;
+    let vx = line.vx;
+    let vy = line.vy;
+    let squared = line.squared;
+    let radius = line.radius;
+    let py = Float(y) + 0.5;
+    let relativeY = py - originY;
     var x = line.left;
-    while x < line.right {
+    while x < end {
         let px = Float(x) + 0.5;
-        let py = Float(y) + 0.5;
         var t = 0.0;
-        if line.squared != 0.0 {
-            t = unit(((px - line.x) * line.vx + (py - line.y) * line.vy) / line.squared);
+        if squared != 0.0 {
+            t = unit(((px - originX) * vx + relativeY * vy) / squared);
         }
-        let dx = px - (line.x + t * line.vx);
-        let dy = py - (line.y + t * line.vy);
-        let coverage = alpha((line.radius + 0.5 - rinzu.number.sqrt(dx * dx + dy * dy)) * 255.0);
+        let dx = px - (originX + t * vx);
+        let dy = py - (originY + t * vy);
+        let coverage = alpha((radius + 0.5 - rinzu.number.sqrt(dx * dx + dy * dy)) * 255.0);
         if coverage > 0 {
             row.cover(x, coverage);
         }
@@ -280,9 +379,13 @@ fn paintPolygon(row: Row, width: Int, y: Int, points: List<Point>) throws(Error)
     while edge < count {
         let a = at(points, edge);
         let b = at(points, (edge + 1) % count);
-        if (a.y <= sample && sample < b.y) || (b.y <= sample && sample < a.y) {
-            let t = (sample - a.y) / (b.y - a.y);
-            crossings = rinzu.list.append(crossings, a.x + t * (b.x - a.x));
+        let ay = a.y;
+        let by = b.y;
+        if (ay <= sample && sample < by) || (by <= sample && sample < ay) {
+            let ax = a.x;
+            let bx = b.x;
+            let t = (sample - ay) / (by - ay);
+            crossings = rinzu.list.append(crossings, ax + t * (bx - ax));
         }
         edge = edge + 1;
     }
@@ -291,8 +394,8 @@ fn paintPolygon(row: Row, width: Int, y: Int, points: List<Point>) throws(Error)
     while index < rinzu.list.length(sorted) {
         let left = at(sorted, index - 1);
         let right = at(sorted, index);
-        var x = maximum(0, floor(left));
-        let end = minimum(width, ceiling(right));
+        var x = floor(left, width);
+        let end = ceiling(right, width);
         while x < end {
             let coverage = alpha(unit(low(right, Float(x) + 1.0) - high(left, Float(x))) * 255.0);
             if coverage > 0 {
@@ -350,10 +453,10 @@ class Canvas {
             vy = vy,
             squared = vx * vx + vy * vy,
             radius = radius,
-            left = maximum(0, floor(low(x0, x1) - radius - 1.0)),
-            top = maximum(0, floor(low(y0, y1) - radius - 1.0)),
-            right = minimum(self.width, ceiling(high(x0, x1) + radius + 1.0)),
-            bottom = minimum(self.height, ceiling(high(y0, y1) + radius + 1.0))
+            left = floor(low(x0, x1) - radius - 1.0, self.width),
+            top = floor(low(y0, y1) - radius - 1.0, self.height),
+            right = ceiling(high(x0, x1) + radius + 1.0, self.width),
+            bottom = ceiling(high(y0, y1) + radius + 1.0, self.height)
         };
         self.shapes = rinzu.list.append(self.shapes, Shape.Line(segment: segment));
         self.rectangleOnly = false;
@@ -379,42 +482,50 @@ class Canvas {
     }
 
     private fn rectanglesBytes(self: Canvas) throws(Error) -> ByteArray {
-        var rectangles: List<Rectangle> = [];
-        for rectangle in self.rectangles {
-            var left = rectangle.left;
-            var right = rectangle.right;
-            if self.mirrored {
-                left = self.width - rectangle.right;
-                right = self.width - rectangle.left;
-            }
-            rectangles = rinzu.list.append(
-                rectangles,
-                {
-                    left = left,
-                    top = rectangle.top,
-                    right = right,
-                    bottom = rectangle.bottom,
-                    alpha = rectangle.alpha
-                }
-            );
+        if rinzu.list.length(self.rectangles) == 0 {
+            return repeated(0, self.width * self.height);
         }
-        var previous: List<Rectangle> = [];
-        var bytes = rinzu.bytes.from(b"");
+        var rectangles = self.rectangles;
+        if self.mirrored {
+            var flipped: List<Rectangle> = [];
+            for original in rectangles {
+                flipped = rinzu.list.append(
+                    flipped,
+                    {
+                        left = self.width - original.right,
+                        top = original.top,
+                        right = self.width - original.left,
+                        bottom = original.bottom,
+                        alpha = original.alpha
+                    }
+                );
+            }
+            rectangles = flipped;
+        }
         var rows: List<ByteArray> = [];
         var y = 0;
         while y < self.height {
             var active: List<Rectangle> = [];
+            var end = self.height;
             for rectangle in rectangles {
+                if rectangle.top > y {
+                    end = minimum(end, rectangle.top);
+                }
+                if rectangle.bottom > y {
+                    end = minimum(end, rectangle.bottom);
+                }
                 if rectangle.top <= y && y < rectangle.bottom {
                     active = rinzu.list.append(active, rectangle);
                 }
             }
-            if y == 0 || active != previous {
-                bytes = rectangleRow(self.width, active);
-                previous = active;
+            let bytes = rectangleRow(self.width, active);
+            // The active set can change only at a rectangle edge. Generate
+            // one immutable row for the entire band instead of rebuilding
+            // and comparing a list of rectangles at every pixel row.
+            while y < end {
+                rows = rinzu.list.append(rows, bytes);
+                y = y + 1;
             }
-            rows = rinzu.list.append(rows, bytes);
-            y = y + 1;
         }
         return rinzu.bytes.concatAll(rows);
     }
@@ -507,3 +618,5 @@ export polyline;
 export polygon;
 export flip;
 export bytes;
+export repeated;
+export repeatBytes;

@@ -1,0 +1,153 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.number;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.testing;
+import rinzu_terminal.cell_mask as cells;
+
+type Geometry = {
+    width: Int,
+    height: Int,
+    thickness: Int
+};
+
+type Group = { name: String, codes: List<Int> };
+
+fn range(start: Int, end: Int) -> List<Int> {
+    var codes: List<Int> = [];
+    var code = start;
+    while code <= end {
+        codes = rinzu.list.append(codes, code);
+        code = code + 1;
+    }
+    return codes;
+}
+
+fn snapshot(geometry: Geometry, codes: List<Int>) throws(Error) -> ByteArray {
+    var masks: List<ByteArray> = [];
+    for code in codes {
+        let mask = cells.raster(code, geometry.width, geometry.height, geometry.thickness);
+        masks = rinzu.list.append(masks, mask.coverage);
+    }
+    return rinzu.bytes.concatAll(masks);
+}
+
+fn build(geometry: Geometry, codes: List<Int>) throws(Error) -> List<cells.Canvas> {
+    return cells.benchmarkBuild(geometry.width, geometry.height, geometry.thickness, codes);
+}
+
+fn materialize(canvases: List<cells.Canvas>) throws(Error) -> ByteArray {
+    return cells.benchmarkMaterialize(canvases);
+}
+
+async fn save(path: String, data: ByteArray) {
+    let file = await rinzu.io.openWrite(path);
+    try {
+        var offset = 0;
+        while offset < rinzu.bytes.length(data) {
+            var end = offset + 65536;
+            if end > rinzu.bytes.length(data) {
+                end = rinzu.bytes.length(data);
+            }
+            switch rinzu.bytes.slice(data, offset, end) {
+                case Option.Some(chunk): {
+                    let written = await rinzu.io.writeAll(file, chunk);
+                }
+                case Option.None: {
+                    throw error(1, "invalid profile output slice");
+                }
+            }
+            offset = end;
+        }
+    }
+    finally {
+        let closed = await rinzu.io.close(file);
+    }
+}
+
+async fn run() {
+    let box = range(0x2500, 0x257f);
+    let block = range(0x2580, 0x259f);
+    let braille = range(0x2800, 0x28ff);
+    let powerline = rinzu.list.concatAll([range(0xe0b0, 0xe0bf), [0xe0d2, 0xe0d4]]);
+    let all = rinzu.list.concatAll([box, block, braille, powerline]);
+    let groups: List<Group> = [
+        { name = "all", codes = all },
+        { name = "box", codes = box },
+        { name = "block", codes = block },
+        { name = "braille", codes = braille },
+        {
+            name = "powerline",
+            codes = powerline
+        }
+    ];
+    let geometries: List<Geometry> = [
+        {
+            width = 7,
+            height = 15,
+            thickness = 1
+        },
+        {
+            width = 14,
+            height = 30,
+            thickness = 2
+        }
+    ];
+    let batches = rinzu.number.parseInt(rinzu.process.setting("RINZU_MASK_BENCH_BATCH", "5"));
+    let repetitions = rinzu.number.parseInt(rinzu.process.setting("RINZU_MASK_BENCH_REPEATS", "5"));
+    rinzu.testing.assertTrue(
+        batches >= 1 && batches <= 100 && repetitions >= 1 && repetitions <= 9,
+        "profile work is bounded"
+    );
+    let prefix = rinzu.process.setting("RINZU_MASK_BENCH_OUTPUT", "");
+    var scale = 1;
+    for geometry in geometries {
+        let expected = snapshot(geometry, all);
+        await save(f"{prefix}-{scale}.bin", expected);
+        for group in groups {
+            var repeat = 0;
+            while repeat < repetitions {
+                var actual = rinzu.bytes.from(b"");
+                var batch = 0;
+                let start = rinzu.io.monotonicMillis();
+                while batch < batches {
+                    actual = snapshot(geometry, group.codes);
+                    batch = batch + 1;
+                }
+                let elapsed = rinzu.io.monotonicMillis() - start;
+                rinzu.testing.assertEqual<Int>(
+                    rinzu.bytes.length(actual),
+                    rinzu.list.length(group.codes) * geometry.width * geometry.height,
+                    "complete profile corpus"
+                );
+                rinzu.stdio.writeLine(f"MASKBENCH:{scale}:{group.name}:{repeat}:{elapsed}:{batches}");
+                repeat = repeat + 1;
+            }
+        }
+        var phase = 0;
+        while phase < repetitions {
+            let startBuild = rinzu.io.monotonicMillis();
+            let canvases = build(geometry, all);
+            let buildMillis = rinzu.io.monotonicMillis() - startBuild;
+            let startRender = rinzu.io.monotonicMillis();
+            let rendered = materialize(canvases);
+            let renderMillis = rinzu.io.monotonicMillis() - startRender;
+            rinzu.testing.assertEqual<ByteArray>(rendered, expected, "phase profiling preserves all coverage bytes");
+            rinzu.stdio.writeLine(f"MASKPHASE:{scale}:{phase}:{buildMillis}:{renderMillis}");
+            phase = phase + 1;
+        }
+        scale = scale + 1;
+    }
+    rinzu.stdio.writeLine("MASKBENCH:434:golden:phases:complete");
+}
+
+async fn main() {
+    try {
+        await run();
+    }
+    catch [problem: Error, ...rest] {
+        panic(f"Mask profile: {problem.message}");
+    }
+}
