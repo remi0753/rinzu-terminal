@@ -103,6 +103,7 @@ class Renderer {
         height: Float
     ) {
         self.cache.begin(scale);
+        batch.setFilter(macos.filterNearest);
         batch.fillRect(macos.Rect(x: 0.0, y: 0.0, width: width, height: height), color(frame.background, 1.0));
         var y = 0;
         for row in frame.rows {
@@ -131,7 +132,8 @@ class Renderer {
             for cell in row.cells {
                 if cell.text != "" && cell.text != " " && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
                     let raster = self.cache.get(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0);
-                    let image = raster.image;
+                    let region = raster.region;
+                    let metrics = raster.metrics;
                     var foreground = cell.foreground;
                     var alpha = 1.0;
                     if rinzu.number.bitAnd(cell.attrs, 2) != 0 {
@@ -144,22 +146,19 @@ class Renderer {
                     if raster.colored {
                         foreground = 0xffffff;
                     }
-                    batch.image(
-                        image.texture,
+                    batch.imageRegion(
+                        region.page.texture,
                         macos.Rect(
-                            x: Float(
-                                geometry.pixel(Float(self.grid.x(cell.column, scale)) + image.metrics.left * scale)
-                            ),
+                            x: Float(geometry.pixel(Float(self.grid.x(cell.column, scale)) + metrics.left * scale)),
                             y: Float(
                                 geometry.pixel(
-                                    Float(self.grid.textBaseline(y, scale)) + (
-                                        image.metrics.top - image.metrics.baseline
-                                    ) * scale
+                                    Float(self.grid.textBaseline(y, scale)) + (metrics.top - metrics.baseline) * scale
                                 )
                             ),
-                            width: Float(image.width),
-                            height: Float(image.height)
+                            width: Float(region.width),
+                            height: Float(region.height)
                         ),
+                        region.uv(),
                         color(foreground, alpha)
                     );
                 }
@@ -387,4 +386,7 @@ export Renderer;
 export geometry.Grid;
 export caching.GlyphCache;
 export caching.Raster;
+export caching.Atlas;
+export caching.AtlasPage;
+export caching.AtlasRegion;
 export presentation.Presentation;

@@ -5,9 +5,12 @@ import rinzu.string;
 import rinzu.testing;
 import rinzu_terminal.vt.support as util;
 import "geometry.rinzu" as geometry;
+import "atlas.rinzu" as storage;
 
 class Raster {
-    const image: macos.Text2D,
+    const region: storage.AtlasRegion,
+    const metrics: macos.TextMetrics,
+    const serial: Int,
     const colored: Bool,
     const bytes: Int,
     used: Int
@@ -22,6 +25,8 @@ class GlyphCache {
     private const capacity: Int,
     private const budget: Int,
     private const transientBudget: Int,
+    private const atlas: storage.Atlas,
+    private const overflow: storage.Atlas,
     private cached: Map<String, Raster>,
     private transient: Map<String, Raster>,
     private scale: Float,
@@ -62,6 +67,8 @@ class GlyphCache {
             capacity: capacity,
             budget: budget,
             transientBudget: transientBudget,
+            atlas: storage.Atlas.create(device, 512, budget),
+            overflow: storage.Atlas.create(device, 512, transientBudget),
             cached: {},
             transient: {},
             scale: 0.0,
@@ -77,24 +84,26 @@ class GlyphCache {
         );
     }
 
-    private fn retireTransient(self: GlyphCache) {
+    private fn retireTransient(self: GlyphCache) throws(Error) {
         for entry in rinzu.map.entries(self.transient) {
-            entry.value.image.destroy();
+            entry.value.region.release();
         }
         self.transient = {};
+        self.overflow.reset();
         self.transientBytes = 0;
     }
 
-    private fn retireCached(self: GlyphCache) {
+    private fn retireCached(self: GlyphCache) throws(Error) {
         for entry in rinzu.map.entries(self.cached) {
-            entry.value.image.destroy();
+            entry.value.region.release();
             self.evicted = self.evicted + 1;
         }
         self.cached = {};
+        self.atlas.reset();
         self.bytes = 0;
     }
 
-    fn begin(self: GlyphCache, scale: Float) {
+    fn begin(self: GlyphCache, scale: Float) throws(Error) {
         if self.closed || !(scale >= 0.25 && scale <= 4.0) {
             throw error(1, "invalid terminal glyph cache frame");
         }
@@ -108,41 +117,48 @@ class GlyphCache {
         self.pinned = 0;
     }
 
-    private fn reserve(self: GlyphCache, bytes: Int) -> Bool {
-        if bytes > self.budget {
+    private fn evictOldest(self: GlyphCache) throws(Error) -> Bool {
+        if self.pinned == rinzu.map.length(self.cached) {
             return false;
         }
-        while rinzu.map.length(self.cached) >= self.capacity || self.bytes + bytes > self.budget {
-            if self.pinned == rinzu.map.length(self.cached) {
-                return false;
-            }
-            var candidate = "";
-            var oldest = self.epoch;
-            for entry in rinzu.map.entries(self.cached) {
-                if entry.value.used < oldest {
-                    candidate = entry.key;
-                    oldest = entry.value.used;
-                }
-            }
-            if candidate == "" {
-                return false;
-            }
-            switch rinzu.map.get(self.cached, candidate) {
-                case Option.Some(raster): {
-                    raster.image.destroy();
-                    self.cached = rinzu.map.remove(self.cached, candidate);
-                    self.bytes = self.bytes - raster.bytes;
-                    self.evicted = self.evicted + 1;
-                }
-                case Option.None: {
-                    throw error(1, "missing terminal glyph cache entry");
-                }
+        var candidate = "";
+        var oldest = self.epoch;
+        for entry in rinzu.map.entries(self.cached) {
+            if entry.value.used < oldest {
+                candidate = entry.key;
+                oldest = entry.value.used;
             }
         }
-        return true;
+        switch rinzu.map.get(self.cached, candidate) {
+            case Option.Some(raster): {
+                raster.region.release();
+                self.cached = rinzu.map.remove(self.cached, candidate);
+                self.evicted = self.evicted + 1;
+                return true;
+            }
+            case Option.None: {
+                throw error(1, "missing terminal glyph cache entry");
+            }
+        }
     }
 
-    fn get(self: GlyphCache, text: String, bold: Bool) -> Raster {
+    private fn place(self: GlyphCache, width: Int, height: Int, colored: Bool, pixels: ByteArray) throws(Error)
+        -> Option<storage.AtlasRegion> {
+        if self.atlas.pageBytes(width, height) > self.budget {
+            return Option<storage.AtlasRegion>.None();
+        }
+        if rinzu.map.length(self.cached) >= self.capacity && !self.evictOldest() {
+            return Option<storage.AtlasRegion>.None();
+        }
+        var region = self.atlas.upload(width, height, colored, pixels);
+        while !storage.AtlasRegion.exists(region) && self.evictOldest() {
+            region = self.atlas.upload(width, height, colored, pixels);
+        }
+        self.bytes = self.atlas.bytes;
+        return region;
+    }
+
+    fn get(self: GlyphCache, text: String, bold: Bool) throws(Error) -> Raster {
         if self.closed || self.epoch == 0 || text == "" || rinzu.string.utf8ByteLength(text) > 8192 {
             throw error(1, "invalid terminal glyph request");
         }
@@ -170,18 +186,13 @@ class GlyphCache {
             font = self.bold;
         }
         let layout = font.layout(text, 0.0, macos.textLeft);
-        var retained = false;
         try {
             let metrics = layout.metrics();
             let width = geometry.ceiling(metrics.rasterWidth * self.scale);
             let height = geometry.ceiling(metrics.rasterHeight * self.scale);
             let bytes = width * height * 4;
-            if bytes < 1 || bytes > 4194304 {
-                throw error(1, "terminal glyph raster exceeds 4 MiB");
-            }
-            let cached = self.reserve(bytes);
-            if !cached
-                && (bytes > self.transientBudget - self.transientBytes || rinzu.map.length(self.transient) >= 32768) {
+            let pageBytes = self.atlas.pageBytes(width, height);
+            if pageBytes > self.budget && pageBytes > self.transientBudget {
                 throw error(1, "terminal frame glyph budget exhausted");
             }
             let texture = self.device.rasterText(layout, self.scale);
@@ -194,60 +205,83 @@ class GlyphCache {
                         || util.byte(pixels, offset + 1) != util.byte(pixels, offset + 2);
                     offset = offset + 4;
                 }
-                let raster = Raster(
-                    image: macos.Text2D(
-                        layout: layout,
-                        texture: texture,
-                        metrics: metrics,
-                        scale: self.scale,
-                        width: width,
-                        height: height
-                    ),
-                    colored: colored,
-                    bytes: bytes,
-                    used: self.epoch
-                );
-                if cached {
-                    self.cached = rinzu.map.insert(self.cached, key, raster);
-                    self.bytes = self.bytes + bytes;
-                    self.pinned = self.pinned + 1;
+                var placement = self.place(width, height, colored, pixels);
+                let cached = storage.AtlasRegion.exists(placement);
+                if !cached {
+                    if rinzu.map.length(self.transient) >= 32768 {
+                        throw error(1, "terminal frame glyph count exhausted");
+                    }
+                    placement = self.overflow.upload(width, height, colored, pixels);
+                    self.transientBytes = self.overflow.bytes;
                 }
-                else {
-                    self.transient = rinzu.map.insert(self.transient, key, raster);
-                    self.transientBytes = self.transientBytes + bytes;
+                switch placement {
+                    case Option.Some(region): {
+                        var retained = false;
+                        try {
+                            let raster = Raster(
+                                region: region,
+                                metrics: metrics,
+                                serial: self.rasterized + 1,
+                                colored: colored,
+                                bytes: bytes,
+                                used: self.epoch
+                            );
+                            if cached {
+                                self.cached = rinzu.map.insert(self.cached, key, raster);
+                                self.pinned = self.pinned + 1;
+                            }
+                            else {
+                                self.transient = rinzu.map.insert(self.transient, key, raster);
+                            }
+                            self.rasterized = self.rasterized + 1;
+                            retained = true;
+                            return raster;
+                        }
+                        finally {
+                            if !retained {
+                                region.release();
+                            }
+                        }
+                    }
+                    case Option.None: {
+                        throw error(1, "terminal frame glyph budget exhausted");
+                    }
                 }
-                self.rasterized = self.rasterized + 1;
-                retained = true;
-                return raster;
             }
             finally {
-                if !retained {
-                    let textureRetired = texture.destroy();
-                }
+                let textureRetired = texture.destroy();
             }
         }
         finally {
-            if !retained {
-                let layoutRetired = layout.destroy();
-            }
+            let layoutRetired = layout.destroy();
         }
     }
 
-    fn close(self: GlyphCache) {
+    fn close(self: GlyphCache) throws(Error) {
         if !self.closed {
             self.closed = true;
             try {
                 self.retireTransient();
             }
             finally {
-                self.retireCached();
+                try {
+                    self.retireCached();
+                }
+                finally {
+                    try {
+                        self.atlas.close();
+                    }
+                    finally {
+                        self.overflow.close();
+                    }
+                }
             }
         }
     }
 }
 
 fn identity(raster: Raster) -> Int {
-    return raster.image.texture.identity();
+    return raster.serial;
 }
 
 async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
@@ -262,6 +296,21 @@ async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
                 let a = identity(cache.get("A", false));
                 let b = identity(cache.get("B", false));
                 let c = identity(cache.get("C", false));
+                let aRaster = cache.get("A", false);
+                let bRaster = cache.get("B", false);
+                let cRaster = cache.get("C", false);
+                let aRegion = aRaster.region;
+                let bRegion = bRaster.region;
+                let cRegion = cRaster.region;
+                let aPixels = aRegion.page.texture.read(aRegion.pixels());
+                rinzu.testing.assertTrue(
+                    aRegion.page.texture.identity() == bRegion.page.texture.identity()
+                        && aRegion.slot != bRegion.slot
+                        && cRegion.page.texture.identity() != aRegion.page.texture.identity(),
+                    "persistent glyphs share an atlas while pinned overflow uses a separate page"
+                );
+                let afterUpload = macos.statistics();
+                rinzu.testing.assertEqual<Int>(afterUpload.textLayouts, 0, "raster layouts retire after atlas upload");
                 rinzu.testing.assertTrue(
                     cache.transientBytes > 0,
                     "all pinned cache entries spill into bounded frame storage"
@@ -277,6 +326,11 @@ async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
                 rinzu.testing.assertEqual<Int>(identity(cache.get("A", false)), a, "warm frame reuses its raster");
                 let replaced = identity(cache.get("C", false));
                 rinzu.testing.assertTrue(replaced != c && cache.evicted == 1, "unpinned old entries can be evicted");
+                rinzu.testing.assertEqual<ByteArray>(
+                    aRegion.page.texture.read(aRegion.pixels()),
+                    aPixels,
+                    "eviction and slot reuse preserve the current frame's pinned pixels"
+                );
                 rinzu.testing.assertEqual<Int>(
                     identity(cache.get("A", false)),
                     a,
@@ -332,3 +386,6 @@ async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
 
 export GlyphCache;
 export Raster;
+export storage.Atlas;
+export storage.AtlasPage;
+export storage.AtlasRegion;

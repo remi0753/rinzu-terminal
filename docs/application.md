@@ -43,9 +43,11 @@ open "build/Rinzu Terminal.app"
   A shared grid uses CoreText layout metrics and rounds each device-pixel
   edge independently. It is capped at 128 rows and 255 columns.
 - **Glyph storage** lives in [glyph-cache.rinzu](../packages/desktop/src/glyph-cache.rinzu).
-  The persistent cache holds at most 512 rasters and 8 MiB. Current-frame
-  entries are pinned against eviction. Overflow uses at most 64 MiB of
-  frame-local rasters, retired after GPU completion. A scale change starts
+  The persistent cache holds at most 512 entries and 8 MiB of shared atlas
+  pages. Current-frame entries are pinned against eviction. Overflow uses
+  at most 64 MiB of frame-local atlas pages, retired after GPU completion.
+  [Atlas placement](../packages/desktop/src/atlas.rinzu) separates mask and
+  color pages, clears gutters and reuses retired slots. A scale change starts
   a new generation, and color glyphs retain their native colors.
 - **Presentation admission** lives in [presentation.rinzu](../packages/desktop/src/presentation.rinzu).
   Row identity/revision, palette generation and cursor state determine

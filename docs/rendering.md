@@ -1,9 +1,9 @@
 # Terminal rendering work
 
-Phase 4 is in progress. The first implementation replaces per-frame text
-rasterization with bounded reuse, centralizes grid geometry, and controls
-when output becomes a presented frame. It uses the pinned macOS SDK v0.1.2.
-Terminal grid, cache and synchronized-output policy live in this repository.
+Phase 4 is in progress. Rendering uses shared glyph atlases, bounded raster
+reuse, common grid geometry and synchronized presentation. It uses the
+pinned macOS SDK v0.1.2. Terminal grid, atlas/cache placement and
+synchronized-output policy live in this repository.
 
 ## Grid geometry
 
@@ -26,17 +26,34 @@ measured grid is applied when the session starts.
 ## Glyph ownership and bounds
 
 Each renderer owns one font set and device. Its persistent LRU cache is
-limited to 512 entries and 8 MiB of RGBA rasters. Raster identity includes
-text and bold style within that owner and scale generation. Foreground
+limited to 512 entries and 8 MiB of allocated atlas pages. Raster identity
+includes text and bold style within that owner and scale generation. Foreground
 color is applied at drawing time, so changing it reuses the same mask.
-Native color glyphs use a white tint to preserve their RGB values.
+Native color glyphs use a white tint to preserve their RGB values. Layouts
+and temporary raster textures retire immediately after atlas upload; a
+cached entry retains its placement and copied metrics.
+
+`atlas.rinzu` owns separate mask and color pages, both currently using
+premultiplied RGBA8. A normal page is 512 by 512 pixels. Slots use
+power-of-two size classes including a transparent one-pixel gutter on each edge.
+Larger rasters use a page dimension that fits their padded extent. The byte
+budget charges the complete texture allocation, including empty slots and
+padding. An empty page can be retired to admit a different size class.
+
+The renderer samples atlas UV regions at integer device-pixel destinations
+with nearest filtering. Consecutive glyphs on the same page become a single
+SDK draw span; their paint order remains unchanged. Packed instance drawing
+and single-channel R8 mask storage remain later work. The current atlas
+uses existing generic SDK uploads and UV drawing without SDK changes.
 
 A frame pins every cache entry it uses. Cache pressure can evict entries
 from older frames; it cannot retire a texture referenced by the batch
 currently being built. If all candidates are pinned, a frame-local map
-deduplicates overflow rasters. That map is bounded to 32,768 entries and
-64 MiB. Each individual raster is bounded to 4 MiB before texture
-allocation. Exceeding a bound reports a rendering error.
+deduplicates overflow rasters in a separate atlas. That map is bounded to
+32,768 entries and 64 MiB of allocated pages. A source raster is limited to
+4 MiB and each dimension to 4,096 pixels before texture allocation.
+Exceeding a bound reports a rendering error. An upload failure releases
+its reserved slot; a page leased by a GPU command cannot be overwritten.
 
 The canvas settles physical GPU work before the next drawing callback.
 The next frame retires overflow rasters and releases pins. A scale change
@@ -84,8 +101,9 @@ python3 tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu
 ```
 
 Focused unit contracts cover fractional edge adjacency and wide cells,
-cache pressure/pins, warm reuse, scale retirement, color emoji, allocation
-rejection and cleanup, unchanged/palette/cursor admission, and synchronized
+atlas UVs and gutters, slot reuse, page reclamation and byte limits,
+GPU-lease upload rollback, cache pressure/pins, warm reuse, scale retirement,
+color emoji, allocation rejection and cleanup, unchanged/palette/cursor admission, and synchronized
 release/timeout. The real-GPU renderer test requires byte-identical warm
 readback and no extra rasterization, plus new rasters at 2x.
 
@@ -95,7 +113,7 @@ without another output event. The same cases run in JIT, moved signed AOT
 and `open` AOT. Close and quit occur during continuous synchronized output,
 alongside the existing input and shutdown contracts.
 
-### Local evidence: 2026-11-19
+### Initial milestone: 2026-11-19 (`c34fa5f`)
 
 The local Rinzu 0.4.0 debug toolchain on arm64 macOS 26.6.2 with Xcode 27.2
 passed repository-wide formatting/checks, product and fixture checking,
@@ -134,12 +152,38 @@ timeout; final PTY/native/runtime resource counts were zero. The relocated
 product's shell startup and signal teardown also passed. Every isolated
 input, application, cache and log was removed and removal was verified.
 
+### Shared atlas continuation: 2026-11-19
+
+On the same arm64 macOS 26.6.2 / Xcode 27.2 / Rinzu 0.4.0 environment,
+repository-wide formatting/checks, product and fixture checking, all three
+VT unit tests and all seven desktop unit tests passed. The new atlas test
+matched actual Metal readback against both a byte-exact CPU coverage
+oracle and the previous standalone texture path. It also passed mask/color
+separation, coalesced draw spans, slot reuse, cleared gutters, bounded page
+reclamation, oversized rasters, failed upload rollback and reset
+invalidation. The cache test confirmed pinned pixels survived eviction,
+overflow used a separate page, and raster layouts retired after upload.
+Warm-frame byte equality, fresh 2x rasters, color emoji and native resource
+cleanup also passed in the renderer test.
+
+After unlocking the desktop, all nine acceptance cases passed: close, quit
+and startup cancellation in JIT, relocated signed AOT and `open` AOT.
+Canonical output and terminal state matched across the three paths,
+including sub-cell resize and synchronized release/timeout. Final PTY,
+native and runtime resource counts were zero. Product and fixture bundles
+passed signature/inventory verification. After source/cache removal and
+relocation, the product excluded the test injector, started its login
+shell and exited cleanly on SIGTERM with zero final runtime resources.
+Every isolated input, application, cache and report was removed and its
+absence verified. All three module locks still select the published SDK
+v0.1.2 archive; this continuation changes no SDK code or version.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs the font catalog, run/glyph/cluster metrics,
 instance draws, single-channel uploads and sRGB targets/surfaces. Product
 work includes font fallback/axes and shaping boundaries, the synthetic
-434-scalar rasterizer, alpha/color atlases and packed instances, partial
+434-scalar rasterizer, R8 masks and packed instances, partial
 damage and overlays, automatic device/font recovery, blink/bell scheduling,
 and multi-pane fairness. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements

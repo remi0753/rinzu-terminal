@@ -260,6 +260,7 @@ def main():
                     [cli, "test", package, "--unit", "--timeout-ms", "180000"],
                     project,
                     env,
+                    timeout=1800,
                 )
                 print(stdout, end="", flush=True)
             if args.unit_only:

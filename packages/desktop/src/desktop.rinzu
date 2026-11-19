@@ -458,4 +458,7 @@ export geometry.Grid;
 export geometry.Pixels;
 export painting.GlyphCache;
 export painting.Raster;
+export painting.Atlas;
+export painting.AtlasPage;
+export painting.AtlasRegion;
 export painting.Presentation;
