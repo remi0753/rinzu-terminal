@@ -9,4 +9,4 @@ entry = "src/desktop.rinzu"
 "rinzu_terminal.pty" = { path = "../pty" }
 "rinzu_terminal.session" = { path = "../terminal-session" }
 "rinzu_terminal.vt" = { path = "../vt" }
-"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.4/rinzu-macos-0.1.4.tar.gz", integrity = "sha256:2ab4e5bf073e61491f104ecdb363d5ac1eb6ab41efe264fe28b2d1c1adb67f60" }
+"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.5/rinzu-macos-0.1.5.tar.gz", integrity = "sha256:51842ca63b2087c52b5ce8bb949308dafbc3dda0ba5538f0588f52ebe702ac2b" }

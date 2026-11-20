@@ -330,45 +330,68 @@ class GlyphCache {
         }
         let layout = font.layout(text, 0.0, macos.textLeft);
         try {
-            let metrics = layout.metrics();
-            let width = geometry.ceiling(metrics.rasterWidth * self.scale);
-            let height = geometry.ceiling(metrics.rasterHeight * self.scale);
-            let bytes = width * height * 4;
-            if width * height * 4 > 4194304 {
-                throw error(1, "terminal glyph raster exceeds 4 MiB");
-            }
-            let pageBytes = self.atlas.pageBytes(width, height, false);
-            if pageBytes > self.budget && pageBytes > self.transientBudget {
-                throw error(1, "terminal frame glyph budget exhausted");
-            }
-            let texture = self.device.rasterText(layout, self.scale);
-            try {
-                let pixels = texture.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
-                let colored = !coverageOnly(pixels);
-                var stored = pixels;
-                if !colored {
-                    stored = texture.readChannel(macos.Scissor(x: 0, y: 0, width: width, height: height), 3);
-                }
-                return self.store(
-                    key,
-                    {
-                        left = metrics.left,
-                        top = metrics.top,
-                        baseline = metrics.baseline
-                    },
-                    width,
-                    height,
-                    colored,
-                    stored,
-                    false
-                );
-            }
-            finally {
-                let textureRetired = texture.destroy();
-            }
+            return self.uploadLayout(key, layout);
         }
         finally {
             let layoutRetired = layout.destroy();
+        }
+    }
+
+    fn fragment(self: GlyphCache, key: String, source: macos.TextLayout, start: Int, end: Int) throws(Error) -> Raster {
+        if self.closed || !self.frameOpen {
+            throw error(1, "invalid terminal shape raster frame");
+        }
+        switch self.find(key) {
+            case Option.Some(raster): {
+                return raster;
+            }
+            case Option.None: {}
+        }
+        let layout = source.fragment(start, end);
+        try {
+            return self.uploadLayout(key, layout);
+        }
+        finally {
+            let retired = layout.destroy();
+        }
+    }
+
+    private fn uploadLayout(self: GlyphCache, key: String, layout: macos.TextLayout) throws(Error) -> Raster {
+        let metrics = layout.metrics();
+        let width = geometry.ceiling(metrics.rasterWidth * self.scale);
+        let height = geometry.ceiling(metrics.rasterHeight * self.scale);
+        let bytes = width * height * 4;
+        if width * height * 4 > 4194304 {
+            throw error(1, "terminal glyph raster exceeds 4 MiB");
+        }
+        let pageBytes = self.atlas.pageBytes(width, height, false);
+        if pageBytes > self.budget && pageBytes > self.transientBudget {
+            throw error(1, "terminal frame glyph budget exhausted");
+        }
+        let texture = self.device.rasterText(layout, self.scale);
+        try {
+            let pixels = texture.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
+            let colored = !coverageOnly(pixels);
+            var stored = pixels;
+            if !colored {
+                stored = texture.readChannel(macos.Scissor(x: 0, y: 0, width: width, height: height), 3);
+            }
+            return self.store(
+                key,
+                {
+                    left = metrics.left,
+                    top = metrics.top,
+                    baseline = metrics.baseline
+                },
+                width,
+                height,
+                colored,
+                stored,
+                false
+            );
+        }
+        finally {
+            let textureRetired = texture.destroy();
         }
     }
 

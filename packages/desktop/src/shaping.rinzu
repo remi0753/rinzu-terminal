@@ -1,0 +1,692 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.json;
+import rinzu.list;
+import rinzu.map;
+import rinzu.macos as macos;
+import rinzu.number;
+import rinzu.string;
+import rinzu.testing;
+import rinzu_terminal.cell_mask as masks;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
+
+fn style(attrs: Int) -> Int {
+    var result = rinzu.number.bitAnd(attrs, 1);
+    if rinzu.number.bitAnd(attrs, 4) != 0 {
+        result = result + 2;
+    }
+    return result;
+}
+
+fn utf16Length(text: String) -> Int {
+    var result = 0;
+    let data = rinzu.string.encodeUtf8(text);
+    var i = 0;
+    while i < rinzu.bytes.length(data) {
+        let byte = util.byte(data, i);
+        if byte < 128 || byte >= 192 {
+            result = result + 1;
+        }
+        if byte >= 240 {
+            result = result + 1;
+        }
+        i = i + 1;
+    }
+    return result;
+}
+
+fn scalarCell(cell: vt.PaintCell) -> Bool {
+    switch masks.scalar(cell.text, cell.columns, false) {
+        case Option.Some(value): {
+            return true;
+        }
+        case Option.None: {
+            return false;
+        }
+    }
+}
+
+fn before(a: String, b: String) -> Bool {
+    let x = rinzu.string.encodeUtf8(a);
+    let y = rinzu.string.encodeUtf8(b);
+    var i = 0;
+    while i < rinzu.bytes.length(x) && i < rinzu.bytes.length(y) {
+        if util.byte(x, i) != util.byte(y, i) {
+            return util.byte(x, i) < util.byte(y, i);
+        }
+        i = i + 1;
+    }
+    return rinzu.bytes.length(x) < rinzu.bytes.length(y);
+}
+
+/// Product font selection, four style ownership and configuration stay in Rinzu.
+class FontBook {
+    const faces: List<macos.Font>,
+    const catalog: macos.FontCatalog,
+    const ligatures: Bool
+
+    fn create(session: macos.Session, requested: String, size: Float, ligatures: Bool) throws(Error) -> FontBook {
+        let catalog = session.fontCatalog();
+        var name = "";
+        for face in catalog.faces {
+            if rinzu.number.bitAnd(face.traits, 7) == 4 {
+                if name == "" || before(face.postscriptName, name) {
+                    name = face.postscriptName;
+                }
+            }
+        }
+        for face in catalog.faces {
+            if face.postscriptName == "Menlo-Regular" {
+                name = face.postscriptName;
+            }
+        }
+        for face in catalog.faces {
+            if face.postscriptName == requested {
+                name = requested;
+            }
+        }
+        if name == "" {
+            throw error(1, "no monospaced font is available");
+        }
+        var fonts: List<macos.Font> = [];
+        var adopted = false;
+        try {
+            let regular = session.font(name, size, false);
+            fonts = rinzu.list.append(fonts, regular);
+            var traits = 1;
+            while traits < 4 {
+                fonts = rinzu.list.append(fonts, regular.withTraits(traits));
+                traits = traits + 1;
+            }
+            let book = FontBook(faces: fonts, catalog: catalog, ligatures: ligatures);
+            adopted = true;
+            return book;
+        }
+        finally {
+            if !adopted {
+                for font in fonts {
+                    let retired = font.destroy();
+                }
+            }
+        }
+    }
+
+    fn font(self: FontBook, attrs: Int) -> macos.Font {
+        return util.get(self.faces, style(attrs));
+    }
+
+    fn close(self: FontBook) throws(Error) {
+        for font in self.faces {
+            let retired = font.destroy();
+        }
+    }
+}
+
+type MappedCell = {
+    cell: vt.PaintCell,
+    start: Int,
+    end: Int
+};
+
+type Span = {
+    text: String,
+    cells: List<MappedCell>,
+    synthetic: Bool
+};
+
+type Cluster = {
+    start: Int,
+    end: Int,
+    cell: vt.PaintCell,
+    columns: Int
+};
+
+fn isolated(cell: vt.PaintCell, cursor: vt.PaintCursor, row: Int) -> Bool {
+    return scalarCell(cell)
+        || (
+            cursor.visible
+                && cursor.shape == 0
+                && cursor.row == row
+                && cursor.column >= cell.column
+                && cursor.column < cell.column + cell.columns
+        );
+}
+
+fn compatible(a: vt.PaintCell, b: vt.PaintCell) -> Bool {
+    return a.column + a.columns == b.column
+        && a.attrs == b.attrs
+        && a.foreground == b.foreground
+        && a.background == b.background
+        && a.underline == b.underline;
+}
+
+fn blank(cell: vt.PaintCell) -> Bool {
+    return cell.text == "" || cell.text == " ";
+}
+
+fn appendSpan(result: List<Span>, cells: List<vt.PaintCell>) throws(Error) -> List<Span> {
+    var low = 0;
+    var high = rinzu.list.length(cells);
+    while low < high && blank(util.get(cells, low)) {
+        low = low + 1;
+    }
+    while high > low && blank(util.get(cells, high - 1)) {
+        high = high - 1;
+    }
+    if low == high {
+        return result;
+    }
+    var mapped: List<MappedCell> = [];
+    var text = "";
+    var offset = 0;
+    while low < high {
+        let cell = util.get(cells, low);
+        var source = cell.text;
+        if source == "" {
+            var column = 0;
+            while column < cell.columns {
+                source = f"{source} ";
+                column = column + 1;
+            }
+        }
+        let length = utf16Length(source);
+        mapped = rinzu.list.append(
+            mapped,
+            {
+                cell = cell,
+                start = offset,
+                end = offset + length
+            }
+        );
+        text = f"{text}{source}";
+        offset = offset + length;
+        low = low + 1;
+    }
+    return rinzu.list.append(
+        result,
+        {
+            text = text,
+            cells = mapped,
+            synthetic = scalarCell(util.get(cells, high - 1))
+        }
+    );
+}
+
+/// Attribute changes, gaps, synthetic cells, cursor and row edges are shaping boundaries.
+/// Cursor boundaries remain stable throughout its blink cycle. UTF-16 never replaces cell widths.
+fn spans(cells: List<vt.PaintCell>, cursor: vt.PaintCursor, row: Int) throws(Error) -> List<Span> {
+    var result: List<Span> = [];
+    var pending: List<vt.PaintCell> = [];
+    var length = 0;
+    for cell in cells {
+        let count = rinzu.list.length(pending);
+        var bytes = Int(rinzu.string.utf8ByteLength(cell.text));
+        if cell.text == "" {
+            bytes = cell.columns;
+        }
+        if count != 0
+            && (
+                isolated(cell, cursor, row)
+                    || isolated(util.get(pending, count - 1), cursor, row)
+                    || !compatible(util.get(pending, count - 1), cell)
+                    || length + bytes > 8192
+            ) {
+            result = appendSpan(result, pending);
+            pending = [];
+            length = 0;
+        }
+        if bytes > 8192 {
+            throw error(1, "terminal grapheme exceeds shaping limit");
+        }
+        pending = rinzu.list.append(pending, cell);
+        length = length + bytes;
+    }
+    return appendSpan(result, pending);
+}
+
+/// Merge cell boundaries crossed by a native cluster, retaining logical terminal order for RTL.
+/// Combining marks and fallback runs in one cell share a single raster/quad.
+fn marked(values: Map<Int, Bool>, key: Int) -> Bool {
+    switch rinzu.map.get(values, key) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            return false;
+        }
+    }
+}
+
+fn clusters(span: Span, shape: macos.TextShape) throws(Error) -> List<Cluster> {
+    if utf16Length(span.text) != shape.utf16Length {
+        throw error(1, "terminal shape length mismatch");
+    }
+    var unsafe: Map<Int, Bool> = {};
+    for run in shape.runs {
+        for glyph in run.glyphs {
+            var offset = glyph.start + 1;
+            while offset < glyph.end {
+                unsafe = rinzu.map.insert(unsafe, offset, true);
+                offset = offset + 1;
+            }
+        }
+    }
+    var result: List<Cluster> = [];
+    var first = util.get(span.cells, 0);
+    var last = first;
+    for cell in span.cells {
+        if cell.start != first.start && !marked(unsafe, cell.start) {
+            result = rinzu.list.append(
+                result,
+                {
+                    start = first.start,
+                    end = last.end,
+                    cell = first.cell,
+                    columns = last.cell.column + last.cell.columns - first.cell.column
+                }
+            );
+            first = cell;
+        }
+        last = cell;
+    }
+    return rinzu.list.append(
+        result,
+        {
+            start = first.start,
+            end = last.end,
+            cell = first.cell,
+            columns = last.cell.column + last.cell.columns - first.cell.column
+        }
+    );
+}
+
+fn exact(value: Float) throws(Error) -> String {
+    return rinzu.json.stringify(rinzu.json.floatValue(value));
+}
+
+fn matrixKey(value: macos.FontMatrix) throws(Error) -> String {
+    return f"{exact(value.a)},{exact(value.b)},{exact(value.c)},{exact(value.d)},{exact(value.tx)},{exact(value.ty)}";
+}
+
+fn faceKey(value: macos.FontInfo) throws(Error) -> String {
+    var key =
+        f"{rinzu.string.utf8ByteLength(value.postscriptName)}:{value.postscriptName}:{value.traits}:{exact(value.size)}:{matrixKey(value.matrix)}";
+    for axis in value.axes {
+        key = f"{key}:{axis.identifier}:{exact(axis.value)}";
+    }
+    return key;
+}
+
+/// Actual face, glyph and relative geometry identify a raster independently of surrounding text.
+fn rasterKey(shape: macos.TextShape, start: Int, end: Int) throws(Error) -> String {
+    var key = "shape:";
+    var found = false;
+    var anchor = 0.0;
+    for run in shape.runs {
+        var runKey = "";
+        for glyph in run.glyphs {
+            if glyph.start >= start && glyph.start < end {
+                if !found {
+                    found = true;
+                    anchor = glyph.x;
+                }
+                if runKey == "" {
+                    runKey = f"{faceKey(run.font)}:{matrixKey(run.matrix)}";
+                }
+                runKey = f"{runKey}/{glyph.identity}:{exact(glyph.x - anchor)},{exact(glyph.y)}";
+            }
+        }
+        if runKey != "" {
+            key = f"{key}{rinzu.string.utf8ByteLength(runKey)}:{runKey};";
+        }
+    }
+    return key;
+}
+
+class ShapeEntry {
+    const layout: macos.TextLayout,
+    const value: macos.TextShape,
+    const bytes: Int,
+    const ephemeral: Bool,
+    used: Int
+
+    fn release(self: ShapeEntry) throws(Error) {
+        if self.ephemeral {
+            let retired = self.layout.destroy();
+        }
+    }
+}
+
+/// Bounded managed LRU. Native owns only immutable CoreText lines, with no product cache policy.
+class ShapeCache {
+    private const book: FontBook,
+    private const capacity: Int,
+    private const budget: Int,
+    private entries: Map<String, ShapeEntry>,
+    private tick: Int,
+    bytes: Int,
+    shaped: Int,
+    hits: Int,
+    evicted: Int
+
+    fn create(book: FontBook) -> ShapeCache {
+        return ShapeCache.bounded(book, 256, 2097152);
+    }
+
+    fn bounded(book: FontBook, capacity: Int, budget: Int) throws(Error) -> ShapeCache {
+        if capacity < 1 || capacity > 4096 || budget < 1 || budget > 16777216 {
+            throw error(1, "invalid terminal shape budget");
+        }
+        return ShapeCache(
+            book: book,
+            capacity: capacity,
+            budget: budget,
+            entries: {},
+            tick: 0,
+            bytes: 0,
+            shaped: 0,
+            hits: 0,
+            evicted: 0
+        );
+    }
+
+    private fn evict(self: ShapeCache) throws(Error) {
+        var key = "";
+        var oldest = self.tick;
+        for item in rinzu.map.entries(self.entries) {
+            if item.value.used < oldest {
+                oldest = item.value.used;
+                key = item.key;
+            }
+        }
+        switch rinzu.map.get(self.entries, key) {
+            case Option.Some(entry): {
+                let retired = entry.layout.destroy();
+                self.bytes = self.bytes - entry.bytes;
+                self.entries = rinzu.map.remove(self.entries, key);
+                self.evicted = self.evicted + 1;
+            }
+            case Option.None: {
+                throw error(1, "missing terminal shape LRU entry");
+            }
+        }
+    }
+
+    fn get(self: ShapeCache, text: String, attrs: Int) throws(Error) -> ShapeEntry {
+        if text == "" || rinzu.string.utf8ByteLength(text) > 8192 {
+            throw error(1, "invalid terminal shape request");
+        }
+        self.tick = self.tick + 1;
+        let key = f"{style(attrs)}:{self.book.ligatures}:{text}";
+        switch rinzu.map.get(self.entries, key) {
+            case Option.Some(entry): {
+                entry.used = self.tick;
+                self.hits = self.hits + 1;
+                return entry;
+            }
+            case Option.None: {}
+        }
+        let font = self.book.font(attrs);
+        let layout = font.shape(text, self.book.ligatures);
+        var adopted = false;
+        try {
+            let value = layout.shaping();
+            // Logical UTF-8 and record budget; this is not a runtime RSS estimate.
+            var bytes = Int(rinzu.string.utf8ByteLength(text)) * 4 + 256;
+            for run in value.runs {
+                bytes = bytes + 512 + Int(rinzu.string.utf8ByteLength(faceKey(run.font))) * 4 + rinzu.list.length(
+                    run.glyphs
+                ) * 256;
+            }
+            let ephemeral = bytes > self.budget;
+            if !ephemeral {
+                while rinzu.map.length(self.entries) >= self.capacity || self.bytes + bytes > self.budget {
+                    self.evict();
+                }
+            }
+            let entry = ShapeEntry(layout: layout, value: value, bytes: bytes, ephemeral: ephemeral, used: self.tick);
+            if !ephemeral {
+                self.entries = rinzu.map.insert(self.entries, key, entry);
+                self.bytes = self.bytes + bytes;
+            }
+            self.shaped = self.shaped + 1;
+            adopted = true;
+            return entry;
+        }
+        finally {
+            if !adopted {
+                let retired = layout.destroy();
+            }
+        }
+    }
+
+    fn close(self: ShapeCache) throws(Error) {
+        for item in rinzu.map.entries(self.entries) {
+            let retired = item.value.layout.destroy();
+        }
+        self.entries = {};
+        self.bytes = 0;
+    }
+}
+
+export FontBook;
+export ShapeEntry;
+export ShapeCache;
+export Span;
+export Cluster;
+export style;
+export utf16Length;
+export spans;
+export clusters;
+export rasterKey;
+
+fn sampleCell(column: Int, columns: Int, text: String, attrs: Int) -> vt.PaintCell {
+    return {
+        column = column,
+        columns = columns,
+        text = text,
+        foreground = 0xffffff,
+        background = 0,
+        underline = 0xffffff,
+        attrs = attrs
+    };
+}
+
+fn sampleCursor(column: Int, visible: Bool) -> vt.PaintCursor {
+    return {
+        row = 0,
+        column = column,
+        columns = 1,
+        shape = 0,
+        visible = visible,
+        blink = true,
+        color = 0xffffff
+    };
+}
+
+fn test_shaping_boundaries_and_utf16_mapping() throws(Error) {
+    rinzu.testing.assertEqual<Int>(
+        utf16Length("A👩🏽‍💻🇯🇵é"),
+        14,
+        "UTF-16 mapping counts astral scalars and combining marks"
+    );
+    let cells = [
+        sampleCell(0, 1, "f", 0),
+        sampleCell(1, 1, "f", 0),
+        sampleCell(2, 1, "i", 0),
+        sampleCell(3, 1, " ", 0),
+        sampleCell(4, 2, "日", 0),
+        sampleCell(6, 1, "é", 4),
+        sampleCell(7, 1, "─", 4),
+        sampleCell(8, 2, "👩🏽‍💻", 4),
+        sampleCell(11, 1, "x", 4)
+    ];
+    let normal = spans(cells, sampleCursor(0, false), 0);
+    rinzu.testing.assertEqual<Int>(rinzu.list.length(normal), 5, "style, synthetic cell and gaps split runs");
+    let first = util.get(normal, 0);
+    rinzu.testing.assertEqual<String>(first.text, "ffi 日", "spaces inside a run retain shaping context");
+    let mapped = util.get(first.cells, 4);
+    rinzu.testing.assertTrue(
+        mapped.start == 4 && mapped.end == 5 && mapped.cell.column == 4 && mapped.cell.columns == 2,
+        "UTF-16 source ranges retain canonical wide-cell geometry"
+    );
+    let spaces = util.get(
+        spans([sampleCell(0, 1, "f", 0), sampleCell(1, 1, "", 0), sampleCell(2, 1, "i", 0)], sampleCursor(0, false), 0),
+        0
+    );
+    rinzu.testing.assertEqual<String>(spaces.text, "f i", "empty VT cells retain source spaces inside a run");
+    let cursor = spans(cells, sampleCursor(1, true), 0);
+    rinzu.testing.assertEqual<Int>(
+        rinzu.list.length(cursor),
+        7,
+        "block cursor isolates its cell for both blink phases"
+    );
+    rinzu.testing.assertTrue(
+        style(0) == 0 && style(1) == 1 && style(4) == 2 && style(5) == 3,
+        "four font styles match VT attributes"
+    );
+}
+
+async fn test_shaping_corpus_lru_and_owned_lifetimes() throws(Error) {
+    let session = macos.open();
+    try {
+        let book = FontBook.create(session, "Menlo-Regular", 18.0, true);
+        try {
+            var index = 0;
+            for font in book.faces {
+                let info = font.info();
+                rinzu.testing.assertEqual<Int>(
+                    rinzu.number.bitAnd(info.traits, 7),
+                    index + 4,
+                    "actual style faces are resolved"
+                );
+                index = index + 1;
+            }
+            let cache = ShapeCache.bounded(book, 2, 1048576);
+            try {
+                let a = cache.get("ab", 0);
+                let ab = rasterKey(a.value, 0, 1);
+                let b = cache.get("ac", 0);
+                rinzu.testing.assertEqual<String>(
+                    ab,
+                    rasterKey(b.value, 0, 1),
+                    "identical glyph forms share raster keys across context"
+                );
+                let warm = cache.get("ab", 0);
+                rinzu.testing.assertTrue(cache.shaped == 2 && cache.hits == 1, "warm shape avoids CoreText");
+                let c = cache.get("ad", 0);
+                rinzu.testing.assertTrue(
+                    cache.evicted == 1 && cache.bytes <= 1048576,
+                    "bounded LRU retires old native layouts"
+                );
+                // Owned metadata survives the shape it came from.
+                rinzu.testing.assertTrue(
+                    b.value.utf16Length == 2 && rinzu.list.length(b.value.runs) > 0,
+                    "retired metadata remains owned"
+                );
+            }
+            finally {
+                cache.close();
+                cache.close();
+            }
+            let ephemeral = ShapeCache.bounded(book, 1, 1);
+            try {
+                let temporary = ephemeral.get("é", 0);
+                rinzu.testing.assertTrue(
+                    temporary.ephemeral && ephemeral.bytes == 0,
+                    "oversized shapes use caller-owned temporary leases"
+                );
+                temporary.release();
+            }
+            finally {
+                ephemeral.close();
+            }
+            let corpus = ["office ffi", "日本語", "👩🏽‍💻", "🇯🇵", "é", "سلام", "שָׁלוֹם"];
+            for text in corpus {
+                let font = book.font(0);
+                let layout = font.shape(text, true);
+                try {
+                    let value = layout.shaping();
+                    let span: Span = {
+                        text = text,
+                        cells = [
+                            {
+                                cell = sampleCell(0, 2, text, 0),
+                                start = 0,
+                                end = utf16Length(text)
+                            }
+                        ],
+                        synthetic = false
+                    };
+                    let result = clusters(span, value);
+                    rinzu.testing.assertEqual<Int>(
+                        rinzu.list.length(result),
+                        1,
+                        "combining, RTL and fallback glyphs remain one canonical cell cluster"
+                    );
+                    let fragment = layout.fragment(0, value.utf16Length);
+                    let fragmentRetired = fragment.destroy();
+                }
+                finally {
+                    let retired = layout.destroy();
+                }
+            }
+            let proportional = session.font("Times-Roman", 18.0, false);
+            try {
+                let layout = proportional.shape("ffi", true);
+                try {
+                    let span = util.get(
+                        spans(
+                            [sampleCell(0, 1, "f", 0), sampleCell(1, 1, "f", 0), sampleCell(2, 1, "i", 0)],
+                            sampleCursor(0, false),
+                            0
+                        ),
+                        0
+                    );
+                    let shaped = clusters(span, layout.shaping());
+                    rinzu.testing.assertTrue(
+                        rinzu.list.length(shaped) < 3,
+                        "ligatures coalesce source cells without splitting native clusters"
+                    );
+                    var columns = 0;
+                    var sourceEnd = 0;
+                    var merged = false;
+                    for cluster in shaped {
+                        rinzu.testing.assertEqual<Int>(
+                            cluster.start,
+                            sourceEnd,
+                            "ligature mapping partitions the source without gaps"
+                        );
+                        sourceEnd = cluster.end;
+                        columns = columns + cluster.columns;
+                        if cluster.columns > 1 {
+                            merged = true;
+                        }
+                    }
+                    rinzu.testing.assertTrue(
+                        merged && columns == 3 && sourceEnd == 3,
+                        "any native ligature retains its complete canonical column span"
+                    );
+                }
+                finally {
+                    let retired = layout.destroy();
+                }
+            }
+            finally {
+                let fontRetired = proportional.destroy();
+            }
+        }
+        finally {
+            book.close();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let resources = macos.statistics();
+    rinzu.testing.assertTrue(
+        resources.sessions == 0 && resources.fonts == 0 && resources.textLayouts == 0 && resources.snapshotBytes == 0,
+        "font catalog, shape snapshots and native layouts retire completely"
+    );
+}

@@ -42,7 +42,9 @@ The acceptance checks:
 - Narrow box, block, Braille and Powerline cells with preserved canonical
   text and SGR color, plus an adjacent private-use scalar that retains the
   CoreText fallback path. The full 434-scalar image corpus is checked by
-  `tools/test_cell_render.py` in JIT and relocated AOT at 1x/2x.
+  `tools/test_cell_render.py` in JIT and relocated AOT at 1x/2x. That runner
+  also compares multilingual run/cluster shaping, all four font styles,
+  visible ink per corpus row, and warm shape/raster reuse.
 - Cursor/text blink, visual-bell expiry without further output, hidden/occluded output
   with zero frames and presentation timers, visible-phase resume without bell
   replay, and a steady idle observation window with no requested frames.
@@ -108,3 +110,21 @@ contained no test injector, resolved its bundled title after source/cache
 removal, started its login shell, and exited on SIGTERM with zero final
 runtime resources. The runner removed and verified removal of every staged
 input, application, cache and log after each attempt.
+
+## Font catalog and shaping verification (2026-11-21)
+
+Before publishing SDK v0.1.5, all nine real-window scenarios passed against the
+local SDK with the Rinzu font catalog/run/cluster renderer. Canonical output/state
+matched between JIT, relocated signed AOT and `open` AOT; the measured resize
+was 32×99, and PTY/native/runtime resources were zero. The independent product
+bundle passed signature/inventory, test-code exclusion, shell-startup and SIGTERM
+checks. The unlocked SDK suite passed 71 cases without skips, including frame
+presentation and canvas geometry retry.
+
+The product, desktop SDK and both acceptance fixtures now pin the same public
+v0.1.5 archive and source inventory. Public verification passed all nine scenarios and the separate product bundle
+using the commands above without `--sdk`. `tools/test_cell_render.py` also passed
+the seven text categories/four styles and 434 masks in JIT and source/cache-removed
+relocated AOT at 1x/2x. Readbacks and warm frames were byte-identical, with no extra
+shaping/rasterization and zero final resources. [Font shaping evidence](rendering.md#font-shaping-validation-2026-11-20)
+records the ownership, bounds and remaining phase 4 gates.

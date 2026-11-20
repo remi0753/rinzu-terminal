@@ -504,3 +504,6 @@ export painting.AtlasPage;
 export painting.AtlasRegion;
 export painting.Presentation;
 export painting.PresentationClock;
+export painting.FontBook;
+export painting.ShapeCache;
+export painting.ShapeEntry;

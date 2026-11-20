@@ -10,6 +10,7 @@ import rinzu_terminal.session as terminal;
 import rinzu_terminal.cell_mask as cells;
 import rinzu_terminal.vt.support as util;
 import rinzu_terminal.vt as vt;
+import "shaping.rinzu" as shaping;
 import "geometry.rinzu" as geometry;
 import "glyph-cache.rinzu" as caching;
 import "presentation.rinzu" as presentation;
@@ -42,52 +43,53 @@ fn rectangle(pixels: geometry.Pixels) -> macos.Rect {
 /// One renderer owns its font grid and a bounded, frame-pinned glyph cache.
 /// Canvas2D settles the previous physical GPU frame before calling draw again.
 class Renderer {
-    private const regular: macos.Font,
-    private const bold: macos.Font,
+    const fonts: shaping.FontBook,
+    const shapes: shaping.ShapeCache,
     private const state: presentation.Presentation,
     const presentationClock: timing.PresentationClock,
     const cache: caching.GlyphCache,
     private const lineThickness: Float,
     const grid: geometry.Grid
 
-    fn create(session: macos.Session, device: macos.Device) -> Renderer {
-        let regular = session.font("Menlo", 13.0, false);
-        var retained = false;
+    fn create(session: macos.Session, device: macos.Device) throws(Error) -> Renderer {
+        return Renderer.configured(session, device, "Menlo-Regular", 13.0, true);
+    }
+
+    fn configured(session: macos.Session, device: macos.Device, name: String, size: Float, ligatures: Bool) throws(
+        Error
+    ) -> Renderer {
+        let fonts = shaping.FontBook.create(session, name, size, ligatures);
+        var adopted = false;
         try {
-            let bold = session.font("Menlo", 13.0, true);
-            var adopted = false;
+            let regular = fonts.font(0);
+            let sample = regular.shape("M", false);
             try {
-                let sample = regular.layout("M", 0.0, macos.textLeft);
-                try {
-                    let metrics = sample.metrics();
-                    let face = regular.metrics();
-                    let grid = geometry.Grid.create(metrics.width, metrics.height, metrics.baseline, Float(inset));
-                    let renderer = Renderer(
-                        regular: regular,
-                        bold: bold,
-                        state: presentation.Presentation.create(),
-                        presentationClock: timing.PresentationClock.create(),
-                        cache: caching.GlyphCache.create(device, regular, bold),
-                        lineThickness: face.underlineThickness,
-                        grid: grid
-                    );
-                    adopted = true;
-                    retained = true;
-                    return renderer;
-                }
-                finally {
-                    let sampleRetired = sample.destroy();
-                }
+                let metrics = sample.metrics();
+                let face = regular.metrics();
+                let renderer = Renderer(
+                    fonts: fonts,
+                    shapes: shaping.ShapeCache.create(fonts),
+                    state: presentation.Presentation.create(),
+                    presentationClock: timing.PresentationClock.create(),
+                    cache: caching.GlyphCache.create(device, regular, fonts.font(1)),
+                    lineThickness: face.underlineThickness,
+                    grid: geometry.Grid.create(
+                        metrics.width,
+                        face.ascent + face.descent + face.leading,
+                        face.ascent,
+                        Float(inset)
+                    )
+                );
+                adopted = true;
+                return renderer;
             }
             finally {
-                if !adopted {
-                    let boldRetired = bold.destroy();
-                }
+                let retired = sample.destroy();
             }
         }
         finally {
-            if !retained {
-                let regularRetired = regular.destroy();
+            if !adopted {
+                fonts.close();
             }
         }
     }
@@ -206,45 +208,27 @@ class Renderer {
         }
         y = 0;
         for row in frame.rows {
-            for cell in row.cells {
-                if cell.text != ""
-                    && cell.text != " "
-                    && rinzu.number.bitAnd(cell.attrs, 256) == 0
+            for span in shaping.spans(row.cells, cursor, y) {
+                let first = util.get(span.cells, 0);
+                let cell = first.cell;
+                if rinzu.number.bitAnd(cell.attrs, 256) == 0
                     && (rinzu.number.bitAnd(cell.attrs, 64) == 0 || self.presentationClock.textDrawn()) {
-                    let raster = self.glyph(cell, y, scale);
-                    let region = raster.region;
-                    let metrics = raster.metrics;
-                    var foreground = cell.foreground;
-                    var alpha = 1.0;
-                    if rinzu.number.bitAnd(cell.attrs, 2) != 0 {
-                        alpha = 0.5;
+                    if span.synthetic {
+                        self.paintRaster(batch, self.glyph(cell, y, scale), cell, cursor, cursorDrawn, y, scale);
                     }
-                    if cursorDrawn && cursor.shape == 0 && cursor.row == y && cursor.column == cell.column {
-                        foreground = cell.background;
-                        alpha = 1.0;
+                    else {
+                        let entry = self.shapes.get(span.text, cell.attrs);
+                        try {
+                            for cluster in shaping.clusters(span, entry.value) {
+                                let key = shaping.rasterKey(entry.value, cluster.start, cluster.end);
+                                let raster = self.cache.fragment(key, entry.layout, cluster.start, cluster.end);
+                                self.paintRaster(batch, raster, cluster.cell, cursor, cursorDrawn, y, scale);
+                            }
+                        }
+                        finally {
+                            entry.release();
+                        }
                     }
-                    if raster.colored {
-                        foreground = 0xffffff;
-                    }
-                    var originX = geometry.pixel(Float(self.grid.x(cell.column, scale)) + metrics.left * scale);
-                    var originY = geometry.pixel(
-                        Float(self.grid.textBaseline(y, scale)) + (metrics.top - metrics.baseline) * scale
-                    );
-                    if raster.gridAligned {
-                        originX = self.grid.x(cell.column, scale);
-                        originY = self.grid.y(y, scale);
-                    }
-                    batch.imageRegion(
-                        region.page.texture,
-                        macos.Rect(
-                            x: Float(originX),
-                            y: Float(originY),
-                            width: Float(region.width),
-                            height: Float(region.height)
-                        ),
-                        region.uv(),
-                        color(foreground, alpha)
-                    );
                 }
             }
             y = y + 1;
@@ -252,6 +236,50 @@ class Renderer {
         if self.presentationClock.bellActive() {
             batch.fillRect(macos.Rect(x: 0.0, y: 0.0, width: width, height: height), color(0xffffff, 48.0 / 255.0));
         }
+    }
+
+    private fn paintRaster(
+        self: Renderer,
+        batch: macos.Batch2D,
+        raster: caching.Raster,
+        cell: vt.PaintCell,
+        cursor: vt.PaintCursor,
+        cursorDrawn: Bool,
+        row: Int,
+        scale: Float
+    ) throws(Error) {
+        let region = raster.region;
+        let metrics = raster.metrics;
+        var foreground = cell.foreground;
+        var alpha = 1.0;
+        if rinzu.number.bitAnd(cell.attrs, 2) != 0 {
+            alpha = 0.5;
+        }
+        if cursorDrawn
+            && cursor.shape == 0
+            && cursor.row == row
+            && cursor.column >= cell.column
+            && cursor.column < cell.column + cell.columns {
+            foreground = cell.background;
+            alpha = 1.0;
+        }
+        if raster.colored {
+            foreground = 0xffffff;
+        }
+        var originX = geometry.pixel(Float(self.grid.x(cell.column, scale)) + metrics.left * scale);
+        var originY = geometry.pixel(
+            Float(self.grid.textBaseline(row, scale)) + (metrics.top - metrics.baseline) * scale
+        );
+        if raster.gridAligned {
+            originX = self.grid.x(cell.column, scale);
+            originY = self.grid.y(row, scale);
+        }
+        batch.imageRegion(
+            region.page.texture,
+            macos.Rect(x: Float(originX), y: Float(originY), width: Float(region.width), height: Float(region.height)),
+            region.uv(),
+            color(foreground, alpha)
+        );
     }
 
     fn draw(self: Renderer, frame: macos.Frame2D) throws(Error) {
@@ -272,10 +300,10 @@ class Renderer {
         }
         finally {
             try {
-                let regular = self.regular.destroy();
+                self.shapes.close();
             }
             finally {
-                let bold = self.bold.destroy();
+                self.fonts.close();
             }
         }
     }
@@ -497,7 +525,14 @@ async fn test_renderer_offscreen_and_cleanup() {
                             );
                         }
                         let background = target.read(macos.Scissor(x: 6 * scale, y: 6 * scale, width: 1, height: 1));
-                        let cursor = target.read(macos.Scissor(x: 30 * scale, y: 6 * scale, width: 1, height: 1));
+                        let cursor = target.read(
+                            macos.Scissor(
+                                x: renderer.grid.x(3, Float(scale)),
+                                y: renderer.grid.y(0, Float(scale)),
+                                width: 1,
+                                height: 1
+                            )
+                        );
                         rinzu.testing.assertEqual<ByteArray>(
                             background,
                             rinzu.bytes.from(b"\xff\x00\x00\xff"),
@@ -509,7 +544,12 @@ async fn test_renderer_offscreen_and_cleanup() {
                             "cursor readback"
                         );
                         let glyph = target.read(
-                            macos.Scissor(x: 14 * scale, y: 6 * scale, width: 16 * scale, height: 16 * scale)
+                            macos.Scissor(
+                                x: renderer.grid.x(1, Float(scale)),
+                                y: renderer.grid.y(0, Float(scale)),
+                                width: renderer.grid.x(3, Float(scale)) - renderer.grid.x(1, Float(scale)),
+                                height: renderer.grid.y(1, Float(scale)) - renderer.grid.y(0, Float(scale))
+                            )
                         );
                         var ink = false;
                         var pixel = 0;
@@ -521,7 +561,12 @@ async fn test_renderer_offscreen_and_cleanup() {
                         }
                         rinzu.testing.assertTrue(ink, "Unicode glyph readback is empty");
                         let emoji = target.read(
-                            macos.Scissor(x: 38 * scale, y: 6 * scale, width: 16 * scale, height: 16 * scale)
+                            macos.Scissor(
+                                x: renderer.grid.x(4, Float(scale)),
+                                y: renderer.grid.y(0, Float(scale)),
+                                width: renderer.grid.x(6, Float(scale)) - renderer.grid.x(4, Float(scale)),
+                                height: renderer.grid.y(1, Float(scale)) - renderer.grid.y(0, Float(scale))
+                            )
                         );
                         var naturalColor = false;
                         var colorOffset = 0;
@@ -535,7 +580,14 @@ async fn test_renderer_offscreen_and_cleanup() {
                         }
                         rinzu.testing.assertTrue(naturalColor, "color emoji was incorrectly tinted red");
                         rinzu.testing.assertEqual<ByteArray>(
-                            target.read(macos.Scissor(x: 54 * scale, y: 6 * scale, width: 1, height: 1)),
+                            target.read(
+                                macos.Scissor(
+                                    x: renderer.grid.x(6, Float(scale)),
+                                    y: renderer.grid.y(0, Float(scale)),
+                                    width: 1,
+                                    height: 1
+                                )
+                            ),
                             rinzu.bytes.from(b"\x00\xff\xff\xff"),
                             "synthetic full block covers the exact cell edge"
                         );
@@ -591,3 +643,6 @@ export caching.AtlasPage;
 export caching.AtlasRegion;
 export presentation.Presentation;
 export timing.PresentationClock;
+export shaping.FontBook;
+export shaping.ShapeCache;
+export shaping.ShapeEntry;

@@ -8,7 +8,7 @@ synchronized-output, cursor/text blink and visual-bell policy live in this repos
 ## Grid geometry
 
 `geometry.rinzu` owns logical cell width, line height, baseline and inset.
-The renderer obtains the initial grid from CoreText's `M` layout. The
+The renderer obtains the initial grid from CoreText's unrounded shaped `M` advance and face ascent/descent/leading. The
 window uses that same grid to calculate its row and column counts.
 
 Each logical edge is rounded independently at the current backing scale,
@@ -17,21 +17,53 @@ glyph origins use device pixels. A wide cell spans the sum of its two
 neighboring cell widths, including fractional grids and scales. Glyph
 placement uses the measured baseline and raster bounds.
 
-The current SDK reports rounded layout widths. The geometry object can
-represent fractional metrics, but precise face advances, font axes and
-run/cluster shaping still need the later generic text APIs. The current
-Menlo layout is also the initial compatibility grid for PTY launch; the
-measured grid is applied when the session starts.
+The measured grid can be fractional. The standard grid is used for initial PTY
+launch and the same measured grid is applied when the pane starts.
+
+## Font catalog and run/cluster shaping
+
+`shaping.rinzu` owns font selection, four real regular/bold/italic/bold-italic
+faces, bounded shape caching and terminal source mapping. The default chooses
+Menlo-Regular from the SDK catalog; an unavailable requested face falls back to
+Menlo-Regular, then the lexically first regular monospaced descriptor. `Renderer.configured` accepts
+an explicit face, point size and optional-ligature policy. Actual fallback face,
+font matrix and active axis values are supplied by CoreText and included in raster
+identity. Generic variation derivation is available in the SDK; configuration UI
+and font-change observation belong to later work.
+
+A row is segmented at attributes, resolved colors, underline state, gaps,
+synthetic cells and visible block-cursor cells. Cursor boundaries stay stable
+while it blinks. Leading/trailing blank cells are omitted; internal empty VT
+cells become source spaces. Rinzu maps the resulting UTF-16 ranges back to the
+original VT columns, including wide and multi-scalar graphemes. Native clusters
+that cross cell boundaries coalesce those cells; combining/fallback glyphs within
+a cell share one fragment. Each fragment therefore needs at most one glyph quad
+per original cell. Logical VT order and widths remain canonical, including RTL;
+this change does not implement paragraph bidi reordering.
+
+The shape LRU retains at most 256 native lines and 2 MiB of logical UTF-8/record
+charges. Oversized entries use temporary caller-owned leases. Eviction and close
+retire layouts before fonts. Raster identity uses actual face/size/traits/axes,
+font/run matrices, glyph IDs and positions relative to the first selected glyph.
+Floating-point keys use JSON round-trip precision. Identical glyph forms can be
+reused across different surrounding strings, while contextual forms and ligatures
+retain distinct identities. Scale changes retire rasters and preserve shapes.
+
+The SDK only enumerates CoreText descriptors, resolves traits/axes, shapes an
+unwrapped line and exposes owned run/glyph/UTF-16 metadata. Its generic fragment
+API retains the original shaping and rasterizes complete clusters. Segmentation,
+cell geometry, font choice, cache admission and paint policy remain Rinzu code.
 
 ## Glyph ownership and bounds
 
 Each renderer owns one font set and device. Its persistent LRU cache is
 limited to 512 entries and 8 MiB of allocated atlas pages. Raster identity
-includes text and bold style within that owner and scale generation. Foreground
+uses the selected glyph forms within that owner and scale generation. Foreground
 color is applied at drawing time, so changing it reuses the same mask.
-Native color glyphs use a white tint to preserve their RGB values. Layouts
-and temporary raster textures retire immediately after atlas upload; a
-cached entry retains its placement and copied metrics.
+Native color glyphs use a white tint to preserve their RGB values. Temporary
+fragment layouts and raster textures retire immediately after atlas upload; a
+cached raster retains its placement and copied metrics. The separate bounded
+shape LRU retains original CoreText lines until eviction or renderer close.
 
 `atlas.rinzu` owns separate R8-backed alpha-mask and premultiplied RGBA8
 color pages. A normal page is 512 by 512 pixels: 256 KiB for coverage and
@@ -440,11 +472,74 @@ relocated AOT at both scales, with channel delta zero, byte-identical warm
 frames and no extra rasterization. All isolated source copies, executables,
 bundles, compiler caches, readbacks and reports were removed and removal verified.
 
+## Font shaping validation (2026-11-20)
+
+The previous `7593df8` path shaped each grapheme independently. The new path
+retains neighboring context across a compatible run and exposes its actual
+CoreText clusters. Pure Rinzu tests cover UTF-16/cell mapping, empty/wide cells,
+style/gap/synthetic/cursor boundaries, ligature coalescing, raster-key reuse,
+bounded LRU eviction, oversized leases and owned metadata after native retirement.
+
+The generic native fixture independently builds CoreText lines for Latin ligatures,
+Japanese fallback, ZWJ/modifier emoji, flags, combining accents, Arabic and pointed
+Hebrew. With optional ligatures both enabled and disabled, glyph IDs, positions,
+advances, direction and UTF-16 ranges match CoreText. Whole selections at 1x/2x
+are byte-identical. Partial Latin/Japanese/emoji/combining/space selections also
+match independent lines byte-for-byte after their source line retires. Normalizing
+glyph positions before `CTFontDrawGlyphs` avoids context-dependent subpixel errors
+seen when translating an existing run. Catalog/real styles/variable axes, empty and
+invalid inputs, thread/handle ownership and final resources pass ASan/UBSan.
+API comparison against v0.1.4 reports no breaking candidates.
+
+The product corpus adds all seven text categories and four styles to the existing
+434-scalar Metal fixture. It requires visible ink per row, byte-identical warm
+frames and no new shaping/rasterization, then compares JIT with source/cache-removed
+relocated AOT readbacks at 1x/2x. These checks do not qualify refresh-rate, shaping
+latency or GPU-failure recovery gates.
+
+### Local checkpoint before publication
+
+All repository-owned files in both checkouts were formatted and checked before
+testing. Seventeen distinct terminal unit tests passed across the full run and
+the corrected shaping rerun; the final SDK also passed the focused shaping and
+offscreen renderer reruns. The seven text categories/four styles and all 434
+synthetic masks matched between JIT and relocated AOT at both scales. Warm frames
+were identical without additional shaping/rasterization; final native/runtime
+resources were zero. The mask/CPU golden channel delta remained zero.
+
+The final generic SDK passed 28 headless native/Metal/sanitizer cases, 42 GUI
+cases, 47 sheets/window-state cases and 12 interrupt modes. Its deterministic
+8-file source candidate (SHA-256
+`51842ca63b2087c52b5ce8bb949308dafbc3dda0ba5538f0588f52ebe702ac2b`) passed
+registration, offline restoration, all eight samples, relocated signed AOT and
+tamper rejection. API comparison against `ee4b11e` found no breaking candidates.
+
+After unlocking the desktop on 2026-11-21, the full SDK integration suite passed
+all 71 cases with no skips, including native frame presentation and canvas geometry
+retry in JIT/AOT. All nine terminal real-window JIT/moved-signed-AOT/`open`
+scenarios also passed against the local SDK before publication. Their canonical
+output and state matched, the measured resize grid was 32×99, and final PTY/native/
+runtime resources were zero. The independent product bundle passed signature,
+inventory, shell-startup and SIGTERM teardown checks without the test injector.
+
+SDK commit `e5f5703` and [v0.1.5](https://github.com/remi0753/rinzu-macos/releases/tag/v0.1.5)
+were published only after those local gates passed. The uploaded eight-file archive
+has the same SHA-256 shown above. All four consumers now pin the public URL, that
+digest and source tree `68b2bd01ca46fb9da57edc904f5114ae62361fb8d98224faf9fef8f32bb5105b`.
+Fresh public acquisition and all four offline restorations verified those pins.
+The public archive also passed all nine real-window scenarios and the separate
+product bundle without a local SDK override. The multilingual/four-style and
+434-scalar corpus passed in JIT and source/cache-removed relocated AOT at 1x/2x.
+Readbacks matched byte-for-byte, mask/CPU channel delta and warm extra
+shaping/rasterization were zero, and final PTY/native/runtime resources were zero.
+Each runner removed and verified all isolated inputs and generated files. The
+remaining task toolchain, archive, reports, caches and formatting tools are cleaned
+before delivery.
+
 ## Remaining phase 4 work
 
-The generic SDK still needs the font catalog, run/glyph/cluster metrics,
-instance draws and sRGB targets/surfaces. Product
-work includes font fallback/axes and shaping boundaries, packed instances, partial
+The generic SDK still needs instance draws and sRGB targets/surfaces. Product
+work includes live font/axis configuration, missing-style synthesis and font-change recovery, packed instances, partial
 damage and selection/preedit/decorative overlays, automatic device/font recovery,
 and multi-pane fairness. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure
