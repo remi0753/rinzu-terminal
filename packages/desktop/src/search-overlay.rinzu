@@ -1,3 +1,4 @@
+import rinzu_terminal.render_color as color;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.number;
@@ -8,12 +9,7 @@ import rinzu_terminal.vt.support as util;
 import "geometry.rinzu" as geometry;
 
 fn blend(source: Int, alpha: Int, destination: Int) -> Int {
-    var result = 0;
-    for divisor in [65536, 256, 1] {
-        let channel = (source / divisor % 256 * alpha + destination / divisor % 256 * (255 - alpha) + 127) / 255;
-        result = result + channel * divisor;
-    }
-    return result;
+    return color.blend(source, alpha, destination);
 }
 
 /// Coverage flags are immutable and independent of font metrics or GPU resources.
@@ -423,17 +419,17 @@ fn test_search_overlay_projection_wide_wrap_overlap_and_stale() throws(Error) {
         let row = util.get(frame.rows, 0);
         rinzu.testing.assertEqual<Int>(
             plan.background(0, util.get(row.cells, 1)),
-            0x635f41,
+            0x947a41,
             "normal fill over #203040"
         );
         rinzu.testing.assertEqual<Int>(
             plan.background(0, util.get(row.cells, 4)),
-            0x976c1e,
+            0xc27c2b,
             "selected fill over #203040"
         );
         rinzu.testing.assertEqual<Int>(
             plan.background(0, util.get(row.cells, 3)),
-            0xb6821e,
+            0xd6902b,
             "selected source-over normal overlap"
         );
         let builds = state.plans;

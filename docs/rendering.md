@@ -1443,12 +1443,48 @@ The oracle uses pinned source hashes; ordinary tests never rewrite them. This
 checkpoint establishes the CPU contract. Production sRGB Metal integration and
 GPU color comparison are the next separate checkpoint.
 
+## Linear-light Metal integration (2026-11-22)
+
+Packed records now use hardware triangle instancing. The generic `rinzu.macos`
+SDK adds checked instance/base-instance ranges, sRGB textures and surfaces,
+linear blending and encoded readback. The product admits straight RGBA8/P3 color
+images in Rinzu, decodes encoded color once and keeps mask coverage independent
+of tint opacity. Retained targets and visible surfaces both use sRGB formats.
+Selections, search fills, decoration colors and preedit backgrounds share the
+canonical linear-light CPU policy.
+
+The GPU fixture compares 4,096 independently generated color/coverage/opacity
+cases at each of 1x and 2x in JIT and source/cache-removed relocated AOT. Every
+channel differs from its CPU oracle by at most one. The pinned 434-scalar mask
+coverage goldens remain unchanged; the verifier independently encodes that
+linear coverage for sRGB target comparison. The existing multilingual, style,
+font configuration, search, selection, outline, preedit, fractional-grid and
+retained-damage corpus also passed in both modes. Ten affected unit declarations
+passed across disjoint batches, including real atlas upload, packing/leases,
+decoration, overlays, glyph cache and offscreen cleanup. Final resources were zero.
+
+The SDK's generic implementation is committed upstream locally at `27a4466` and
+qualified as 0.2.0 through its native, Source JIT/AOT, GUI, sanitizer, cancellation
+and source-archive distribution suites. External publication awaits explicit
+approval. The app therefore selects the exact eight-file source snapshot under
+`vendor/rinzu-macos`, with portable relative dependencies and local module locks.
+No terminal policy is in that SDK. `tools/check_macos_sdk.py` checks every source
+byte against `source.json`; all eight files match the qualified source archive
+SHA-256 `938ba4adea3770e7f9374f07cdc9a09f6ab2b168e207ac3b3aaf30dcb77c51e0`.
+No executable or generated cache is vendored.
+
+```sh
+python3 -B tools/check_macos_sdk.py
+python3 -B tools/test_gpu_color.py --rinzu /path/to/rinzu
+python3 -B tools/test_cell_render.py --rinzu /path/to/rinzu
+```
+
 ## Remaining phase 4 work
 
-The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
-Packed product records already work through public vertex pulling. Product
-work includes automatic OS font-change observation/recovery, automatic device/font recovery,
-and multi-pane fairness. Finer damage regions and transfer/performance qualification remain open. System accessibility preferences still need application
-integration. P3 and linear-light CPU/GPU goldens and GPU failure
-recovery remain unqualified. The 60/120 Hz refresh and jitter measurements
-and final performance gates have not been measured by these tests.
+Automatic OS font/device recovery, accessibility preference application,
+multiple real-surface admission and product display pacing are the next
+integration checkpoint. The native-free scheduler and preference policy are
+already independently tested. Product 60 Hz cadence and jitter remain to be
+measured. A 120 Hz screen is unavailable, as confirmed by the user. Finer damage
+regions and the phase 12 parser/input/transfer/comparison performance gates remain
+open; color qualification does not qualify those performance gates.

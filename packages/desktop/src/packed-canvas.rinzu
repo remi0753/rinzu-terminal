@@ -24,6 +24,7 @@ class PackedCanvas {
         try {
             let view = scope.surface(device, frame);
             try {
+                let colorSpace = view.setPixelFormat(macos.pixelBGRA8Srgb);
                 let clock = view.frameClock(60);
                 try {
                     let canvas = PackedCanvas(

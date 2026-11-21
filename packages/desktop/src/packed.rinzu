@@ -146,6 +146,7 @@ fn retire(resources: List<Resource>) throws(Error) {
 class PackedSpan {
     const texture: macos.Texture,
     const textureId: Int,
+    const colored: Bool,
     const clip: macos.Scissor,
     const clipVersion: Int,
     const first: Int,
@@ -157,6 +158,10 @@ class PackedBatch {
     private const buffer: macos.Buffer,
     private const rgba: macos.RenderPipeline,
     private const bgra: macos.RenderPipeline,
+    private const rgbaLinear: macos.RenderPipeline,
+    private const bgraLinear: macos.RenderPipeline,
+    private const rgbaColor: macos.RenderPipeline,
+    private const bgraColor: macos.RenderPipeline,
     private const white: macos.Texture,
     private const whiteId: Int,
     private const whiteSource: geometry.Pixels,
@@ -202,17 +207,33 @@ using namespace metal;
 struct Quad { int4 rect; ushort4 source; uint rgba; uint viewport; };
 static_assert(sizeof(Quad) == 32, "packed quad stride");
 struct Raster { float4 position [[position]]; float2 pixel; float4 color; };
-vertex Raster packed_vertex(uint v [[vertex_id]], const device Quad *quads [[buffer(0)]]) {
+Raster quad_vertex(uint v, uint i, const device Quad *quads) {
     const float2 corners[6] = {float2(0,0), float2(1,0), float2(0,1),
                                float2(0,1), float2(1,0), float2(1,1)};
-    Quad q = quads[v / 6];
-    float2 corner = corners[v % 6];
+    Quad q = quads[i];
+    float2 corner = corners[v];
     float2 pixel = float2(q.rect.xy) + corner * float2(q.rect.zw);
     float2 viewport = float2(q.viewport & 65535u, q.viewport >> 16);
     float4 color = float4((q.rgba >> 24) & 255u, (q.rgba >> 16) & 255u,
                          (q.rgba >> 8) & 255u, q.rgba & 255u) / 255.0;
     return {float4(pixel.x * 2.0 / viewport.x - 1.0, 1.0 - pixel.y * 2.0 / viewport.y, 0, 1),
             float2(q.source.xy) + corner * float2(q.source.zw), color};
+}
+float3 decode_srgb(float3 c) {
+    return select(pow((c + 0.055) / 1.055, float3(2.4)), c / 12.92, c <= 0.04045);
+}
+vertex Raster packed_vertex(uint v [[vertex_id]], uint i [[instance_id]], const device Quad *quads [[buffer(0)]]) {
+    return quad_vertex(v, i, quads);
+}
+vertex Raster packed_linear_vertex(uint v [[vertex_id]], uint i [[instance_id]], const device Quad *quads [[buffer(0)]]) {
+    Raster r = quad_vertex(v, i, quads);
+    r.color.rgb = decode_srgb(r.color.rgb);
+    return r;
+}
+fragment float4 packed_color_fragment(Raster r [[stage_in]], texture2d<float> image [[texture(0)]], sampler filter [[sampler(0)]]) {
+    float2 uv = r.pixel / float2(image.get_width(), image.get_height());
+    float4 source = image.sample(filter, uv);
+    return float4(source.rgb * source.a, source.a) * float4(r.color.rgb * r.color.a, r.color.a);
 }
 fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[texture(0)]], sampler filter [[sampler(0)]]) {
     float2 uv = r.pixel / float2(image.get_width(), image.get_height());
@@ -235,6 +256,34 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
                         macos.blendPremultiplied
                     );
                     resources = rinzu.list.append(resources, Resource.Pipeline(value: bgra));
+                    let rgbaLinear = library.renderPipelineWithOptions(
+                        "packed_linear_vertex",
+                        "packed_fragment",
+                        macos.pixelRGBA8Srgb,
+                        macos.blendPremultiplied
+                    );
+                    resources = rinzu.list.append(resources, Resource.Pipeline(value: rgbaLinear));
+                    let bgraLinear = library.renderPipelineWithOptions(
+                        "packed_linear_vertex",
+                        "packed_fragment",
+                        macos.pixelBGRA8Srgb,
+                        macos.blendPremultiplied
+                    );
+                    resources = rinzu.list.append(resources, Resource.Pipeline(value: bgraLinear));
+                    let rgbaColor = library.renderPipelineWithOptions(
+                        "packed_linear_vertex",
+                        "packed_color_fragment",
+                        macos.pixelRGBA8Srgb,
+                        macos.blendPremultiplied
+                    );
+                    resources = rinzu.list.append(resources, Resource.Pipeline(value: rgbaColor));
+                    let bgraColor = library.renderPipelineWithOptions(
+                        "packed_linear_vertex",
+                        "packed_color_fragment",
+                        macos.pixelBGRA8Srgb,
+                        macos.blendPremultiplied
+                    );
+                    resources = rinzu.list.append(resources, Resource.Pipeline(value: bgraColor));
                     let white = device.texture2D(1, 1, macos.pixelRGBA8, macos.textureSampled);
                     resources = rinzu.list.append(resources, Resource.Texture(value: white));
                     let uploaded = white.write(
@@ -250,6 +299,10 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
                         buffer: buffer,
                         rgba: rgba,
                         bgra: bgra,
+                        rgbaLinear: rgbaLinear,
+                        bgraLinear: bgraLinear,
+                        rgbaColor: rgbaColor,
+                        bgraColor: bgraColor,
                         white: white,
                         whiteId: white.identity(),
                         whiteSource: {
@@ -355,6 +408,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         self: PackedBatch,
         texture: macos.Texture,
         id: Int,
+        colored: Bool,
         area: geometry.Pixels,
         source: geometry.Pixels,
         rgb: Int,
@@ -378,6 +432,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
             let span = PackedSpan(
                 texture: texture,
                 textureId: id,
+                colored: colored,
                 clip: self.clip,
                 clipVersion: self.clipVersion,
                 first: self.count,
@@ -401,14 +456,14 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
     }
 
     fn fill(self: PackedBatch, area: geometry.Pixels, rgb: Int, alpha: Float) throws(Error) {
-        self.add(self.white, self.whiteId, area, self.whiteSource, rgb, alpha);
+        self.add(self.white, self.whiteId, false, area, self.whiteSource, rgb, alpha);
     }
 
     fn image(self: PackedBatch, region: atlas.AtlasRegion, area: geometry.Pixels, rgb: Int, alpha: Float) throws(
         Error
     ) {
         let pixels = region.bounds();
-        self.add(region.page.texture, region.page.textureId, area, pixels, rgb, alpha);
+        self.add(region.page.texture, region.page.textureId, region.page.colored, area, pixels, rgb, alpha);
     }
 
     /// Product-owned retained frames use the same public texture draw path.
@@ -419,7 +474,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
             width = width,
             height = height
         };
-        self.add(texture, texture.identity(), area, area, 0xffffff, 1.0);
+        self.add(texture, texture.identity(), true, area, area, 0xffffff, 1.0);
     }
 
     fn data(self: PackedBatch) throws(Error) -> ByteArray {
@@ -442,15 +497,39 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         return self.spanCount;
     }
 
-    private fn drawSpan(self: PackedBatch, command: macos.Command, span: PackedSpan) throws(Error) {
+    private fn drawSpan(self: PackedBatch, command: macos.Command, span: PackedSpan, format: Int) throws(Error) {
+        var pipeline = self.rgba;
+        if format == macos.pixelBGRA8 {
+            pipeline = self.bgra;
+        }
+        else if format == macos.pixelRGBA8Srgb {
+            pipeline = self.rgbaLinear;
+            if span.colored {
+                pipeline = self.rgbaColor;
+            }
+        }
+        else if format == macos.pixelBGRA8Srgb {
+            pipeline = self.bgraLinear;
+            if span.colored {
+                pipeline = self.bgraColor;
+            }
+        }
+        let installed = command.setRenderPipeline(pipeline);
         let clipped = command.setScissor(span.clip);
         let texture = command.setFragmentTexture(0, span.texture);
         let sampler = command.setFragmentSampler(0, self.sampler);
-        let drawn = command.drawTriangles(span.first * 6, span.count * 6);
+        let drawn = command.drawTrianglesInstanced(0, 6, span.count, span.first);
     }
 
     private fn encodeNow(self: PackedBatch, command: macos.Command, format: Int) throws(Error) -> Int {
-        if self.closed || self.width == 0 || (format != macos.pixelRGBA8 && format != macos.pixelBGRA8) {
+        if self.closed
+            || self.width == 0
+            || (
+                format != macos.pixelRGBA8
+                    && format != macos.pixelBGRA8
+                    && format != macos.pixelRGBA8Srgb
+                    && format != macos.pixelBGRA8Srgb
+            ) {
             throw error(1, "invalid packed quad render target");
         }
         let bytes = self.data();
@@ -461,18 +540,13 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         self.uploads = self.uploads + 1;
         self.uploadedBytes = self.uploadedBytes + rinzu.bytes.length(bytes);
         let bound = command.setVertexBuffer(0, self.buffer, 0);
-        var pipeline = self.rgba;
-        if format == macos.pixelBGRA8 {
-            pipeline = self.bgra;
-        }
-        let installed = command.setRenderPipeline(pipeline);
         for block in self.spanBlocks {
             for span in block {
-                self.drawSpan(command, span);
+                self.drawSpan(command, span, format);
             }
         }
         for pending in self.spans {
-            self.drawSpan(command, pending);
+            self.drawSpan(command, pending, format);
         }
         return self.spanCount;
     }
@@ -489,7 +563,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         var submitted = false;
         try {
             let begun = self.command.beginRenderMatching(surface, clear, self.width, self.height);
-            let encoded = self.encodeNow(self.command, macos.pixelBGRA8);
+            let encoded = self.encodeNow(self.command, surface.pixelFormat());
             try {}
             finally {
                 let committed = self.command.commit();

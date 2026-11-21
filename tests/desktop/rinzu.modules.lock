@@ -7,23 +7,19 @@
       "source": {
         "path": "."
       },
-      "declarations_sha256": "8c6a1c02add6d15437296a176693ed4d5a15cfe60bc22cd53495c04f74719a2c",
+      "declarations_sha256": "dd9bf465a35e3a37b3ef30436ceaac453da4a9a1b6f2c7454a518fa659c333ab",
       "dependencies": {
         "rinzu.macos": 1,
         "rinzu_terminal.desktop": 2,
-        "rinzu_terminal.desktop_test": 7,
+        "rinzu_terminal.desktop_test": 8,
         "rinzu_terminal.pty": 4,
-        "rinzu_terminal.session": 5
+        "rinzu_terminal.session": 6
       }
     },
     {
       "name": "rinzu.macos",
       "source": {
-        "archive": {
-          "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.5/rinzu-macos-0.1.5.tar.gz",
-          "sha256": "51842ca63b2087c52b5ce8bb949308dafbc3dda0ba5538f0588f52ebe702ac2b",
-          "tree_sha256": "68b2bd01ca46fb9da57edc904f5114ae62361fb8d98224faf9fef8f32bb5105b"
-        }
+        "path": "../../vendor/rinzu-macos"
       },
       "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
       "dependencies": {}
@@ -33,13 +29,14 @@
       "source": {
         "path": "../../packages/desktop"
       },
-      "declarations_sha256": "1d2020ea271c786aa890f69c1925b10f755f1a16057c68e2431ae534f22dcfef",
+      "declarations_sha256": "9c4c41e72e323f49e587910952f5df8f9d71692ae3e7351964d46401bd9aea25",
       "dependencies": {
         "rinzu.macos": 1,
         "rinzu_terminal.cell_mask": 3,
         "rinzu_terminal.pty": 4,
-        "rinzu_terminal.session": 5,
-        "rinzu_terminal.vt": 6
+        "rinzu_terminal.render_color": 5,
+        "rinzu_terminal.session": 6,
+        "rinzu_terminal.vt": 7
       }
     },
     {
@@ -59,6 +56,14 @@
       "dependencies": {}
     },
     {
+      "name": "rinzu_terminal.render_color",
+      "source": {
+        "path": "../../packages/render-color"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
       "name": "rinzu_terminal.session",
       "source": {
         "path": "../../packages/terminal-session"
@@ -66,7 +71,7 @@
       "declarations_sha256": "939d0a66c287b9cb62663b837e0a869d243eca5d587eb2f33078b1cafab2706b",
       "dependencies": {
         "rinzu_terminal.pty": 4,
-        "rinzu_terminal.vt": 6
+        "rinzu_terminal.vt": 7
       }
     },
     {

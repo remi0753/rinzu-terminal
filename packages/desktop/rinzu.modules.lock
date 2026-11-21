@@ -7,23 +7,20 @@
       "source": {
         "path": "."
       },
-      "declarations_sha256": "1d2020ea271c786aa890f69c1925b10f755f1a16057c68e2431ae534f22dcfef",
+      "declarations_sha256": "9c4c41e72e323f49e587910952f5df8f9d71692ae3e7351964d46401bd9aea25",
       "dependencies": {
         "rinzu.macos": 1,
         "rinzu_terminal.cell_mask": 2,
         "rinzu_terminal.pty": 3,
-        "rinzu_terminal.session": 4,
-        "rinzu_terminal.vt": 5
+        "rinzu_terminal.render_color": 4,
+        "rinzu_terminal.session": 5,
+        "rinzu_terminal.vt": 6
       }
     },
     {
       "name": "rinzu.macos",
       "source": {
-        "archive": {
-          "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.5/rinzu-macos-0.1.5.tar.gz",
-          "sha256": "51842ca63b2087c52b5ce8bb949308dafbc3dda0ba5538f0588f52ebe702ac2b",
-          "tree_sha256": "68b2bd01ca46fb9da57edc904f5114ae62361fb8d98224faf9fef8f32bb5105b"
-        }
+        "path": "../../vendor/rinzu-macos"
       },
       "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
       "dependencies": {}
@@ -45,6 +42,14 @@
       "dependencies": {}
     },
     {
+      "name": "rinzu_terminal.render_color",
+      "source": {
+        "path": "../render-color"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
       "name": "rinzu_terminal.session",
       "source": {
         "path": "../terminal-session"
@@ -52,7 +57,7 @@
       "declarations_sha256": "939d0a66c287b9cb62663b837e0a869d243eca5d587eb2f33078b1cafab2706b",
       "dependencies": {
         "rinzu_terminal.pty": 3,
-        "rinzu_terminal.vt": 5
+        "rinzu_terminal.vt": 6
       }
     },
     {

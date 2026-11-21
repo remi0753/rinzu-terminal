@@ -5,8 +5,9 @@ language = "0.5"
 entry = "src/desktop.rinzu"
 
 [dependencies]
+"rinzu_terminal.render_color" = { path = "../render-color" }
 "rinzu_terminal.cell_mask" = { path = "../cell-mask" }
 "rinzu_terminal.pty" = { path = "../pty" }
 "rinzu_terminal.session" = { path = "../terminal-session" }
 "rinzu_terminal.vt" = { path = "../vt" }
-"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.1.5/rinzu-macos-0.1.5.tar.gz", integrity = "sha256:51842ca63b2087c52b5ce8bb949308dafbc3dda0ba5538f0588f52ebe702ac2b" }
+"rinzu.macos" = { path = "../../vendor/rinzu-macos" }

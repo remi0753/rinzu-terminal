@@ -38,7 +38,7 @@ async fn scene(session: macos.Session, device: macos.Device, scale: Int) throws(
         let offered = renderer.update(core.frame());
         let batch = device.batch2D(1024);
         try {
-            let target = device.texture2D(1024, 512, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(1024, 512, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 let cold = await draw(renderer, batch, target, scale);
                 let rasterized = fontCache.rasterized;

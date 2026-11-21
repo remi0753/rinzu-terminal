@@ -1,3 +1,4 @@
+import rinzu_terminal.render_color as color;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.testing;
@@ -7,12 +8,7 @@ import rinzu_terminal.vt.support as util;
 import "geometry.rinzu" as geometry;
 
 fn tint(background: Int) -> Int {
-    var result = 0;
-    for divisor in [65536, 256, 1] {
-        let channel = (0x4a90e2 / divisor % 256 * 96 + background / divisor % 256 * 159 + 127) / 255;
-        result = result + channel * divisor;
-    }
-    return result;
+    return color.blend(0x4a90e2, 96, background);
 }
 
 /// One owned byte per visible column. Selection never owns screen text or GPU data.
@@ -268,7 +264,7 @@ fn test_selection_overlay_projection_history_wide_and_stale() throws(Error) {
             "wide endpoint mask"
         );
         let row = util.get(frame.rows, 0);
-        rinzu.testing.assertEqual<Int>(plan.background(0, util.get(row.cells, 2)), 0x30547d, "selection tint oracle");
+        rinzu.testing.assertEqual<Int>(plan.background(0, util.get(row.cells, 2)), 0x346299, "selection tint oracle");
         rinzu.testing.assertEqual<Int>(
             plan.background(0, util.get(row.cells, 0)),
             0x203040,

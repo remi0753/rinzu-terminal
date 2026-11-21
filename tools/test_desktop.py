@@ -178,7 +178,7 @@ def product_smoke(bundle, work, env):
 def stage(work, sdk):
     project = work / "project"
     project.mkdir()
-    for folder in ("packages", "src", "tests", "assets"):
+    for folder in ("packages", "src", "tests", "assets", "vendor"):
         shutil.copytree(ROOT / folder, project / folder, ignore=IGNORE)
     for name in ("rinzu.toml", "macos-app.json"):
         shutil.copy2(ROOT / name, project / name)
@@ -247,10 +247,12 @@ def main():
                 run([cli, "modules", "sync", "--offline"], package, env)
                 lock = json.loads((package / "rinzu.modules.lock").read_text())
                 sdk_pin = next(
-                    item["source"]["archive"]
+                    item["source"]
                     for item in lock["packages"]
                     if item["name"] == "rinzu.macos"
                 )
+                if "path" in sdk_pin:
+                    sdk_pin = {"path": str((package / sdk_pin["path"]).resolve())}
                 if package == project:
                     product_pin = sdk_pin
                 else:

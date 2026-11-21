@@ -1,3 +1,4 @@
+import rinzu_terminal.render_color as color;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.string;
@@ -185,11 +186,7 @@ fn same(a: Option<PreeditSnapshot>, b: Option<PreeditSnapshot>) -> Bool {
 }
 
 fn tint(background: Int) -> Int {
-    var result = 0;
-    for divisor in [65536, 256, 1] {
-        result = result + ((0x4a90e2 / divisor % 256 * 128 + background / divisor % 256 * 127 + 127) / 255) * divisor;
-    }
-    return result;
+    return color.blend(0x4a90e2, 128, background);
 }
 
 fn merge(row: vt.PaintRow, cells: List<vt.PaintCell>, region: PreeditRegion) -> vt.PaintRow {

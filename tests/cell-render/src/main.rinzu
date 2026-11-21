@@ -121,7 +121,7 @@ async fn run() {
                             let target = device.texture2D(
                                 31 * 7 * scale,
                                 14 * 15 * scale,
-                                macos.pixelRGBA8,
+                                macos.pixelRGBA8Srgb,
                                 macos.textureRenderTarget
                             );
                             try {

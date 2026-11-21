@@ -177,7 +177,7 @@ class AtlasRegion {
 }
 
 /// Terminal-owned placement and lifetime policy over generic SDK texture uploads.
-/// Coverage uses R8-backed Alpha8; native-color pages use premultiplied RGBA8.
+/// Coverage uses R8-backed Alpha8; native-color pages use straight sRGB RGBA8.
 class Atlas {
     private const device: macos.Device,
     private const pageSize: Int,
@@ -256,7 +256,7 @@ class Atlas {
         let pageHeight = util.maximum(self.pageSize, slotHeight);
         var format = macos.pixelAlpha8;
         if colored {
-            format = macos.pixelRGBA8;
+            format = macos.pixelRGBA8Srgb;
         }
         let texture = self.device.texture2D(pageWidth, pageHeight, format, macos.textureSampled);
         var retained = false;
@@ -408,7 +408,7 @@ async fn test_atlas_upload_uv_reuse_budget_and_cleanup() {
             );
             let batch = device.batch2D(4);
             try {
-                let target = device.texture2D(8, 2, macos.pixelRGBA8, macos.textureRenderTarget);
+                let target = device.texture2D(8, 2, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
                 try {
                     let reference = device.texture2D(2, 2, macos.pixelRGBA8, macos.textureSampled);
                     try {
@@ -445,7 +445,7 @@ async fn test_atlas_upload_uv_reuse_budget_and_cleanup() {
                             macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
                         );
                         try {
-                            let encoded = batch.encode(batch.command, macos.pixelRGBA8);
+                            let encoded = batch.encode(batch.command, macos.pixelRGBA8Srgb);
                             let live = colored.page.live;
                             let uploads = atlas.uploads;
                             var rejected = false;
@@ -470,8 +470,8 @@ async fn test_atlas_upload_uv_reuse_budget_and_cleanup() {
                         let actual = target.read(macos.Scissor(x: 0, y: 0, width: 2, height: 2));
                         rinzu.testing.assertEqual<ByteArray>(
                             actual,
-                            rinzu.bytes.from(b"\xff\x00\xff\xff\x80\x00\x80\xff\x00\x00\x00\xff\x40\x00\x40\xff"),
-                            "mask tint and premultiplied coverage match the CPU oracle"
+                            rinzu.bytes.from(b"\xff\x00\xff\xff\xbc\x00\xbc\xff\x00\x00\x00\xff\x89\x00\x89\xff"),
+                            "mask tint and coverage use linear-light source-over"
                         );
                         rinzu.testing.assertEqual<ByteArray>(
                             actual,
@@ -483,11 +483,19 @@ async fn test_atlas_upload_uv_reuse_budget_and_cleanup() {
                             target.read(macos.Scissor(x: 6, y: 0, width: 2, height: 2)),
                             "atlas and standalone texture readback match exactly"
                         );
-                        rinzu.testing.assertEqual<ByteArray>(
-                            target.read(macos.Scissor(x: 4, y: 0, width: 2, height: 2)),
-                            rinzu.bytes.from(b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\x40\x20\x00\xff"),
-                            "native color pixels keep RGB and alpha blending"
+                        let colorPixels = target.read(macos.Scissor(x: 4, y: 0, width: 2, height: 2));
+                        let colorOracle = rinzu.bytes.from(
+                            b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\x2c\x14\x00\xff"
                         );
+                        var colorOffset = 0;
+                        while colorOffset < rinzu.bytes.length(colorOracle) {
+                            let delta = util.byte(colorPixels, colorOffset) - util.byte(colorOracle, colorOffset);
+                            rinzu.testing.assertTrue(
+                                delta >= -1 && delta <= 1,
+                                "sRGB color decode and alpha agree with CPU within one channel"
+                            );
+                            colorOffset = colorOffset + 1;
+                        }
                     }
                     finally {
                         let referenceRetired = reference.destroy();

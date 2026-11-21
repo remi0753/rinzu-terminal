@@ -1,3 +1,4 @@
+import rinzu_terminal.render_color as colors;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.io;
@@ -1564,7 +1565,7 @@ async fn damageGenerations(
     let inverse = await damageReverse(renderer, oracle, core, images, batch, reference, target, fractionalScale);
     core.resize(5, 17);
     let resized = await damageFrame(renderer, oracle, core, images, batch, reference, target, fractionalScale);
-    let differentTarget = device.texture2D(480, 240, macos.pixelRGBA8, macos.textureRenderTarget);
+    let differentTarget = device.texture2D(480, 240, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
     try {
         let changedExtent = await damageFrame(
             renderer,
@@ -1612,7 +1613,7 @@ async fn damageScene(session: macos.Session, device: macos.Device, scale: Int) t
                 try {
                     let reference = packing.PackedBatch.create(device, 1024);
                     try {
-                        let target = device.texture2D(512, 256, macos.pixelRGBA8, macos.textureRenderTarget);
+                        let target = device.texture2D(512, 256, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
                         try {
                             let edits = await damageEdits(
                                 renderer,
@@ -1772,7 +1773,7 @@ async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale:
         let initial = renderer.update(core.frame());
         let batch = packing.PackedBatch.create(device, 128);
         try {
-            let target = device.texture2D(256, 128, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 let baseline = await searchOverlayFrame(renderer, batch, target, scale);
                 let rasterized = cache.rasterized;
@@ -1793,9 +1794,9 @@ async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale:
                 );
                 var column = 0;
                 for expected in [
-                    rinzu.bytes.from(b"\x63\x5f\x41\xff"),
-                    rinzu.bytes.from(b"\x97\x6c\x1e\xff"),
-                    rinzu.bytes.from(b"\x63\x5f\x41\xff")
+                    rinzu.bytes.from(b"\x94\x7a\x41\xff"),
+                    rinzu.bytes.from(b"\xc2\x7c\x2b\xff"),
+                    rinzu.bytes.from(b"\x94\x7a\x41\xff")
                 ] {
                     let area = grid.cell(0, column, 1, Float(scale));
                     let actual = target.read(
@@ -1950,7 +1951,7 @@ async fn selectionOverlayScene(session: macos.Session, device: macos.Device, sca
         let initial = renderer.update(core.frame());
         let batch = packing.PackedBatch.create(device, 128);
         try {
-            let target = device.texture2D(256, 128, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 let baseline = await searchOverlayFrame(renderer, batch, target, scale);
                 let baselineQuads = batch.count;
@@ -1968,7 +1969,7 @@ async fn selectionOverlayScene(session: macos.Session, device: macos.Device, sca
                 while offset < rinzu.bytes.length(actual) {
                     rinzu.testing.assertEqual<ByteArray>(
                         util.bytes(actual, offset, offset + 4),
-                        rinzu.bytes.from(b"\x30\x54\x7d\xff"),
+                        rinzu.bytes.from(b"\x34\x62\x99\xff"),
                         "every blank selection pixel matches independent source-over bytes"
                     );
                     offset = offset + 4;
@@ -1982,7 +1983,7 @@ async fn selectionOverlayScene(session: macos.Session, device: macos.Device, sca
                 let overlap = await searchOverlayFrame(renderer, batch, target, scale);
                 let overlapStats = macos.statistics();
                 var column = 0;
-                for expected in [rinzu.bytes.from(b"\x6e\x77\x6a\xff"), rinzu.bytes.from(b"\x9e\x7d\x3a\xff")] {
+                for expected in [rinzu.bytes.from(b"\x97\x8b\x85\xff"), rinzu.bytes.from(b"\xc4\x88\x6c\xff")] {
                     let cellArea = grid.cell(0, column, 1, Float(scale));
                     let pixels = target.read(
                         macos.Scissor(x: cellArea.x, y: cellArea.y, width: cellArea.width, height: cellArea.height)
@@ -2144,7 +2145,7 @@ async fn searchOutlineScene(session: macos.Session, device: macos.Device, scale:
         let normal = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: source), -1);
         let batch = packing.PackedBatch.create(device, 128);
         try {
-            let target = device.texture2D(256, 128, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 let darkNormal = await searchOverlayFrame(renderer, batch, target, scale);
                 let original = core.snapshot();
@@ -2350,7 +2351,7 @@ fn assertPreeditSpaces(renderer: Renderer, target: macos.Texture, scale: Int) {
                         while offset < rinzu.bytes.length(pixels) {
                             var expected = rinzu.bytes.from(b"\x20\x30\x40\xff");
                             if column == 1 {
-                                expected = rinzu.bytes.from(b"\x35\x60\x91\xff");
+                                expected = rinzu.bytes.from(b"\x39\x6e\xab\xff");
                             }
                             let y = offset / 4 / area.width;
                             if y >= layer.underline && y < layer.underline + layer.thickness {
@@ -2477,7 +2478,7 @@ async fn preeditScene(session: macos.Session, device: macos.Device, scale: Int) 
         let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: matches), 0);
         let batch = packing.PackedBatch.create(device, 128);
         try {
-            let target = device.texture2D(256, 128, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 let baseline = await searchOverlayFrame(renderer, batch, target, scale);
                 let source = renderer.preparePreedit(preediting.PreeditText.create("  ", 1, 1));
@@ -2611,7 +2612,7 @@ async fn fontConfigurationScene(session: macos.Session, device: macos.Device, sc
         let changed = renderer.update(core.frame());
         let batch = packing.PackedBatch.create(device, 128);
         try {
-            let target = device.texture2D(512, 256, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(512, 256, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 let baseline = await configurationFrame(renderer, batch, target, scale);
                 let originalCache = renderer.cache();
@@ -2856,7 +2857,7 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
         try {
             let width = 256;
             let height = 96;
-            let target = device.texture2D(width, height, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(width, height, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 var first = rinzu.bytes.from(b"");
                 var rasterized = 0;
@@ -2913,11 +2914,12 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                                     while offset < rinzu.bytes.length(pixels) {
                                         var channel = 0;
                                         while channel < 3 {
-                                            let expected = util.byte(pixels, offset + channel);
+                                            let composite = colors.over(colors.word(pixels, offset), 0x000000ff, 255);
+                                            let expected = composite / util.get([16777216, 65536, 256], channel) % 256;
                                             rinzu.testing.assertEqual<Int>(
                                                 util.byte(readback, offset + channel),
                                                 expected,
-                                                "decoration Metal pixels match the premultiplied CPU row over black"
+                                                "decoration Metal pixels match the linear-light CPU row over black"
                                             );
                                             ink = ink || expected != 0;
                                             channel = channel + 1;
@@ -3033,7 +3035,7 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
         let offered = renderer.update(frame);
         let batch = packing.PackedBatch.create(device, 256);
         try {
-            let target = device.texture2D(512, 512, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(512, 512, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 var first = rinzu.bytes.from(b"");
                 var rasterized = 0;
@@ -3082,6 +3084,17 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                                             Float(scale)
                                         );
                                         let expected = fontStyle.raster(plan, coverage);
+                                        var encoded: List<CUInt8> = [];
+                                        var coverageIndex = 0;
+                                        while coverageIndex < rinzu.bytes.length(expected) {
+                                            let composite = colors.over(
+                                                0xffffffff,
+                                                0x000000ff,
+                                                util.byte(expected, coverageIndex)
+                                            );
+                                            encoded = rinzu.list.append(encoded, CUInt8(composite / 256 % 256));
+                                            coverageIndex = coverageIndex + 1;
+                                        }
                                         let x = geometry.pixel(
                                             Float(fontGrid.x(0, Float(scale))) + metrics.left * Float(scale)
                                         ) + plan.left;
@@ -3090,13 +3103,12 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                                                 metrics.top - metrics.baseline
                                             ) * Float(scale)
                                         );
-                                        rinzu.testing.assertEqual<ByteArray>(
+                                        comparePacked(
                                             target.readChannel(
                                                 macos.Scissor(x: x, y: y, width: plan.width, height: plan.height),
                                                 0
                                             ),
-                                            expected,
-                                            "synthetic coverage and baseline placement match the CPU oracle at 1x/2x"
+                                            rinzu.bytes.from(encoded)
                                         );
                                     }
                                     finally {
@@ -3247,7 +3259,7 @@ async fn verifyPresentationPixels(session: macos.Session, device: macos.Device) 
         let initial = rinzu.io.monotonicMillis();
         let batch = device.batch2D(16);
         try {
-            let target = device.texture2D(64, 64, macos.pixelRGBA8, macos.textureRenderTarget);
+            let target = device.texture2D(64, 64, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
             try {
                 var scale = 1;
                 while scale <= 2 {
@@ -3306,7 +3318,7 @@ async fn verifyPresentationPixels(session: macos.Session, device: macos.Device) 
                         let corner = target.read(macos.Scissor(x: 0, y: 0, width: 1, height: 1));
                         var overlay = rinzu.bytes.from(b"\x00\x00\x00\xff");
                         if phase == 2 {
-                            overlay = rinzu.bytes.from(b"\x30\x30\x30\xff");
+                            overlay = rinzu.bytes.from(b"\x78\x78\x78\xff");
                         }
                         rinzu.testing.assertEqual<ByteArray>(corner, overlay, "bell is a transient final overlay");
                         phase = phase + 1;
@@ -3345,7 +3357,7 @@ async fn test_renderer_offscreen_and_cleanup() {
         try {
             let batch = device.batch2D(32);
             try {
-                let target = device.texture2D(128, 64, macos.pixelRGBA8, macos.textureRenderTarget);
+                let target = device.texture2D(128, 64, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
                 try {
                     let frame = terminal.Frame(
                         generation: 1,

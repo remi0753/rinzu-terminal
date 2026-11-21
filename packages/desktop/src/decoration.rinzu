@@ -259,14 +259,7 @@ fn repeat(bytes: ByteArray, count: Int) throws(Error) -> ByteArray {
 }
 
 fn rgba(rgb: Int, alpha: Int) -> ByteArray {
-    return rinzu.bytes.from(
-        [
-            CUInt8((rgb / 65536 % 256 * alpha + 127) / 255),
-            CUInt8((rgb / 256 % 256 * alpha + 127) / 255),
-            CUInt8((rgb % 256 * alpha + 127) / 255),
-            CUInt8(alpha)
-        ]
-    );
+    return rinzu.bytes.from([CUInt8(rgb / 65536 % 256), CUInt8(rgb / 256 % 256), CUInt8(rgb % 256), CUInt8(alpha)]);
 }
 
 fn requireExtent(width: Int, height: Int) {
@@ -448,17 +441,17 @@ fn test_decoration_patterns_and_premultiplied_colors() throws(Error) {
     let colorPixels = colored.raster();
     rinzu.testing.assertEqual<ByteArray>(
         util.bytes(colorPixels, 0, 4),
-        rinzu.bytes.from(b"\x80\x00\x00\x80"),
-        "faint overline uses premultiplied foreground"
+        rinzu.bytes.from(b"\xff\x00\x00\x80"),
+        "faint overline retains straight foreground and opacity"
     );
     rinzu.testing.assertEqual<ByteArray>(
         util.bytes(colorPixels, 8 * 8 * 4, 8 * 8 * 4 + 4),
-        rinzu.bytes.from(b"\x80\x00\x00\x80"),
+        rinzu.bytes.from(b"\xff\x00\x00\x80"),
         "strike uses foreground independently of underline color"
     );
     rinzu.testing.assertEqual<ByteArray>(
         util.bytes(colorPixels, 13 * 8 * 4, 13 * 8 * 4 + 4),
-        rinzu.bytes.from(b"\x00\x80\x00\x80"),
+        rinzu.bytes.from(b"\x00\xff\x00\x80"),
         "SGR 58 uses its resolved color and faint alpha"
     );
     let changedText = requireLayer(plan(grid, 0, 1, 1.0, -1.0, 1.0, [{ ...marked, text = "日" }], true, cursor, false));

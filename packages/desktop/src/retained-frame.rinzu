@@ -82,7 +82,7 @@ class RetainedFrame {
                         value: self.device.texture2D(
                             width,
                             height,
-                            macos.pixelRGBA8,
+                            macos.pixelRGBA8Srgb,
                             macos.textureRenderTarget + macos.textureSampled
                         )
                     );
@@ -90,7 +90,7 @@ class RetainedFrame {
                         value: self.device.texture2D(
                             width,
                             height,
-                            macos.pixelRGBA8,
+                            macos.pixelRGBA8Srgb,
                             macos.textureRenderTarget + macos.textureSampled
                         )
                     );

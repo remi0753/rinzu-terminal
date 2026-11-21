@@ -1,3 +1,4 @@
+import rinzu_terminal.render_color as color;
 import rinzu.bytes;
 import rinzu.map;
 import rinzu.macos as macos;
@@ -459,6 +460,10 @@ class GlyphCache {
             let pixels = texture.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
             let colored = !coverageOnly(pixels);
             var stored = pixels;
+            if colored {
+                let canonical = color.Image.admit(width, height, width * 4, pixels, color.Space.Srgb(), true);
+                stored = canonical.rgba;
+            }
             var storedWidth = width;
             var offsetX = 0;
             if !colored {
