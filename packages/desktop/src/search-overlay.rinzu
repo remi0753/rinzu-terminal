@@ -84,11 +84,16 @@ class SearchPlan {
     /// Fold fills into the existing opaque background quad. No glyph, shape,
     /// atlas entry or separate overlay record is created for a search mark.
     fn background(self: SearchPlan, row: Int, cell: vt.PaintCell) -> Int {
+        return self.over(row, cell, cell.background);
+    }
+
+    /// Search fills are above the selection fill, below glyphs and decorations.
+    fn over(self: SearchPlan, row: Int, cell: vt.PaintCell, background: Int) -> Int {
         let flags = self.flags(row, cell);
         if flags == 0 {
-            return cell.background;
+            return background;
         }
-        if cell.background == self.baseBackground {
+        if background == self.baseBackground {
             if flags == 1 {
                 return self.normalBackground;
             }
@@ -97,7 +102,7 @@ class SearchPlan {
             }
             return self.overlapBackground;
         }
-        var result = cell.background;
+        var result = background;
         if flags % 2 != 0 {
             result = blend(0xf5c542, 80, result);
         }

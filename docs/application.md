@@ -115,6 +115,14 @@ APIs. Cell-mask selection and rasterization are Rinzu application code.
 The application ships its parser and Unicode tables as Rinzu data.
 [Unicode data license](unicode-license.txt)
 
+`Pane.select(startRow, startColumn, endRow, endColumn)` publishes an inclusive
+selection in document coordinates, including history. Backwards and wide-cell
+endpoints share the copy operation's normalization. `clearSelection` removes the
+fill; `publishSelection` accepts a generation and an owned `SelectionSnapshot`
+from the same terminal. Selection changes request a frame independently of PTY
+output and compose beneath search highlights. The current API is the rendering
+foundation for phase 5 pointer, auto-scroll and clipboard integration.
+
 The title resource is resolved through the bundle in AOT. For JIT, run
 from the repository directory or set `RINZU_TERMINAL_RESOURCE_ROOT` to its
 absolute path. [Desktop acceptance](desktop-acceptance.md) describes the

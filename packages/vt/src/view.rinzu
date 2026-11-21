@@ -76,7 +76,7 @@ fn visible(state: model.State) -> String {
     return rinzu.string.decodeUtf8(writer.finish());
 }
 
-fn copy(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> ByteArray {
+fn selectionRange(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> painting.CellRange {
     let screen = state.screen();
     let rows = screen.rows + historyRows(state, screen);
     if !util.between(r1, 0, rows - 1) || !util.between(r2, 0, rows - 1) {
@@ -97,23 +97,55 @@ fn copy(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> ByteArray {
         startColumn = c2;
         endColumn = c1;
     }
+    let start = documentRow(state, screen, startRow);
+    let end = documentRow(state, screen, endRow);
+    if startColumn > 0 && grid.width(start.cells.at(startColumn)) == grid.continuation {
+        startColumn = startColumn - 1;
+    }
+    if endColumn > 0 && grid.width(end.cells.at(endColumn)) == grid.continuation {
+        endColumn = endColumn - 1;
+    }
+    return {
+        startRow = startRow,
+        startColumn = startColumn,
+        endRow = endRow,
+        endColumn = endColumn + grid.width(end.cells.at(endColumn)) - 1,
+        startId = start.id,
+        startOffset = start.logicalOffset(startColumn),
+        endId = end.id,
+        endOffset = end.logicalOffset(endColumn)
+    };
+}
+
+fn selection(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> painting.SelectionSnapshot {
+    let range = selectionRange(state, r1, c1, r2, c2);
+    let screen = state.screen();
+    return painting.SelectionSnapshot(
+        generation: state.clock.generation,
+        revision: state.clock.revision,
+        columns: screen.columns,
+        rows: screen.rows + historyRows(state, screen),
+        range: range
+    );
+}
+
+fn copy(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> ByteArray {
+    let range = selectionRange(state, r1, c1, r2, c2);
+    let screen = state.screen();
     let writer = wire.Writer.create();
-    var y = startRow;
-    while y <= endRow {
+    var y = range.startRow;
+    while y <= range.endRow {
         let row = documentRow(state, screen, y);
         var x = 0;
         var end = row.extent();
-        if y == startRow {
-            x = startColumn;
+        if y == range.startRow {
+            x = range.startColumn;
         }
-        if x > 0 && grid.width(row.cells.at(x)) == grid.continuation {
-            x = x - 1;
-        }
-        if y == endRow {
-            end = util.minimum(end, endColumn + 1);
+        if y == range.endRow {
+            end = util.minimum(end, range.endColumn + 1);
         }
         rowText(writer, row, x, end);
-        if y < endRow && !joins(row, documentRow(state, screen, y + 1)) {
+        if y < range.endRow && !joins(row, documentRow(state, screen, y + 1)) {
             writer.text("\n");
         }
         y = y + 1;
@@ -546,5 +578,6 @@ export visible;
 export copy;
 export find;
 export searchResult;
+export selection;
 export snapshot;
 export damage;

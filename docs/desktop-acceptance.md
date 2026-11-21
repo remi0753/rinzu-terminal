@@ -67,6 +67,12 @@ The acceptance checks:
   publication generations fail, and new output hides stale ranges. The focused
   1x/2x corpus checks every blank highlight pixel, unchanged canonical cells,
   shape/raster/texture reuse, leased-frame ownership and synchronized publication.
+- Selection snapshots from real PTY output normalize backward endpoints and a
+  CJK continuation cell while composing beneath search. Selection changes request
+  a frame without output, clear removes coverage, old publications are rejected
+  and new output invalidates stale coordinates. The 1x/2x corpus checks exact
+  blank selection/overlap colors, warm resource reuse, leased packed-frame
+  ownership, DEC 2026 hold/release and restoration of original pixels.
 - All five SGR underline styles, independent underline color, strike and
   overline with wide Japanese text from the real shell. The image corpus
   compares decoration-only CPU/Metal rows at 1x/2x in JIT and relocated AOT,

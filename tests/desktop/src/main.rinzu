@@ -182,6 +182,69 @@ async fn searchOverlay(pane: desktop.Pane) {
     await presented(pane);
 }
 
+fn firstSearchMatch(result: desktop.SearchResult) -> desktop.SearchMatch {
+    switch rinzu.list.get(result.matches, 0) {
+        case Option.Some(match): {
+            return match;
+        }
+        case Option.None: {
+            throw error(1, "missing selection marker");
+        }
+    }
+}
+
+async fn selectionOverlay(pane: desktop.Pane) {
+    await waitPrompt(pane);
+    line("printf 'PH4:%s:%s\\n' SELECTION '日e\u{301}'");
+    await waitText(pane, "PH4:SELECTION:日e\u{301}");
+    await waitPrompt(pane);
+    await presented(pane);
+    let matches = pane.search("SELECTION:日e\u{301}", 0);
+    expect(rinzu.list.length(matches.matches) == 1, "real PTY selection marker was not unique");
+    let match = firstSearchMatch(matches);
+    let source = pane.select(match.endRow, match.endColumn, match.startRow, match.startColumn);
+    let selected = pane.selectionPlan();
+    let search = pane.searchPlan();
+    expect(
+        selected.cells == 13 && search.selectedCells == 13,
+        "selection and search did not share the wide/grapheme grid"
+    );
+    await presented(pane);
+    while pane.output.drawing {
+        await rinzu.timer.sleep(1);
+    }
+    let before = pane.output.frames;
+    let wide = pane.select(match.startRow, match.startColumn + 11, match.startRow, match.startColumn + 11);
+    let widePlan = pane.selectionPlan();
+    expect(widePlan.cells == 2, "a continuation endpoint did not select the entire CJK cell");
+    await waitNewFrame(pane, before);
+    let generation = pane.selectionGeneration();
+    var rejected = false;
+    try {
+        let older = pane.publishSelection(generation - 1, Option<desktop.SelectionSnapshot>.Some(value: source));
+    }
+    catch errors {
+        rejected = true;
+    }
+    expect(rejected && pane.selectionGeneration() == generation, "an old selection generation replaced current state");
+    let cleared = pane.clearSelection();
+    let empty = pane.selectionPlan();
+    expect(cleared && empty.cells == 0, "selection clear retained coverage");
+    await presented(pane);
+    let restored = pane.select(match.startRow, match.startColumn, match.endRow, match.endColumn);
+    line("printf 'PH4:%s\\n' SELECTIONEDIT");
+    await waitText(pane, "PH4:SELECTIONEDIT");
+    await waitPrompt(pane);
+    let stale = pane.selectionPlan();
+    expect(
+        stale.cells == 0 && source.range.endColumn == match.endColumn,
+        "new output retained or mutated old selection coordinates"
+    );
+    let retired = pane.clearSelection();
+    let retiredSearch = pane.clearSearch();
+    await presented(pane);
+}
+
 class FontChanges {
     firstDone: Bool,
     secondDone: Bool,
@@ -542,6 +605,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     }
     let restored = pane.scope.window.setContentSize(816.0, 548.0);
     await searchOverlay(pane);
+    await selectionOverlay(pane);
     await fontConfiguration(pane);
     await synchronizedOutput(pane);
     await presentationScheduling(pane);
@@ -557,7 +621,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:clear:stale;font:live:latest:rollback:reload;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:clear:stale;selection:wide:overlap:clear:stale;font:live:latest:rollback:reload;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);

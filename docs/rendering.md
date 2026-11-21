@@ -167,7 +167,39 @@ The maximum two-quads-per-cell bound remains unchanged. Managed publication can
 therefore proceed while the previous frame's buffers/textures are GPU-leased.
 
 This adds the rendering/API path. A history-search panel, keybindings,
-selection/preedit integration and selected-result outlines remain later work.
+preedit integration and selected-result outlines remain later work.
+
+## Selection projection and composition
+
+VT and session `selection` return an immutable `SelectionSnapshot` containing
+the source generation/revision, document dimensions and one inclusive `CellRange`.
+The same normalization is used by `copy`: backward endpoints are ordered, wide
+continuations expand to the whole cell, and logical row/grapheme anchors survive
+in the owned result. The snapshot retains no screen text. `SearchMatch` remains
+an alias of the same range shape, preserving its existing API and wire contract.
+
+`Pane.select` takes document coordinates, obtains its own source snapshot and
+publishes a new generation. `publishSelection` accepts an asynchronously produced
+snapshot from that same terminal; `clearSelection` removes it. Regressed or
+conflicting generations and invalid bounds fail before adoption. Identical
+payloads are idempotent. Pointer routing, drag auto-scroll and clipboard policy
+belong to phase 5 and are not enabled by this rendering API.
+
+`selection-overlay.rinzu` projects only a matching VT generation/revision and
+column count onto the published viewport. History scrolling reprojects the same
+document range. Output, alternate-screen changes and resize hide stale ranges;
+DEC 2026 holds the selection on the currently published content until release.
+The cached immutable mask uses at most 128 x 255 = 32,640 bytes, covers whole wide
+cells and is independent of font metrics and display scale. Clear/close retire
+the retained source and mask; previously returned masks remain owned.
+
+The selection fill uses RGB `4a90e2` with alpha 96/255. Encoded-channel integer
+source-over folds cell background, selection, ordinary search and selected search
+in that order into each existing opaque background slot. Glyphs, SGR decorations
+and the cursor retain their ordering and foreground colors. No extra texture,
+glyph shaping, rasterization, quad slot or timer is introduced. The existing
+65,411-quad maximum remains below the 65,536 capacity. Linear-light/P3 reference
+qualification and system accessibility color/edge preferences remain open.
 No `rinzu.macos`, native or shader change is required.
 
 ## Glyph ownership and bounds
@@ -1061,12 +1093,58 @@ found no generated binary or temporary file from this work. These checks qualify
 the current encoded-channel fill path; reference linear-light/P3 overlay parity,
 selected-result outlines and the phase 4 performance gates remain open.
 
+## Selection overlay validation (2026-11-21)
+
+Search highlights were committed as `1e8ce05` before this continuation. Selection
+snapshots, shared copy normalization, viewport projection, publication and
+composition are Rinzu code. Native sources, the Metal shader, `rinzu.macos` and
+all four published v0.1.5 archive/source pins are unchanged.
+
+All 123 repository-owned files passed their formatters and checks before tests.
+The final coverage audit matched all 39 current unit declarations exactly once:
+31 desktop, three cell-mask and five VT. New tests cover backward ranges, CJK
+continuations, combining and emoji graphemes, copy compatibility, soft-wrap
+logical anchors, history scrolling, alternate-screen invalidation without a
+revision change, publication conflicts and bounds, idempotence, the 32,640-byte
+coverage limit, clear/close and ownership of previously returned masks.
+
+At 1x/2x every blank selection pixel over `203040` matches independent RGBA
+`30 54 7d ff`. Ordinary and selected search over that selection match
+`6e 77 6a ff` and `9e 7d 3a ff`. Warm frames preserve shape/raster counts and
+texture allocation; clear restores the original pixels and canonical VT bytes
+stay unchanged. Selection publication preserves an encoding GPU lease's packed
+records. DEC 2026 retains the published projection, release hides stale ranges,
+and a fresh snapshot restores coverage using existing background slots.
+
+The complete 434-scalar, multilingual, real/missing-style, decoration,
+font-configuration, search and selection corpus passed JIT and source/cache-removed
+relocated AOT with byte-identical readbacks. Cell golden channel delta and added
+warm shape/raster work are zero. The legacy VT/PTY probe also passed in both modes
+with matching copy/search wire, logical anchors and real-shell markers.
+
+Product/fixture checks, both bundles' signatures/inventories, all nine real-window
+cases and configured product shell startup/SIGTERM teardown passed without skips.
+JIT, relocated signed AOT and `open` AOT agree on output, state and the restored
+32x99 grid/PTY. The window fixture selects real PTY CJK/combining text in reverse,
+changes to a wide continuation endpoint without output, composes with search,
+clears coverage, rejects an older generation and hides stale coordinates after
+new output. Final PTY/native/runtime resources are zero throughout.
+
+Every staged input, executable, bundle, cache, readback, report and workspace was
+removed, including failed preparation and interrupted discovery while distributing
+the remaining unit groups. Formatting tools, logs and the dedicated temporary
+root were removed after final checks. The repository audit found no artifact from
+this work; its ten pre-existing cache libraries were preserved unchanged.
+Pointer selection/auto-scroll/clipboard routing remains phase 5 work. Preedit,
+selected-search outlines, linear-light/P3 qualification and the other phase 4
+gates below remain open.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
 Packed product records already work through public vertex pulling. Product
 work includes automatic OS font-change observation/recovery, partial
-damage, selection/preedit overlays and selected-search outlines, automatic device/font recovery,
+damage, preedit overlays and selected-search outlines, automatic device/font recovery,
 and multi-pane fairness. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements

@@ -158,6 +158,45 @@ class Pane {
         return self.renderer.searchPlan();
     }
 
+    /// Inclusive document coordinates; pointer routing is a separate controller.
+    fn select(self: Pane, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) -> terminal.SelectionSnapshot {
+        if self.closing || !self.ready {
+            throw error(1, "terminal selection is unavailable");
+        }
+        let selection = self.terminal.selection(startRow, startColumn, endRow, endColumn);
+        let changed = self.publishSelection(
+            self.renderer.selectionGeneration() + 1,
+            Option<terminal.SelectionSnapshot>.Some(value: selection)
+        );
+        return selection;
+    }
+
+    fn publishSelection(self: Pane, generation: Int, selection: Option<terminal.SelectionSnapshot>) -> Bool {
+        if self.closing {
+            return false;
+        }
+        let changed = self.renderer.publishSelection(generation, selection);
+        if changed {
+            let requested = self.output.invalidate();
+        }
+        return changed;
+    }
+
+    fn clearSelection(self: Pane) -> Bool {
+        return self.publishSelection(
+            self.renderer.selectionGeneration() + 1,
+            Option<terminal.SelectionSnapshot>.None()
+        );
+    }
+
+    fn selectionGeneration(self: Pane) -> Int {
+        return self.renderer.selectionGeneration();
+    }
+
+    fn selectionPlan(self: Pane) -> painting.SelectionPlan {
+        return self.renderer.selectionPlan();
+    }
+
     fn dimensions(self: Pane, width: Float, height: Float) -> geometry.Size {
         let grid = self.renderer.grid();
         return grid.fit(width, height);
@@ -633,6 +672,8 @@ export Pane;
 export terminalSize;
 export terminal.SearchMatch;
 export terminal.SearchResult;
+export terminal.CellRange;
+export terminal.SelectionSnapshot;
 export loginShell;
 export title;
 export withPane;
@@ -646,6 +687,8 @@ export keyboard.Queue;
 export painting.Renderer;
 export painting.SearchPlan;
 export painting.SearchOverlay;
+export painting.SelectionPlan;
+export painting.SelectionOverlay;
 export painting.Paint;
 export painting.PackedBatch;
 export painting.PackedSpan;
@@ -654,6 +697,7 @@ export painting.decorationScene;
 export painting.fontStyleScene;
 export painting.fontConfigurationScene;
 export painting.searchOverlayScene;
+export painting.selectionOverlayScene;
 export painting.Layer;
 export painting.Mark;
 export geometry.Grid;

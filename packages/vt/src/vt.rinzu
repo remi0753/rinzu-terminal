@@ -169,8 +169,92 @@ class Terminal {
         return view.searchResult(engine.state, query);
     }
 
+    fn selection(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error)
+        -> painting.SelectionSnapshot {
+        let engine = self.engine();
+        return view.selection(engine.state, startRow, startColumn, endRow, endColumn);
+    }
+
     fn close(self: Terminal) {
         self.live = Option<Engine>.None();
+    }
+}
+
+fn test_selection_snapshot_copy_wide_grapheme_and_logical_anchors() throws(Error) {
+    let core = Terminal.create(3, 8);
+    try {
+        core.feed(rinzu.string.encodeUtf8("a日e\u{301}👩‍💻b"));
+        let wide = core.selection(0, 2, 0, 2);
+        rinzu.testing.assertTrue(
+            wide.range.startColumn == 1
+                && wide.range.endColumn == 2
+                && wide.range.startOffset == 1
+                && wide.range.endOffset == 1,
+            "a continuation endpoint selects the whole wide cell and its anchor"
+        );
+        rinzu.testing.assertEqual<ByteArray>(core.copy(0, 2, 0, 2), rinzu.string.encodeUtf8("日"), "wide copy");
+        let reverse = core.selection(0, 5, 0, 1);
+        rinzu.testing.assertTrue(
+            reverse.range.startColumn == 1
+                && reverse.range.endColumn == 5
+                && reverse.range.startOffset == 1
+                && reverse.range.endOffset == 3,
+            "backwards endpoints normalize to whole graphemes"
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            core.copy(0, 5, 0, 1),
+            rinzu.string.encodeUtf8("日e\u{301}👩‍💻"),
+            "selection and copy share endpoints"
+        );
+        for column in [-1, 8] {
+            var rejected = false;
+            try {
+                let invalid = core.selection(0, column, 0, 0);
+            }
+            catch errors {
+                rejected = true;
+            }
+            rinzu.testing.assertTrue(rejected, "invalid selection columns are rejected");
+        }
+        var badRow = false;
+        try {
+            let invalidRow = core.selection(3, 0, 0, 0);
+        }
+        catch errors {
+            badRow = true;
+        }
+        rinzu.testing.assertTrue(badRow, "selection rows are document coordinates");
+        let before = core.frame();
+        rinzu.testing.assertTrue(
+            before.generation == wide.generation && before.revision == wide.revision,
+            "selection queries do not mutate the source epoch"
+        );
+        core.resize(2, 4);
+        let after = core.frame();
+        rinzu.testing.assertTrue(
+            after.generation != wide.generation && wide.columns == 8,
+            "owned source survives resize"
+        );
+    }
+    finally {
+        core.close();
+    }
+    let wrapped = Terminal.create(2, 4);
+    try {
+        wrapped.feed(rinzu.bytes.from(b"abcdef"));
+        let range = wrapped.selection(1, 1, 0, 2);
+        rinzu.testing.assertTrue(
+            range.range.startId == range.range.endId && range.range.startOffset == 2 && range.range.endOffset == 5,
+            "soft-wrapped rows share logical grapheme anchors"
+        );
+        rinzu.testing.assertEqual<ByteArray>(wrapped.copy(1, 1, 0, 2), rinzu.bytes.from(b"cdef"), "soft wrap copy");
+        wrapped.feed(rinzu.bytes.from(b"\r\ngh\r\nij"));
+        let history = wrapped.selection(0, 0, 0, 3);
+        rinzu.testing.assertTrue(history.rows > 2 && history.range.startRow == 0, "history remains selectable");
+        rinzu.testing.assertEqual<ByteArray>(wrapped.copy(0, 0, 0, 3), rinzu.bytes.from(b"abcd"), "history copy");
+    }
+    finally {
+        wrapped.close();
     }
 }
 
@@ -345,4 +429,6 @@ export painting.PaintCursor;
 export painting.Frame;
 export painting.SearchMatch;
 export painting.SearchResult;
+export painting.CellRange;
+export painting.SelectionSnapshot;
 export Terminal;

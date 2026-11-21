@@ -45,8 +45,8 @@ class Frame {
 }
 
 /// Inclusive canonical cell endpoints, plus logical row/grapheme anchors.
-/// Search snapshots retain ranges only, never query or screen text.
-type SearchMatch = {
+/// Snapshots retain ranges only, never query or screen text.
+type CellRange = {
     startRow: Int,
     startColumn: Int,
     endRow: Int,
@@ -56,6 +56,16 @@ type SearchMatch = {
     endId: Int,
     endOffset: Int
 };
+
+type SearchMatch = CellRange;
+
+class SelectionSnapshot {
+    const generation: Int,
+    const revision: Int,
+    const columns: Int,
+    const rows: Int,
+    const range: CellRange
+}
 
 class SearchResult {
     const generation: Int,
@@ -163,4 +173,6 @@ export PaintCursor;
 export Frame;
 export SearchMatch;
 export SearchResult;
+export CellRange;
+export SelectionSnapshot;
 export snapshot;

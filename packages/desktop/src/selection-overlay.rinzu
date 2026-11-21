@@ -1,0 +1,396 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.testing;
+import rinzu.string;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
+
+fn tint(background: Int) -> Int {
+    var result = 0;
+    for divisor in [65536, 256, 1] {
+        let channel = (0x4a90e2 / divisor % 256 * 96 + background / divisor % 256 * 159 + 127) / 255;
+        result = result + channel * divisor;
+    }
+    return result;
+}
+
+/// One owned byte per visible column. Selection never owns screen text or GPU data.
+class SelectionPlan {
+    const key: String,
+    const rows: List<ByteArray>,
+    const cells: Int,
+    private const baseBackground: Int,
+    private const filledBackground: Int
+
+    fn empty() -> SelectionPlan {
+        return SelectionPlan(key: "clear", rows: [], cells: 0, baseBackground: 0, filledBackground: 0);
+    }
+
+    fn create(key: String, rows: List<ByteArray>, cells: Int, background: Int) -> SelectionPlan {
+        if cells < 1
+            || cells > 32640
+            || rinzu.list.length(rows) < 1
+            || rinzu.list.length(rows) > geometry.maximumRows
+            || background < 0
+            || background > 0xffffff {
+            throw error(1, "invalid selection plan bounds");
+        }
+        return SelectionPlan(
+            key: key,
+            rows: rows,
+            cells: cells,
+            baseBackground: background,
+            filledBackground: tint(background)
+        );
+    }
+
+    fn background(self: SelectionPlan, row: Int, cell: vt.PaintCell) -> Int {
+        if self.cells == 0 {
+            return cell.background;
+        }
+        let mask = util.get(self.rows, row);
+        if cell.column < 0 || cell.columns < 1 || cell.column + cell.columns > rinzu.bytes.length(mask) {
+            throw error(1, "selection cell exceeds projected columns");
+        }
+        if util.byte(mask, cell.column) == 0 {
+            return cell.background;
+        }
+        if cell.background == self.baseBackground {
+            return self.filledBackground;
+        }
+        return tint(cell.background);
+    }
+}
+
+fn identity(selection: Option<vt.SelectionSnapshot>) -> String {
+    switch selection {
+        case Option.None: {
+            return "none";
+        }
+        case Option.Some(source): {
+            let range = source.range;
+            if source.generation < 0
+                || source.revision < 0
+                || source.rows < 1
+                || source.columns < 1
+                || source.columns > 1024
+                || range.startRow < 0
+                || range.endRow < range.startRow
+                || range.endRow >= source.rows
+                || range.startColumn < 0
+                || range.startColumn >= source.columns
+                || range.endColumn < 0
+                || range.endColumn >= source.columns
+                || (range.startRow == range.endRow && range.startColumn > range.endColumn)
+                || range.startId < 0
+                || range.endId < 0
+                || range.startOffset < 0
+                || range.endOffset < 0 {
+                throw error(1, "invalid selection snapshot bounds");
+            }
+            return
+                f"{source.generation}:{source.revision}:{source.rows}:{source.columns}:{range.startRow}:{range.startColumn}:{range.endRow}:{range.endColumn}:{range.startId}:{range.startOffset}:{range.endId}:{range.endOffset}";
+        }
+    }
+}
+
+/// Publication is monotonic; a selection is valid only for its source VT epoch.
+class SelectionOverlay {
+    private source: Option<vt.SelectionSnapshot>,
+    private signature: String,
+    private paintRevision: Int,
+    private cachedKey: String,
+    private cached: SelectionPlan,
+    private closed: Bool,
+    generation: Int,
+    plans: Int,
+    hits: Int
+
+    fn create() -> SelectionOverlay {
+        return SelectionOverlay(
+            source: Option<vt.SelectionSnapshot>.None(),
+            signature: "none",
+            paintRevision: 0,
+            cachedKey: "",
+            cached: SelectionPlan.empty(),
+            closed: false,
+            generation: 0,
+            plans: 0,
+            hits: 0
+        );
+    }
+
+    fn snapshot(self: SelectionOverlay) -> Option<vt.SelectionSnapshot> {
+        return self.source;
+    }
+
+    fn publish(self: SelectionOverlay, generation: Int, selection: Option<vt.SelectionSnapshot>) throws(Error) -> Bool {
+        if self.closed {
+            throw error(1, "selection overlay is closed");
+        }
+        if generation < 1 || generation < self.generation {
+            throw error(1, "selection publication generation regressed");
+        }
+        let signature = identity(selection);
+        if generation == self.generation {
+            if signature != self.signature {
+                throw error(1, "selection publication generation conflicts");
+            }
+            return false;
+        }
+        self.generation = generation;
+        if signature == self.signature {
+            return false;
+        }
+        self.source = selection;
+        self.signature = signature;
+        self.paintRevision = self.paintRevision + 1;
+        self.cachedKey = "";
+        return true;
+    }
+
+    fn plan(self: SelectionOverlay, frame: vt.Frame) throws(Error) -> SelectionPlan {
+        if self.closed {
+            throw error(1, "selection overlay is closed");
+        }
+        switch self.source {
+            case Option.Some(source): {
+                if source.generation == frame.generation
+                    && source.revision == frame.revision
+                    && source.columns == frame.columns
+                    && frame.firstRow >= 0
+                    && frame.firstRow + rinzu.list.length(frame.rows) <= source.rows {
+                    let key =
+                        f"{self.paintRevision}:{frame.generation}:{frame.revision}:{frame.firstRow}:{rinzu.list.length(frame.rows)}:{frame.columns}:{frame.background}";
+                    if key == self.cachedKey {
+                        self.hits = self.hits + 1;
+                        return self.cached;
+                    }
+                    let plan = self.build(frame, source.range, key);
+                    self.cached = plan;
+                    self.cachedKey = key;
+                    self.plans = self.plans + 1;
+                    return plan;
+                }
+            }
+            case Option.None: {}
+        }
+        if self.cachedKey != "clear" {
+            self.cached = SelectionPlan.empty();
+            self.cachedKey = "clear";
+        }
+        self.hits = self.hits + 1;
+        return self.cached;
+    }
+
+    private fn build(self: SelectionOverlay, frame: vt.Frame, range: vt.CellRange, key: String) throws(Error)
+        -> SelectionPlan {
+        if frame.columns < 1
+            || frame.columns > geometry.maximumColumns
+            || rinzu.list.length(frame.rows) < 1
+            || rinzu.list.length(frame.rows) > geometry.maximumRows {
+            throw error(1, "selection viewport exceeds renderer bounds");
+        }
+        var masks: List<ByteArray> = [];
+        var total = 0;
+        var y = 0;
+        for row in frame.rows {
+            let documentRow = frame.firstRow + y;
+            var left = 0;
+            var right = 0;
+            if range.startRow <= documentRow && documentRow <= range.endRow {
+                right = frame.columns;
+                if documentRow == range.startRow {
+                    left = range.startColumn;
+                }
+                if documentRow == range.endRow {
+                    right = range.endColumn + 1;
+                }
+            }
+            var mask: List<CUInt8> = [];
+            var x = 0;
+            for cell in row.cells {
+                if cell.column != x || cell.columns < 1 || x + cell.columns > frame.columns {
+                    throw error(1, "selection projection requires canonical cells");
+                }
+                var flag = 0;
+                if x < right && x + cell.columns > left {
+                    flag = 1;
+                }
+                var offset = 0;
+                while offset < cell.columns {
+                    mask = rinzu.list.append(mask, CUInt8(flag));
+                    total = total + flag;
+                    offset = offset + 1;
+                }
+                x = x + cell.columns;
+            }
+            if x != frame.columns {
+                throw error(1, "selection projection has incomplete cells");
+            }
+            masks = rinzu.list.append(masks, rinzu.bytes.from(mask));
+            y = y + 1;
+        }
+        if total == 0 {
+            return SelectionPlan.empty();
+        }
+        return SelectionPlan.create(key, masks, total, frame.background);
+    }
+
+    fn close(self: SelectionOverlay) {
+        self.closed = true;
+        self.source = Option<vt.SelectionSnapshot>.None();
+        self.signature = "none";
+        self.cached = SelectionPlan.empty();
+        self.cachedKey = "";
+    }
+}
+
+fn test_selection_overlay_projection_history_wide_and_stale() throws(Error) {
+    let core = vt.Terminal.create(3, 8);
+    let state = SelectionOverlay.create();
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}abcd\r\na日e\u{301}"));
+        let source = core.selection(1, 2, 0, 2);
+        let published = state.publish(1, Option<vt.SelectionSnapshot>.Some(value: source));
+        let frame = core.frame();
+        let plan = state.plan(frame);
+        rinzu.testing.assertTrue(published && plan.cells == 9, "backward selection spans rows and wide cells");
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(plan.rows, 0),
+            rinzu.bytes.from(b"\x00\x00\x01\x01\x01\x01\x01\x01"),
+            "first row mask"
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(plan.rows, 1),
+            rinzu.bytes.from(b"\x01\x01\x01\x00\x00\x00\x00\x00"),
+            "wide endpoint mask"
+        );
+        let row = util.get(frame.rows, 0);
+        rinzu.testing.assertEqual<Int>(plan.background(0, util.get(row.cells, 2)), 0x30547d, "selection tint oracle");
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, util.get(row.cells, 0)),
+            0x203040,
+            "outside selection unchanged"
+        );
+        let builds = state.plans;
+        let warm = state.plan(frame);
+        rinzu.testing.assertTrue(warm.key == plan.key && builds == state.plans, "warm projection is reused");
+        core.feed(rinzu.bytes.from(b"\x1b[?47h"));
+        let alternate = core.frame();
+        let stale = state.plan(alternate);
+        rinzu.testing.assertTrue(
+            alternate.generation != frame.generation && alternate.revision == frame.revision && stale.cells == 0,
+            "alternate screen generation invalidates a selection without a content revision change"
+        );
+        rinzu.testing.assertEqual<Int>(util.byte(util.get(plan.rows, 1), 2), 1, "old mask remains owned");
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+    let history = vt.Terminal.create(2, 4);
+    let viewport = SelectionOverlay.create();
+    try {
+        history.feed(rinzu.bytes.from(b"a\r\nb\r\nc"));
+        let historySource = history.selection(0, 0, 0, 0);
+        let historyPublished = viewport.publish(1, Option<vt.SelectionSnapshot>.Some(value: historySource));
+        let hidden = viewport.plan(history.frame());
+        rinzu.testing.assertTrue(hidden.cells == 0, "offscreen selection has no visible coverage");
+        let scrolled = history.scrollViewport(1);
+        let visible = viewport.plan(history.frame());
+        rinzu.testing.assertTrue(
+            visible.cells == 1 && historySource.range.startRow == 0,
+            "scroll reprojects immutable document coordinates"
+        );
+        history.feed(rinzu.bytes.from(b"Z"));
+        let edited = viewport.plan(history.frame());
+        rinzu.testing.assertTrue(edited.cells == 0, "new output hides stale coordinates");
+    }
+    finally {
+        viewport.close();
+        history.close();
+    }
+}
+
+fn test_selection_overlay_publication_boundaries_and_owned_masks() throws(Error) {
+    let core = vt.Terminal.create(128, 255);
+    let state = SelectionOverlay.create();
+    try {
+        let source = core.selection(0, 0, 127, 254);
+        let frame = core.frame();
+        let first = state.publish(1, Option<vt.SelectionSnapshot>.Some(value: source));
+        let plan = state.plan(frame);
+        rinzu.testing.assertTrue(
+            plan.cells == 32640 && rinzu.list.length(plan.rows) == 128,
+            "maximum coverage is 32,640 bytes"
+        );
+        let repeated = state.publish(1, Option<vt.SelectionSnapshot>.Some(value: source));
+        let newer = state.publish(2, Option<vt.SelectionSnapshot>.Some(value: source));
+        let same = state.plan(frame);
+        rinzu.testing.assertTrue(
+            !repeated && !newer && same.key == plan.key && state.generation == 2,
+            "semantic repeats are idempotent"
+        );
+        var conflict = false;
+        try {
+            let bad = state.publish(2, Option<vt.SelectionSnapshot>.None());
+        }
+        catch errors {
+            conflict = true;
+        }
+        var older = false;
+        try {
+            let regressed = state.publish(1, Option<vt.SelectionSnapshot>.None());
+        }
+        catch errors {
+            older = true;
+        }
+        let invalid = vt.SelectionSnapshot(
+            generation: source.generation,
+            revision: source.revision,
+            columns: 255,
+            rows: 128,
+            range: { ...source.range, endColumn = 255 }
+        );
+        var rejected = false;
+        try {
+            let outside = state.publish(3, Option<vt.SelectionSnapshot>.Some(value: invalid));
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(
+            conflict && older && rejected && state.generation == 2,
+            "rejections preserve publication state"
+        );
+        let cleared = state.publish(3, Option<vt.SelectionSnapshot>.None());
+        let empty = state.plan(frame);
+        rinzu.testing.assertTrue(
+            cleared && empty.cells == 0 && rinzu.list.length(empty.rows) == 0,
+            "clear retires masks"
+        );
+        rinzu.testing.assertEqual<Int>(
+            util.byte(util.get(plan.rows, 127), 254),
+            1,
+            "clear never mutates caller-owned masks"
+        );
+        state.close();
+        var closed = false;
+        try {
+            let afterClose = state.publish(4, Option<vt.SelectionSnapshot>.None());
+        }
+        catch errors {
+            closed = true;
+        }
+        rinzu.testing.assertTrue(closed, "closed publishers reject further input");
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+export SelectionPlan;
+export SelectionOverlay;

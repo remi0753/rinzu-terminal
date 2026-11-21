@@ -23,6 +23,7 @@ import "packed-canvas.rinzu" as canvas;
 import "font-style.rinzu" as fontStyle;
 import "font-configuration.rinzu" as configuration;
 import "search-overlay.rinzu" as searching;
+import "selection-overlay.rinzu" as selecting;
 
 let cellWidth = 8;
 
@@ -143,6 +144,8 @@ class Renderer {
     private const state: presentation.Presentation,
     private const searchState: searching.SearchOverlay,
     private searchKey: String,
+    private const selectionState: selecting.SelectionOverlay,
+    private selectionKey: String,
     const presentationClock: timing.PresentationClock,
     private closed: Bool,
     fontGeneration: Int
@@ -188,6 +191,8 @@ class Renderer {
                         state: presentation.Presentation.create(),
                         searchState: searching.SearchOverlay.create(),
                         searchKey: "clear",
+                        selectionState: selecting.SelectionOverlay.create(),
+                        selectionKey: "clear",
                         presentationClock: timing.PresentationClock.create(),
                         closed: false,
                         fontGeneration: 0
@@ -299,21 +304,25 @@ class Renderer {
         if changed {
             self.synchronize(now);
         }
-        let searchChanged = self.refreshSearch();
+        let searchChanged = self.refreshOverlays();
         return changed || searchChanged;
     }
 
-    private fn refreshSearch(self: Renderer) throws(Error) -> Bool {
+    private fn refreshOverlays(self: Renderer) throws(Error) -> Bool {
         var key = "clear";
+        var selectionKey = "clear";
         switch self.state.frame() {
             case Option.Some(frame): {
                 let plan = self.searchState.plan(frame);
                 key = plan.key;
+                let selection = self.selectionState.plan(frame);
+                selectionKey = selection.key;
             }
             case Option.None: {}
         }
-        let changed = key != self.searchKey;
+        let changed = key != self.searchKey || selectionKey != self.selectionKey;
         self.searchKey = key;
+        self.selectionKey = selectionKey;
         return changed;
     }
 
@@ -323,7 +332,7 @@ class Renderer {
             throw error(1, "terminal renderer is closed");
         }
         let published = self.searchState.publish(generation, result, selected);
-        return self.refreshSearch();
+        return self.refreshOverlays();
     }
 
     fn searchGeneration(self: Renderer) -> Int {
@@ -345,6 +354,34 @@ class Renderer {
             }
             case Option.None: {
                 return searching.SearchPlan.empty();
+            }
+        }
+    }
+
+    fn publishSelection(self: Renderer, generation: Int, selection: Option<vt.SelectionSnapshot>) throws(Error)
+        -> Bool {
+        if self.closed {
+            throw error(1, "terminal renderer is closed");
+        }
+        let published = self.selectionState.publish(generation, selection);
+        return self.refreshOverlays();
+    }
+
+    fn selectionGeneration(self: Renderer) -> Int {
+        return self.selectionState.generation;
+    }
+
+    fn selectionSnapshot(self: Renderer) -> Option<vt.SelectionSnapshot> {
+        return self.selectionState.snapshot();
+    }
+
+    fn selectionPlan(self: Renderer) -> selecting.SelectionPlan {
+        switch self.state.frame() {
+            case Option.Some(frame): {
+                return self.selectionState.plan(frame);
+            }
+            case Option.None: {
+                return selecting.SelectionPlan.empty();
             }
         }
     }
@@ -394,7 +431,7 @@ class Renderer {
             self.synchronize(now);
         }
         let animated = self.presentationClock.advance(now);
-        let searchChanged = self.refreshSearch();
+        let searchChanged = self.refreshOverlays();
         return changed || animated || searchChanged;
     }
 
@@ -427,7 +464,7 @@ class Renderer {
             self.synchronize(now);
         }
         let changed = self.presentationClock.visibility(visible, active, now);
-        let searchChanged = self.refreshSearch();
+        let searchChanged = self.refreshOverlays();
         return published || changed || searchChanged;
     }
 
@@ -465,6 +502,8 @@ class Renderer {
         self.resources.cache.begin(scale);
         let search = self.searchState.plan(frame);
         let searchActive = search.cells != 0;
+        let selection = self.selectionState.plan(frame);
+        let selectionActive = selection.cells != 0;
         batch.fill(
             {
                 x = 0,
@@ -479,8 +518,11 @@ class Renderer {
         for row in frame.rows {
             for cell in row.cells {
                 var background = cell.background;
+                if selectionActive {
+                    background = selection.background(y, cell);
+                }
                 if searchActive {
-                    background = search.background(y, cell);
+                    background = search.over(y, cell, background);
                 }
                 if background != frame.background {
                     let pixels = self.resources.grid.cell(y, cell.column, cell.columns, scale);
@@ -659,6 +701,7 @@ class Renderer {
         self.presentationClock.close();
         self.state.close();
         self.searchState.close();
+        self.selectionState.close();
         try {
             switch self.surface {
                 case Option.Some(output): {
@@ -898,6 +941,175 @@ async fn test_search_overlay_readback_reuse_publication_and_cleanup() throws(Err
             && stats.bufferBytes == 0
             && stats.commands == 0,
         "search overlays leave no native or GPU resources"
+    );
+}
+
+/// Shared selection/search composition and ownership contract at 1x and 2x.
+async fn selectionOverlayScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = Renderer.create(session, device);
+    let cache = renderer.cache();
+    let shapes = renderer.shapes();
+    let grid = renderer.grid();
+    let core = vt.Terminal.create(3, 12);
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}\u{1b}[?25l   X\r\nbanana日\r\noffice ffi"));
+        let initial = renderer.update(core.frame());
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(256, 128, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                let baseline = await searchOverlayFrame(renderer, batch, target, scale);
+                let baselineQuads = batch.count;
+                let canonical = core.snapshot();
+                let rasterized = cache.rasterized;
+                let shaped = shapes.shaped;
+                let stats = macos.statistics();
+                let source = core.selection(0, 0, 0, 2);
+                let published = renderer.publishSelection(1, Option<vt.SelectionSnapshot>.Some(value: source));
+                rinzu.testing.assertTrue(published, "selection-only publication requests a frame");
+                let selected = await searchOverlayFrame(renderer, batch, target, scale);
+                let area = grid.cell(0, 0, 3, Float(scale));
+                let actual = target.read(macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height));
+                var offset = 0;
+                while offset < rinzu.bytes.length(actual) {
+                    rinzu.testing.assertEqual<ByteArray>(
+                        util.bytes(actual, offset, offset + 4),
+                        rinzu.bytes.from(b"\x30\x54\x7d\xff"),
+                        "every blank selection pixel matches independent source-over bytes"
+                    );
+                    offset = offset + 4;
+                }
+                rinzu.testing.assertTrue(
+                    batch.count == baselineQuads + 3,
+                    "selection uses one existing background slot per cell"
+                );
+                let matches = core.search(rinzu.bytes.from(b" "));
+                let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: matches), 1);
+                let overlap = await searchOverlayFrame(renderer, batch, target, scale);
+                var column = 0;
+                for expected in [rinzu.bytes.from(b"\x6e\x77\x6a\xff"), rinzu.bytes.from(b"\x9e\x7d\x3a\xff")] {
+                    let cellArea = grid.cell(0, column, 1, Float(scale));
+                    let pixels = target.read(
+                        macos.Scissor(x: cellArea.x, y: cellArea.y, width: cellArea.width, height: cellArea.height)
+                    );
+                    var pixel = 0;
+                    while pixel < rinzu.bytes.length(pixels) {
+                        rinzu.testing.assertEqual<ByteArray>(
+                            util.bytes(pixels, pixel, pixel + 4),
+                            expected,
+                            "search paints above selection"
+                        );
+                        pixel = pixel + 4;
+                    }
+                    column = column + 1;
+                }
+                let warm = await searchOverlayFrame(renderer, batch, target, scale);
+                let warmStats = macos.statistics();
+                rinzu.testing.assertTrue(
+                    warm == overlap
+                        && shaped == shapes.shaped
+                        && rasterized == cache.rasterized
+                        && stats.textures == warmStats.textures
+                        && stats.textureBytes == warmStats.textureBytes,
+                    "selection/search composition reuses shape, raster and atlas resources"
+                );
+                let removedSearch = renderer.publishSearch(2, Option<vt.SearchResult>.None(), -1);
+                let narrow = core.selection(0, 1, 0, 1);
+                let entry = shapes.get("X", 0);
+                try {
+                    let raster = cache.styledFragment(shaping.rasterKey(entry.value, 0, 1), entry.layout, 0, 1, 0);
+                    let command = device.command();
+                    try {
+                        let began = command.beginRenderTexture(target, color(0, 1.0));
+                        let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                        let previous = batch.data();
+                        let changed = renderer.publishSelection(2, Option<vt.SelectionSnapshot>.Some(value: narrow));
+                        rinzu.testing.assertTrue(
+                            changed && previous == batch.data(),
+                            "selection publication preserves a GPU-leased packed frame"
+                        );
+                    }
+                    finally {
+                        try {
+                            let abandoned = command.abandon();
+                        }
+                        finally {
+                            let destroyed = command.destroy();
+                        }
+                    }
+                }
+                finally {
+                    entry.release();
+                }
+                let changedPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(changedPixels != selected, "selection changes without terminal output");
+                let clear = renderer.publishSelection(3, Option<vt.SelectionSnapshot>.None());
+                let cleared = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    cleared == baseline && canonical == core.snapshot(),
+                    "clear restores exact pixels and canonical text stays unchanged"
+                );
+                let restored = renderer.publishSelection(4, Option<vt.SelectionSnapshot>.Some(value: source));
+                core.feed(rinzu.bytes.from(b"\x1b[?2026hZ"));
+                let held = renderer.update(core.frame());
+                let heldPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    !held && heldPixels == selected,
+                    "selection follows the published synchronized frame"
+                );
+                core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+                let released = renderer.update(core.frame());
+                let stalePlan = renderer.selectionPlan();
+                rinzu.testing.assertTrue(
+                    released && stalePlan.cells == 0,
+                    "edited publication hides old selection coordinates"
+                );
+                let stale = await searchOverlayFrame(renderer, batch, target, scale);
+                let staleQuads = batch.count;
+                let current = core.selection(0, 0, 0, 2);
+                let refreshed = renderer.publishSelection(5, Option<vt.SelectionSnapshot>.Some(value: current));
+                let fresh = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    fresh != stale && batch.count == staleQuads + 3,
+                    "fresh selection uses the existing background slots"
+                );
+                return rinzu.bytes.concatAll([baseline, selected, overlap, changedPixels, cleared, stale, fresh]);
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        core.close();
+        renderer.close();
+    }
+}
+
+async fn test_selection_overlay_readback_composition_and_cleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await selectionOverlayScene(session, device, 1);
+        let second = await selectionOverlayScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "selection overlays leave no native or GPU resources"
     );
 }
 
@@ -1877,12 +2089,15 @@ export maximumColumns;
 export Renderer;
 export searching.SearchPlan;
 export searching.SearchOverlay;
+export selecting.SelectionPlan;
+export selecting.SelectionOverlay;
 export packing.PackedBatch;
 export packing.PackedSpan;
 export canvas.PackedCanvas;
 export decorationScene;
 export fontConfigurationScene;
 export searchOverlayScene;
+export selectionOverlayScene;
 export fontStyleScene;
 export decoration.Layer;
 export decoration.Mark;

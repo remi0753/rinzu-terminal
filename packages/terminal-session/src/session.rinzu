@@ -179,6 +179,10 @@ class Session {
         return self.core.search(query);
     }
 
+    fn selection(self: Session, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) -> vt.SelectionSnapshot {
+        return self.core.selection(startRow, startColumn, endRow, endColumn);
+    }
+
     fn request(self: Session) -> Option<vt.ProtocolRequest> {
         return self.core.request();
     }
@@ -205,3 +209,5 @@ export vt.Frame;
 export vt.PaintRow;
 export vt.SearchMatch;
 export vt.SearchResult;
+export vt.CellRange;
+export vt.SelectionSnapshot;
