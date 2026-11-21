@@ -8,6 +8,7 @@ import "state.rinzu" as model;
 import "support.rinzu" as util;
 import "unicode.rinzu" as unicode;
 import "wire.rinzu" as wire;
+import "frame.rinzu" as painting;
 
 fn viewport(state: model.State) -> Int {
     if state.usingAlternate {
@@ -132,11 +133,13 @@ class Search {
     const length: Int,
     const failure: util.Slots<Int>,
     const locations: util.Slots<Location>,
+    private const typed: Bool,
+    matches: List<painting.SearchMatch>,
     progress: Int,
     index: Int,
     count: Int
 
-    fn create(query: ByteArray) -> Search {
+    fn create(query: ByteArray, typed: Bool) -> Search {
         let length = rinzu.bytes.length(query);
         if length == 0 || length > 1024 {
             throw rinzu.error.create(1, "invalid VT search query size");
@@ -162,6 +165,8 @@ class Search {
         }
         return Search(
             query: query,
+            typed: typed,
+            matches: [],
             length: length,
             failure: failure,
             progress: 0,
@@ -196,12 +201,29 @@ class Search {
             }
             if self.progress == self.length {
                 let start = self.locations.at((self.index - self.length) % self.length);
-                if self.count != 0 {
-                    writer.text(",");
+                if self.typed {
+                    self.matches = rinzu.list.append(
+                        self.matches,
+                        {
+                            startRow = start.row,
+                            startColumn = start.column,
+                            endRow = end.row,
+                            endColumn = end.column,
+                            startId = start.id,
+                            startOffset = start.offset,
+                            endId = end.id,
+                            endOffset = end.offset
+                        }
+                    );
                 }
-                writer.text(
-                    f"[{start.row},{start.column},{end.row},{end.column},{start.id},{start.offset},{end.id},{end.offset}]"
-                );
+                else {
+                    if self.count != 0 {
+                        writer.text(",");
+                    }
+                    writer.text(
+                        f"[{start.row},{start.column},{end.row},{end.column},{start.id},{start.offset},{end.id},{end.offset}]"
+                    );
+                }
                 self.count = self.count + 1;
                 self.progress = self.failure.at(self.progress - 1);
             }
@@ -210,12 +232,9 @@ class Search {
     }
 }
 
-fn find(state: model.State, query: ByteArray) -> ByteArray {
-    let search = Search.create(query);
-    let writer = wire.Writer.create();
+fn collectSearch(state: model.State, search: Search, writer: wire.Writer) {
     let screen = state.screen();
     let rows = screen.rows + historyRows(state, screen);
-    writer.text("[");
     var y = 0;
     while y < rows && search.count < 256 {
         let row = documentRow(state, screen, y);
@@ -241,8 +260,30 @@ fn find(state: model.State, query: ByteArray) -> ByteArray {
         }
         y = y + 1;
     }
+}
+
+fn find(state: model.State, query: ByteArray) -> ByteArray {
+    let search = Search.create(query, false);
+    let writer = wire.Writer.create();
+    writer.text("[");
+    collectSearch(state, search, writer);
     writer.text("]");
     return writer.finish();
+}
+
+fn searchResult(state: model.State, query: ByteArray) -> painting.SearchResult {
+    let search = Search.create(query, true);
+    let writer = wire.Writer.create();
+    collectSearch(state, search, writer);
+    let screen = state.screen();
+    return painting.SearchResult(
+        generation: state.clock.generation,
+        revision: state.clock.revision,
+        columns: screen.columns,
+        rows: screen.rows + historyRows(state, screen),
+        matches: search.matches,
+        limitReached: search.count == 256
+    );
 }
 
 fn writeCell(writer: wire.Writer, cell: grid.Cell) {
@@ -504,5 +545,6 @@ fn damage(state: model.State, generation: Int, revision: Int) -> ByteArray {
 export visible;
 export copy;
 export find;
+export searchResult;
 export snapshot;
 export damage;

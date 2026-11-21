@@ -96,6 +96,8 @@ async fn run() {
             await save(f"{textPrefix}-font-style-{textScale}.rgba", stylePixels);
             let configurationPixels = await desktop.fontConfigurationScene(session, device, textScale);
             await save(f"{textPrefix}-font-configuration-{textScale}.rgba", configurationPixels);
+            let searchPixels = await desktop.searchOverlayScene(session, device, textScale);
+            await save(f"{textPrefix}-search-{textScale}.rgba", searchPixels);
             textScale = textScale + 1;
         }
         let regular = session.font("Menlo", 13.0, false);

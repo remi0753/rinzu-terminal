@@ -1,4 +1,5 @@
 import rinzu.bytes;
+import rinzu.list;
 import rinzu.error;
 import rinzu.string;
 import rinzu.testing;
@@ -163,8 +164,83 @@ class Terminal {
         return view.find(engine.state, query);
     }
 
+    fn search(self: Terminal, query: ByteArray) throws(Error) -> painting.SearchResult {
+        let engine = self.engine();
+        return view.searchResult(engine.state, query);
+    }
+
     fn close(self: Terminal) {
         self.live = Option<Engine>.None();
+    }
+}
+
+fn test_search_snapshot_ranges_source_and_viewport() throws(Error) {
+    let core = Terminal.create(2, 4);
+    try {
+        core.feed(rinzu.string.encodeUtf8("a日b"));
+        let source = core.search(rinzu.string.encodeUtf8("日"));
+        let frame = core.frame();
+        let first = util.get(source.matches, 0);
+        rinzu.testing.assertTrue(
+            source.generation == frame.generation
+                && source.revision == frame.revision
+                && source.columns == 4
+                && source.rows == 2
+                && !source.limitReached
+                && frame.firstRow == 0,
+            "typed results bind the current document and frame"
+        );
+        rinzu.testing.assertTrue(
+            first.startRow == 0
+                && first.startColumn == 1
+                && first.endRow == 0
+                && first.endColumn == 1
+                && first.startOffset == 1
+                && first.endOffset == 1,
+            "wide matches retain inclusive lead-column and grapheme anchors"
+        );
+        let wire = core.find(rinzu.string.encodeUtf8("日"));
+        let expected = rinzu.string.encodeUtf8(f"[[0,1,0,1,{first.startId},1,{first.endId},1]]");
+        rinzu.testing.assertEqual<ByteArray>(wire, expected, "legacy search wire bytes retain their contract");
+        core.feed(rinzu.bytes.from(b"\r\ntwo\r\nhit"));
+        let history = core.search(rinzu.bytes.from(b"a"));
+        let visible = core.frame();
+        rinzu.testing.assertTrue(
+            visible.firstRow > 0 && rinzu.list.length(history.matches) == 1,
+            "typed search includes history outside the viewport"
+        );
+        let back = core.scrollViewport(1);
+        let scrolled = core.frame();
+        rinzu.testing.assertTrue(
+            scrolled.firstRow == visible.firstRow - 1
+                && scrolled.generation == history.generation
+                && scrolled.revision == history.revision,
+            "viewport movement preserves a current content snapshot"
+        );
+        core.feed(rinzu.bytes.from(b"!"));
+        let edited = core.frame();
+        rinzu.testing.assertTrue(edited.revision != history.revision, "edits invalidate a retained search result");
+    }
+    finally {
+        core.close();
+    }
+    let dense = Terminal.create(3, 128);
+    try {
+        var parts: List<ByteArray> = [];
+        var index = 0;
+        while index < 300 {
+            parts = rinzu.list.append(parts, rinzu.bytes.from(b"a"));
+            index = index + 1;
+        }
+        dense.feed(rinzu.bytes.concatAll(parts));
+        let limited = dense.search(rinzu.bytes.from(b"a"));
+        rinzu.testing.assertTrue(
+            rinzu.list.length(limited.matches) == 256 && limited.limitReached,
+            "typed result storage stops at the existing 256-match bound"
+        );
+    }
+    finally {
+        dense.close();
     }
 }
 
@@ -267,4 +343,6 @@ export painting.PaintCell;
 export painting.PaintRow;
 export painting.PaintCursor;
 export painting.Frame;
+export painting.SearchMatch;
+export painting.SearchResult;
 export Terminal;

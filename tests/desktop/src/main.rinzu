@@ -137,6 +137,51 @@ async fn waitNewFrame(pane: desktop.Pane, before: Int) {
     }
 }
 
+async fn searchOverlay(pane: desktop.Pane) {
+    await waitPrompt(pane);
+    line("printf 'PH4:%s:%s\\n' SEARCH 'banana 日'; printf 'PH4:%s:%s\\n' SEARCH 'banana 日'");
+    await waitText(pane, "PH4:SEARCH:banana 日");
+    await waitPrompt(pane);
+    await presented(pane);
+    let result = pane.search("SEARCH:banana", 1);
+    expect(
+        rinzu.list.length(result.matches) == 2 && pane.selectedSearchMatch() == 1,
+        "the real PTY search must find the two displayed markers"
+    );
+    let plan = pane.searchPlan();
+    expect(plan.cells == 26 && plan.selectedCells == 13, "normal and selected matches did not reach the viewport");
+    await presented(pane);
+    while pane.output.drawing {
+        await rinzu.timer.sleep(1);
+    }
+    let before = pane.output.frames;
+    let selected = pane.selectSearchMatch(0);
+    expect(selected && pane.selectedSearchMatch() == 0, "selected-match publication was lost");
+    await waitNewFrame(pane, before);
+    let generation = pane.searchGeneration();
+    var rejected = false;
+    try {
+        let older = pane.publishSearch(generation - 1, Option<desktop.SearchResult>.Some(value: result), 1);
+    }
+    catch errors {
+        rejected = true;
+    }
+    expect(rejected && pane.selectedSearchMatch() == 0, "an older search generation replaced current state");
+    let cleared = pane.clearSearch();
+    let empty = pane.searchPlan();
+    expect(cleared && empty.cells == 0 && pane.selectedSearchMatch() == -1, "search clear retained marks");
+    await presented(pane);
+    let refreshed = pane.search("SEARCH:banana", 0);
+    line("printf 'PH4:%s\\n' SEARCHEDIT");
+    await waitText(pane, "PH4:SEARCHEDIT");
+    await waitPrompt(pane);
+    let stale = pane.searchPlan();
+    expect(stale.cells == 0, "new terminal content retained stale search coordinates");
+    let retired = pane.clearSearch();
+    expect(rinzu.list.length(result.matches) == 2, "the caller's owned result changed after publication and clear");
+    await presented(pane);
+}
+
 class FontChanges {
     firstDone: Bool,
     secondDone: Bool,
@@ -496,6 +541,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
         await rinzu.timer.sleep(1);
     }
     let restored = pane.scope.window.setContentSize(816.0, 548.0);
+    await searchOverlay(pane);
     await fontConfiguration(pane);
     await synchronizedOutput(pane);
     await presentationScheduling(pane);
@@ -511,7 +557,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;font:live:latest:rollback:reload;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:clear:stale;font:live:latest:rollback:reload;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);

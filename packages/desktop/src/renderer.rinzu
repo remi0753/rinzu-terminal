@@ -22,6 +22,7 @@ import "packed.rinzu" as packing;
 import "packed-canvas.rinzu" as canvas;
 import "font-style.rinzu" as fontStyle;
 import "font-configuration.rinzu" as configuration;
+import "search-overlay.rinzu" as searching;
 
 let cellWidth = 8;
 
@@ -140,6 +141,8 @@ class Renderer {
     private surface: Option<canvas.PackedCanvas>,
     private resources: FontResources,
     private const state: presentation.Presentation,
+    private const searchState: searching.SearchOverlay,
+    private searchKey: String,
     const presentationClock: timing.PresentationClock,
     private closed: Bool,
     fontGeneration: Int
@@ -183,6 +186,8 @@ class Renderer {
                         surface: Option<canvas.PackedCanvas>.None(),
                         resources: resources,
                         state: presentation.Presentation.create(),
+                        searchState: searching.SearchOverlay.create(),
+                        searchKey: "clear",
                         presentationClock: timing.PresentationClock.create(),
                         closed: false,
                         fontGeneration: 0
@@ -294,7 +299,54 @@ class Renderer {
         if changed {
             self.synchronize(now);
         }
+        let searchChanged = self.refreshSearch();
+        return changed || searchChanged;
+    }
+
+    private fn refreshSearch(self: Renderer) throws(Error) -> Bool {
+        var key = "clear";
+        switch self.state.frame() {
+            case Option.Some(frame): {
+                let plan = self.searchState.plan(frame);
+                key = plan.key;
+            }
+            case Option.None: {}
+        }
+        let changed = key != self.searchKey;
+        self.searchKey = key;
         return changed;
+    }
+
+    fn publishSearch(self: Renderer, generation: Int, result: Option<vt.SearchResult>, selected: Int) throws(Error)
+        -> Bool {
+        if self.closed {
+            throw error(1, "terminal renderer is closed");
+        }
+        let published = self.searchState.publish(generation, result, selected);
+        return self.refreshSearch();
+    }
+
+    fn searchGeneration(self: Renderer) -> Int {
+        return self.searchState.generation;
+    }
+
+    fn searchResult(self: Renderer) -> Option<vt.SearchResult> {
+        return self.searchState.result();
+    }
+
+    fn selectedSearchMatch(self: Renderer) -> Int {
+        return self.searchState.selectedIndex();
+    }
+
+    fn searchPlan(self: Renderer) -> searching.SearchPlan {
+        switch self.state.frame() {
+            case Option.Some(frame): {
+                return self.searchState.plan(frame);
+            }
+            case Option.None: {
+                return searching.SearchPlan.empty();
+            }
+        }
     }
 
     fn canvas(self: Renderer, scope: macos.UiScope, frame: macos.Rect) throws(Error) -> canvas.PackedCanvas {
@@ -342,7 +394,8 @@ class Renderer {
             self.synchronize(now);
         }
         let animated = self.presentationClock.advance(now);
-        return changed || animated;
+        let searchChanged = self.refreshSearch();
+        return changed || animated || searchChanged;
     }
 
     private fn synchronize(self: Renderer, now: Int) throws(Error) {
@@ -374,7 +427,8 @@ class Renderer {
             self.synchronize(now);
         }
         let changed = self.presentationClock.visibility(visible, active, now);
-        return published || changed;
+        let searchChanged = self.refreshSearch();
+        return published || changed || searchChanged;
     }
 
     fn releaseHiddenFrame(self: Renderer) throws(Error) {
@@ -409,6 +463,8 @@ class Renderer {
         height: Int
     ) throws(Error) {
         self.resources.cache.begin(scale);
+        let search = self.searchState.plan(frame);
+        let searchActive = search.cells != 0;
         batch.fill(
             {
                 x = 0,
@@ -422,9 +478,13 @@ class Renderer {
         var y = 0;
         for row in frame.rows {
             for cell in row.cells {
-                if cell.background != frame.background {
+                var background = cell.background;
+                if searchActive {
+                    background = search.background(y, cell);
+                }
+                if background != frame.background {
                     let pixels = self.resources.grid.cell(y, cell.column, cell.columns, scale);
-                    batch.fill(pixels, cell.background, 1.0);
+                    batch.fill(pixels, background, 1.0);
                 }
             }
             y = y + 1;
@@ -598,6 +658,7 @@ class Renderer {
         self.closed = true;
         self.presentationClock.close();
         self.state.close();
+        self.searchState.close();
         try {
             switch self.surface {
                 case Option.Some(output): {
@@ -657,6 +718,187 @@ async fn configurationFrame(renderer: Renderer, batch: packing.PackedBatch, targ
     );
     let drawn = await batch.renderTexture(target, color(0, 1.0));
     return target.read(macos.Scissor(x: 0, y: 0, width: 512, height: 256));
+}
+
+async fn searchOverlayFrame(renderer: Renderer, batch: packing.PackedBatch, target: macos.Texture, scale: Int) throws(
+    Error
+) -> ByteArray {
+    batch.reset(256, 128);
+    renderer.drawPacked(
+        macos.FrameInfo(sequence: 1, width: 256, height: 128, scale: Float(scale), time: 0.0, delta: 0.0),
+        batch
+    );
+    let drawn = await batch.renderTexture(target, color(0, 1.0));
+    return target.read(macos.Scissor(x: 0, y: 0, width: 256, height: 128));
+}
+
+async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = Renderer.create(session, device);
+    let cache = renderer.cache();
+    let shapes = renderer.shapes();
+    let grid = renderer.grid();
+    let core = vt.Terminal.create(3, 12);
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}\u{1b}[?25l   X\r\nbanana日\r\noffice ffi"));
+        let initial = renderer.update(core.frame());
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(256, 128, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                let baseline = await searchOverlayFrame(renderer, batch, target, scale);
+                let rasterized = cache.rasterized;
+                let shaped = shapes.shaped;
+                let stats = macos.statistics();
+                let source = core.search(rinzu.bytes.from(b" "));
+                let canonical = core.snapshot();
+                let published = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: source), 1);
+                rinzu.testing.assertTrue(
+                    published && renderer.selectedSearchMatch() == 1,
+                    "overlay-only publication requests a frame"
+                );
+                let highlighted = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    highlighted != baseline,
+                    "search fills change pixels without changing terminal data"
+                );
+                var column = 0;
+                for expected in [
+                    rinzu.bytes.from(b"\x63\x5f\x41\xff"),
+                    rinzu.bytes.from(b"\x97\x6c\x1e\xff"),
+                    rinzu.bytes.from(b"\x63\x5f\x41\xff")
+                ] {
+                    let area = grid.cell(0, column, 1, Float(scale));
+                    let actual = target.read(
+                        macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height)
+                    );
+                    var offset = 0;
+                    while offset < rinzu.bytes.length(actual) {
+                        rinzu.testing.assertEqual<ByteArray>(
+                            util.bytes(actual, offset, offset + 4),
+                            expected,
+                            "blank search cells match an independent byte oracle at every pixel"
+                        );
+                        offset = offset + 4;
+                    }
+                    column = column + 1;
+                }
+                let warm = await searchOverlayFrame(renderer, batch, target, scale);
+                let warmStats = macos.statistics();
+                rinzu.testing.assertEqual<ByteArray>(warm, highlighted, "warm search pixels are byte identical");
+                rinzu.testing.assertTrue(
+                    cache.rasterized == rasterized
+                        && shapes.shaped == shaped
+                        && warmStats.textures == stats.textures
+                        && warmStats.textureBytes == stats.textureBytes,
+                    "search publication does not shape, rasterize or allocate an atlas texture"
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    core.snapshot(),
+                    canonical,
+                    "overlays do not mutate canonical VT state"
+                );
+                let entry = shapes.get("X", 0);
+                try {
+                    let key = shaping.rasterKey(entry.value, 0, 1);
+                    let raster = cache.styledFragment(key, entry.layout, 0, 1, 0);
+                    rinzu.testing.assertEqual<Int>(
+                        cache.rasterized,
+                        rasterized,
+                        "the lease fixture uses an existing glyph"
+                    );
+                    let command = device.command();
+                    try {
+                        let began = command.beginRenderTexture(target, color(0, 1.0));
+                        let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                        let submitted = batch.data();
+                        let selected = renderer.publishSearch(2, Option<vt.SearchResult>.Some(value: source), 0);
+                        rinzu.testing.assertTrue(selected, "search state can change while an old atlas is GPU-leased");
+                        rinzu.testing.assertEqual<ByteArray>(
+                            batch.data(),
+                            submitted,
+                            "publication leaves the old packed frame owned and unchanged"
+                        );
+                    }
+                    finally {
+                        try {
+                            let abandoned = command.abandon();
+                        }
+                        finally {
+                            let destroyed = command.destroy();
+                        }
+                    }
+                }
+                finally {
+                    entry.release();
+                }
+                let selectedPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    selectedPixels != highlighted,
+                    "the selected result changes without additional PTY output"
+                );
+                let cleared = renderer.publishSearch(3, Option<vt.SearchResult>.None(), -1);
+                let restored = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(restored, baseline, "clear restores the exact original frame");
+                let republished = renderer.publishSearch(4, Option<vt.SearchResult>.Some(value: source), 1);
+                core.feed(rinzu.bytes.from(b"\x1b[?2026hZ"));
+                let held = renderer.update(core.frame());
+                let heldPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(!held, "pending synchronized text does not change a search projection");
+                rinzu.testing.assertEqual<ByteArray>(
+                    heldPixels,
+                    highlighted,
+                    "search stays bound to the published synchronized frame"
+                );
+                core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+                let released = renderer.update(core.frame());
+                let stalePlan = renderer.searchPlan();
+                rinzu.testing.assertTrue(
+                    released && stalePlan.cells == 0,
+                    "publishing edited content invalidates old ranges"
+                );
+                let stale = await searchOverlayFrame(renderer, batch, target, scale);
+                let fresh = core.search(rinzu.bytes.from(b" "));
+                let refreshed = renderer.publishSearch(5, Option<vt.SearchResult>.Some(value: fresh), 1);
+                let refreshedPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(refreshedPixels != stale, "a refreshed result paints current content");
+                return rinzu.bytes.concatAll([baseline, highlighted, selectedPixels, stale, refreshedPixels]);
+            }
+            finally {
+                let retiredTarget = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        core.close();
+        renderer.close();
+    }
+}
+
+async fn test_search_overlay_readback_reuse_publication_and_cleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await searchOverlayScene(session, device, 1);
+        let second = await searchOverlayScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "search overlays leave no native or GPU resources"
+    );
 }
 
 class FontApplicationProbe {
@@ -1416,6 +1658,7 @@ async fn test_renderer_offscreen_and_cleanup() {
                         generation: 1,
                         revision: 1,
                         columns: 7,
+                        firstRow: 0,
                         rows: [
                             terminal.PaintRow(
                                 id: 1,
@@ -1632,11 +1875,14 @@ export inset;
 export maximumRows;
 export maximumColumns;
 export Renderer;
+export searching.SearchPlan;
+export searching.SearchOverlay;
 export packing.PackedBatch;
 export packing.PackedSpan;
 export canvas.PackedCanvas;
 export decorationScene;
 export fontConfigurationScene;
+export searchOverlayScene;
 export fontStyleScene;
 export decoration.Layer;
 export decoration.Mark;

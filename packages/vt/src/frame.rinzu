@@ -35,11 +35,35 @@ class Frame {
     const generation: Int,
     const revision: Int,
     const columns: Int,
+    /// First visible row in the current screen's history-plus-grid document.
+    const firstRow: Int,
     const rows: List<PaintRow>,
     const background: Int,
     const synchronized: Bool,
     const bell: Int,
     const cursor: PaintCursor
+}
+
+/// Inclusive canonical cell endpoints, plus logical row/grapheme anchors.
+/// Search snapshots retain ranges only, never query or screen text.
+type SearchMatch = {
+    startRow: Int,
+    startColumn: Int,
+    endRow: Int,
+    endColumn: Int,
+    startId: Int,
+    startOffset: Int,
+    endId: Int,
+    endOffset: Int
+};
+
+class SearchResult {
+    const generation: Int,
+    const revision: Int,
+    const columns: Int,
+    const rows: Int,
+    const matches: List<SearchMatch>,
+    const limitReached: Bool
 }
 
 fn color(state: model.State, token: Int, defaultIndex: Int) -> Int {
@@ -116,6 +140,7 @@ fn snapshot(state: model.State) -> Frame {
         generation: state.clock.generation,
         revision: state.clock.revision,
         columns: screen.columns,
+        firstRow: history - viewport,
         rows: rows,
         background: clear,
         synchronized: state.mode(2026),
@@ -136,4 +161,6 @@ export PaintCell;
 export PaintRow;
 export PaintCursor;
 export Frame;
+export SearchMatch;
+export SearchResult;
 export snapshot;

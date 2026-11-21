@@ -32,6 +32,16 @@ describes bounds, style fallback and the Rinzu `Pane.configureFont` / `reloadFon
 APIs for live changes. A settings editor and automatic font-change notifications
 remain future work.
 
+## Search rendering API
+
+The Rinzu `Pane.search(query, selectedIndex)` API displays ordinary and selected
+matches from the live terminal. Use `-1` for no selected result, then
+`selectSearchMatch(index)` to choose one, or `clearSearch()` to remove marks.
+Results contain ranges only and become inactive when their source content
+changes. [Search projection](rendering.md#search-result-projection-and-fills)
+describes publication and viewport bounds. A history-search panel and its
+keybindings are later work.
+
 ## Build and package
 
 Use Apple Silicon macOS with Xcode and the published Rinzu v0.4.0

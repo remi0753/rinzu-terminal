@@ -113,6 +113,51 @@ class Pane {
         }
     }
 
+    /// Search remains a controller operation; the renderer retains ranges only.
+    fn search(self: Pane, query: String, selected: Int) -> terminal.SearchResult {
+        if self.closing || !self.ready {
+            throw error(1, "terminal search is unavailable");
+        }
+        let result = self.terminal.search(rinzu.string.encodeUtf8(query));
+        let changed = self.publishSearch(
+            self.renderer.searchGeneration() + 1,
+            Option<terminal.SearchResult>.Some(value: result),
+            selected
+        );
+        return result;
+    }
+
+    fn publishSearch(self: Pane, generation: Int, result: Option<terminal.SearchResult>, selected: Int) -> Bool {
+        if self.closing {
+            return false;
+        }
+        let changed = self.renderer.publishSearch(generation, result, selected);
+        if changed {
+            let requested = self.output.invalidate();
+        }
+        return changed;
+    }
+
+    fn selectSearchMatch(self: Pane, selected: Int) -> Bool {
+        return self.publishSearch(self.renderer.searchGeneration() + 1, self.renderer.searchResult(), selected);
+    }
+
+    fn clearSearch(self: Pane) -> Bool {
+        return self.publishSearch(self.renderer.searchGeneration() + 1, Option<terminal.SearchResult>.None(), -1);
+    }
+
+    fn searchGeneration(self: Pane) -> Int {
+        return self.renderer.searchGeneration();
+    }
+
+    fn selectedSearchMatch(self: Pane) -> Int {
+        return self.renderer.selectedSearchMatch();
+    }
+
+    fn searchPlan(self: Pane) -> painting.SearchPlan {
+        return self.renderer.searchPlan();
+    }
+
     fn dimensions(self: Pane, width: Float, height: Float) -> geometry.Size {
         let grid = self.renderer.grid();
         return grid.fit(width, height);
@@ -586,6 +631,8 @@ async fn run() {
 export geometry.Size;
 export Pane;
 export terminalSize;
+export terminal.SearchMatch;
+export terminal.SearchResult;
 export loginShell;
 export title;
 export withPane;
@@ -597,6 +644,8 @@ export windowHeight;
 export run;
 export keyboard.Queue;
 export painting.Renderer;
+export painting.SearchPlan;
+export painting.SearchOverlay;
 export painting.Paint;
 export painting.PackedBatch;
 export painting.PackedSpan;
@@ -604,6 +653,7 @@ export painting.PackedCanvas;
 export painting.decorationScene;
 export painting.fontStyleScene;
 export painting.fontConfigurationScene;
+export painting.searchOverlayScene;
 export painting.Layer;
 export painting.Mark;
 export geometry.Grid;

@@ -62,6 +62,11 @@ The acceptance checks:
   invalid geometry preserves the active pane, and explicit reload restores its
   content. The focused corpus also checks real variable axes in every style,
   failed acquisition/geometry rollback and GPU-lease rejection at 1x/2x.
+- Typed search ranges from real PTY output project normal and selected matches.
+  Selection-only changes request a frame, clear removes marks, regressed
+  publication generations fail, and new output hides stale ranges. The focused
+  1x/2x corpus checks every blank highlight pixel, unchanged canonical cells,
+  shape/raster/texture reuse, leased-frame ownership and synchronized publication.
 - All five SGR underline styles, independent underline color, strike and
   overline with wide Japanese text from the real shell. The image corpus
   compares decoration-only CPU/Metal rows at 1x/2x in JIT and relocated AOT,

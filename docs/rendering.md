@@ -124,6 +124,52 @@ Equal live settings are a no-op; forced reload clears shapes and rasters. A
 device change still requires a new renderer owner. No SDK, native or shader
 change is needed for font configuration.
 
+## Search result projection and fills
+
+VT `Terminal.search` and session `search` return an immutable, content-free
+`SearchResult`: source generation/revision, document rows/columns, at most 256
+matches, and a `limitReached` flag. Each match preserves inclusive document-cell
+endpoints and logical row/grapheme anchors from the existing `find` wire contract.
+`Frame.firstRow` maps the history-plus-grid document into the current viewport.
+The legacy byte API and canonical VT serialization remain unchanged.
+
+`Pane.search(query, selected)` obtains a result from its own terminal and assigns
+the next publication generation. `selectSearchMatch` changes the selected index
+without PTY output, and `clearSearch` removes marks. An empty query uses the
+explicit clear operation. `publishSearch` also accepts an asynchronously produced
+result from the same terminal with an explicit monotonically increasing
+generation. Regressed generations, conflicting same-generation payloads,
+out-of-range selections and oversized or invalid ranges fail before adoption.
+Identical payloads are idempotent even when a newer generation is supplied.
+
+`search-overlay.rinzu` projects matches only when source generation, revision and
+columns match the published frame. Cursor movement and viewport scrolling can
+reuse the result; content edits, reflow, reset and alternate-screen changes
+invalidate stale coordinates. The controller publishes a fresh result after an
+edit. Renderer state retains neither query nor screen text, and projection uses
+the synchronized presentation's current frame instead of pending terminal output.
+
+Each row uses bounded interval events, then expands flags across complete wide
+cells. Overlapping ordinary matches are unioned; the selected fill paints over
+that union. A match inside a combining/emoji grapheme marks its atomic cell.
+Coverage storage is at most 128 x 255 bytes (32,640 bytes), with 256 scratch event
+slots. The immutable projection is cached by publication content, source epoch,
+viewport position/dimensions and background color. Old masks remain owned after
+new publication or clear. No search-specific timer is created.
+
+Fills resolve into each cell's existing background slot before glyphs. Normal
+gold uses RGB `f5c542` with alpha 80/255 and selected orange `ffa000` with alpha
+136/255. Common-background colors are computed once per projection. The current
+RGBA8 unorm path uses integer encoded-channel source-over; sRGB/P3 and linear-light
+reference qualification remain separate work. Search does not alter foreground,
+clusters, ligatures, glyph/shape identity, atlas allocation or frame pinning.
+The maximum two-quads-per-cell bound remains unchanged. Managed publication can
+therefore proceed while the previous frame's buffers/textures are GPU-leased.
+
+This adds the rendering/API path. A history-search panel, keybindings,
+selection/preedit integration and selected-result outlines remain later work.
+No `rinzu.macos`, native or shader change is required.
+
 ## Glyph ownership and bounds
 
 Each renderer owns one font set and device. Its persistent LRU cache is
@@ -970,12 +1016,57 @@ reports were removed, including unsuccessful preparation attempts. Formatting
 tools, logs and the dedicated temporary root were removed after final checks;
 the repository audit found no task-generated binary or temporary file.
 
+## Search overlay validation (2026-11-21)
+
+Font configuration was committed as `2b58ad4` before this continuation. Typed
+search snapshots, viewport metadata, bounded projection, publication and fills
+are Rinzu code. The `rinzu.macos` SDK, native sources, shader and all four
+published v0.1.5 archive/source pins are unchanged.
+
+All 122 repository-owned files passed their formatters and checks before tests.
+The final coverage audit matched all 35 current unit declarations without
+missing or duplicated cases: 28 desktop, three cell-mask and four VT. New tests
+cover typed/legacy range equivalence, the actual 256-match bound, wide and
+combining cells, soft-wrap and history projection, overlap ordering, publication
+conflicts and limits, the 32,640-byte coverage bound and owned masks after clear.
+An actual DEC 47 transition preserves content revision while changing generation;
+the primary-screen result correctly becomes inactive on the alternate screen.
+
+At 1x/2x the GPU scene compares every pixel in blank normal/selected search cells
+with independent expected RGBA bytes. Warm frames and clear are byte exact;
+canonical VT bytes, shape/raster counts and atlas texture allocations stay
+unchanged. Publication during an encoding GPU lease preserves the old packed
+records. Search remains attached to the published frame during DEC 2026 and
+becomes inactive when edited content is released. A fresh result restores marks.
+
+The complete synthetic 434-scalar, multilingual, real/missing-style, decoration,
+font-configuration and search corpus passed JIT and source/cache-removed relocated
+AOT. All readbacks match between modes; synthetic-cell golden channel delta and
+additional warm shape/raster work are zero. The existing VT/PTY compatibility
+probe also passed in JIT and relocated AOT with identical UTF-8, selection/search
+wire, logical-anchor, semantic, damage and real-shell markers and zero resources.
+
+Product/fixture checks, both bundle signatures/inventories, all nine real-window
+cases and the configured product's shell startup/SIGTERM teardown passed without
+skips. JIT, moved signed AOT and `open` AOT agree on canonical output and the
+restored 32x99 grid/PTY. The window fixture publishes the two real PTY matches,
+changes selection without more output, clears marks, rejects a regressed
+generation and hides stale ranges after new output. Final PTY/native/runtime
+resources are zero throughout.
+
+All staged sources, executables, bundles, cache, readbacks and reports were
+removed on success and failed preparation. Formatting tools, logs and the task's
+temporary root were removed after final checks, and the repository artifact audit
+found no generated binary or temporary file from this work. These checks qualify
+the current encoded-channel fill path; reference linear-light/P3 overlay parity,
+selected-result outlines and the phase 4 performance gates remain open.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
 Packed product records already work through public vertex pulling. Product
 work includes automatic OS font-change observation/recovery, partial
-damage and selection/preedit/search overlays, automatic device/font recovery,
+damage, selection/preedit overlays and selected-search outlines, automatic device/font recovery,
 and multi-pane fairness. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements

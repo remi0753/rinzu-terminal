@@ -8,6 +8,7 @@ import rinzu_terminal.vt.support as util;
 fn same(a: terminal.Frame, b: terminal.Frame) -> Bool {
     if a.generation != b.generation
         || a.columns != b.columns
+        || a.firstRow != b.firstRow
         || a.background != b.background
         || a.bell != b.bell
         || a.cursor != b.cursor

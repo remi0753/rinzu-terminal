@@ -175,6 +175,10 @@ class Session {
         return self.core.copy(startRow, startColumn, endRow, endColumn);
     }
 
+    fn search(self: Session, query: ByteArray) -> vt.SearchResult {
+        return self.core.search(query);
+    }
+
     fn request(self: Session) -> Option<vt.ProtocolRequest> {
         return self.core.request();
     }
@@ -199,3 +203,5 @@ class Session {
 export Session;
 export vt.Frame;
 export vt.PaintRow;
+export vt.SearchMatch;
+export vt.SearchResult;

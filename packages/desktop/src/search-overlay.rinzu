@@ -1,0 +1,605 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.number;
+import rinzu.string;
+import rinzu.testing;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
+
+fn blend(source: Int, alpha: Int, destination: Int) -> Int {
+    var result = 0;
+    for divisor in [65536, 256, 1] {
+        let channel = (source / divisor % 256 * alpha + destination / divisor % 256 * (255 - alpha) + 127) / 255;
+        result = result + channel * divisor;
+    }
+    return result;
+}
+
+/// Coverage flags are immutable and independent of font metrics or GPU resources.
+class SearchPlan {
+    const key: String,
+    const rows: List<ByteArray>,
+    const cells: Int,
+    const selectedCells: Int,
+    private const baseBackground: Int,
+    private const normalBackground: Int,
+    private const selectedBackground: Int,
+    private const overlapBackground: Int
+
+    fn empty() -> SearchPlan {
+        return SearchPlan(
+            key: "clear",
+            rows: [],
+            cells: 0,
+            selectedCells: 0,
+            baseBackground: 0,
+            normalBackground: 0,
+            selectedBackground: 0,
+            overlapBackground: 0
+        );
+    }
+
+    fn create(key: String, rows: List<ByteArray>, cells: Int, selectedCells: Int, background: Int) -> SearchPlan {
+        if cells < 1
+            || cells > 32640
+            || selectedCells < 0
+            || selectedCells > cells
+            || rinzu.list.length(rows) < 1
+            || rinzu.list.length(rows) > geometry.maximumRows
+            || background < 0
+            || background > 0xffffff {
+            throw error(1, "invalid search plan bounds");
+        }
+        let normal = blend(0xf5c542, 80, background);
+        return SearchPlan(
+            key: key,
+            rows: rows,
+            cells: cells,
+            selectedCells: selectedCells,
+            baseBackground: background,
+            normalBackground: normal,
+            selectedBackground: blend(0xffa000, 136, background),
+            overlapBackground: blend(0xffa000, 136, normal)
+        );
+    }
+
+    fn flags(self: SearchPlan, row: Int, cell: vt.PaintCell) -> Int {
+        if self.cells == 0 {
+            return 0;
+        }
+        let mask = util.get(self.rows, row);
+        if cell.column < 0 || cell.columns < 1 || cell.column + cell.columns > rinzu.bytes.length(mask) {
+            throw error(1, "search cell exceeds projected columns");
+        }
+        var flags = 0;
+        var column = cell.column;
+        while column < cell.column + cell.columns {
+            flags = rinzu.number.bitOr(flags, util.byte(mask, column));
+            column = column + 1;
+        }
+        return flags;
+    }
+
+    /// Fold fills into the existing opaque background quad. No glyph, shape,
+    /// atlas entry or separate overlay record is created for a search mark.
+    fn background(self: SearchPlan, row: Int, cell: vt.PaintCell) -> Int {
+        let flags = self.flags(row, cell);
+        if flags == 0 {
+            return cell.background;
+        }
+        if cell.background == self.baseBackground {
+            if flags == 1 {
+                return self.normalBackground;
+            }
+            if flags == 2 {
+                return self.selectedBackground;
+            }
+            return self.overlapBackground;
+        }
+        var result = cell.background;
+        if flags % 2 != 0 {
+            result = blend(0xf5c542, 80, result);
+        }
+        if flags >= 2 {
+            result = blend(0xffa000, 136, result);
+        }
+        return result;
+    }
+}
+
+fn identity(result: Option<vt.SearchResult>, selected: Int) throws(Error) -> String {
+    switch result {
+        case Option.None: {
+            if selected != -1 {
+                throw error(1, "cleared search retains a selected match");
+            }
+            return "none";
+        }
+        case Option.Some(source): {
+            let count = rinzu.list.length(source.matches);
+            if source.generation < 0
+                || source.revision < 0
+                || source.rows < 1
+                || source.columns < 1
+                || source.columns > 1024
+                || count > 256
+                || selected < -1
+                || selected >= count {
+                throw error(1, "invalid search result bounds");
+            }
+            var parts: List<ByteArray> = [
+                rinzu.string.encodeUtf8(
+                    f"{source.generation}:{source.revision}:{source.rows}:{source.columns}:{selected}:{source.limitReached}"
+                )
+            ];
+            for match in source.matches {
+                if match.startRow < 0
+                    || match.endRow < match.startRow
+                    || match.endRow >= source.rows
+                    || match.startColumn < 0
+                    || match.startColumn >= source.columns
+                    || match.endColumn < 0
+                    || match.endColumn >= source.columns
+                    || (match.startRow == match.endRow && match.startColumn > match.endColumn)
+                    || match.startId < 0
+                    || match.endId < 0
+                    || match.startOffset < 0
+                    || match.endOffset < 0 {
+                    throw error(1, "invalid search match range");
+                }
+                parts = rinzu.list.append(
+                    parts,
+                    rinzu.string.encodeUtf8(
+                        f";{match.startRow},{match.startColumn},{match.endRow},{match.endColumn},{match.startId},{match.startOffset},{match.endId},{match.endOffset}"
+                    )
+                );
+            }
+            return rinzu.string.decodeUtf8(rinzu.bytes.concatAll(parts));
+        }
+    }
+}
+
+/// Content-free monotonic publication. A source is usable only while its VT
+/// generation/revision/columns still match the published terminal frame.
+class SearchOverlay {
+    private source: Option<vt.SearchResult>,
+    private selected: Int,
+    private signature: String,
+    private paintRevision: Int,
+    private cachedKey: String,
+    private cached: SearchPlan,
+    private closed: Bool,
+    private const events: util.Slots<Int>,
+    generation: Int,
+    plans: Int,
+    hits: Int
+
+    fn create() -> SearchOverlay {
+        return SearchOverlay(
+            source: Option<vt.SearchResult>.None(),
+            selected: -1,
+            signature: "none",
+            paintRevision: 0,
+            cachedKey: "",
+            cached: SearchPlan.empty(),
+            closed: false,
+            events: util.Slots<Int>.create(
+                geometry.maximumColumns + 1,
+                fn (index: Int) -> Int {
+                    return 0;
+                }
+            ),
+            generation: 0,
+            plans: 0,
+            hits: 0
+        );
+    }
+
+    fn result(self: SearchOverlay) -> Option<vt.SearchResult> {
+        return self.source;
+    }
+
+    fn selectedIndex(self: SearchOverlay) -> Int {
+        return self.selected;
+    }
+
+    fn publish(self: SearchOverlay, generation: Int, result: Option<vt.SearchResult>, selected: Int) throws(Error)
+        -> Bool {
+        if self.closed {
+            throw error(1, "search overlay is closed");
+        }
+        if generation < 1 || generation < self.generation {
+            throw error(1, "search publication generation regressed");
+        }
+        let signature = identity(result, selected);
+        if generation == self.generation {
+            if signature != self.signature {
+                throw error(1, "search publication generation conflicts");
+            }
+            return false;
+        }
+        self.generation = generation;
+        if signature == self.signature {
+            return false;
+        }
+        self.source = result;
+        self.selected = selected;
+        self.signature = signature;
+        self.paintRevision = self.paintRevision + 1;
+        self.cachedKey = "";
+        return true;
+    }
+
+    fn plan(self: SearchOverlay, frame: vt.Frame) throws(Error) -> SearchPlan {
+        if self.closed {
+            throw error(1, "search overlay is closed");
+        }
+        switch self.source {
+            case Option.Some(source): {
+                if source.generation == frame.generation
+                    && source.revision == frame.revision
+                    && source.columns == frame.columns
+                    && frame.firstRow >= 0
+                    && frame.firstRow + rinzu.list.length(frame.rows) <= source.rows
+                    && rinzu.list.length(source.matches) != 0 {
+                    let key =
+                        f"{self.paintRevision}:{frame.generation}:{frame.revision}:{frame.firstRow}:{rinzu.list.length(frame.rows)}:{frame.columns}:{frame.background}";
+                    if key == self.cachedKey {
+                        self.hits = self.hits + 1;
+                        return self.cached;
+                    }
+                    let plan = self.build(frame, source, key);
+                    self.cached = plan;
+                    self.cachedKey = key;
+                    self.plans = self.plans + 1;
+                    return plan;
+                }
+            }
+            case Option.None: {}
+        }
+        if self.cachedKey != "clear" {
+            self.cached = SearchPlan.empty();
+            self.cachedKey = "clear";
+        }
+        self.hits = self.hits + 1;
+        return self.cached;
+    }
+
+    private fn build(self: SearchOverlay, frame: vt.Frame, source: vt.SearchResult, key: String) throws(Error)
+        -> SearchPlan {
+        if frame.columns < 1
+            || frame.columns > geometry.maximumColumns
+            || rinzu.list.length(frame.rows) < 1
+            || rinzu.list.length(frame.rows) > geometry.maximumRows {
+            throw error(1, "search viewport exceeds renderer bounds");
+        }
+        var masks: List<ByteArray> = [];
+        var total = 0;
+        var selectedTotal = 0;
+        var y = 0;
+        for row in frame.rows {
+            var x = 0;
+            while x <= frame.columns {
+                self.events.put(x, 0);
+                x = x + 1;
+            }
+            let documentRow = frame.firstRow + y;
+            var selectedLeft = -1;
+            var selectedRight = -1;
+            var index = 0;
+            for match in source.matches {
+                if match.startRow <= documentRow && documentRow <= match.endRow {
+                    var left = 0;
+                    var right = frame.columns;
+                    if documentRow == match.startRow {
+                        left = match.startColumn;
+                    }
+                    if documentRow == match.endRow {
+                        right = match.endColumn + 1;
+                    }
+                    if index == self.selected {
+                        selectedLeft = left;
+                        selectedRight = right;
+                    }
+                    else {
+                        self.events.put(left, self.events.at(left) + 1);
+                        self.events.put(right, self.events.at(right) - 1);
+                    }
+                }
+                index = index + 1;
+            }
+            var raw: List<Int> = [];
+            var active = 0;
+            x = 0;
+            while x < frame.columns {
+                active = active + self.events.at(x);
+                var columnFlags = 0;
+                if active != 0 {
+                    columnFlags = 1;
+                }
+                if selectedLeft <= x && x < selectedRight {
+                    columnFlags = columnFlags + 2;
+                }
+                raw = rinzu.list.append(raw, columnFlags);
+                x = x + 1;
+            }
+            var mask: List<CUInt8> = [];
+            x = 0;
+            for cell in row.cells {
+                if cell.column != x || cell.columns < 1 || x + cell.columns > frame.columns {
+                    throw error(1, "search projection requires canonical cells");
+                }
+                var cellFlags = 0;
+                var column = x;
+                while column < x + cell.columns {
+                    cellFlags = rinzu.number.bitOr(cellFlags, util.get(raw, column));
+                    column = column + 1;
+                }
+                var offset = 0;
+                while offset < cell.columns {
+                    mask = rinzu.list.append(mask, CUInt8(cellFlags));
+                    if cellFlags != 0 {
+                        total = total + 1;
+                    }
+                    if cellFlags >= 2 {
+                        selectedTotal = selectedTotal + 1;
+                    }
+                    offset = offset + 1;
+                }
+                x = x + cell.columns;
+            }
+            if x != frame.columns {
+                throw error(1, "search projection has incomplete cells");
+            }
+            masks = rinzu.list.append(masks, rinzu.bytes.from(mask));
+            y = y + 1;
+        }
+        if total == 0 {
+            return SearchPlan.empty();
+        }
+        return SearchPlan.create(key, masks, total, selectedTotal, frame.background);
+    }
+
+    fn close(self: SearchOverlay) {
+        self.closed = true;
+        self.source = Option<vt.SearchResult>.None();
+        self.selected = -1;
+        self.signature = "none";
+        self.cachedKey = "clear";
+        self.cached = SearchPlan.empty();
+    }
+}
+
+fn test_search_overlay_projection_wide_wrap_overlap_and_stale() throws(Error) {
+    let core = vt.Terminal.create(3, 8);
+    let state = SearchOverlay.create();
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}banana\r\na日é"));
+        let source = core.search(rinzu.bytes.from(b"ana"));
+        let published = state.publish(1, Option<vt.SearchResult>.Some(value: source), 1);
+        let frame = core.frame();
+        let plan = state.plan(frame);
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(plan.rows, 0),
+            rinzu.bytes.from(b"\x00\x01\x01\x03\x02\x02\x00\x00"),
+            "overlapping ordinary and selected matches retain their paint order"
+        );
+        let row = util.get(frame.rows, 0);
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, util.get(row.cells, 1)),
+            0x635f41,
+            "normal fill over #203040"
+        );
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, util.get(row.cells, 4)),
+            0x976c1e,
+            "selected fill over #203040"
+        );
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, util.get(row.cells, 3)),
+            0xb6821e,
+            "selected source-over normal overlap"
+        );
+        let builds = state.plans;
+        let warm = state.plan(frame);
+        rinzu.testing.assertTrue(
+            state.plans == builds && warm.key == plan.key,
+            "an unchanged frame reuses its projection"
+        );
+        let wide = core.search(rinzu.string.encodeUtf8("日"));
+        let republished = state.publish(2, Option<vt.SearchResult>.Some(value: wide), 0);
+        let widePlan = state.plan(frame);
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(widePlan.rows, 1),
+            rinzu.bytes.from(b"\x00\x02\x02\x00\x00\x00\x00\x00"),
+            "a matched wide grapheme fills both columns"
+        );
+        rinzu.testing.assertEqual<Int>(widePlan.selectedCells, 2, "projected counts include the complete wide cell");
+        let combining = core.search(rinzu.string.encodeUtf8("́"));
+        let combinedPublished = state.publish(3, Option<vt.SearchResult>.Some(value: combining), -1);
+        let combinedPlan = state.plan(frame);
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(combinedPlan.rows, 1),
+            rinzu.bytes.from(b"\x00\x00\x00\x01\x00\x00\x00\x00"),
+            "a byte match within a grapheme highlights its atomic cell"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[3;1HZ"));
+        let stale = state.plan(core.frame());
+        rinzu.testing.assertTrue(stale.cells == 0, "stale result coordinates cannot paint new content");
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(plan.rows, 0),
+            rinzu.bytes.from(b"\x00\x01\x01\x03\x02\x02\x00\x00"),
+            "retained projection masks remain owned snapshots"
+        );
+        let refreshedSource = core.search(rinzu.bytes.from(b"ana"));
+        let refreshedPublication = state.publish(4, Option<vt.SearchResult>.Some(value: refreshedSource), 1);
+        let refreshedPlan = state.plan(core.frame());
+        rinzu.testing.assertEqual<Int>(refreshedPlan.cells, 5, "a refreshed result restores visible coverage");
+        core.feed(rinzu.bytes.from(b"\x1b[?47h"));
+        let alternate = core.frame();
+        rinzu.testing.assertTrue(
+            alternate.generation != refreshedSource.generation && alternate.revision == refreshedSource.revision,
+            "alternate-screen admission changes generation without changing content revision"
+        );
+        let alternatePlan = state.plan(alternate);
+        rinzu.testing.assertEqual<Int>(
+            alternatePlan.cells,
+            0,
+            "primary-screen ranges cannot mark the alternate screen"
+        );
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+    let wrapped = vt.Terminal.create(2, 4);
+    let wrappedState = SearchOverlay.create();
+    try {
+        wrapped.feed(rinzu.bytes.from(b"ABCDEFG"));
+        let wrapResult = wrapped.search(rinzu.bytes.from(b"CDE"));
+        let wrapPublished = wrappedState.publish(1, Option<vt.SearchResult>.Some(value: wrapResult), 0);
+        let wrapPlan = wrappedState.plan(wrapped.frame());
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(wrapPlan.rows, 0),
+            rinzu.bytes.from(b"\x00\x00\x02\x02"),
+            "soft-wrap start"
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(wrapPlan.rows, 1),
+            rinzu.bytes.from(b"\x02\x00\x00\x00"),
+            "soft-wrap end"
+        );
+    }
+    finally {
+        wrappedState.close();
+        wrapped.close();
+    }
+    let history = vt.Terminal.create(2, 4);
+    let historyState = SearchOverlay.create();
+    try {
+        history.feed(rinzu.bytes.from(b"one\r\ntwo\r\nhit"));
+        let historyResult = history.search(rinzu.bytes.from(b"one"));
+        let historyPublished = historyState.publish(1, Option<vt.SearchResult>.Some(value: historyResult), -1);
+        let outside = historyState.plan(history.frame());
+        rinzu.testing.assertTrue(outside.cells == 0, "offscreen matches allocate no retained masks");
+        let scrolledBack = history.scrollViewport(1);
+        let visible = historyState.plan(history.frame());
+        rinzu.testing.assertEqual<Int>(visible.cells, 3, "the same result projects into a scrolled viewport");
+    }
+    finally {
+        historyState.close();
+        history.close();
+    }
+}
+
+fn test_search_overlay_publication_limits_and_owned_masks() throws(Error) {
+    let core = vt.Terminal.create(128, 255);
+    let state = SearchOverlay.create();
+    try {
+        let frame = core.frame();
+        let first = util.get(frame.rows, 0);
+        let last = util.get(frame.rows, 127);
+        let match: vt.SearchMatch = {
+            startRow = 0,
+            startColumn = 0,
+            endRow = 127,
+            endColumn = 254,
+            startId = first.id,
+            startOffset = 0,
+            endId = last.id,
+            endOffset = 254
+        };
+        let source = vt.SearchResult(
+            generation: frame.generation,
+            revision: frame.revision,
+            columns: 255,
+            rows: 128,
+            matches: [match],
+            limitReached: false
+        );
+        let published = state.publish(1, Option<vt.SearchResult>.Some(value: source), 0);
+        let plan = state.plan(frame);
+        rinzu.testing.assertTrue(
+            plan.cells == 32640 && plan.selectedCells == 32640 && rinzu.list.length(plan.rows) == 128,
+            "the maximum viewport needs only one coverage byte per column"
+        );
+        var bytes = 0;
+        for row in plan.rows {
+            bytes = bytes + rinzu.bytes.length(row);
+        }
+        rinzu.testing.assertEqual<Int>(bytes, 32640, "projection storage is bounded by viewport area");
+        let duplicate = state.publish(1, Option<vt.SearchResult>.Some(value: source), 0);
+        rinzu.testing.assertTrue(!duplicate, "identical generation publication is idempotent");
+        var conflict = false;
+        try {
+            let rejected = state.publish(1, Option<vt.SearchResult>.Some(value: source), -1);
+        }
+        catch errors {
+            conflict = true;
+        }
+        rinzu.testing.assertTrue(
+            conflict && state.generation == 1 && state.selectedIndex() == 0,
+            "conflicts preserve state"
+        );
+        var regressed = false;
+        try {
+            let badGeneration = state.publish(0, Option<vt.SearchResult>.None(), -1);
+        }
+        catch errors {
+            regressed = true;
+        }
+        rinzu.testing.assertTrue(regressed, "publication generations cannot regress");
+        var invalidSelection = false;
+        try {
+            let badSelection = state.publish(2, Option<vt.SearchResult>.Some(value: source), 1);
+        }
+        catch errors {
+            invalidSelection = true;
+        }
+        rinzu.testing.assertTrue(
+            invalidSelection && state.generation == 1,
+            "invalid selection is rejected before adoption"
+        );
+        var matches: List<vt.SearchMatch> = [];
+        var index = 0;
+        while index < 257 {
+            matches = rinzu.list.append(matches, match);
+            index = index + 1;
+        }
+        let oversized = vt.SearchResult(
+            generation: frame.generation,
+            revision: frame.revision,
+            columns: 255,
+            rows: 128,
+            matches: matches,
+            limitReached: true
+        );
+        var invalidCount = false;
+        try {
+            let badCount = state.publish(2, Option<vt.SearchResult>.Some(value: oversized), -1);
+        }
+        catch errors {
+            invalidCount = true;
+        }
+        rinzu.testing.assertTrue(invalidCount && state.generation == 1, "retained match count is bounded");
+        let cleared = state.publish(2, Option<vt.SearchResult>.None(), -1);
+        let empty = state.plan(frame);
+        rinzu.testing.assertTrue(
+            empty.cells == 0 && rinzu.list.length(empty.rows) == 0,
+            "clear retires projected masks"
+        );
+        rinzu.testing.assertEqual<Int>(
+            util.byte(util.get(plan.rows, 127), 254),
+            2,
+            "old masks remain valid after clear"
+        );
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+export SearchPlan;
+export SearchOverlay;
