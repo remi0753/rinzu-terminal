@@ -100,6 +100,8 @@ async fn run() {
             await save(f"{textPrefix}-search-{textScale}.rgba", searchPixels);
             let selectionPixels = await desktop.selectionOverlayScene(session, device, textScale);
             await save(f"{textPrefix}-selection-{textScale}.rgba", selectionPixels);
+            let outlinePixels = await desktop.searchOutlineScene(session, device, textScale);
+            await save(f"{textPrefix}-search-outline-{textScale}.rgba", outlinePixels);
             textScale = textScale + 1;
         }
         let regular = session.font("Menlo", 13.0, false);

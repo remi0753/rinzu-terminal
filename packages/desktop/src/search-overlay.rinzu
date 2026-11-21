@@ -17,11 +17,14 @@ fn blend(source: Int, alpha: Int, destination: Int) -> Int {
 }
 
 /// Coverage flags are immutable and independent of font metrics or GPU resources.
+type SearchSpan = { start: Int, end: Int };
+
 class SearchPlan {
     const key: String,
     const rows: List<ByteArray>,
     const cells: Int,
     const selectedCells: Int,
+    const selectedSpans: List<Option<SearchSpan>>,
     private const baseBackground: Int,
     private const normalBackground: Int,
     private const selectedBackground: Int,
@@ -33,6 +36,7 @@ class SearchPlan {
             rows: [],
             cells: 0,
             selectedCells: 0,
+            selectedSpans: [],
             baseBackground: 0,
             normalBackground: 0,
             selectedBackground: 0,
@@ -52,11 +56,37 @@ class SearchPlan {
             throw error(1, "invalid search plan bounds");
         }
         let normal = blend(0xf5c542, 80, background);
+        var spans: List<Option<SearchSpan>> = [];
+        for mask in rows {
+            var start = -1;
+            var end = -1;
+            if selectedCells != 0 {
+                var column = 0;
+                while column < rinzu.bytes.length(mask) {
+                    if util.byte(mask, column) >= 2 {
+                        if start == -1 {
+                            start = column;
+                        }
+                        else if end != column {
+                            throw error(1, "selected search coverage is not contiguous");
+                        }
+                        end = column + 1;
+                    }
+                    column = column + 1;
+                }
+            }
+            var span = Option<SearchSpan>.None();
+            if start != -1 {
+                span = Option<SearchSpan>.Some(value: { start = start, end = end });
+            }
+            spans = rinzu.list.append(spans, span);
+        }
         return SearchPlan(
             key: key,
             rows: rows,
             cells: cells,
             selectedCells: selectedCells,
+            selectedSpans: spans,
             baseBackground: background,
             normalBackground: normal,
             selectedBackground: blend(0xffa000, 136, background),
@@ -607,4 +637,5 @@ fn test_search_overlay_publication_limits_and_owned_masks() throws(Error) {
 }
 
 export SearchPlan;
+export SearchSpan;
 export SearchOverlay;

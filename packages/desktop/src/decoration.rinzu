@@ -16,6 +16,13 @@ type Mark = {
     alpha: Int
 };
 
+type Outline = {
+    left: Int,
+    width: Int,
+    thickness: Int,
+    color: Int
+};
+
 /// Immutable row-local paint instructions. Text is deliberately absent from identity.
 class Layer {
     const key: String,
@@ -25,7 +32,54 @@ class Layer {
     const underline: Int,
     const strike: Int,
     const overline: Int,
-    const marks: List<Mark>
+    const marks: List<Mark>,
+    const outline: Option<Outline>
+
+    /// Merge an opaque outline into the same bounded row image as SGR lines.
+    fn outlined(base: Option<Layer>, width: Int, height: Int, outline: Outline) -> Layer {
+        requireExtent(width, height);
+        if outline.left < 0
+            || outline.width < 1
+            || outline.left + outline.width > width
+            || outline.thickness < 1
+            || outline.thickness > util.minimum(outline.width, height)
+            || outline.color < 0
+            || outline.color > 0xffffff {
+            throw error(1, "invalid terminal row outline");
+        }
+        let suffix = f"|outline:{outline.left}:{outline.width}:{outline.thickness}:{outline.color}";
+        switch base {
+            case Option.Some(layer): {
+                if layer.width != width || layer.height != height || layer.outline != Option<Outline>.None() {
+                    throw error(1, "incompatible terminal decoration layer");
+                }
+                return Layer(
+                    key: f"{layer.key}{suffix}",
+                    width: width,
+                    height: height,
+                    thickness: layer.thickness,
+                    underline: layer.underline,
+                    strike: layer.strike,
+                    overline: layer.overline,
+                    marks: layer.marks,
+                    outline: Option<Outline>.Some(value: outline)
+                );
+            }
+            case Option.None: {
+                return Layer(
+                    key: f"decor:blank:{width}:{height}{suffix}",
+                    width: width,
+                    height: height,
+                    thickness: 1,
+                    underline: 0,
+                    strike: 0,
+                    overline: 0,
+                    marks: [],
+                    outline: Option<Outline>.Some(value: outline)
+                );
+            }
+        }
+    }
 
     fn raster(self: Layer) throws(Error) -> ByteArray {
         var bands: List<ByteArray> = [];
@@ -46,6 +100,16 @@ class Layer {
                     end = edge;
                 }
             }
+            switch self.outline {
+                case Option.Some(outline): {
+                    for edge in [outline.thickness, self.height - outline.thickness] {
+                        if edge > y && edge < end {
+                            end = edge;
+                        }
+                    }
+                }
+                case Option.None: {}
+            }
             var parts: List<ByteArray> = [];
             var x = 0;
             for mark in self.marks {
@@ -54,10 +118,44 @@ class Layer {
                 x = mark.left + mark.width;
             }
             parts = rinzu.list.append(parts, repeat(rinzu.bytes.from(b"\x00\x00\x00\x00"), self.width - x));
-            bands = rinzu.list.append(bands, repeat(rinzu.bytes.concatAll(parts), end - y));
+            let row = self.outlineRow(rinzu.bytes.concatAll(parts), y);
+            bands = rinzu.list.append(bands, repeat(row, end - y));
             y = end;
         }
         return rinzu.bytes.concatAll(bands);
+    }
+
+    private fn outlineRow(self: Layer, row: ByteArray, y: Int) -> ByteArray {
+        switch self.outline {
+            case Option.None: {
+                return row;
+            }
+            case Option.Some(outline): {
+                let left = outline.left;
+                let right = left + outline.width;
+                let ink = rgba(outline.color, 255);
+                if y < outline.thickness
+                    || y >= self.height - outline.thickness
+                    || 2 * outline.thickness >= outline.width {
+                    return rinzu.bytes.concatAll(
+                        [
+                            util.bytes(row, 0, left * 4),
+                            repeat(ink, outline.width),
+                            util.bytes(row, right * 4, self.width * 4)
+                        ]
+                    );
+                }
+                return rinzu.bytes.concatAll(
+                    [
+                        util.bytes(row, 0, left * 4),
+                        repeat(ink, outline.thickness),
+                        util.bytes(row, (left + outline.thickness) * 4, (right - outline.thickness) * 4),
+                        repeat(ink, outline.thickness),
+                        util.bytes(row, right * 4, self.width * 4)
+                    ]
+                );
+            }
+        }
     }
 
     private fn row(self: Layer, mark: Mark, y: Int) throws(Error) -> ByteArray {
@@ -129,6 +227,12 @@ fn rgba(rgb: Int, alpha: Int) -> ByteArray {
             CUInt8(alpha)
         ]
     );
+}
+
+fn requireExtent(width: Int, height: Int) {
+    if width < 1 || width > 4096 || height < 1 || height > 4096 || width * height > 1048576 {
+        throw error(1, "terminal decoration row exceeds raster limits");
+    }
 }
 
 /// At most one quad per row, independently of the number or style of decorations.
@@ -206,13 +310,7 @@ fn plan(
     if rinzu.list.length(marks) == 0 {
         return Option<Layer>.None();
     }
-    if area.width < 1
-        || area.width > 4096
-        || area.height < 1
-        || area.height > 4096
-        || area.width * area.height > 1048576 {
-        throw error(1, "terminal decoration row exceeds raster limits");
-    }
+    requireExtent(area.width, area.height);
     return Option<Layer>.Some(
         value: Layer(
             key: key,
@@ -222,7 +320,8 @@ fn plan(
             underline: underline,
             strike: strike,
             overline: 0,
-            marks: marks
+            marks: marks,
+            outline: Option<Outline>.None()
         )
     );
 }
@@ -418,6 +517,101 @@ fn test_decoration_visibility_fractional_edges_and_bounds() throws(Error) {
     rinzu.testing.assertTrue(rejected, "oversized decorated rows fail before pixel materialization");
 }
 
+fn test_decoration_outline_composition_edges_and_bounds() throws(Error) {
+    let cursor: vt.PaintCursor = {
+        row = 0,
+        column = 0,
+        columns = 1,
+        shape = 0,
+        visible = false,
+        blink = false,
+        color = 0
+    };
+    let grid = geometry.Grid.create(4.0, 5.0, 4.0, 0.0);
+    let cells: List<vt.PaintCell> = [
+        {
+            column = 0,
+            columns = 2,
+            text = " ",
+            foreground = 0xff0000,
+            background = 0,
+            underline = 0x00ff00,
+            attrs = 8 + 512 + 1024 + 2
+        }
+    ];
+    let base = requireLayer(plan(grid, 0, 2, 1.0, -1.0, 1.0, cells, true, cursor, false));
+    let before = base.raster();
+    let outline: Outline = {
+        left = 1,
+        width = 6,
+        thickness = 1,
+        color = 0xffffff
+    };
+    let combined = Layer.outlined(Option<Layer>.Some(value: base), 8, 5, outline);
+    let pixels = combined.raster();
+    var y = 0;
+    while y < 5 {
+        var x = 0;
+        while x < 8 {
+            let offset = (y * 8 + x) * 4;
+            var expected = util.bytes(before, offset, offset + 4);
+            if x >= 1 && x < 7 && (x == 1 || x == 6 || y == 0 || y == 4) {
+                expected = rinzu.bytes.from(b"\xff\xff\xff\xff");
+            }
+            rinzu.testing.assertEqual<ByteArray>(
+                util.bytes(pixels, offset, offset + 4),
+                expected,
+                "opaque edge over premultiplied SGR, interior and outside unchanged"
+            );
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    rinzu.testing.assertEqual<ByteArray>(base.raster(), before, "composition leaves the original layer owned");
+    for width in [1, 2] {
+        let tiny = Layer.outlined(
+            Option<Layer>.None(),
+            width,
+            1,
+            {
+                left = 0,
+                width = width,
+                thickness = 1,
+                color = 0
+            }
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            tiny.raster(),
+            repeat(rinzu.bytes.from(b"\x00\x00\x00\xff"), width),
+            "tiny overlapping edges form one opaque union"
+        );
+    }
+    for invalid in [
+        { ...outline, left = -1 },
+        { ...outline, width = 8 },
+        { ...outline, thickness = 0 },
+        { ...outline, color = -1 }
+    ] {
+        var rejected = false;
+        try {
+            let bad = Layer.outlined(Option<Layer>.None(), 8, 5, invalid);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid outline fails before raster allocation");
+    }
+    var oversized = false;
+    try {
+        let tooLarge = Layer.outlined(Option<Layer>.None(), 4097, 1, outline);
+    }
+    catch errors {
+        oversized = true;
+    }
+    rinzu.testing.assertTrue(oversized, "outline shares the existing row byte/extent limit");
+}
+
 export Layer;
 export Mark;
+export Outline;
 export plan;

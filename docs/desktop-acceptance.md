@@ -67,6 +67,12 @@ The acceptance checks:
   publication generations fail, and new output hides stale ranges. The focused
   1x/2x corpus checks every blank highlight pixel, unchanged canonical cells,
   shape/raster/texture reuse, leased-frame ownership and synchronized publication.
+- Selected search outlines share each row image/quad with SGR decoration. The
+  1x/2x corpus verifies opaque white/black edges on dark/light backgrounds, whole
+  wide/multiline geometry, clipping without new edges, warm cache reuse and GPU
+  leases. An independent Float oracle checks the integer contrast decision for
+  all 16,777,216 RGB byte colors. The real PTY fixture checks the selected interval
+  and presents outline changes without additional output.
 - Selection snapshots from real PTY output normalize backward endpoints and a
   CJK continuation cell while composing beneath search. Selection changes request
   a frame without output, clear removes coverage, old publications are rejected

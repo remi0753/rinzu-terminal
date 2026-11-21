@@ -161,13 +161,30 @@ Fills resolve into each cell's existing background slot before glyphs. Normal
 gold uses RGB `f5c542` with alpha 80/255 and selected orange `ffa000` with alpha
 136/255. Common-background colors are computed once per projection. The current
 RGBA8 unorm path uses integer encoded-channel source-over; sRGB/P3 and linear-light
-reference qualification remain separate work. Search does not alter foreground,
-clusters, ligatures, glyph/shape identity, atlas allocation or frame pinning.
+reference qualification remain separate work. Fills do not alter foreground,
+clusters, ligatures or glyph/shape identity.
 The maximum two-quads-per-cell bound remains unchanged. Managed publication can
 therefore proceed while the previous frame's buffers/textures are GPU-leased.
 
-This adds the rendering/API path. A history-search panel, keybindings,
-preedit integration and selected-result outlines remain later work.
+Selected-result outlines paint above glyphs and SGR decorations. Each projected
+row retains one selected interval expanded to whole wide cells, so the paint loop
+does not rescan coverage masks. The outline is one logical point rounded to device
+pixels (at least one pixel), clipped to tiny cells. White/black follows the
+reference sRGB relative-luminance threshold of 0.179 against the frame's default
+background. A 256-entry integer transfer table and integer weights implement this
+decision in Rinzu; this does not change the current encoded-channel fill path.
+
+`search-outline.rinzu` merges four opaque edges into the existing SGR row image,
+above any overlapping premultiplied line pixels. The combined geometry/color key
+contains no text. Its RGBA atlas entry shares all existing cache byte limits,
+LRU, pinning, scale-generation and GPU settlement rules. A warm outlined frame
+does not rerasterize. Outlines can allocate a row image on an undecorated row,
+but still use at most one decoration quad per row, preserving the 65,411 maximum
+and 65,536 capacity. Clear, stale results and an unselected search remove edges;
+already returned layers and submitted packed bytes remain owned.
+
+This adds the rendering/API path. A history-search panel, keybindings and
+preedit integration remain later work.
 
 ## Selection projection and composition
 
@@ -1139,12 +1156,66 @@ Pointer selection/auto-scroll/clipboard routing remains phase 5 work. Preedit,
 selected-search outlines, linear-light/P3 qualification and the other phase 4
 gates below remain open.
 
+## Selected-search outline validation (2026-11-21)
+
+Selection rendering was committed as `ee361da` before this continuation. The
+selected interval, contrast decision, rounded edges, SGR composition and cache
+identity are Rinzu code. Native sources, `rinzu.macos`, the packed shader and all
+four published v0.1.5 archive/source pins remain unchanged.
+
+All 124 repository-owned files passed their formatters and checks before tests.
+The final coverage audit matched all 42 current unit declarations without missing
+or duplicated successful cases: 34 desktop, three cell-mask and five VT. New tests
+cover contrast, whole-wide/soft-wrap geometry, 1x/1.25x/1.5x/2x rounded edges,
+immutable ownership, SGR/opaque-edge composition, tiny overlapping edges, invalid
+bounds and the shared row extent/byte limits.
+
+The independent Float sRGB oracle checks every red/green pair's monotonic blue
+cut point against the actual integer transfer table. All 65,536 cut points agree,
+qualifying the black/white decision for all 16,777,216 RGB byte colors. This checks
+contrast only; the current fill path still uses encoded-channel composition.
+
+The 1x/2x GPU scene checks every opaque white/black edge on dark/light backgrounds,
+including wide glyphs and multiple rows. Outlines share the two existing SGR row
+quads, retain foreground shaping, reuse combined rasters on warm frames, and clip
+without adding edges at the scissor boundary. Publication while an outlined atlas
+page is GPU-leased preserves the submitted packed bytes. Clear restores the
+original SGR/light-background image exactly; final native/GPU resources are zero.
+
+The full 434-scalar, multilingual, real/missing-style, decoration,
+font-configuration, search, selection and outline corpus passed JIT and
+source/cache-removed relocated AOT with byte-identical readbacks. Cell golden
+channel delta and added warm shape/raster work are zero. Existing search/selection
+scenes now include the selected outline in their pixel and reuse assertions.
+
+Five existing unit cases initially reached the 180-second budget during the
+parallel run. A sampled worker was preparing the compiled runtime and generating
+JIT code. With concurrency reduced to three and the compilation-inclusive budget
+set to 300 seconds, all five cases passed, along with the two previously unrun
+cases. No assertion failure occurred. These compilation timings do not qualify
+the phase 4 runtime performance gates.
+
+Product/fixture checks, both signed bundle inventories/signatures, all nine
+real-window cases and configured product shell startup/SIGTERM teardown passed
+without skips. JIT, relocated signed AOT and `open` agree on canonical output,
+state and the restored 32x99 grid/PTY. The real PTY fixture checks the selected
+outline interval, changes selection without output, clears it and rejects stale
+publications. Final PTY/native/runtime resources are zero throughout.
+
+All staged sources, bundles, executables, cache, readbacks, reports and workspaces
+were removed, including failed preparation and timed-out runs. Sampling output,
+formatting tools, logs and the dedicated temporary root were removed after final
+checks. The repository audit found no artifact from this work; its ten existing
+cache libraries were preserved unchanged. Preedit, partial damage, recovery,
+linear-light/P3, accessibility preferences, fairness and the final performance
+gates remain open.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
 Packed product records already work through public vertex pulling. Product
 work includes automatic OS font-change observation/recovery, partial
-damage, preedit overlays and selected-search outlines, automatic device/font recovery,
+damage, preedit overlays, automatic device/font recovery,
 and multi-pane fairness. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements

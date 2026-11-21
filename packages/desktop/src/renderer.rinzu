@@ -24,6 +24,7 @@ import "font-style.rinzu" as fontStyle;
 import "font-configuration.rinzu" as configuration;
 import "search-overlay.rinzu" as searching;
 import "selection-overlay.rinzu" as selecting;
+import "search-outline.rinzu" as outlining;
 
 let cellWidth = 8;
 
@@ -504,6 +505,10 @@ class Renderer {
         let searchActive = search.cells != 0;
         let selection = self.selectionState.plan(frame);
         let selectionActive = selection.cells != 0;
+        var outlineColor = 0;
+        if search.selectedCells != 0 {
+            outlineColor = outlining.contrast(frame.background);
+        }
         batch.fill(
             {
                 x = 0,
@@ -584,7 +589,7 @@ class Renderer {
         }
         y = 0;
         for row in frame.rows {
-            switch decoration.plan(
+            let decorated = decoration.plan(
                 self.resources.grid,
                 y,
                 frame.columns,
@@ -595,7 +600,8 @@ class Renderer {
                 self.presentationClock.textDrawn(),
                 cursor,
                 cursorDrawn
-            ) {
+            );
+            switch outlining.plan(search, self.resources.grid, y, frame.columns, scale, outlineColor, decorated) {
                 case Option.Some(layer): {
                     let raster = self.resources.cache.decoration(layer);
                     batch.image(raster.region, self.resources.grid.cell(y, 0, frame.columns, scale), 0xffffff, 1.0);
@@ -800,6 +806,7 @@ async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale:
                     "overlay-only publication requests a frame"
                 );
                 let highlighted = await searchOverlayFrame(renderer, batch, target, scale);
+                let highlightedStats = macos.statistics();
                 rinzu.testing.assertTrue(
                     highlighted != baseline,
                     "search fills change pixels without changing terminal data"
@@ -816,10 +823,17 @@ async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale:
                     );
                     var offset = 0;
                     while offset < rinzu.bytes.length(actual) {
+                        var pixel = expected;
+                        let x = offset / 4 % area.width;
+                        let y = offset / 4 / area.width;
+                        if column == 1
+                            && (x < scale || x >= area.width - scale || y < scale || y >= area.height - scale) {
+                            pixel = rinzu.bytes.from(b"\xff\xff\xff\xff");
+                        }
                         rinzu.testing.assertEqual<ByteArray>(
                             util.bytes(actual, offset, offset + 4),
-                            expected,
-                            "blank search cells match an independent byte oracle at every pixel"
+                            pixel,
+                            "blank search fill and selected outline match an independent byte oracle"
                         );
                         offset = offset + 4;
                     }
@@ -829,11 +843,11 @@ async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale:
                 let warmStats = macos.statistics();
                 rinzu.testing.assertEqual<ByteArray>(warm, highlighted, "warm search pixels are byte identical");
                 rinzu.testing.assertTrue(
-                    cache.rasterized == rasterized
+                    cache.rasterized == rasterized + 1
                         && shapes.shaped == shaped
-                        && warmStats.textures == stats.textures
-                        && warmStats.textureBytes == stats.textureBytes,
-                    "search publication does not shape, rasterize or allocate an atlas texture"
+                        && warmStats.textures == highlightedStats.textures
+                        && warmStats.textureBytes == highlightedStats.textureBytes,
+                    "one row outline is rasterized once; warm search does not shape or allocate textures"
                 );
                 rinzu.testing.assertEqual<ByteArray>(
                     core.snapshot(),
@@ -846,7 +860,7 @@ async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale:
                     let raster = cache.styledFragment(key, entry.layout, 0, 1, 0);
                     rinzu.testing.assertEqual<Int>(
                         cache.rasterized,
-                        rasterized,
+                        rasterized + 1,
                         "the lease fixture uses an existing glyph"
                     );
                     let command = device.command();
@@ -986,6 +1000,7 @@ async fn selectionOverlayScene(session: macos.Session, device: macos.Device, sca
                 let matches = core.search(rinzu.bytes.from(b" "));
                 let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: matches), 1);
                 let overlap = await searchOverlayFrame(renderer, batch, target, scale);
+                let overlapStats = macos.statistics();
                 var column = 0;
                 for expected in [rinzu.bytes.from(b"\x6e\x77\x6a\xff"), rinzu.bytes.from(b"\x9e\x7d\x3a\xff")] {
                     let cellArea = grid.cell(0, column, 1, Float(scale));
@@ -994,10 +1009,17 @@ async fn selectionOverlayScene(session: macos.Session, device: macos.Device, sca
                     );
                     var pixel = 0;
                     while pixel < rinzu.bytes.length(pixels) {
+                        var expectedPixel = expected;
+                        let x = pixel / 4 % cellArea.width;
+                        let y = pixel / 4 / cellArea.width;
+                        if column == 1
+                            && (x < scale || x >= cellArea.width - scale || y < scale || y >= cellArea.height - scale) {
+                            expectedPixel = rinzu.bytes.from(b"\xff\xff\xff\xff");
+                        }
                         rinzu.testing.assertEqual<ByteArray>(
                             util.bytes(pixels, pixel, pixel + 4),
-                            expected,
-                            "search paints above selection"
+                            expectedPixel,
+                            "search fill paints above selection and the outline above both"
                         );
                         pixel = pixel + 4;
                     }
@@ -1008,10 +1030,10 @@ async fn selectionOverlayScene(session: macos.Session, device: macos.Device, sca
                 rinzu.testing.assertTrue(
                     warm == overlap
                         && shaped == shapes.shaped
-                        && rasterized == cache.rasterized
-                        && stats.textures == warmStats.textures
-                        && stats.textureBytes == warmStats.textureBytes,
-                    "selection/search composition reuses shape, raster and atlas resources"
+                        && rasterized + 1 == cache.rasterized
+                        && overlapStats.textures == warmStats.textures
+                        && overlapStats.textureBytes == warmStats.textureBytes,
+                    "selection/search composition reuses shapes and its one outlined row"
                 );
                 let removedSearch = renderer.publishSearch(2, Option<vt.SearchResult>.None(), -1);
                 let narrow = core.selection(0, 1, 0, 1);
@@ -1110,6 +1132,210 @@ async fn test_selection_overlay_readback_composition_and_cleanup() throws(Error)
             && stats.bufferBytes == 0
             && stats.commands == 0,
         "selection overlays leave no native or GPU resources"
+    );
+}
+
+fn outlineSource(core: vt.Terminal) -> vt.SearchResult {
+    let source = core.selection(0, 0, 1, 1);
+    return vt.SearchResult(
+        generation: source.generation,
+        revision: source.revision,
+        columns: source.columns,
+        rows: source.rows,
+        matches: [source.range],
+        limitReached: false
+    );
+}
+
+/// Two decorated rows share one selected wide/multiline result. Compare opaque
+/// outline edges independently of glyphs and exercise dark/light/clipped frames.
+async fn searchOutlineScene(session: macos.Session, device: macos.Device, scale: Int) -> ByteArray {
+    let renderer = Renderer.create(session, device);
+    let cache = renderer.cache();
+    let shapes = renderer.shapes();
+    let grid = renderer.grid();
+    let core = vt.Terminal.create(2, 8);
+    try {
+        core.feed(
+            rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}\u{1b}[?25l\u{1b}[4;58;2;0;255;0m  X\r\n日e\u{301}\u{1b}[0m")
+        );
+        let offered = renderer.update(core.frame());
+        let source = outlineSource(core);
+        let normal = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: source), -1);
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(256, 128, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                let darkNormal = await searchOverlayFrame(renderer, batch, target, scale);
+                let original = core.snapshot();
+                let quads = batch.count;
+                let rasterized = cache.rasterized;
+                let shaped = shapes.shaped;
+                let selected = renderer.publishSearch(2, Option<vt.SearchResult>.Some(value: source), 0);
+                let darkSelected = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    batch.count == quads && cache.rasterized == rasterized + 2 && shapes.shaped == shaped,
+                    "outlines merge into the two SGR row slots without reshaping glyphs"
+                );
+                let darkWarm = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    darkWarm == darkSelected && cache.rasterized == rasterized + 2,
+                    "combined row pixels are cached and byte exact"
+                );
+                core.feed(rinzu.bytes.from(b"\x1b]11;#ffffff\x07"));
+                let changedBackground = renderer.update(core.frame());
+                let lightBaseline = await searchOverlayFrame(renderer, batch, target, scale);
+                let fresh = outlineSource(core);
+                let light = renderer.publishSearch(3, Option<vt.SearchResult>.Some(value: fresh), 0);
+                let lightSelected = await searchOverlayFrame(renderer, batch, target, scale);
+                for tone in [0, 1] {
+                    var pixels = darkSelected;
+                    var ink = rinzu.bytes.from(b"\xff\xff\xff\xff");
+                    if tone == 1 {
+                        pixels = lightSelected;
+                        ink = rinzu.bytes.from(b"\x00\x00\x00\xff");
+                    }
+                    var row = 0;
+                    for columns in [8, 2] {
+                        let area = grid.cell(row, 0, columns, Float(scale));
+                        var y = 0;
+                        while y < area.height {
+                            var x = 0;
+                            while x < area.width {
+                                if x < scale || x >= area.width - scale || y < scale || y >= area.height - scale {
+                                    let offset = ((area.y + y) * 256 + area.x + x) * 4;
+                                    rinzu.testing.assertEqual<ByteArray>(
+                                        util.bytes(pixels, offset, offset + 4),
+                                        ink,
+                                        "every wide/multiline outline pixel is opaque and above glyphs/SGR"
+                                    );
+                                }
+                                x = x + 1;
+                            }
+                            y = y + 1;
+                        }
+                        row = row + 1;
+                    }
+                }
+                let clippedArea = grid.cell(0, 0, 1, Float(scale));
+                batch.reset(256, 128);
+                let clip = macos.Scissor(x: clippedArea.x + 1, y: clippedArea.y, width: 13, height: 11);
+                batch.setClip(clip);
+                renderer.drawPacked(
+                    macos.FrameInfo(sequence: 1, width: 256, height: 128, scale: Float(scale), time: 0.0, delta: 0.0),
+                    batch
+                );
+                let clippedDraw = await batch.renderTexture(target, color(0, 1.0));
+                let clipped = target.read(macos.Scissor(x: 0, y: 0, width: 256, height: 128));
+                var offset = 0;
+                while offset < rinzu.bytes.length(clipped) {
+                    let x = offset / 4 % 256;
+                    let y = offset / 4 / 256;
+                    var expected = rinzu.bytes.from(b"\x00\x00\x00\xff");
+                    if x >= clip.x && x < clip.x + clip.width && y >= clip.y && y < clip.y + clip.height {
+                        expected = util.bytes(lightSelected, offset, offset + 4);
+                    }
+                    rinzu.testing.assertEqual<ByteArray>(
+                        util.bytes(clipped, offset, offset + 4),
+                        expected,
+                        "clipping crops the row without inventing new edges"
+                    );
+                    offset = offset + 4;
+                }
+                let currentFrame = core.frame();
+                let row = util.get(currentFrame.rows, 0);
+                let book = renderer.fonts();
+                let regular = book.font(0);
+                let face = regular.metrics();
+                let decorated = decoration.plan(
+                    grid,
+                    0,
+                    8,
+                    Float(scale),
+                    face.underlinePosition,
+                    face.underlineThickness,
+                    row.cells,
+                    true,
+                    currentFrame.cursor,
+                    false
+                );
+                switch outlining.plan(renderer.searchPlan(), grid, 0, 8, Float(scale), 0, decorated) {
+                    case Option.Some(layer): {
+                        let beforeLease = cache.rasterized;
+                        let raster = cache.decoration(layer);
+                        rinzu.testing.assertEqual<Int>(
+                            cache.rasterized,
+                            beforeLease,
+                            "the lease uses the existing combined row"
+                        );
+                        let command = device.command();
+                        try {
+                            let began = command.beginRenderTexture(target, color(0, 1.0));
+                            let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                            let owned = batch.data();
+                            let unpublished = renderer.publishSearch(4, Option<vt.SearchResult>.Some(value: fresh), -1);
+                            rinzu.testing.assertTrue(
+                                unpublished && owned == batch.data(),
+                                "publication preserves GPU-leased outlined records"
+                            );
+                        }
+                        finally {
+                            try {
+                                let abandoned = command.abandon();
+                            }
+                            finally {
+                                let destroyed = command.destroy();
+                            }
+                        }
+                    }
+                    case Option.None: {
+                        throw error(1, "missing outlined GPU lease fixture");
+                    }
+                }
+                let clear = renderer.publishSearch(5, Option<vt.SearchResult>.None(), -1);
+                let cleared = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(
+                    cleared,
+                    lightBaseline,
+                    "clear restores SGR and the light background exactly"
+                );
+                return rinzu.bytes.concatAll([darkNormal, darkSelected, lightSelected, clipped, cleared]);
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        core.close();
+        renderer.close();
+    }
+}
+
+async fn test_search_outline_readback_merge_contrast_clip_and_cleanup() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await searchOutlineScene(session, device, 1);
+        let second = await searchOutlineScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "search outline rows leave zero native/GPU resources"
     );
 }
 
@@ -2088,6 +2314,7 @@ export maximumRows;
 export maximumColumns;
 export Renderer;
 export searching.SearchPlan;
+export searching.SearchSpan;
 export searching.SearchOverlay;
 export selecting.SelectionPlan;
 export selecting.SelectionOverlay;
@@ -2098,9 +2325,11 @@ export decorationScene;
 export fontConfigurationScene;
 export searchOverlayScene;
 export selectionOverlayScene;
+export searchOutlineScene;
 export fontStyleScene;
 export decoration.Layer;
 export decoration.Mark;
+export decoration.Outline;
 export geometry.Grid;
 export caching.GlyphCache;
 export painting.Paint;
