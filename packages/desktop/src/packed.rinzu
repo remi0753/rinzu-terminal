@@ -1,0 +1,1066 @@
+import rinzu.bytes;
+import rinzu.error as err;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.testing;
+import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
+import "atlas.rinzu" as atlas;
+
+let stride = 32;
+
+// Immutable field-list append copies its prefix. Keep that prefix bounded;
+// a full batch has at most 1,024 completed 64-quad or 64-span blocks.
+let blockSize = 64;
+
+/// The wire format is explicitly little endian, independent of record ABI.
+fn encode(area: geometry.Pixels, source: geometry.Pixels, rgb: Int, alpha: Float, width: Int, height: Int) throws(Error)
+    -> ByteArray {
+    var x = area.x;
+    var y = area.y;
+    let w = area.width;
+    let h = area.height;
+    let sx = source.x;
+    let sy = source.y;
+    let sw = source.width;
+    let sh = source.height;
+    if x < -65535
+        || x > 65535
+        || y < -65535
+        || y > 65535
+        || w < 1
+        || w > 65535
+        || h < 1
+        || h > 65535
+        || sx < 0
+        || sx > 65535
+        || sy < 0
+        || sy > 65535
+        || sw < 1
+        || sw > 65535
+        || sh < 1
+        || sh > 65535
+        || rgb < 0
+        || rgb > 0xffffff
+        || !(alpha >= 0.0 && alpha <= 1.0)
+        || width < 1
+        || width > 32768
+        || height < 1
+        || height > 32768 {
+        throw error(1, "invalid packed quad geometry or color");
+    }
+    if x < 0 {
+        x = x + 4294967296;
+    }
+    if y < 0 {
+        y = y + 4294967296;
+    }
+    var opacity = 255;
+    if alpha != 1.0 {
+        opacity = geometry.pixel(alpha * 255.0);
+    }
+    // One immutable allocation per instance; no eight temporary word arrays.
+    let zero = CUInt8(0);
+    return rinzu.bytes.from(
+        [
+            CUInt8(x % 256),
+            CUInt8(x / 256 % 256),
+            CUInt8(x / 65536 % 256),
+            CUInt8(x / 16777216),
+            CUInt8(y % 256),
+            CUInt8(y / 256 % 256),
+            CUInt8(y / 65536 % 256),
+            CUInt8(y / 16777216),
+            CUInt8(w % 256),
+            CUInt8(w / 256),
+            zero,
+            zero,
+            CUInt8(h % 256),
+            CUInt8(h / 256),
+            zero,
+            zero,
+            CUInt8(sx % 256),
+            CUInt8(sx / 256),
+            CUInt8(sy % 256),
+            CUInt8(sy / 256),
+            CUInt8(sw % 256),
+            CUInt8(sw / 256),
+            CUInt8(sh % 256),
+            CUInt8(sh / 256),
+            CUInt8(opacity),
+            CUInt8(rgb % 256),
+            CUInt8(rgb / 256 % 256),
+            CUInt8(rgb / 65536),
+            CUInt8(width % 256),
+            CUInt8(width / 256),
+            CUInt8(height % 256),
+            CUInt8(height / 256)
+        ]
+    );
+}
+
+enum Resource {
+    Buffer(value: macos.Buffer),
+    Texture(value: macos.Texture),
+    Pipeline(value: macos.RenderPipeline),
+    Sampler(value: macos.Sampler),
+    Command(value: macos.Command)
+}
+
+/// All acquisitions enter this stack in a cancellation-masked block.
+fn retire(resources: List<Resource>) throws(Error) {
+    var failures: List<Error> = [];
+    var index = rinzu.list.length(resources);
+    while index > 0 {
+        index = index - 1;
+        try {
+            switch util.get(resources, index) {
+                case Resource.Buffer(value): {
+                    let released = value.destroy();
+                }
+                case Resource.Texture(value): {
+                    let released = value.destroy();
+                }
+                case Resource.Pipeline(value): {
+                    let released = value.destroy();
+                }
+                case Resource.Sampler(value): {
+                    let released = value.destroy();
+                }
+                case Resource.Command(value): {
+                    let released = value.destroy();
+                }
+            }
+        }
+        catch errors {
+            for problem in errors {
+                failures = rinzu.list.append(failures, problem);
+            }
+        }
+    }
+    if rinzu.list.length(failures) != 0 {
+        throw util.get(failures, 0);
+    }
+}
+
+class PackedSpan {
+    const texture: macos.Texture,
+    const textureId: Int,
+    const clip: macos.Scissor,
+    const clipVersion: Int,
+    const first: Int,
+    count: Int
+}
+
+/// A bounded product-owned quad stream. Only the GPU expands six corners.
+class PackedBatch {
+    private const buffer: macos.Buffer,
+    private const rgba: macos.RenderPipeline,
+    private const bgra: macos.RenderPipeline,
+    private const white: macos.Texture,
+    private const whiteId: Int,
+    private const whiteSource: geometry.Pixels,
+    private const sampler: macos.Sampler,
+    private const command: macos.Command,
+    private const resources: List<Resource>,
+    const capacity: Int,
+    private width: Int,
+    private height: Int,
+    private clip: macos.Scissor,
+    private clipVersion: Int,
+    private records: List<ByteArray>,
+    private recordBlocks: List<ByteArray>,
+    private spans: List<PackedSpan>,
+    private spanBlocks: List<List<PackedSpan>>,
+    private lastSpan: Option<PackedSpan>,
+    private spanCount: Int,
+    private snapshot: Option<ByteArray>,
+    private closed: Bool,
+    private rendering: Bool,
+    count: Int,
+    uploads: Int,
+    uploadedBytes: Int
+
+    fn create(device: macos.Device, capacity: Int) throws(Error) -> PackedBatch {
+        if capacity < 1 || capacity > 65536 {
+            throw error(1, "invalid packed quad capacity");
+        }
+        var resources: List<Resource> = [];
+        var retained = false;
+        var acquired: Option<PackedBatch> = Option<PackedBatch>.None();
+        try {
+            try {}
+            finally {
+                let buffer = device.allocateBuffer(capacity * stride);
+                resources = rinzu.list.append(resources, Resource.Buffer(value: buffer));
+                // GPU-specific expansion cannot execute as Rinzu on Metal. All packing,
+                // geometry, paint order, bounds and ownership remain Rinzu code.
+                let library = device.library(
+                    r#"
+#include <metal_stdlib>
+using namespace metal;
+struct Quad { int4 rect; ushort4 source; uint rgba; uint viewport; };
+static_assert(sizeof(Quad) == 32, "packed quad stride");
+struct Raster { float4 position [[position]]; float2 pixel; float4 color; };
+vertex Raster packed_vertex(uint v [[vertex_id]], const device Quad *quads [[buffer(0)]]) {
+    const float2 corners[6] = {float2(0,0), float2(1,0), float2(0,1),
+                               float2(0,1), float2(1,0), float2(1,1)};
+    Quad q = quads[v / 6];
+    float2 corner = corners[v % 6];
+    float2 pixel = float2(q.rect.xy) + corner * float2(q.rect.zw);
+    float2 viewport = float2(q.viewport & 65535u, q.viewport >> 16);
+    float4 color = float4((q.rgba >> 24) & 255u, (q.rgba >> 16) & 255u,
+                         (q.rgba >> 8) & 255u, q.rgba & 255u) / 255.0;
+    return {float4(pixel.x * 2.0 / viewport.x - 1.0, 1.0 - pixel.y * 2.0 / viewport.y, 0, 1),
+            float2(q.source.xy) + corner * float2(q.source.zw), color};
+}
+fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[texture(0)]], sampler filter [[sampler(0)]]) {
+    float2 uv = r.pixel / float2(image.get_width(), image.get_height());
+    return image.sample(filter, uv) * float4(r.color.rgb * r.color.a, r.color.a);
+}
+"#
+                );
+                try {
+                    let rgba = library.renderPipelineWithOptions(
+                        "packed_vertex",
+                        "packed_fragment",
+                        macos.pixelRGBA8,
+                        macos.blendPremultiplied
+                    );
+                    resources = rinzu.list.append(resources, Resource.Pipeline(value: rgba));
+                    let bgra = library.renderPipelineWithOptions(
+                        "packed_vertex",
+                        "packed_fragment",
+                        macos.pixelBGRA8,
+                        macos.blendPremultiplied
+                    );
+                    resources = rinzu.list.append(resources, Resource.Pipeline(value: bgra));
+                    let white = device.texture2D(1, 1, macos.pixelRGBA8, macos.textureSampled);
+                    resources = rinzu.list.append(resources, Resource.Texture(value: white));
+                    let uploaded = white.write(
+                        macos.Scissor(x: 0, y: 0, width: 1, height: 1),
+                        4,
+                        rinzu.bytes.from(b"\xff\xff\xff\xff")
+                    );
+                    let sampler = device.sampler(macos.filterNearest, macos.addressClamp);
+                    resources = rinzu.list.append(resources, Resource.Sampler(value: sampler));
+                    let command = device.command();
+                    resources = rinzu.list.append(resources, Resource.Command(value: command));
+                    let result = PackedBatch(
+                        buffer: buffer,
+                        rgba: rgba,
+                        bgra: bgra,
+                        white: white,
+                        whiteId: white.identity(),
+                        whiteSource: {
+                            x = 0,
+                            y = 0,
+                            width = 1,
+                            height = 1
+                        },
+                        sampler: sampler,
+                        command: command,
+                        resources: resources,
+                        capacity: capacity,
+                        width: 0,
+                        height: 0,
+                        clip: macos.Scissor(x: 0, y: 0, width: 1, height: 1),
+                        clipVersion: 0,
+                        records: [],
+                        recordBlocks: [],
+                        spans: [],
+                        spanBlocks: [],
+                        lastSpan: Option<PackedSpan>.None(),
+                        spanCount: 0,
+                        snapshot: Option<ByteArray>.None(),
+                        closed: false,
+                        rendering: false,
+                        count: 0,
+                        uploads: 0,
+                        uploadedBytes: 0
+                    );
+                    acquired = Option<PackedBatch>.Some(value: result);
+                }
+                finally {
+                    let released = library.destroy();
+                }
+            }
+            switch acquired {
+                case Option.Some(value): {
+                    retained = true;
+                    return value;
+                }
+                case Option.None: {
+                    throw error(1, "packed resource acquisition failed");
+                }
+            }
+        }
+        finally {
+            if !retained {
+                retire(resources);
+            }
+        }
+    }
+
+    private fn ready(self: PackedBatch) throws(Error) {
+        if self.closed || self.rendering {
+            throw error(1, "packed quad batch is closed or rendering");
+        }
+        // A zero-byte write validates the SDK's physical buffer lease without mutation.
+        let writable = self.buffer.write(0, rinzu.bytes.from(b""));
+    }
+
+    fn reset(self: PackedBatch, width: Int, height: Int) throws(Error) {
+        self.ready();
+        if !util.between(width, 1, 32768) || !util.between(height, 1, 32768) {
+            throw error(1, "invalid packed quad viewport");
+        }
+        self.width = width;
+        self.height = height;
+        self.clip = macos.Scissor(x: 0, y: 0, width: width, height: height);
+        self.clipVersion = 0;
+        self.records = [];
+        self.recordBlocks = [];
+        self.spans = [];
+        self.spanBlocks = [];
+        self.lastSpan = Option<PackedSpan>.None();
+        self.spanCount = 0;
+        self.snapshot = Option<ByteArray>.None();
+        self.count = 0;
+    }
+
+    fn setClip(self: PackedBatch, clip: macos.Scissor) throws(Error) {
+        if self.closed
+            || self.rendering
+            || clip.x < 0
+            || clip.y < 0
+            || clip.width < 1
+            || clip.height < 1
+            || clip.x > self.width
+            || clip.y > self.height
+            || clip.width > self.width - clip.x
+            || clip.height > self.height - clip.y {
+            throw error(1, "invalid packed quad clip");
+        }
+        if self.clip.x != clip.x
+            || self.clip.y != clip.y
+            || self.clip.width != clip.width
+            || self.clip.height != clip.height {
+            self.clipVersion = self.clipVersion + 1;
+            self.clip = clip;
+        }
+    }
+
+    private fn add(
+        self: PackedBatch,
+        texture: macos.Texture,
+        id: Int,
+        area: geometry.Pixels,
+        source: geometry.Pixels,
+        rgb: Int,
+        alpha: Float
+    ) throws(Error) {
+        if self.closed || self.rendering || self.width == 0 || self.count >= self.capacity {
+            throw error(1, "packed quad capacity or state is invalid");
+        }
+        let next = encode(area, source, rgb, alpha, self.width, self.height);
+        var grouped = false;
+        switch self.lastSpan {
+            case Option.Some(last): {
+                if last.textureId == id && last.clipVersion == self.clipVersion {
+                    last.count = last.count + 1;
+                    grouped = true;
+                }
+            }
+            case Option.None: {}
+        }
+        if !grouped {
+            let span = PackedSpan(
+                texture: texture,
+                textureId: id,
+                clip: self.clip,
+                clipVersion: self.clipVersion,
+                first: self.count,
+                count: 1
+            );
+            self.spans = rinzu.list.append(self.spans, span);
+            self.lastSpan = Option<PackedSpan>.Some(value: span);
+            self.spanCount = self.spanCount + 1;
+            if rinzu.list.length(self.spans) == blockSize {
+                self.spanBlocks = rinzu.list.append(self.spanBlocks, self.spans);
+                self.spans = [];
+            }
+        }
+        self.records = rinzu.list.append(self.records, next);
+        if rinzu.list.length(self.records) == blockSize {
+            self.recordBlocks = rinzu.list.append(self.recordBlocks, rinzu.bytes.concatAll(self.records));
+            self.records = [];
+        }
+        self.snapshot = Option<ByteArray>.None();
+        self.count = self.count + 1;
+    }
+
+    fn fill(self: PackedBatch, area: geometry.Pixels, rgb: Int, alpha: Float) throws(Error) {
+        self.add(self.white, self.whiteId, area, self.whiteSource, rgb, alpha);
+    }
+
+    fn image(self: PackedBatch, region: atlas.AtlasRegion, area: geometry.Pixels, rgb: Int, alpha: Float) throws(
+        Error
+    ) {
+        let pixels = region.bounds();
+        self.add(region.page.texture, region.page.textureId, area, pixels, rgb, alpha);
+    }
+
+    fn data(self: PackedBatch) throws(Error) -> ByteArray {
+        switch self.snapshot {
+            case Option.Some(value): {
+                return value;
+            }
+            case Option.None: {}
+        }
+        var parts = self.recordBlocks;
+        if rinzu.list.length(self.records) != 0 {
+            parts = rinzu.list.append(parts, rinzu.bytes.concatAll(self.records));
+        }
+        let bytes = rinzu.bytes.concatAll(parts);
+        self.snapshot = Option<ByteArray>.Some(value: bytes);
+        return bytes;
+    }
+
+    fn drawCallCount(self: PackedBatch) -> Int {
+        return self.spanCount;
+    }
+
+    private fn drawSpan(self: PackedBatch, command: macos.Command, span: PackedSpan) throws(Error) {
+        let clipped = command.setScissor(span.clip);
+        let texture = command.setFragmentTexture(0, span.texture);
+        let sampler = command.setFragmentSampler(0, self.sampler);
+        let drawn = command.drawTriangles(span.first * 6, span.count * 6);
+    }
+
+    private fn encodeNow(self: PackedBatch, command: macos.Command, format: Int) throws(Error) -> Int {
+        if self.closed || self.width == 0 || (format != macos.pixelRGBA8 && format != macos.pixelBGRA8) {
+            throw error(1, "invalid packed quad render target");
+        }
+        let bytes = self.data();
+        if rinzu.bytes.length(bytes) != self.count * stride {
+            throw error(1, "invalid packed quad byte extent");
+        }
+        let uploaded = self.buffer.write(0, bytes);
+        self.uploads = self.uploads + 1;
+        self.uploadedBytes = self.uploadedBytes + rinzu.bytes.length(bytes);
+        let bound = command.setVertexBuffer(0, self.buffer, 0);
+        var pipeline = self.rgba;
+        if format == macos.pixelBGRA8 {
+            pipeline = self.bgra;
+        }
+        let installed = command.setRenderPipeline(pipeline);
+        for block in self.spanBlocks {
+            for span in block {
+                self.drawSpan(command, span);
+            }
+        }
+        for pending in self.spans {
+            self.drawSpan(command, pending);
+        }
+        return self.spanCount;
+    }
+
+    /// An external pass owns abandon/wait before reset or destroy, like SDK Batch2D.encode.
+    fn encode(self: PackedBatch, command: macos.Command, format: Int) throws(Error) -> Int {
+        self.ready();
+        return self.encodeNow(command, format);
+    }
+
+    async fn render(self: PackedBatch, surface: macos.View, clear: macos.Color) throws(Error) -> Int {
+        self.ready();
+        self.rendering = true;
+        var submitted = false;
+        try {
+            let begun = self.command.beginRenderMatching(surface, clear, self.width, self.height);
+            let encoded = self.encodeNow(self.command, macos.pixelBGRA8);
+            try {}
+            finally {
+                let committed = self.command.commit();
+                submitted = true;
+            }
+        }
+        finally {
+            try {
+                if submitted {
+                    let completed = await self.command.wait();
+                }
+                else {
+                    await settle(self.command);
+                }
+            }
+            finally {
+                self.rendering = false;
+            }
+        }
+        return 0;
+    }
+
+    async fn renderTexture(self: PackedBatch, texture: macos.Texture, clear: macos.Color) throws(Error) -> Int {
+        self.ready();
+        let info = texture.info();
+        if info.width != self.width || info.height != self.height {
+            throw error(1, "packed quad target extent mismatch");
+        }
+        self.rendering = true;
+        var submitted = false;
+        try {
+            let begun = self.command.beginRenderTexture(texture, clear);
+            let encoded = self.encodeNow(self.command, info.format);
+            try {}
+            finally {
+                let committed = self.command.commit();
+                submitted = true;
+            }
+        }
+        finally {
+            try {
+                if submitted {
+                    let completed = await self.command.wait();
+                }
+                else {
+                    await settle(self.command);
+                }
+            }
+            finally {
+                self.rendering = false;
+            }
+        }
+        return 0;
+    }
+
+    fn destroy(self: PackedBatch) throws(Error) {
+        if !self.closed {
+            self.ready();
+            self.closed = true;
+            self.records = [];
+            self.recordBlocks = [];
+            self.spans = [];
+            self.spanBlocks = [];
+            self.lastSpan = Option<PackedSpan>.None();
+            self.spanCount = 0;
+            self.snapshot = Option<ByteArray>.None();
+            retire(self.resources);
+        }
+    }
+}
+
+/// Failed commit may have submitted GPU work before reporting an OS exception.
+/// abandon is idempotent on idle/recording commands; only a submitted command is busy.
+async fn settle(command: macos.Command) throws(Error) {
+    var submitted = false;
+    try {
+        let abandoned = command.abandon();
+    }
+    catch errors {
+        for problem in errors {
+            if err.nativeStatus(problem) != Option<Int>.Some(value: -7803)
+                && err.code(problem) != Option<Int>.Some(value: -7803) {
+                throw problem;
+            }
+        }
+        submitted = true;
+    }
+    if submitted {
+        let completed = await command.wait();
+    }
+}
+
+fn test_packed_wire_byte_order_bounds_and_alpha() throws(Error) {
+    let area: geometry.Pixels = {
+        x = -1,
+        y = 2,
+        width = 3,
+        height = 4
+    };
+    let source: geometry.Pixels = {
+        x = 5,
+        y = 6,
+        width = 7,
+        height = 8
+    };
+    rinzu.testing.assertEqual<ByteArray>(
+        encode(area, source, 0x112233, 0.5, 9, 10),
+        rinzu.bytes.from(
+            b"\xff\xff\xff\xff\x02\x00\x00\x00\x03\x00\x00\x00\x04\x00\x00\x00\x05\x00\x06\x00\x07\x00\x08\x00\x80\x33\x22\x11\x09\x00\x0a\x00"
+        ),
+        "signed device origins, unsigned atlas bounds, RGBA and viewport have fixed little-endian offsets"
+    );
+    let boundary = encode(
+        {
+            x = -65535,
+            y = 65535,
+            width = 65535,
+            height = 65535
+        },
+        {
+            x = 65535,
+            y = 65535,
+            width = 65535,
+            height = 65535
+        },
+        0xffffff,
+        0.0,
+        32768,
+        32768
+    );
+    rinzu.testing.assertEqual<Int>(rinzu.bytes.length(boundary), stride, "legal extrema keep one 32-byte record");
+    rinzu.testing.assertEqual<ByteArray>(
+        util.bytes(boundary, 28, 32),
+        rinzu.bytes.from(b"\x00\x80\x00\x80"),
+        "viewport halves retain their unsigned high bits"
+    );
+    for bad in [{ ...area, x = -65536 }, { ...area, width = 0 }, { ...area, height = 65536 }] {
+        var rejected = false;
+        try {
+            let bytes = encode(bad, source, 0xffffff, 1.0, 9, 10);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid geometry is rejected before storage mutation");
+    }
+    for alpha in [-0.1, 1.1] {
+        var rejected = false;
+        try {
+            let bytes = encode(area, source, 0xffffff, alpha, 9, 10);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "out-of-range alpha is rejected");
+    }
+}
+
+fn legacyScene(batch: macos.Batch2D, mask: atlas.AtlasRegion, colored: atlas.AtlasRegion) throws(Error) {
+    batch.reset(8, 8);
+    batch.setFilter(macos.filterNearest);
+    batch.fillRect(
+        macos.Rect(x: 0.0, y: 0.0, width: 8.0, height: 8.0),
+        macos.Color(red: 17.0 / 255.0, green: 34.0 / 255.0, blue: 51.0 / 255.0, alpha: 1.0)
+    );
+    batch.imageRegion(
+        mask.page.texture,
+        macos.Rect(x: -1.0, y: 0.0, width: 4.0, height: 4.0),
+        mask.uv(),
+        macos.Color(red: 1.0, green: 0.0, blue: 1.0, alpha: 1.0)
+    );
+    batch.imageRegion(
+        colored.page.texture,
+        macos.Rect(x: 2.0, y: 1.0, width: 4.0, height: 4.0),
+        colored.uv(),
+        macos.Color(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.5)
+    );
+    batch.setClip(macos.Scissor(x: 4, y: 0, width: 4, height: 8));
+    batch.fillRect(
+        macos.Rect(x: 0.0, y: 0.0, width: 8.0, height: 8.0),
+        macos.Color(red: 0.0, green: 1.0, blue: 1.0, alpha: 0.5)
+    );
+    batch.setClip(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
+    batch.fillRect(
+        macos.Rect(x: 7.0, y: 7.0, width: 1.0, height: 1.0),
+        macos.Color(red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0)
+    );
+}
+
+fn compactScene(batch: PackedBatch, mask: atlas.AtlasRegion, colored: atlas.AtlasRegion) throws(Error) {
+    batch.reset(8, 8);
+    batch.fill(
+        {
+            x = 0,
+            y = 0,
+            width = 8,
+            height = 8
+        },
+        0x112233,
+        1.0
+    );
+    batch.image(
+        mask,
+        {
+            x = -1,
+            y = 0,
+            width = 4,
+            height = 4
+        },
+        0xff00ff,
+        1.0
+    );
+    batch.image(
+        colored,
+        {
+            x = 2,
+            y = 1,
+            width = 4,
+            height = 4
+        },
+        0xffffff,
+        0.5
+    );
+    batch.setClip(macos.Scissor(x: 4, y: 0, width: 4, height: 8));
+    batch.fill(
+        {
+            x = 0,
+            y = 0,
+            width = 8,
+            height = 8
+        },
+        0x00ffff,
+        0.5
+    );
+    batch.setClip(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
+    batch.fill(
+        {
+            x = 7,
+            y = 7,
+            width = 1,
+            height = 1
+        },
+        0xff0000,
+        1.0
+    );
+}
+
+fn required(region: Option<atlas.AtlasRegion>) throws(Error) -> atlas.AtlasRegion {
+    switch region {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "missing packed test atlas region");
+        }
+    }
+}
+
+async fn test_packed_gpu_parity_leases_capacity_and_cleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let storage = atlas.Atlas.create(device, 8, 320);
+        try {
+            let mask = required(storage.upload(2, 2, false, rinzu.bytes.from(b"\xff\x80\x00\x40")));
+            let colored = required(
+                storage.upload(
+                    2,
+                    2,
+                    true,
+                    rinzu.bytes.from(b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\x40\x20\x00\x80")
+                )
+            );
+            let legacy = device.batch2D(8);
+            try {
+                let batch = PackedBatch.create(device, 8);
+                try {
+                    for format in [macos.pixelRGBA8, macos.pixelBGRA8] {
+                        let target = device.texture2D(8, 8, format, macos.textureRenderTarget);
+                        try {
+                            let clear = macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0);
+                            legacyScene(legacy, mask, colored);
+                            let old = await legacy.renderTexture(target, clear);
+                            let expected = target.read(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
+                            compactScene(batch, mask, colored);
+                            let owned = batch.data();
+                            rinzu.testing.assertTrue(
+                                batch.count == 5 && rinzu.bytes.length(owned) == 160 && batch.drawCallCount() == 5,
+                                "clip changes and texture order retain independent spans and 32-byte records"
+                            );
+                            let drawn = await batch.renderTexture(target, clear);
+                            let actual = target.read(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
+                            var offset = 0;
+                            while offset < rinzu.bytes.length(actual) {
+                                let delta = util.byte(actual, offset) - util.byte(expected, offset);
+                                rinzu.testing.assertTrue(
+                                    delta >= -1 && delta <= 1,
+                                    "RGBA/BGRA, R8/color, negative origin, clipping and overlap match legacy Metal within one channel"
+                                );
+                                offset = offset + 1;
+                            }
+                            let warm = await batch.renderTexture(target, clear);
+                            rinzu.testing.assertEqual<ByteArray>(
+                                target.read(macos.Scissor(x: 0, y: 0, width: 8, height: 8)),
+                                actual,
+                                "unchanged packed stream renders byte-identically"
+                            );
+                            let command = device.command();
+                            try {
+                                await settle(command);
+                                let begun = command.beginRenderTexture(target, clear);
+                                let encoded = batch.encode(command, format);
+                                var resetRejected = false;
+                                var destroyRejected = false;
+                                try {
+                                    batch.reset(8, 8);
+                                }
+                                catch [problem: Error, ...rest] {
+                                    resetRejected = true;
+                                }
+                                try {
+                                    batch.destroy();
+                                }
+                                catch [problem: Error, ...rest] {
+                                    destroyRejected = true;
+                                }
+                                rinzu.testing.assertTrue(
+                                    resetRejected && destroyRejected && batch.count == 5,
+                                    "physical GPU leases reject reset and destruction without changing the stream"
+                                );
+                                await settle(command);
+                                let again = command.beginRenderTexture(target, clear);
+                                let reencoded = batch.encode(command, format);
+                                let committed = command.commit();
+                                await settle(command);
+                            }
+                            finally {
+                                let commandRetired = command.destroy();
+                            }
+                            batch.reset(8, 8);
+                            rinzu.testing.assertEqual<Int>(
+                                rinzu.bytes.length(owned),
+                                160,
+                                "a recorded snapshot stays owned across reset"
+                            );
+                            var index = 0;
+                            while index < 8 {
+                                batch.fill(
+                                    {
+                                        x = index,
+                                        y = 0,
+                                        width = 1,
+                                        height = 1
+                                    },
+                                    index,
+                                    1.0
+                                );
+                                index = index + 1;
+                            }
+                            var rejected = false;
+                            try {
+                                batch.fill(
+                                    {
+                                        x = 0,
+                                        y = 0,
+                                        width = 1,
+                                        height = 1
+                                    },
+                                    0,
+                                    1.0
+                                );
+                            }
+                            catch [problem: Error, ...rest] {
+                                rejected = true;
+                            }
+                            rinzu.testing.assertTrue(
+                                rejected && batch.count == 8 && rinzu.bytes.length(batch.data()) == 256,
+                                "capacity rejection preserves all admitted instances"
+                            );
+                        }
+                        finally {
+                            let targetRetired = target.destroy();
+                        }
+                    }
+                }
+                finally {
+                    batch.destroy();
+                    batch.destroy();
+                }
+            }
+            finally {
+                legacy.destroy();
+            }
+        }
+        finally {
+            storage.close();
+        }
+        let before = macos.statistics();
+        let maximum = PackedBatch.create(device, 65536);
+        try {
+            let allocated = macos.statistics();
+            rinzu.testing.assertEqual<Int>(
+                allocated.bufferBytes - before.bufferBytes,
+                2097152,
+                "maximum stream allocates 2 MiB rather than six expanded vertices per quad"
+            );
+            maximum.reset(256, 256);
+            var index = 0;
+            while index < 65536 {
+                maximum.fill(
+                    {
+                        x = index % 256,
+                        y = index / 256,
+                        width = 1,
+                        height = 1
+                    },
+                    index,
+                    1.0
+                );
+                index = index + 1;
+            }
+            rinzu.testing.assertTrue(
+                maximum.count == 65536 && rinzu.bytes.length(maximum.data()) == 2097152 && maximum.drawCallCount() == 1,
+                "maximum stream is bounded and one ordered span"
+            );
+            let target = device.texture2D(256, 256, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                let rendered = await maximum.renderTexture(
+                    target,
+                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    target.read(macos.Scissor(x: 255, y: 255, width: 1, height: 1)),
+                    rinzu.bytes.from(b"\x00\xff\xff\xff"),
+                    "the final instance expands from its global vertex ID without reading beyond the stream"
+                );
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            maximum.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let remaining = macos.statistics();
+    rinzu.testing.assertTrue(
+        remaining.sessions == 0
+            && remaining.textures == 0
+            && remaining.bufferBytes == 0
+            && remaining.commands == 0
+            && remaining.pipelines == 0
+            && remaining.samplers == 0,
+        "packed resources retire after GPU settlement"
+    );
+}
+
+async fn test_packed_block_boundaries_keep_order_and_coalescing() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let batch = PackedBatch.create(device, 132);
+        try {
+            let target = device.texture2D(2, 65, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                batch.reset(2, 65);
+                rinzu.testing.assertTrue(
+                    rinzu.bytes.length(batch.data()) == 0 && batch.drawCallCount() == 0,
+                    "an empty blocked stream has an owned empty snapshot"
+                );
+                var expected: List<ByteArray> = [];
+                var snapshots: List<ByteArray> = [];
+                var index = 0;
+                while index < 130 {
+                    let area: geometry.Pixels = {
+                        x = index % 2,
+                        y = index / 2,
+                        width = 1,
+                        height = 1
+                    };
+                    batch.setClip(macos.Scissor(x: index % 2, y: 0, width: 1, height: 65));
+                    batch.fill(area, 0x120000 + index, 1.0);
+                    if index == 63 || index == 127 {
+                        // The last span has just moved into a completed block.
+                        batch.fill(area, 0x120000 + index, 1.0);
+                    }
+                    if index == 0
+                        || index == 62
+                        || index == 63
+                        || index == 64
+                        || index == 126
+                        || index == 127
+                        || index == 128
+                        || index == 129 {
+                        let saved = batch.data();
+                        rinzu.testing.assertEqual<Int>(
+                            rinzu.bytes.length(saved),
+                            batch.count * stride,
+                            "partial and completed record blocks materialize the exact admitted extent"
+                        );
+                        snapshots = rinzu.list.append(snapshots, saved);
+                    }
+                    expected = rinzu.list.append(
+                        expected,
+                        rinzu.bytes.from([CUInt8(0x12), CUInt8(0), CUInt8(index), CUInt8(255)])
+                    );
+                    index = index + 1;
+                }
+                rinzu.testing.assertTrue(
+                    batch.count == 132 && batch.drawCallCount() == 130,
+                    "two completed span blocks preserve coalescing at both boundaries"
+                );
+                let rendered = await batch.renderTexture(
+                    target,
+                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    target.read(macos.Scissor(x: 0, y: 0, width: 2, height: 65)),
+                    rinzu.bytes.concatAll(expected),
+                    "every pixel keeps its record offset, clip and paint order across blocks"
+                );
+                batch.reset(2, 65);
+                for savedFrame in snapshots {
+                    rinzu.testing.assertTrue(
+                        rinzu.bytes.length(savedFrame) >= stride,
+                        "all prefix snapshots survive later appends, block sealing and reset"
+                    );
+                    rinzu.testing.assertEqual<ByteArray>(
+                        util.bytes(savedFrame, 24, 28),
+                        rinzu.bytes.from(b"\xff\x00\x00\x12"),
+                        "prefix bytes remain immutable"
+                    );
+                }
+                batch.fill(
+                    {
+                        x = 1,
+                        y = 64,
+                        width = 1,
+                        height = 1
+                    },
+                    0xffffff,
+                    1.0
+                );
+                let cleared = await batch.renderTexture(
+                    target,
+                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                );
+                rinzu.testing.assertTrue(
+                    batch.count == 1 && batch.drawCallCount() == 1,
+                    "reset retires both completed and pending span blocks"
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    target.read(macos.Scissor(x: 0, y: 0, width: 1, height: 1)),
+                    rinzu.bytes.from(b"\x00\x00\x00\xff"),
+                    "no old draw survives reset"
+                );
+            }
+            finally {
+                let retiredTarget = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let remaining = macos.statistics();
+    rinzu.testing.assertTrue(
+        remaining.sessions == 0
+            && remaining.bufferBytes == 0
+            && remaining.textures == 0
+            && remaining.commands == 0
+            && remaining.pipelines == 0
+            && remaining.samplers == 0,
+        "blocked stream resources retire completely"
+    );
+}
+
+export PackedBatch;
+export PackedSpan;

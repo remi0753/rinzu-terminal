@@ -15,6 +15,10 @@ import "geometry.rinzu" as geometry;
 import "glyph-cache.rinzu" as caching;
 import "presentation.rinzu" as presentation;
 import "presentation-clock.rinzu" as timing;
+import "decoration.rinzu" as decoration;
+import "paint.rinzu" as painting;
+import "packed.rinzu" as packing;
+import "packed-canvas.rinzu" as canvas;
 
 let cellWidth = 8;
 
@@ -22,7 +26,7 @@ let cellHeight = 16;
 
 let inset = 6;
 
-// Two quads per cell, a clear and a cursor fit in the SDK's 65,536-quad batch.
+// Two quads per cell, one decoration per row, clear/cursor/bell: at most 65,411.
 let maximumRows = 128;
 
 let maximumColumns = 255;
@@ -41,14 +45,17 @@ fn rectangle(pixels: geometry.Pixels) -> macos.Rect {
 }
 
 /// One renderer owns its font grid and a bounded, frame-pinned glyph cache.
-/// Canvas2D settles the previous physical GPU frame before calling draw again.
+/// PackedCanvas settles the previous physical GPU frame before calling draw again.
 class Renderer {
+    private const device: macos.Device,
+    private surface: Option<canvas.PackedCanvas>,
     const fonts: shaping.FontBook,
     const shapes: shaping.ShapeCache,
     private const state: presentation.Presentation,
     const presentationClock: timing.PresentationClock,
     const cache: caching.GlyphCache,
     private const lineThickness: Float,
+    private const underlinePosition: Float,
     const grid: geometry.Grid
 
     fn create(session: macos.Session, device: macos.Device) throws(Error) -> Renderer {
@@ -67,12 +74,15 @@ class Renderer {
                 let metrics = sample.metrics();
                 let face = regular.metrics();
                 let renderer = Renderer(
+                    device: device,
+                    surface: Option<canvas.PackedCanvas>.None(),
                     fonts: fonts,
                     shapes: shaping.ShapeCache.create(fonts),
                     state: presentation.Presentation.create(),
                     presentationClock: timing.PresentationClock.create(),
                     cache: caching.GlyphCache.create(device, regular, fonts.font(1)),
                     lineThickness: face.underlineThickness,
+                    underlinePosition: face.underlinePosition,
                     grid: geometry.Grid.create(
                         metrics.width,
                         face.ascent + face.descent + face.leading,
@@ -101,6 +111,40 @@ class Renderer {
             self.synchronize(now);
         }
         return changed;
+    }
+
+    fn canvas(self: Renderer, scope: macos.UiScope, frame: macos.Rect) throws(Error) -> canvas.PackedCanvas {
+        switch self.surface {
+            case Option.Some(existing): {
+                throw error(1, "renderer already owns a canvas");
+            }
+            case Option.None: {}
+        }
+        // Adopt before Source job admission, also covering an unreceived return.
+        try {}
+        finally {
+            self.surface = Option<canvas.PackedCanvas>.Some(
+                value: canvas.PackedCanvas.create(scope, self.device, frame)
+            );
+        }
+        switch self.surface {
+            case Option.Some(output): {
+                let started = scope.start(
+                    async fn (job: macos.UiJob) {
+                        await output.run(
+                            job,
+                            async fn (info: macos.FrameInfo, batch: packing.PackedBatch) {
+                                self.drawPacked(info, batch);
+                            }
+                        );
+                    }
+                );
+                return output;
+            }
+            case Option.None: {
+                throw error(1, "packed canvas acquisition failed");
+            }
+        }
     }
 
     fn waiting(self: Renderer) -> Bool {
@@ -174,21 +218,29 @@ class Renderer {
 
     private fn paint(
         self: Renderer,
-        batch: macos.Batch2D,
+        batch: painting.Paint,
         frame: terminal.Frame,
         scale: Float,
-        width: Float,
-        height: Float
+        width: Int,
+        height: Int
     ) throws(Error) {
         self.cache.begin(scale);
-        batch.setFilter(macos.filterNearest);
-        batch.fillRect(macos.Rect(x: 0.0, y: 0.0, width: width, height: height), color(frame.background, 1.0));
+        batch.fill(
+            {
+                x = 0,
+                y = 0,
+                width = width,
+                height = height
+            },
+            frame.background,
+            1.0
+        );
         var y = 0;
         for row in frame.rows {
             for cell in row.cells {
                 if cell.background != frame.background {
                     let pixels = self.grid.cell(y, cell.column, cell.columns, scale);
-                    batch.fillRect(rectangle(pixels), color(cell.background, 1.0));
+                    batch.fill(pixels, cell.background, 1.0);
                 }
             }
             y = y + 1;
@@ -196,15 +248,19 @@ class Renderer {
         let cursor = frame.cursor;
         let cursorDrawn = cursor.visible && self.presentationClock.cursorDrawn();
         if cursorDrawn {
-            var rect = rectangle(self.grid.cell(cursor.row, cursor.column, cursor.columns, scale));
-            let stroke = Float(geometry.ceiling(scale));
+            var rect = self.grid.cell(cursor.row, cursor.column, cursor.columns, scale);
+            let stroke = geometry.ceiling(scale);
             if cursor.shape == 1 {
-                rect = macos.Rect(x: rect.x, y: rect.y + rect.height - stroke, width: rect.width, height: stroke);
+                rect = {
+                    ...rect,
+                    y = rect.y + rect.height - stroke,
+                    height = stroke
+                };
             }
             else if cursor.shape == 2 {
-                rect = macos.Rect(x: rect.x, y: rect.y, width: stroke, height: rect.height);
+                rect = { ...rect, width = stroke };
             }
-            batch.fillRect(rect, color(cursor.color, 1.0));
+            batch.fill(rect, cursor.color, 1.0);
         }
         y = 0;
         for row in frame.rows {
@@ -233,14 +289,45 @@ class Renderer {
             }
             y = y + 1;
         }
+        y = 0;
+        for row in frame.rows {
+            switch decoration.plan(
+                self.grid,
+                y,
+                frame.columns,
+                scale,
+                self.underlinePosition,
+                self.lineThickness,
+                row.cells,
+                self.presentationClock.textDrawn(),
+                cursor,
+                cursorDrawn
+            ) {
+                case Option.Some(layer): {
+                    let raster = self.cache.decoration(layer);
+                    batch.image(raster.region, self.grid.cell(y, 0, frame.columns, scale), 0xffffff, 1.0);
+                }
+                case Option.None: {}
+            }
+            y = y + 1;
+        }
         if self.presentationClock.bellActive() {
-            batch.fillRect(macos.Rect(x: 0.0, y: 0.0, width: width, height: height), color(0xffffff, 48.0 / 255.0));
+            batch.fill(
+                {
+                    x = 0,
+                    y = 0,
+                    width = width,
+                    height = height
+                },
+                0xffffff,
+                48.0 / 255.0
+            );
         }
     }
 
     private fn paintRaster(
         self: Renderer,
-        batch: macos.Batch2D,
+        batch: painting.Paint,
         raster: caching.Raster,
         cell: vt.PaintCell,
         cursor: vt.PaintCursor,
@@ -274,11 +361,16 @@ class Renderer {
             originX = self.grid.x(cell.column, scale);
             originY = self.grid.y(row, scale);
         }
-        batch.imageRegion(
-            region.page.texture,
-            macos.Rect(x: Float(originX), y: Float(originY), width: Float(region.width), height: Float(region.height)),
-            region.uv(),
-            color(foreground, alpha)
+        batch.image(
+            region,
+            {
+                x = originX,
+                y = originY,
+                width = region.width,
+                height = region.height
+            },
+            foreground,
+            alpha
         );
     }
 
@@ -286,26 +378,254 @@ class Renderer {
         frame.usePixels();
         switch self.state.frame() {
             case Option.Some(snapshot): {
-                self.paint(frame.batch, snapshot, frame.info.scale, Float(frame.info.width), Float(frame.info.height));
+                self.paint(
+                    painting.Paint.original(frame.batch),
+                    snapshot,
+                    frame.info.scale,
+                    frame.info.width,
+                    frame.info.height
+                );
             }
             case Option.None: {}
         }
     }
 
-    fn close(self: Renderer) {
+    fn drawPacked(self: Renderer, info: macos.FrameInfo, batch: packing.PackedBatch) throws(Error) {
+        switch self.state.frame() {
+            case Option.Some(snapshot): {
+                self.paint(painting.Paint.compact(batch), snapshot, info.scale, info.width, info.height);
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn close(self: Renderer) throws(Error) {
         self.presentationClock.close();
         self.state.close();
         try {
-            self.cache.close();
+            switch self.surface {
+                case Option.Some(output): {
+                    output.destroy();
+                    self.surface = Option<canvas.PackedCanvas>.None();
+                }
+                case Option.None: {}
+            }
         }
         finally {
             try {
-                self.shapes.close();
+                self.cache.close();
             }
             finally {
-                self.fonts.close();
+                try {
+                    self.shapes.close();
+                }
+                finally {
+                    self.fonts.close();
+                }
             }
         }
+    }
+}
+
+/// Shared by the unit gate and the JIT/relocated-AOT readback corpus.
+async fn decorationScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let core = vt.Terminal.create(2, 12);
+    let renderer = Renderer.create(session, device);
+    try {
+        core.feed(
+            rinzu.string.encodeUtf8(
+                "\u{1b}[?25l\u{1b}[38;2;255;0;0;58;2;0;255;0;53;9m\u{1b}[4:1m  \u{1b}[4:2m  \u{1b}[4:3m  \u{1b}[4:4m  \u{1b}[4:5m  \r\n\u{1b}[2;4:2m  \u{1b}[8m  \u{1b}[28;5m  \u{1b}[0m"
+            )
+        );
+        let frame = core.frame();
+        let changed = renderer.update(frame);
+        let batch = device.batch2D(128);
+        try {
+            let width = 256;
+            let height = 96;
+            let target = device.texture2D(width, height, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                var first = rinzu.bytes.from(b"");
+                var rasterized = 0;
+                var shaped = 0;
+                var iteration = 0;
+                while iteration < 2 {
+                    batch.reset(width, height);
+                    renderer.draw(
+                        macos.Frame2D(
+                            info: macos.FrameInfo(
+                                sequence: iteration + 1,
+                                width: width,
+                                height: height,
+                                scale: Float(scale),
+                                time: 0.0,
+                                delta: 0.0
+                            ),
+                            batch: batch,
+                            width: Float(width) / Float(scale),
+                            height: Float(height) / Float(scale)
+                        )
+                    );
+                    let drawn = await batch.renderTexture(target, color(0, 1.0));
+                    let actual = target.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
+                    if iteration == 0 {
+                        first = actual;
+                        rasterized = renderer.cache.rasterized;
+                        shaped = renderer.shapes.shaped;
+                        let regular = renderer.fonts.font(0);
+                        let face = regular.metrics();
+                        var row = 0;
+                        while row < 2 {
+                            let paintRow = util.get(frame.rows, row);
+                            switch decoration.plan(
+                                renderer.grid,
+                                row,
+                                frame.columns,
+                                Float(scale),
+                                face.underlinePosition,
+                                face.underlineThickness,
+                                paintRow.cells,
+                                true,
+                                frame.cursor,
+                                false
+                            ) {
+                                case Option.Some(layer): {
+                                    let pixels = layer.raster();
+                                    let area = renderer.grid.cell(row, 0, frame.columns, Float(scale));
+                                    let readback = target.read(
+                                        macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height)
+                                    );
+                                    var offset = 0;
+                                    var ink = false;
+                                    while offset < rinzu.bytes.length(pixels) {
+                                        var channel = 0;
+                                        while channel < 3 {
+                                            let expected = util.byte(pixels, offset + channel);
+                                            rinzu.testing.assertEqual<Int>(
+                                                util.byte(readback, offset + channel),
+                                                expected,
+                                                "decoration Metal pixels match the premultiplied CPU row over black"
+                                            );
+                                            ink = ink || expected != 0;
+                                            channel = channel + 1;
+                                        }
+                                        rinzu.testing.assertEqual<Int>(
+                                            util.byte(readback, offset + 3),
+                                            255,
+                                            "opaque final target alpha"
+                                        );
+                                        offset = offset + 4;
+                                    }
+                                    rinzu.testing.assertTrue(
+                                        ink,
+                                        "both ordinary and faint decoration rows contain ink"
+                                    );
+                                }
+                                case Option.None: {
+                                    throw error(1, "missing parsed decoration row");
+                                }
+                            }
+                            row = row + 1;
+                        }
+                    }
+                    else {
+                        rinzu.testing.assertEqual<ByteArray>(actual, first, "warm decoration frame is byte identical");
+                        rinzu.testing.assertTrue(
+                            renderer.cache.rasterized == rasterized && renderer.shapes.shaped == shaped,
+                            "decoration frames reuse glyph, shape and row rasters"
+                        );
+                    }
+                    iteration = iteration + 1;
+                }
+                let packed = packing.PackedBatch.create(device, 128);
+                try {
+                    let packedRasterized = renderer.cache.rasterized;
+                    let packedShaped = renderer.shapes.shaped;
+                    var compact = rinzu.bytes.from(b"");
+                    var pass = 0;
+                    while pass < 2 {
+                        packed.reset(width, height);
+                        renderer.drawPacked(
+                            macos.FrameInfo(
+                                sequence: pass + 1,
+                                width: width,
+                                height: height,
+                                scale: Float(scale),
+                                time: 0.0,
+                                delta: 0.0
+                            ),
+                            packed
+                        );
+                        let packedRendered = await packed.renderTexture(target, color(0, 1.0));
+                        let packedPixels = target.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
+                        if pass == 0 {
+                            compact = packedPixels;
+                            comparePacked(packedPixels, first);
+                        }
+                        else {
+                            rinzu.testing.assertEqual<ByteArray>(
+                                packedPixels,
+                                compact,
+                                "packed decoration warm pixels are identical"
+                            );
+                        }
+                        rinzu.testing.assertTrue(
+                            renderer.cache.rasterized == packedRasterized && renderer.shapes.shaped == packedShaped,
+                            "switching paint backends preserves warm shape and raster identity"
+                        );
+                        pass = pass + 1;
+                    }
+                    return compact;
+                }
+                finally {
+                    packed.destroy();
+                }
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        renderer.close();
+        core.close();
+    }
+}
+
+async fn test_renderer_decoration_readback_and_cleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        for scale in [1, 2] {
+            let pixels = await decorationScene(session, device, scale);
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.textures == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textureBytes == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "decoration resources retire completely"
+    );
+}
+
+fn comparePacked(actual: ByteArray, expected: ByteArray) throws(Error) {
+    rinzu.testing.assertEqual<Int>(rinzu.bytes.length(actual), rinzu.bytes.length(expected), "packed readback extent");
+    var offset = 0;
+    while offset < rinzu.bytes.length(actual) {
+        let delta = util.byte(actual, offset) - util.byte(expected, offset);
+        rinzu.testing.assertTrue(delta >= -1 && delta <= 1, "packed and legacy pixels agree within one channel");
+        offset = offset + 1;
     }
 }
 
@@ -634,8 +954,15 @@ export inset;
 export maximumRows;
 export maximumColumns;
 export Renderer;
+export packing.PackedBatch;
+export packing.PackedSpan;
+export canvas.PackedCanvas;
+export decorationScene;
+export decoration.Layer;
+export decoration.Mark;
 export geometry.Grid;
 export caching.GlyphCache;
+export painting.Paint;
 export caching.Raster;
 export caching.RasterMetrics;
 export caching.Atlas;

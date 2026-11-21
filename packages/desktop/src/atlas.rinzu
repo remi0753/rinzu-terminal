@@ -3,6 +3,7 @@ import rinzu.list;
 import rinzu.macos as macos;
 import rinzu.testing;
 import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
 
 fn zeros(length: Int) -> ByteArray {
     var block = rinzu.bytes.from(b"\x00");
@@ -42,6 +43,7 @@ fn bucket(extent: Int, page: Int) -> Int {
 /// only by the cache owner after physical GPU settlement and frame unpinning.
 class AtlasPage {
     const texture: macos.Texture,
+    const textureId: Int,
     const width: Int,
     const height: Int,
     const slotWidth: Int,
@@ -56,6 +58,7 @@ class AtlasPage {
         -> AtlasPage {
         return AtlasPage(
             texture: texture,
+            textureId: texture.identity(),
             width: width,
             height: height,
             slotWidth: slotWidth,
@@ -110,10 +113,23 @@ class AtlasRegion {
     const slot: Int,
     const width: Int,
     const height: Int,
+    private const area: geometry.Pixels,
     private active: Bool
 
     fn create(page: AtlasPage, slot: Int, width: Int, height: Int) -> AtlasRegion {
-        return AtlasRegion(page: page, slot: slot, width: width, height: height, active: true);
+        return AtlasRegion(
+            page: page,
+            slot: slot,
+            width: width,
+            height: height,
+            area: {
+                x = slot % (page.width / page.slotWidth) * page.slotWidth + 1,
+                y = slot / (page.width / page.slotWidth) * page.slotHeight + 1,
+                width = width,
+                height = height
+            },
+            active: true
+        );
     }
 
     fn exists(region: Option<AtlasRegion>) -> Bool {
@@ -127,20 +143,23 @@ class AtlasRegion {
         }
     }
 
+    fn bounds(self: AtlasRegion) -> geometry.Pixels {
+        if !self.active || self.page.closed {
+            throw error(1, "terminal atlas region is retired");
+        }
+        return self.area;
+    }
+
     fn pixels(self: AtlasRegion) -> macos.Scissor {
-        return macos.Scissor(
-            x: self.slot % (self.page.width / self.page.slotWidth) * self.page.slotWidth + 1,
-            y: self.slot / (self.page.width / self.page.slotWidth) * self.page.slotHeight + 1,
-            width: self.width,
-            height: self.height
-        );
+        let area = self.bounds();
+        return macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height);
     }
 
     fn uv(self: AtlasRegion) -> macos.Rect {
         if !self.active || self.page.closed {
             throw error(1, "terminal atlas region is retired");
         }
-        let pixels = self.pixels();
+        let pixels = self.bounds();
         return macos.Rect(
             x: Float(pixels.x) / Float(self.page.width),
             y: Float(pixels.y) / Float(self.page.height),

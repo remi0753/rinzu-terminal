@@ -26,10 +26,8 @@ fn first(a: Int, b: Int) -> Int {
 fn blinking(frame: terminal.Frame) -> Bool {
     for row in frame.rows {
         for cell in row.cells {
-            if cell.text != ""
-                && cell.text != " "
-                && rinzu.number.bitAnd(cell.attrs, 64) != 0
-                && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
+            let ink = (cell.text != "" && cell.text != " ") || rinzu.number.bitAnd(cell.attrs, 1592) != 0;
+            if ink && rinzu.number.bitAnd(cell.attrs, 64) != 0 && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
                 return true;
             }
         }
@@ -285,6 +283,46 @@ fn test_presentation_deadlines_blink_bell_pause_and_resume() {
             !clock.cursorDrawn() && clock.nextDeadline() == 0,
             "close clears all presentation work"
         );
+    }
+    finally {
+        clock.close();
+        core.close();
+    }
+}
+
+fn test_decoration_only_blink_deadlines() throws(Error) {
+    let core = vt.Terminal.create(1, 4);
+    let clock = PresentationClock.create();
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[?25l\x1b[5m "));
+        clock.synchronize(core.frame(), 0);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "plain blinking spaces do not schedule invisible work");
+        core.feed(rinzu.bytes.from(b"\r\x1b[4m "));
+        clock.synchronize(core.frame(), 1);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 501, "decorated spaces own a text blink deadline");
+        rinzu.testing.assertTrue(clock.advance(501) && !clock.textDrawn(), "a decoration-only frame enters blink-off");
+        core.feed(rinzu.bytes.from(b"\r\x1b[8m "));
+        clock.synchronize(core.frame(), 502);
+        rinzu.testing.assertTrue(
+            clock.nextDeadline() == 0 && clock.textDrawn(),
+            "concealed decorations retire the text deadline"
+        );
+        core.feed(rinzu.bytes.from(b"\r\x1b[0;5;9m "));
+        clock.synchronize(core.frame(), 503);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 1003, "strike on a space also blinks");
+        let paused = clock.visibility(false, true, 504);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "hidden decoration has no deadline");
+        let resumed = clock.visibility(true, true, 505);
+        rinzu.testing.assertTrue(
+            clock.nextDeadline() == 1005 && clock.textDrawn(),
+            "decoration resumes with a fresh visible phase"
+        );
+        core.feed(rinzu.bytes.from(b"\r\x1b[0;5;53m "));
+        clock.synchronize(core.frame(), 506);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 1005, "overline preserves an active text phase");
+        core.feed(rinzu.bytes.from(b"\x1b[0m\x1b[2K"));
+        clock.synchronize(core.frame(), 507);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "clearing the last decoration retires the deadline");
     }
     finally {
         clock.close();

@@ -5,6 +5,9 @@ Run all repository formatters and their checks before running tests, as
 required by AGENTS.md. The runner stages inputs and owns all temporary
 applications, logs, reports, compiler caches and synthetic shell homes.
 It removes them and verifies removal on success and failure.
+Each isolated unit case checks and compiles its package again. With the local
+debug toolchain, a desktop case takes about two minutes; the runner allows up to
+one hour per unit package while retaining the three-minute limit per case.
 
 ```sh
 rinzu modules sync
@@ -36,6 +39,11 @@ The acceptance checks:
   display, wide Japanese cells, and SGR foreground color.
 - Presented Metal frames, window/grid/PTY resize, and application-mode
   cursor-key bytes read back by the shell.
+- The product's Rinzu packed quad stream and frame job, including drawable
+  mismatch retries and GPU settlement before close/quit/cancellation cleanup.
+  Focused GPU tests compare RGBA/BGRA, R8/color, clipping and alpha with the
+  previous SDK batch; they also check owned byte snapshots,
+  leased-buffer rejection and the full 65,536-quad capacity.
 - Sub-cell window resize, atomic synchronized output and release of a
   stalled synchronized update. [Rendering work](rendering.md) records
   these phase 4 additions and their focused tests.
@@ -45,6 +53,11 @@ The acceptance checks:
   `tools/test_cell_render.py` in JIT and relocated AOT at 1x/2x. That runner
   also compares multilingual run/cluster shaping, all four font styles,
   visible ink per corpus row, and warm shape/raster reuse.
+- All five SGR underline styles, independent underline color, strike and
+  overline with wide Japanese text from the real shell. The image corpus
+  compares decoration-only CPU/Metal rows at 1x/2x in JIT and relocated AOT,
+  including faint/conceal and warm reuse. Unit coverage separately verifies
+  decoration-only blink deadlines, pause/resume and retirement.
 - Cursor/text blink, visual-bell expiry without further output, hidden/occluded output
   with zero frames and presentation timers, visible-phase resume without bell
   replay, and a steady idle observation window with no requested frames.

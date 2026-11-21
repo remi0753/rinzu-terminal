@@ -1,0 +1,70 @@
+import rinzu.macos as macos;
+import "geometry.rinzu" as geometry;
+import "atlas.rinzu" as atlas;
+import "packed.rinzu" as packing;
+
+fn color(rgb: Int, alpha: Float) -> macos.Color {
+    return macos.Color(
+        red: Float(rgb / 65536 % 256) / 255.0,
+        green: Float(rgb / 256 % 256) / 255.0,
+        blue: Float(rgb % 256) / 255.0,
+        alpha: alpha
+    );
+}
+
+fn rect(area: geometry.Pixels) -> macos.Rect {
+    return macos.Rect(x: Float(area.x), y: Float(area.y), width: Float(area.width), height: Float(area.height));
+}
+
+/// The same terminal paint plan drives the legacy oracle and compact production path.
+class Paint {
+    private const legacy: Option<macos.Batch2D>,
+    private const packed: Option<packing.PackedBatch>
+
+    fn original(batch: macos.Batch2D) throws(Error) -> Paint {
+        batch.setFilter(macos.filterNearest);
+        return Paint(legacy: Option<macos.Batch2D>.Some(value: batch), packed: Option<packing.PackedBatch>.None());
+    }
+
+    fn compact(batch: packing.PackedBatch) -> Paint {
+        return Paint(legacy: Option<macos.Batch2D>.None(), packed: Option<packing.PackedBatch>.Some(value: batch));
+    }
+
+    fn fill(self: Paint, area: geometry.Pixels, rgb: Int, alpha: Float) throws(Error) {
+        switch self.legacy {
+            case Option.Some(batch): {
+                batch.fillRect(rect(area), color(rgb, alpha));
+                return;
+            }
+            case Option.None: {}
+        }
+        switch self.packed {
+            case Option.Some(batch): {
+                batch.fill(area, rgb, alpha);
+            }
+            case Option.None: {
+                throw error(1, "missing terminal paint backend");
+            }
+        }
+    }
+
+    fn image(self: Paint, region: atlas.AtlasRegion, area: geometry.Pixels, rgb: Int, alpha: Float) throws(Error) {
+        switch self.legacy {
+            case Option.Some(batch): {
+                batch.imageRegion(region.page.texture, rect(area), region.uv(), color(rgb, alpha));
+                return;
+            }
+            case Option.None: {}
+        }
+        switch self.packed {
+            case Option.Some(batch): {
+                batch.image(region, area, rgb, alpha);
+            }
+            case Option.None: {
+                throw error(1, "missing terminal paint backend");
+            }
+        }
+    }
+}
+
+export Paint;

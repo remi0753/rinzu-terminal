@@ -275,6 +275,44 @@ fn cellGeometry(frame: terminal.Frame) -> Bool {
     return false;
 }
 
+fn decorationStyles(frame: terminal.Frame) -> Bool {
+    for row in frame.rows {
+        if rinzu.string.find(rowText(row), "PH4:DECOR:SDCOH日", 0) != Option<Int>.None() {
+            var accepted = 0;
+            for cell in row.cells {
+                var style = 0;
+                if cell.text == "S" {
+                    style = 1;
+                }
+                else if cell.text == "D" {
+                    style = 2;
+                }
+                else if cell.text == "C" {
+                    style = 3;
+                }
+                else if cell.text == "O" {
+                    style = 4;
+                }
+                else if cell.text == "H" || cell.text == "日" {
+                    style = 5;
+                }
+                if cell.column >= 10 && style != 0 {
+                    if cell.attrs / 8 % 8 != style
+                        || rinzu.number.bitAnd(cell.attrs, 1536) != 1536
+                        || cell.foreground != 0xff0000
+                        || cell.underline != 0x00ff00
+                        || (cell.text == "日" && cell.columns != 2) {
+                        return false;
+                    }
+                    accepted = accepted + 1;
+                }
+            }
+            return accepted == 6;
+        }
+    }
+    return false;
+}
+
 class Result {
     asset: String,
     transcript: String,
@@ -307,6 +345,11 @@ async fn drive(pane: desktop.Pane, result: Result) {
     line("printf '\\033[32mPH4:%s\\033[0m\\n' 'CELLS:─█⣿\u{e0b0}\u{e0c0}'");
     await waitText(pane, "PH4:CELLS:─█⣿\u{e0b0}\u{e0c0}");
     expect(cellGeometry(pane.frame()), "synthetic and fallback scalars changed canonical cells");
+    line(
+        "printf '\\033[38;2;255;0;0;58;2;0;255;0;9;53;4:1mPH4:DECOR:S\\033[4:2mD\\033[4:3mC\\033[4:4mO\\033[4:5mH日\\033[0m\\n'"
+    );
+    await waitText(pane, "PH4:DECOR:SDCOH日");
+    expect(decorationStyles(pane.frame()), "SGR decorations and wide text did not reach the renderer frame");
     await presented(pane);
     while pane.output.drawing {
         await rinzu.timer.sleep(1);
@@ -356,7 +399,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);

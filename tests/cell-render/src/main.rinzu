@@ -1,5 +1,6 @@
 import rinzu.bytes;
 import "shaping.rinzu" as shaping;
+import "packed-profile.rinzu" as profile;
 import rinzu.error as err;
 import rinzu.io;
 import rinzu.macos as macos;
@@ -36,47 +37,45 @@ async fn save(path: String, data: ByteArray) {
     }
 }
 
-async fn scene(cache: desktop.GlyphCache, batch: macos.Batch2D, target: macos.Texture, scale: Int) -> ByteArray {
+async fn scene(cache: desktop.GlyphCache, batch: desktop.PackedBatch, target: macos.Texture, scale: Int) throws(Error)
+    -> ByteArray {
     let width = 31 * 7 * scale;
     let height = 14 * 15 * scale;
     batch.reset(width, height);
-    batch.setFilter(macos.filterNearest);
     cache.begin(Float(scale));
     var scalar = 0;
     var index = 0;
     while scalar <= 0xe0d4 {
         if cells.supports(scalar) {
             let raster = cache.cell(scalar, 7 * scale, 15 * scale, scale);
-            var red = 0.0;
-            var green = 0.0;
-            var blue = 0.0;
+            var rgb = 0;
             if index % 4 == 0 || index % 4 == 3 {
-                red = 1.0;
+                rgb = rgb + 0xff0000;
             }
             if index % 4 == 1 || index % 4 == 3 {
-                green = 1.0;
+                rgb = rgb + 0x00ff00;
             }
             if index % 4 == 2 || index % 4 == 3 {
-                blue = 1.0;
+                rgb = rgb + 0x0000ff;
             }
-            batch.imageRegion(
-                raster.region.page.texture,
-                macos.Rect(
-                    x: Float(index % 31 * 7 * scale),
-                    y: Float(index / 31 * 15 * scale),
-                    width: Float(7 * scale),
-                    height: Float(15 * scale)
-                ),
-                raster.region.uv(),
-                macos.Color(red: red, green: green, blue: blue, alpha: 1.0)
+            batch.image(
+                raster.region,
+                {
+                    x = index % 31 * 7 * scale,
+                    y = index / 31 * 15 * scale,
+                    width = 7 * scale,
+                    height = 15 * scale
+                },
+                rgb,
+                1.0
             );
             index = index + 1;
         }
         scalar = scalar + 1;
     }
     rinzu.testing.assertTrue(
-        index == 434 && batch.drawCallCount() == 1,
-        "the full synthetic corpus shares one single-channel atlas span"
+        index == 434 && batch.drawCallCount() == 1 && rinzu.bytes.length(batch.data()) == 13888,
+        "the full synthetic corpus shares one single-channel atlas span and 13,888 packed bytes"
     );
     let drawn = await batch.renderTexture(target, macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0));
     return target.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
@@ -91,6 +90,8 @@ async fn run() {
             let textPixels = await shaping.scene(session, device, textScale);
             let textPrefix = rinzu.process.setting("RINZU_CELL_RENDER_OUTPUT", "");
             await save(f"{textPrefix}-text-{textScale}.rgba", textPixels);
+            let decorationPixels = await desktop.decorationScene(session, device, textScale);
+            await save(f"{textPrefix}-decoration-{textScale}.rgba", decorationPixels);
             textScale = textScale + 1;
         }
         let regular = session.font("Menlo", 13.0, false);
@@ -99,7 +100,7 @@ async fn run() {
             try {
                 let cache = desktop.GlyphCache.create(device, regular, bold);
                 try {
-                    let batch = device.batch2D(434);
+                    let batch = desktop.PackedBatch.create(device, 434);
                     try {
                         var scale = 1;
                         while scale <= 2 {
@@ -162,6 +163,10 @@ async fn run() {
 
 async fn main() {
     try {
+        if rinzu.process.setting("RINZU_PACKED_PROFILE", "") == "1" {
+            await profile.run();
+            return;
+        }
         await run();
     }
     catch [problem: Error, ...rest] {

@@ -1,0 +1,423 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.testing;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
+
+type Mark = {
+    left: Int,
+    width: Int,
+    style: Int,
+    strike: Bool,
+    overline: Bool,
+    foreground: Int,
+    underline: Int,
+    alpha: Int
+};
+
+/// Immutable row-local paint instructions. Text is deliberately absent from identity.
+class Layer {
+    const key: String,
+    const width: Int,
+    const height: Int,
+    const thickness: Int,
+    const underline: Int,
+    const strike: Int,
+    const overline: Int,
+    const marks: List<Mark>
+
+    fn raster(self: Layer) throws(Error) -> ByteArray {
+        var bands: List<ByteArray> = [];
+        var y = 0;
+        while y < self.height {
+            var end = self.height;
+            for edge in [
+                self.underline,
+                self.underline + self.thickness,
+                self.underline + 2 * self.thickness,
+                self.underline + 3 * self.thickness,
+                self.strike,
+                self.strike + self.thickness,
+                self.overline,
+                self.overline + self.thickness
+            ] {
+                if edge > y && edge < end {
+                    end = edge;
+                }
+            }
+            var parts: List<ByteArray> = [];
+            var x = 0;
+            for mark in self.marks {
+                parts = rinzu.list.append(parts, repeat(rinzu.bytes.from(b"\x00\x00\x00\x00"), mark.left - x));
+                parts = rinzu.list.append(parts, self.row(mark, y));
+                x = mark.left + mark.width;
+            }
+            parts = rinzu.list.append(parts, repeat(rinzu.bytes.from(b"\x00\x00\x00\x00"), self.width - x));
+            bands = rinzu.list.append(bands, repeat(rinzu.bytes.concatAll(parts), end - y));
+            y = end;
+        }
+        return rinzu.bytes.concatAll(bands);
+    }
+
+    private fn row(self: Layer, mark: Mark, y: Int) throws(Error) -> ByteArray {
+        let clear = rinzu.bytes.from(b"\x00\x00\x00\x00");
+        // Foreground lines paint over underline where a tiny cell makes them overlap.
+        if (mark.overline && y >= self.overline && y < self.overline + self.thickness)
+            || (mark.strike && y >= self.strike && y < self.strike + self.thickness) {
+            return repeat(rgba(mark.foreground, mark.alpha), mark.width);
+        }
+        let upper = y >= self.underline && y < self.underline + self.thickness;
+        let lower = y >= self.underline + self.thickness && y < self.underline + 2 * self.thickness;
+        let double = y >= self.underline + 2 * self.thickness && y < self.underline + 3 * self.thickness;
+        if mark.style == 0 || (!upper && !(mark.style == 2 && double) && !(mark.style == 3 && lower)) {
+            return repeat(clear, mark.width);
+        }
+        let ink = rgba(mark.underline, mark.alpha);
+        if mark.style <= 2 {
+            return repeat(ink, mark.width);
+        }
+        var period = rinzu.bytes.concatAll([repeat(ink, self.thickness), repeat(clear, self.thickness)]);
+        if mark.style == 3 {
+            if upper {
+                period = rinzu.bytes.concatAll(
+                    [repeat(ink, self.thickness), repeat(clear, 2 * self.thickness), repeat(ink, self.thickness)]
+                );
+            }
+            else {
+                period = rinzu.bytes.concatAll(
+                    [repeat(clear, self.thickness), repeat(ink, 2 * self.thickness), repeat(clear, self.thickness)]
+                );
+            }
+        }
+        else if mark.style == 5 {
+            period = rinzu.bytes.concatAll([repeat(ink, 3 * self.thickness), repeat(clear, 2 * self.thickness)]);
+        }
+        let pixels = rinzu.bytes.length(period) / 4;
+        // A row-local phase continues through adjacent cells and wide-cell boundaries.
+        let offset = mark.left % pixels;
+        let tiled = repeat(period, (offset + mark.width + pixels - 1) / pixels);
+        return util.bytes(tiled, offset * 4, (offset + mark.width) * 4);
+    }
+}
+
+fn repeat(bytes: ByteArray, count: Int) throws(Error) -> ByteArray {
+    if count < 0 || count > 4194304 || rinzu.bytes.length(bytes) * count > 4194304 {
+        throw error(1, "terminal decoration raster exceeds byte limit");
+    }
+    var parts: List<ByteArray> = [];
+    var block = bytes;
+    var remaining = count;
+    while remaining > 0 {
+        if remaining % 2 != 0 {
+            parts = rinzu.list.append(parts, block);
+        }
+        remaining = remaining / 2;
+        if remaining > 0 {
+            block = rinzu.bytes.concat(block, block);
+        }
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+fn rgba(rgb: Int, alpha: Int) -> ByteArray {
+    return rinzu.bytes.from(
+        [
+            CUInt8((rgb / 65536 % 256 * alpha + 127) / 255),
+            CUInt8((rgb / 256 % 256 * alpha + 127) / 255),
+            CUInt8((rgb % 256 * alpha + 127) / 255),
+            CUInt8(alpha)
+        ]
+    );
+}
+
+/// At most one quad per row, independently of the number or style of decorations.
+fn plan(
+    grid: geometry.Grid,
+    row: Int,
+    columns: Int,
+    scale: Float,
+    position: Float,
+    lineThickness: Float,
+    cells: List<vt.PaintCell>,
+    textDrawn: Bool,
+    cursor: vt.PaintCursor,
+    cursorDrawn: Bool
+) throws(Error) -> Option<Layer> {
+    let area = grid.cell(row, 0, columns, scale);
+    let thickness = util.clamp(geometry.pixel(lineThickness * scale), 1, area.height);
+    let baseline = grid.textBaseline(row, scale) - area.y;
+    // Reserve room for the second underline where the exact cell permits it.
+    let underline = util.clamp(
+        geometry.pixel(Float(baseline) - position * scale),
+        0,
+        util.maximum(0, area.height - 3 * thickness)
+    );
+    let strike = util.clamp(geometry.pixel(Float(baseline) - grid.baseline * scale * 0.35), 0, area.height - thickness);
+    var marks: List<Mark> = [];
+    var key = f"decor:{area.width}:{area.height}:{thickness}:{underline}:{strike}";
+    var previous = 0;
+    for cell in cells {
+        let style = cell.attrs / 8 % 8;
+        let struck = util.has(cell.attrs, 512);
+        let overline = util.has(cell.attrs, 1024);
+        if (style >= 1 && style <= 5 || struck || overline)
+            && !util.has(cell.attrs, 256)
+            && (!util.has(cell.attrs, 64) || textDrawn) {
+            let rect = grid.cell(row, cell.column, cell.columns, scale);
+            let left = rect.x - area.x;
+            if left < previous || rect.width < 1 || left + rect.width > area.width {
+                throw error(1, "invalid terminal decoration cell order");
+            }
+            var foreground = cell.foreground;
+            var underlineColor = cell.underline;
+            var alpha = 255;
+            if util.has(cell.attrs, 2) {
+                alpha = 128;
+            }
+            if cursorDrawn
+                && cursor.shape == 0
+                && cursor.row == row
+                && cursor.column >= cell.column
+                && cursor.column < cell.column + cell.columns {
+                foreground = cell.background;
+                if underlineColor == cell.foreground {
+                    underlineColor = foreground;
+                }
+                alpha = 255;
+            }
+            marks = rinzu.list.append(
+                marks,
+                {
+                    left = left,
+                    width = rect.width,
+                    style = style,
+                    strike = struck,
+                    overline = overline,
+                    foreground = foreground,
+                    underline = underlineColor,
+                    alpha = alpha
+                }
+            );
+            key = f"{key}|{left}:{rect.width}:{style}:{struck}:{overline}:{foreground}:{underlineColor}:{alpha}";
+            previous = left + rect.width;
+        }
+    }
+    if rinzu.list.length(marks) == 0 {
+        return Option<Layer>.None();
+    }
+    if area.width < 1
+        || area.width > 4096
+        || area.height < 1
+        || area.height > 4096
+        || area.width * area.height > 1048576 {
+        throw error(1, "terminal decoration row exceeds raster limits");
+    }
+    return Option<Layer>.Some(
+        value: Layer(
+            key: key,
+            width: area.width,
+            height: area.height,
+            thickness: thickness,
+            underline: underline,
+            strike: strike,
+            overline: 0,
+            marks: marks
+        )
+    );
+}
+
+fn requireLayer(layer: Option<Layer>) -> Layer {
+    switch layer {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "missing test decoration layer");
+        }
+    }
+}
+
+fn alphaRow(layer: Layer, pixels: ByteArray, y: Int) -> ByteArray {
+    var row: List<CUInt8> = [];
+    var x = 0;
+    while x < layer.width {
+        row = rinzu.list.append(row, CUInt8(util.byte(pixels, (y * layer.width + x) * 4 + 3)));
+        x = x + 1;
+    }
+    return rinzu.bytes.from(row);
+}
+
+fn test_decoration_patterns_and_premultiplied_colors() throws(Error) {
+    let grid = geometry.Grid.create(8.0, 16.0, 12.0, 0.0);
+    let cursor: vt.PaintCursor = {
+        row = 0,
+        column = 0,
+        columns = 1,
+        shape = 0,
+        visible = false,
+        blink = false,
+        color = 0
+    };
+    var cells: List<vt.PaintCell> = [];
+    var style = 1;
+    while style <= 5 {
+        cells = rinzu.list.append(
+            cells,
+            {
+                column = style - 1,
+                columns = 1,
+                text = " ",
+                foreground = 0xff0000,
+                background = 0,
+                underline = 0x00ff00,
+                attrs = style * 8
+            }
+        );
+        style = style + 1;
+    }
+    let layer = requireLayer(plan(grid, 0, 5, 1.0, -1.0, 1.0, cells, true, cursor, false));
+    let pixels = layer.raster();
+    rinzu.testing.assertEqual<ByteArray>(
+        alphaRow(layer, pixels, 13),
+        rinzu.bytes.from(
+            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\xff\xff\x00\x00\xff\xff\x00\xff\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\xff\x00\x00"
+        ),
+        "single, double, curly, dotted and dashed underline shapes with continuous row phase"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        alphaRow(layer, pixels, 14),
+        rinzu.bytes.from(
+            b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+        ),
+        "curly underline has an independent lower phase"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        alphaRow(layer, pixels, 15),
+        rinzu.bytes.from(
+            b"\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+        ),
+        "double underline retains a transparent gap"
+    );
+    let marked: vt.PaintCell = {
+        ...util.get(cells, 0),
+        attrs = 8 + 512 + 1024 + 2
+    };
+    let colored = requireLayer(plan(grid, 0, 1, 1.0, -1.0, 1.0, [marked], true, cursor, false));
+    let colorPixels = colored.raster();
+    rinzu.testing.assertEqual<ByteArray>(
+        util.bytes(colorPixels, 0, 4),
+        rinzu.bytes.from(b"\x80\x00\x00\x80"),
+        "faint overline uses premultiplied foreground"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        util.bytes(colorPixels, 8 * 8 * 4, 8 * 8 * 4 + 4),
+        rinzu.bytes.from(b"\x80\x00\x00\x80"),
+        "strike uses foreground independently of underline color"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        util.bytes(colorPixels, 13 * 8 * 4, 13 * 8 * 4 + 4),
+        rinzu.bytes.from(b"\x00\x80\x00\x80"),
+        "SGR 58 uses its resolved color and faint alpha"
+    );
+    let changedText = requireLayer(plan(grid, 0, 1, 1.0, -1.0, 1.0, [{ ...marked, text = "日" }], true, cursor, false));
+    rinzu.testing.assertEqual<String>(changedText.key, colored.key, "glyph text does not invalidate decoration pixels");
+}
+
+fn test_decoration_visibility_fractional_edges_and_bounds() throws(Error) {
+    let grid = geometry.Grid.create(7.25, 15.5, 12.25, 0.25);
+    let cursor: vt.PaintCursor = {
+        row = 0,
+        column = 0,
+        columns = 2,
+        shape = 0,
+        visible = true,
+        blink = false,
+        color = 0
+    };
+    let cell: vt.PaintCell = {
+        column = 0,
+        columns = 2,
+        text = "日",
+        foreground = 0xffffff,
+        background = 0xff0000,
+        underline = 0xffffff,
+        attrs = 32 + 64
+    };
+    rinzu.testing.assertTrue(
+        plan(grid, 0, 3, 1.0, -1.0, 1.0, [cell], false, cursor, false) == Option<Layer>.None(),
+        "blink-off decorations do not allocate a layer"
+    );
+    rinzu.testing.assertTrue(
+        plan(grid, 0, 3, 1.0, -1.0, 1.0, [{ ...cell, attrs = 32 + 256 }], true, cursor, false) == Option<Layer>.None(),
+        "concealed decorations do not allocate a layer"
+    );
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let layer = requireLayer(plan(grid, 0, 3, scale, -1.0, 1.0, [cell], true, cursor, false));
+        let wide = grid.cell(0, 0, 2, scale);
+        let wideMark = util.get(layer.marks, 0);
+        rinzu.testing.assertTrue(
+            layer.width == grid.x(3, scale) - grid.x(0, scale) && wideMark.width == wide.width,
+            "decorations use exact independently rounded wide-cell edges"
+        );
+        rinzu.testing.assertEqual<Int>(
+            rinzu.bytes.length(layer.raster()),
+            layer.width * layer.height * 4,
+            "row raster has a tight byte extent"
+        );
+    }
+    let tiny = requireLayer(
+        plan(
+            geometry.Grid.create(1.0, 1.0, 1.0, 0.0),
+            0,
+            1,
+            1.0,
+            -1.0,
+            9.0,
+            [
+                {
+                    ...cell,
+                    columns = 1,
+                    attrs = 16 + 512 + 1024
+                }
+            ],
+            true,
+            cursor,
+            false
+        )
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        tiny.raster(),
+        rinzu.bytes.from(b"\xff\xff\xff\xff"),
+        "tiny cells clip overlapping lines without growing the raster"
+    );
+    let inverted = requireLayer(plan(grid, 0, 3, 1.0, -1.0, 1.0, [cell], true, cursor, true));
+    let invertedMark = util.get(inverted.marks, 0);
+    rinzu.testing.assertTrue(
+        invertedMark.foreground == cell.background && invertedMark.underline == cell.background,
+        "block cursor uses the cell's resolved background for default-colored decoration"
+    );
+    var rejected = false;
+    try {
+        let invalid = plan(
+            geometry.Grid.create(512.0, 16.0, 12.0, 0.0),
+            0,
+            9,
+            1.0,
+            -1.0,
+            1.0,
+            [{ ...cell, columns = 1 }],
+            true,
+            cursor,
+            false
+        );
+    }
+    catch [problem: Error, ...rest] {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "oversized decorated rows fail before pixel materialization");
+}
+
+export Layer;
+export Mark;
+export plan;

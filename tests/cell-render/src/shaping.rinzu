@@ -5,6 +5,7 @@ import rinzu.testing;
 import rinzu.string;
 import rinzu_terminal.desktop as desktop;
 import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
 
 async fn draw(renderer: desktop.Renderer, batch: macos.Batch2D, target: macos.Texture, scale: Int) throws(Error)
     -> ByteArray {
@@ -38,8 +39,53 @@ async fn scene(session: macos.Session, device: macos.Device, scale: Int) throws(
                 let cold = await draw(renderer, batch, target, scale);
                 let rasterized = renderer.cache.rasterized;
                 let shaped = renderer.shapes.shaped;
-                let warm = await draw(renderer, batch, target, scale);
-                rinzu.testing.assertEqual<ByteArray>(warm, cold, "multilingual warm renderer pixels match");
+                let packed = desktop.PackedBatch.create(device, 1024);
+                var compact = rinzu.bytes.from(b"");
+                try {
+                    var iteration = 0;
+                    while iteration < 2 {
+                        packed.reset(1024, 512);
+                        renderer.drawPacked(
+                            macos.FrameInfo(
+                                sequence: iteration + 1,
+                                width: 1024,
+                                height: 512,
+                                scale: Float(scale),
+                                time: 0.0,
+                                delta: 0.0
+                            ),
+                            packed
+                        );
+                        let rendered = await packed.renderTexture(
+                            target,
+                            macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                        );
+                        let pixels = target.read(macos.Scissor(x: 0, y: 0, width: 1024, height: 512));
+                        if iteration == 0 {
+                            compact = pixels;
+                            var packedOffset = 0;
+                            while packedOffset < rinzu.bytes.length(pixels) {
+                                let delta = util.byte(pixels, packedOffset) - util.byte(cold, packedOffset);
+                                rinzu.testing.assertTrue(
+                                    delta >= -1 && delta <= 1,
+                                    "packed multilingual renderer matches the legacy Metal oracle within one channel"
+                                );
+                                packedOffset = packedOffset + 1;
+                            }
+                        }
+                        else {
+                            rinzu.testing.assertEqual<ByteArray>(
+                                pixels,
+                                compact,
+                                "packed multilingual warm renderer pixels match"
+                            );
+                        }
+                        iteration = iteration + 1;
+                    }
+                }
+                finally {
+                    packed.destroy();
+                }
                 rinzu.testing.assertTrue(
                     rasterized > 10
                         && shaped >= 10
@@ -64,7 +110,7 @@ async fn scene(session: macos.Session, device: macos.Device, scale: Int) throws(
                     rinzu.testing.assertTrue(ink, "each corpus row paints visible shaped glyphs");
                     row = row + 1;
                 }
-                return cold;
+                return compact;
             }
             finally {
                 let retired = target.destroy();

@@ -2,8 +2,8 @@
 
 Phase 4 is in progress. Rendering uses shared glyph atlases, bounded raster
 reuse, common grid geometry and synchronized presentation. It uses the
-macOS SDK's generic texture and text APIs. Terminal grid, atlas/cache placement and
-synchronized-output, cursor/text blink and visual-bell policy live in this repository.
+macOS SDK's generic buffer, pipeline, texture, clock and text APIs. Terminal grid, atlas/cache placement and
+synchronized-output, cursor/text blink, visual-bell and SGR-decoration policy live in this repository.
 
 ## Grid geometry
 
@@ -73,10 +73,9 @@ Larger rasters use a page dimension that fits their padded extent. The byte
 budget charges the complete texture allocation, including empty slots and
 padding. An empty page can be retired to admit a different size class.
 
-The renderer samples atlas UV regions at integer device-pixel destinations
-with nearest filtering. Consecutive glyphs on the same page become a single
-SDK draw span; their paint order remains unchanged. Packed instance drawing
-remains later work. The SDK's generic `pixelAlpha8` format samples a single
+The renderer samples atlas pixel regions at integer device-pixel destinations
+with nearest filtering. Consecutive glyphs on the same page and clip become a single
+draw span; their paint order remains unchanged. The SDK's generic `pixelAlpha8` format samples a single
 R8 channel as `(a,a,a,a)`, so the ordinary premultiplied batch shader applies
 foreground color and alpha once. Only CoreText premultiplied white coverage
 uses the generic stored-channel read API to extract alpha. Intrinsic grayscale
@@ -97,6 +96,59 @@ The next frame retires overflow rasters and releases pins. A scale change
 also retires the persistent cache and increments its generation. Window
 shutdown joins drawing and timeout jobs before releasing rasters and
 fonts. Replacing a device or font set requires a new renderer owner.
+
+## Packed quad stream
+
+`packed.rinzu` builds an immutable little-endian record for each background,
+glyph, decoration, cursor or bell quad. Its layout is independent of the Rinzu
+record ABI:
+
+| Offset | Bytes | Meaning                                            |
+| ------ | ----- | -------------------------------------------------- |
+| 0      | 16    | Signed 32-bit device-pixel x, y, width, height     |
+| 16     | 8     | Unsigned 16-bit atlas-pixel x, y, width, height    |
+| 24     | 4     | Numeric `0xRRGGBBAA`, with alpha rounded to 8 bits |
+| 28     | 4     | Unsigned 16-bit viewport width and height          |
+
+The stream preserves the existing 65,536-quad limit and ordered texture/clip
+spans. It uploads 32 bytes per quad instead of six 32-byte vertices: 2 MiB
+instead of 12 MiB at the limit. Record validation, bounded allocation, tint,
+clipping, atlas placement and paint order are Rinzu code. Atlas pages cache
+their SDK texture identity at creation rather than querying native state for
+each glyph, and retain their Rinzu pixel bounds rather than constructing a
+native record per quad. Clip changes receive a frame-local version, so span
+coalescing compares two integers without repeatedly reading native scissor fields.
+The only GPU-specific code is a small Metal vertex/fragment shader
+embedded in Rinzu. The vertex shader pulls one record by `vertex_id / 6` and
+expands its six corners; the fragment shader converts atlas pixels to UVs and
+keeps premultiplied blending. Existing public `drawTriangles` performs the vertex
+pulling. A hardware `instance_id` draw API remains a separate SDK item.
+The existing published SDK supplies every required OS operation.
+
+`packed-canvas.rinzu` uses the public surface, frame clock and scope-job APIs.
+The renderer adopts its canvas before job admission, including cancellation
+before a returned value is received. Every submitted render waits for physical
+GPU settlement in a cancellation-masked `finally`; a failed commit first tries
+public `abandon` and waits if the command was already submitted. Resize mismatch
+retries use the existing SDK status. Shutdown joins the draw job before retiring
+the batch, view/clock, atlas and fonts. A zero-byte buffer write checks the
+physical GPU lease before reset or destruction; failed checks leave CPU state
+intact. Immutable byte snapshots remain valid across reset.
+
+Record accumulation seals each group of 64 into a 2 KiB immutable byte block.
+The current prefix holds at most 63 records and a full batch holds at most
+1,024 completed blocks. Materialization joins completed blocks and the final
+partial block in paint order. Draw spans use separate blocks of 64 references;
+the last span remains directly reachable so consecutive draws can still merge
+after a block is sealed. Reset and close release both completed and pending
+blocks and the last-span reference. These collections and the unchanged wire
+encoding are implemented in Rinzu.
+
+Both RGBA8 offscreen targets and the BGRA8 surface have dedicated pipelines.
+The original SDK `Batch2D` remains a comparison backend for the same Rinzu paint
+plan. Comparisons permit at most one channel value for packed alpha rounding;
+unchanged warm frames and JIT/relocated-AOT output must be byte identical.
+This change retains the existing color space; sRGB/P3 validation remains open.
 
 ## Synthetic cell geometry
 
@@ -124,6 +176,41 @@ to the cell. Each mask uses its exact grid rectangle rather than font raster
 bounds. It shares atlas budgets, pins, overflow, generation and GPU lifetime
 with ordinary text. Color, faint, inverse and cursor policy remain renderer
 operations.
+
+## SGR decorations
+
+`decoration.rinzu` implements single, double, stepped curly, dotted and dashed
+underlines (`4:1`–`4:5`, including `4` and `21`), strike (`9`) and overline
+(`53`) in Rinzu. The existing VT snapshot supplies resolved foreground and
+underline colors, including `58`/`59`, palette changes and inverse. Decorations
+cover the original cell rectangles, including spaces and wide cells; they do not
+depend on shaped cluster boundaries or modify canonical cells. Conceal and the
+text blink phase suppress them. Faint uses premultiplied half-alpha colors. A
+visible block cursor uses the cell background for foreground/default-colored
+lines, while a distinct underline color is retained.
+
+The regular face's underline position and thickness are rounded in device pixels.
+Underline placement reserves room for a second stroke within the row. Strike is
+placed 35% of the grid baseline above that baseline; overline uses the row top.
+Tiny cells clip all strokes to their exact extent, with foreground strokes taking
+precedence where they coincide. Dots, dashes and the two-level curly pattern keep
+a continuous phase across the row, including fractional and wide-cell boundaries.
+These are product geometry choices; independent reference/linear-light overlay
+parity remains part of the unqualified phase 4 work below.
+
+Each decorated row becomes one premultiplied RGBA image, drawn after glyphs and
+before the bell. Vertical bands share immutable rows, and repeated pixel patterns
+are built by doubling byte blocks. Text is absent from the cache key; exact device
+geometry, visible styles and resolved colors determine identity. An undecorated,
+concealed or blink-off row allocates no image. The existing glyph cache supplies
+the persistent/overflow byte limits, LRU, frame pins, scale retirement and settled
+GPU lifetime. A row is limited to 4,096 pixels per dimension and 4 MiB of pixels
+before materialization. No native code or macOS SDK changes are needed.
+
+At the current maximum 128×255 grid, cell backgrounds and glyphs plus one
+decoration quad per row, clear, cursor and bell require at most 65,411 quads,
+within the existing SDK limit of 65,536. Drawing every underline segment as a
+separate quad would not preserve that bound.
 
 ## Presentation
 
@@ -536,11 +623,203 @@ Each runner removed and verified all isolated inputs and generated files. The
 remaining task toolchain, archive, reports, caches and formatting tools are cleaned
 before delivery.
 
+## SGR decoration validation (2026-11-21)
+
+The locked public macOS SDK v0.1.5 was used without changes. Product and desktop
+fixture checking passed after all 114 repository-owned files were formatted and
+checked, including ignored probes and design documents. The new 1x/2x decoration
+scene passes byte-exact CPU/Metal comparison with all five underline styles,
+independent underline color, foreground strike/overline, faint and conceal.
+Its warm frame is byte-identical without additional shaping or rasterization.
+
+After source/cache removal and AOT relocation, all decoration, multilingual,
+four-style and 434-scalar readbacks match JIT byte-for-byte at both scales. The
+synthetic mask golden delta remains zero. Both executions finish with zero native
+and runtime resources. The runner removed every staged input, generated binary,
+cache, readback and report; absence of its workspace was verified separately.
+These results do not qualify reference overlay/color parity or performance gates.
+
+All 21 distinct terminal unit cases passed across disjoint batches: three cell
+mask, three VT and fifteen desktop cases. The four new cases cover decoration
+patterns/premultiplied colors, fractional/visibility/size bounds, real Metal
+readback/cleanup and decoration-only blink deadlines. Previously completed cases
+were accounted for separately; the other thirteen ran in nine isolated groups
+with at most three groups in parallel. Every group's staged inputs, generated
+files and workspace were removed, and the complete case set and absence of those
+directories were verified. The ordinary runner's unit-package limit is now one
+hour to accommodate independent case compilation; its per-case limit stays at
+three minutes.
+
+After unlocking the desktop, all nine real-window cases passed against the same
+public SDK: close, quit and startup cancellation in JIT, relocated signed AOT and
+`open` AOT. Real zsh output included all five underline styles, independent color,
+strike/overline and wide Japanese text. Presented frames, 32×99 grid/PTY resize,
+synchronized release/timeout, blink/bell, hidden/occluded pause/resume, steady idle,
+application cursor bytes, Ctrl-C and continuous-output close/quit all passed.
+The canonical output/state markers match across all three launch paths; final
+PTY, native and runtime resources are zero.
+
+Both product and acceptance bundles passed signature and inventory verification.
+The runner deleted source and compiler cache before relocating the signed bundles;
+`open` also used an invalid development resource root. The independent product
+bundle excluded the native event injector, started its login shell and exited
+cleanly on SIGTERM with zero final resources. Every staged input, bundle, binary,
+cache, readback and log was removed, and absence of the test workspace was verified.
+Temporary display/sleep assertions ended with the runner. These are automated
+AppKit checks; manual IME/VoiceOver and the remaining phase 4 gates are separate.
+
+## Packed stream validation (2026-11-21)
+
+All 119 repository-owned files passed their formatters and format checks before
+the final tests. Published macOS SDK v0.1.5 and all four archive/source pins are
+unchanged. CPU construction, atlas bounds and frame ownership are Rinzu code;
+Metal's small embedded shader is the only added GPU language code.
+
+All 23 current unit functions passed in disjoint batches: 17 desktop, three
+cell-mask and three VT cases. The final log names were checked against every
+current unit declaration, with no missing or duplicate case. Packed coverage
+includes exact little-endian offsets and boundary rejection, R8 and RGBA atlas
+regions, RGBA/BGRA targets, negative origins, ordered texture/clip changes,
+premultiplied faint paint, owned snapshots after reset, rejected reset/destruction
+under physical GPU leases, idle/recording/submitted command settlement and
+idempotent cleanup. The maximum case fills and renders all 65,536 records in a
+2 MiB buffer, keeps one draw span and reads back the final pixel correctly.
+
+The final image corpus passed in JIT and source/cache-removed relocated AOT.
+All 434 synthetic masks match their CPU goldens at 1x/2x with channel delta zero.
+Multilingual text, all four styles and SGR decoration rows match the legacy SDK
+batch within the allowed channel tolerance; warm pixels and JIT/AOT readbacks
+are byte identical. Additional warm shaping/rasterization and final native/runtime
+resources are zero. Decoration-only CPU/Metal rows remain byte exact.
+
+The product's packed canvas passed all nine unlocked-desktop scenarios: JIT,
+relocated signed AOT and `open` AOT, each with close/quit/startup-cancel. State
+and output match, including the 32×99 grid/PTY resize, real-shell input, SGR
+decorations, synchronized output, blink/bell, hidden/occluded resume and steady
+idle. Final PTY/native/runtime resources are zero. Both bundles passed signature
+and inventory verification; the product excludes the native test injector and
+passed shell startup/SIGTERM teardown after source and cache removal.
+
+The isolated AOT comparison is reproducible after the format checks:
+
+```sh
+python3 tools/benchmark_packed.py --rinzu /path/to/toolchain/bin/rinzu
+```
+
+It prepares the glyph and pipelines before timing, reconstructs 4,096 backgrounds
+and 4,096 atlas glyphs per sample, keeps two ordered spans, alternates backend
+order and checks paired pixels exactly. Two warmups precede five measured pairs.
+The workload excludes VT, CoreText shaping and presentation-clock jitter, and
+uses the local Rinzu 0.4.0 debug toolchain on arm64 macOS 26.6.2.
+
+| Measured pair | SDK build / frame ms | Packed build / frame ms |
+| ------------- | -------------------- | ----------------------- |
+| 1             | 29 / 30              | 54 / 55                 |
+| 2             | 27 / 28              | 79 / 80                 |
+| 3             | 30 / 30              | 54 / 55                 |
+| 4             | 29 / 30              | 81 / 82                 |
+| 5             | 28 / 29              | 54 / 56                 |
+| Median        | 29 / 30              | 54 / 56                 |
+
+The first pre-warmup build/frame was 34/36 ms for the SDK and 55/56 ms for
+packed. Every measured frame writes 1,572,864 SDK vertex bytes or 262,144 packed
+bytes; paired readbacks are byte exact and final native/runtime resources are
+zero. These figures show a sixfold GPU buffer/transfer reduction and a CPU
+regression for Rinzu byte construction on this toolchain. Construction dominates
+the measured packed frame; allocation/GC attribution remains unmeasured. CPU
+packing still needs optimization. The 60/120 Hz product gates, refresh cadence
+and jitter remain unqualified.
+
+Each runner removed and verified absence of its staged input, binary, bundle,
+compiler cache, readback and resource reports. Formatting/measurement tools and
+their outer temporary workspace are removed after the final checks.
+
+## Packed CPU accumulation optimization (2026-11-21)
+
+The CPU regression came primarily from growing immutable lists stored in class
+fields. Each append copied the accumulated prefix. This applies to both quad
+records and draw spans; the compiler's private local-loop construction optimization
+does not apply to these escaping field updates. A CPU-only AOT probe at 8,192
+records measured repeated fixed-byte accumulation at 33 ms with a growing list
+and 2 ms with blocks of 64. Including the unchanged wire encoder measured
+67 ms and 8 ms respectively. All probe outputs were byte exact.
+
+The product now seals records and spans in blocks of 64 and keeps the final span
+directly reachable for coalescing. It retains the 32-byte wire format, 65,536-quad
+capacity, 2 MiB GPU buffer, paint order and physical GPU lease/settlement rules.
+The implementation is entirely Rinzu; macOS SDK v0.1.5, its four pins and the
+Metal shader are unchanged. It retains no previous-frame comparison cache.
+
+After all 119 repository-owned files passed their formatters and checks, all 24
+current unit cases passed in disjoint batches: 18 desktop, three cell-mask and
+three VT. Log names were compared with every current declaration; there are no
+missing or duplicate cases. The new GPU case crosses two completed span blocks
+and partial record blocks with 130 spans and 132 quads, coalesces at both sealed
+boundaries, verifies every output pixel, preserves prefix snapshots during later
+appends/reset, and confirms old draws disappear after reset. Existing wire,
+RGBA/BGRA parity, leased-buffer rejection, maximum capacity, cache/scale,
+decoration and cleanup cases also passed.
+
+All nine unlocked-desktop scenarios passed again in JIT, relocated signed AOT
+and `open` AOT. Real-shell output/input, 32×99 resize, SGR styles, synchronized
+output, blink/bell, hidden/occluded resume, close/quit/startup-cancel state and
+output match. Product and acceptance bundles passed signature/inventory checks;
+the product excludes the native test injector and passed shell startup/SIGTERM
+teardown. Final PTY/native/runtime resources are zero.
+
+The 1x/2x image corpus also passed in JIT and source/cache-removed relocated AOT:
+all 434 masks retain CPU golden channel delta zero; multilingual text, four
+styles and decoration pixels match the legacy backend within the existing
+tolerance. Warm and JIT/AOT pixels are byte identical, with no additional warm
+shaping/rasterization and zero final native/runtime resources. Decoration-only
+CPU/Metal rows remain byte exact.
+
+The same current fixture and Rinzu 0.4.0 debug toolchain measured a frozen
+pre-change source and the optimized source sequentially. Each source was built
+once, relocated after source/cache removal, then run at all four sizes. Each size
+uses two warmups and five measured pairs, alternating SDK/packed order. Every
+pair must have identical pixel readbacks and zero final native/runtime resources.
+
+| Total quads | Previous packed build / frame ms | Blocked packed build / frame ms |
+| ----------- | -------------------------------- | ------------------------------- |
+| 8,192       | 55 / 56                          | 12 / 13                         |
+| 16,384      | 199 / 203                        | 25 / 26                         |
+| 32,768      | 734 / 737                        | 50 / 52                         |
+| 65,536      | 3,249 / 3,252                    | 106 / 108                       |
+
+Values are medians. At 8,192 quads CPU construction is about 4.6 times faster;
+at maximum capacity it is about 31 times faster. The SDK vertex baseline in the
+optimized run measured build/frame medians of 29/29, 58/59, 117/119 and 238/240 ms
+at those sizes. The first optimized pre-warmup frame measured build/frame
+13/14 ms at 8,192 quads. Transfer remains 32 bytes per quad, six times smaller
+than the SDK's expanded vertices. This resolves the measured CPU regression.
+The 65,536-quad frame still takes 108 ms; product 60/120 Hz cadence, VT/shaping,
+refresh and jitter gates remain open.
+
+Packed source SHA-256 values for this comparison:
+
+- Previous: `288ac05b4f934363a02e3902c36e2d7ef2243311e2254d29959dcb46ff668d66`.
+- Optimized: `d7eb781d1fe4f3cfb6c39f359c92076d7615069e5d29c02355287c475976a135`.
+
+After all repository formatters/checks, reproduce the current measurements with:
+
+```sh
+python3 tools/benchmark_packed.py --rinzu /path/to/toolchain/bin/rinzu \
+  --cells 4096 8192 16384 32768
+```
+
+`--cells` sets cells in each of the background and glyph layers. To compare a
+source saved before editing, add `--baseline-packed /path/to/packed-before.rinzu`;
+the runner replaces only its staged copy and prints the source digest. Each run
+removes its staged inputs, binary, cache, readbacks and resource reports, including
+failed builds. Temporary probe inputs and tools are removed after final checks.
+
 ## Remaining phase 4 work
 
-The generic SDK still needs instance draws and sRGB targets/surfaces. Product
-work includes live font/axis configuration, missing-style synthesis and font-change recovery, packed instances, partial
-damage and selection/preedit/decorative overlays, automatic device/font recovery,
+The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
+Packed product records already work through public vertex pulling. Product
+work includes live font/axis configuration, missing-style synthesis and font-change recovery, partial
+damage and selection/preedit/search overlays, automatic device/font recovery,
 and multi-pane fairness. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements

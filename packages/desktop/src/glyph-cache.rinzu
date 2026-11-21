@@ -6,6 +6,7 @@ import rinzu.testing;
 import rinzu_terminal.vt.support as util;
 import "geometry.rinzu" as geometry;
 import "atlas.rinzu" as storage;
+import "decoration.rinzu" as decoration;
 import rinzu_terminal.cell_mask as cells;
 
 type RasterMetrics = {
@@ -280,6 +281,35 @@ class GlyphCache {
                 throw error(1, "terminal frame glyph budget exhausted");
             }
         }
+    }
+
+    fn decoration(self: GlyphCache, layer: decoration.Layer) throws(Error) -> Raster {
+        if self.closed || !self.frameOpen {
+            throw error(1, "invalid terminal decoration frame");
+        }
+        switch self.find(layer.key) {
+            case Option.Some(raster): {
+                return raster;
+            }
+            case Option.None: {}
+        }
+        let pageBytes = self.atlas.pageBytes(layer.width, layer.height, true);
+        if pageBytes > self.budget && pageBytes > self.transientBudget {
+            throw error(1, "terminal frame decoration budget exhausted");
+        }
+        return self.store(
+            layer.key,
+            {
+                left = 0.0,
+                top = 0.0,
+                baseline = 0.0
+            },
+            layer.width,
+            layer.height,
+            true,
+            layer.raster(),
+            true
+        );
     }
 
     fn cell(self: GlyphCache, scalar: Int, width: Int, height: Int, thickness: Int) throws(Error) -> Raster {

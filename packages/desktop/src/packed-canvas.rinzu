@@ -1,0 +1,157 @@
+import rinzu.error as err;
+import rinzu.macos as macos;
+import "packed.rinzu" as packing;
+
+/// App-owned frame admission over the SDK's generic surface, clock and scope jobs.
+/// Its Renderer adopts this resource before the ordinary job-admission boundary.
+class PackedCanvas {
+    const view: macos.View,
+    const clock: macos.FrameClock,
+    const batch: packing.PackedBatch,
+    frames: Int,
+    drawing: Bool,
+    private running: Bool,
+    private stopped: Bool,
+    private disposed: Bool
+
+    fn create(scope: macos.UiScope, device: macos.Device, frame: macos.Rect) throws(Error) -> PackedCanvas {
+        var retained = false;
+        let batch = packing.PackedBatch.create(device, 65536);
+        try {
+            let view = scope.surface(device, frame);
+            try {
+                let clock = view.frameClock(60);
+                try {
+                    let canvas = PackedCanvas(
+                        view: view,
+                        clock: clock,
+                        batch: batch,
+                        frames: 0,
+                        drawing: false,
+                        running: false,
+                        stopped: false,
+                        disposed: false
+                    );
+                    let root = scope.window.contentView();
+                    let attached = root.addSubview(view);
+                    retained = true;
+                    return canvas;
+                }
+                finally {
+                    if !retained {
+                        let clockReleased = clock.destroy();
+                    }
+                }
+            }
+            finally {
+                if !retained {
+                    let viewReleased = view.destroy();
+                }
+            }
+        }
+        finally {
+            if !retained {
+                batch.destroy();
+            }
+        }
+    }
+
+    fn invalidate(self: PackedCanvas) throws(Error) -> Int {
+        if self.stopped {
+            return 0;
+        }
+        return self.clock.invalidate();
+    }
+
+    fn stop(self: PackedCanvas) throws(Error) {
+        if !self.stopped {
+            self.stopped = true;
+            let stopped = self.clock.stop();
+        }
+    }
+
+    async fn run(
+        self: PackedCanvas,
+        job: macos.UiJob,
+        draw: fn (macos.FrameInfo, packing.PackedBatch) -> Future<Unit>
+    ) throws(Error) {
+        self.running = true;
+        try {
+            while !job.isStopping() && !self.stopped {
+                switch await self.clock.next() {
+                    case Option.None: {
+                        return;
+                    }
+                    case Option.Some(info): {
+                        if job.isStopping() || self.stopped {
+                            return;
+                        }
+                        self.drawing = true;
+                        try {
+                            self.batch.reset(info.width, info.height);
+                            await draw(info, self.batch);
+                            if !job.isStopping() && !self.stopped {
+                                let rendered = await self.batch.render(
+                                    self.view,
+                                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                                );
+                                let presented = self.clock.presented();
+                                self.frames = self.frames + 1;
+                            }
+                        }
+                        catch errors {
+                            for problem in errors {
+                                if err.nativeStatus(problem) != Option<Int>.Some(value: -7810)
+                                    && err.code(problem) != Option<Int>.Some(value: -7810) {
+                                    throw problem;
+                                }
+                            }
+                            if !job.isStopping() && !self.stopped {
+                                let retry = self.clock.retry();
+                            }
+                        }
+                        finally {
+                            self.drawing = false;
+                        }
+                    }
+                }
+            }
+        }
+        finally {
+            try {
+                self.stop();
+            }
+            finally {
+                self.running = false;
+            }
+        }
+    }
+
+    /// Scope jobs, including render's mandatory physical drain, must be joined first.
+    fn destroy(self: PackedCanvas) throws(Error) {
+        if !self.disposed {
+            if self.running || self.drawing {
+                throw error(1, "packed canvas jobs must be joined before destruction");
+            }
+            self.disposed = true;
+            try {
+                self.stop();
+            }
+            finally {
+                try {
+                    self.batch.destroy();
+                }
+                finally {
+                    try {
+                        let clockReleased = self.clock.destroy();
+                    }
+                    finally {
+                        let viewReleased = self.view.destroy();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export PackedCanvas;
