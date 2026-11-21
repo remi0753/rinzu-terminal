@@ -1427,6 +1427,22 @@ unchanged. The design still uses one full-width damage band and whole-image copi
 linear-light goldens, automatic recovery/preferences, fairness and 60/120 Hz
 performance qualification remain open.
 
+## Canonical color foundation (2026-11-22)
+
+`packages/render-color` defines owned straight-alpha RGBA8 sRGB, tagged Display
+P3 admission, encoded native premultiplication boundaries and linear-light
+source-over with independent opacity and coverage. All conversion, validation,
+transfer tables and row-padding preservation are Rinzu code. The package has no
+native dependency. Transfer tables are generated deterministically with
+`python3 -B tools/color_tables.py`; ordinary checks use `--check`.
+
+Run the comparison after the repository format checks:
+
+
+The oracle uses pinned source hashes; ordinary tests never rewrite them. This
+checkpoint establishes the CPU contract. Production sRGB Metal integration and
+GPU color comparison are the next separate checkpoint.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs hardware instance draws and sRGB targets/surfaces.

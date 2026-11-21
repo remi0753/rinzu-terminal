@@ -1,0 +1,324 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.testing;
+import "transfer.rinzu" as transfer;
+
+let maximumBytes = 67108864;
+
+enum Space {
+    Srgb,
+    DisplayP3
+}
+
+fn byte(bytes: ByteArray, offset: Int) -> Int {
+    switch rinzu.bytes.get(bytes, offset) {
+        case Option.Some(value): {
+            return Int(value);
+        }
+        case Option.None: {
+            throw error(1, "invalid color byte offset");
+        }
+    }
+}
+
+fn at(values: List<Int>, index: Int) -> Int {
+    switch rinzu.list.get(values, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "invalid color transfer index");
+        }
+    }
+}
+
+fn validate(value: Int) {
+    if value < 0 || value > 0xffffffff {
+        throw error(1, "invalid straight RGBA8 color");
+    }
+}
+
+fn linear(component: Int) -> Int {
+    return at(transfer.linear, component);
+}
+
+/// Round in encoded space, rather than interpolating neighboring linear bytes.
+fn encode(numerator: Int, denominator: Int) -> Int {
+    if denominator < 1 {
+        throw error(1, "invalid color transfer denominator");
+    }
+    var low = 0;
+    var high = 255;
+    while low < high {
+        let middle = (low + high) / 2;
+        if numerator >= at(transfer.thresholds, middle) * denominator {
+            low = middle + 1;
+        }
+        else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+fn encodeFloat(value: Float) -> Int {
+    if !(value >= -8.0 && value <= 8.0) {
+        throw error(1, "invalid linear color");
+    }
+    if value <= 0.0 {
+        return 0;
+    }
+    if value >= 1.0 {
+        return 255;
+    }
+    var low = 0;
+    var high = 255;
+    while low < high {
+        let middle = (low + high) / 2;
+        if value >= Float(at(transfer.thresholds, middle)) / Float(transfer.scale) {
+            low = middle + 1;
+        }
+        else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+/// Canonical words are straight-alpha RRGGBBAA in encoded sRGB.
+fn canonical(rgba: Int, space: Space) -> Int {
+    validate(rgba);
+    switch space {
+        case Space.Srgb: {
+            return rgba;
+        }
+        case Space.DisplayP3: {
+            let red = Float(linear(rgba / 16777216)) / Float(transfer.scale);
+            let green = Float(linear(rgba / 65536 % 256)) / Float(transfer.scale);
+            let blue = Float(linear(rgba / 256 % 256)) / Float(transfer.scale);
+            let r = 1.2247452668286217 * red - 0.22490436529918698 * green - 0.00000003969158117384478 * blue;
+            let g = -0.04205793093772562 * red + 1.0420810068110567 * green - 0.00000003079854566708477 * blue;
+            let b = -0.01964228026582795 * red - 0.07865491721817101 * green + 1.0985371937216925 * blue;
+            return encodeFloat(r) * 16777216 + encodeFloat(g) * 65536 + encodeFloat(b) * 256 + rgba % 256;
+        }
+    }
+}
+
+/// Linear-light source-over. Coverage and opacity remain independent 8-bit factors.
+fn over(source: Int, destination: Int, coverage: Int) -> Int {
+    validate(source);
+    validate(destination);
+    if coverage < 0 || coverage > 255 {
+        throw error(1, "invalid color coverage");
+    }
+    let alpha = source % 256;
+    if alpha == 0 || coverage == 0 {
+        return destination;
+    }
+    let amount = alpha * coverage;
+    let inverse = 65025 - amount;
+    let destinationAlpha = destination % 256;
+    let denominator = amount * 255 + destinationAlpha * inverse;
+    var result = (denominator + 32512) / 65025;
+    for divisor in [16777216, 65536, 256] {
+        let s = linear(source / divisor % 256);
+        let d = linear(destination / divisor % 256);
+        let numerator = s * amount * 255 + d * destinationAlpha * inverse;
+        result = result + encode(numerator, denominator) * divisor;
+    }
+    return result;
+}
+
+fn blend(source: Int, alpha: Int, destination: Int) -> Int {
+    if source < 0 || source > 0xffffff || destination < 0 || destination > 0xffffff || alpha < 0 || alpha > 255 {
+        throw error(1, "invalid opaque color blend");
+    }
+    return over(source * 256 + alpha, destination * 256 + 255, 255) / 256;
+}
+
+fn premultiply(rgba: Int) -> Int {
+    validate(rgba);
+    let alpha = rgba % 256;
+    var result = alpha;
+    for divisor in [16777216, 65536, 256] {
+        result = result + (rgba / divisor % 256 * alpha + 127) / 255 * divisor;
+    }
+    return result;
+}
+
+/// CoreText/ImageIO premultiplied bytes are converted once at atlas admission.
+fn straight(rgba: Int) -> Int {
+    validate(rgba);
+    let alpha = rgba % 256;
+    var result = alpha;
+    for divisor in [16777216, 65536, 256] {
+        let component = rgba / divisor % 256;
+        if component > alpha {
+            throw error(1, "invalid premultiplied RGBA8 color");
+        }
+        if alpha != 0 {
+            result = result + (component * 255 + alpha / 2) / alpha * divisor;
+        }
+    }
+    return result;
+}
+
+fn word(bytes: ByteArray, offset: Int) -> Int {
+    return byte(bytes, offset) * 16777216 + byte(bytes, offset + 1) * 65536 + byte(bytes, offset + 2) * 256 + byte(
+        bytes,
+        offset + 3
+    );
+}
+
+fn bytes(rgba: Int) -> ByteArray {
+    validate(rgba);
+    return rinzu.bytes.from(
+        [CUInt8(rgba / 16777216), CUInt8(rgba / 65536 % 256), CUInt8(rgba / 256 % 256), CUInt8(rgba % 256)]
+    );
+}
+
+/// A validated immutable bitmap. Padding is retained without color conversion.
+class Image {
+    const width: Int,
+    const height: Int,
+    const stride: Int,
+    const rgba: ByteArray,
+    private const validated: Bool
+
+    fn admit(width: Int, height: Int, stride: Int, rgba: ByteArray, space: Space, premultiplied: Bool) -> Image {
+        let length = rinzu.bytes.length(rgba);
+        if width < 1
+            || width > 8192
+            || height < 1
+            || height > 8192
+            || stride < width * 4
+            || stride > maximumBytes
+            || length > maximumBytes
+            || stride * height != length {
+            throw error(1, "invalid canonical bitmap shape or byte budget");
+        }
+        var result = rgba;
+        if premultiplied || space != Space.Srgb() {
+            var blocks: List<ByteArray> = [];
+            var pending: List<ByteArray> = [];
+            var y = 0;
+            while y < height {
+                var x = 0;
+                while x < width {
+                    let offset = y * stride + x * 4;
+                    var value = word(rgba, offset);
+                    if premultiplied {
+                        value = straight(value);
+                    }
+                    pending = rinzu.list.append(pending, bytes(canonical(value, space)));
+                    if rinzu.list.length(pending) == 64 {
+                        blocks = rinzu.list.append(blocks, rinzu.bytes.concatAll(pending));
+                        pending = [];
+                    }
+                    x = x + 1;
+                }
+                if stride > width * 4 {
+                    switch rinzu.bytes.slice(rgba, y * stride + width * 4, (y + 1) * stride) {
+                        case Option.Some(padding): {
+                            pending = rinzu.list.append(pending, padding);
+                        }
+                        case Option.None: {
+                            throw error(1, "invalid bitmap padding");
+                        }
+                    }
+                    if rinzu.list.length(pending) == 64 {
+                        blocks = rinzu.list.append(blocks, rinzu.bytes.concatAll(pending));
+                        pending = [];
+                    }
+                }
+                y = y + 1;
+            }
+            if rinzu.list.length(pending) != 0 {
+                blocks = rinzu.list.append(blocks, rinzu.bytes.concatAll(pending));
+            }
+            result = rinzu.bytes.concatAll(blocks);
+        }
+        return Image(width: width, height: height, stride: stride, rgba: result, validated: true);
+    }
+}
+
+fn test_color_vectors_transfer_and_linear_composition() {
+    rinzu.testing.assertEqual<Int>(canonical(0x12345678, Space.Srgb()), 0x12345678, "sRGB admission is exact");
+    rinzu.testing.assertEqual<Int>(
+        canonical(0x8080807f, Space.DisplayP3()),
+        0x8080807f,
+        "D65 neutral gray preserves alpha"
+    );
+    rinzu.testing.assertEqual<Int>(canonical(0xff80005a, Space.DisplayP3()), 0xff77005a, "reviewed P3 orange vector");
+    rinzu.testing.assertEqual<Int>(
+        canonical(0x00ff00a5, Space.DisplayP3()),
+        0x00ff00a5,
+        "P3 green clips without changing alpha"
+    );
+    rinzu.testing.assertEqual<Int>(
+        blend(0xffffff, 128, 0),
+        0xbcbcbc,
+        "half white is linear-light 188 rather than encoded 128"
+    );
+    rinzu.testing.assertEqual<Int>(
+        over(0xff000080, 0x0000ff80, 255),
+        0xd5009cc0,
+        "straight-alpha source-over unpremultiplies before encoding"
+    );
+    var channel = 0;
+    while channel <= 255 {
+        rinzu.testing.assertEqual<Int>(encode(linear(channel), 1), channel, "every transfer byte round-trips");
+        channel = channel + 1;
+    }
+}
+
+fn test_native_premultiplication_and_canonical_bitmap_bounds() {
+    var alpha = 0;
+    while alpha <= 255 {
+        var channel = 0;
+        while channel <= alpha {
+            let value = channel * 0x01010100 + alpha;
+            rinzu.testing.assertEqual<Int>(
+                premultiply(straight(value)),
+                value,
+                "all valid premultiplied byte pairs round-trip"
+            );
+            channel = channel + 1;
+        }
+        alpha = alpha + 1;
+    }
+    let source = rinzu.bytes.from(b"\xff\x80\x00\x11\x5a\x80\x80\x80\x22\x6b");
+    let image = Image.admit(1, 2, 5, source, Space.DisplayP3(), false);
+    rinzu.testing.assertEqual<ByteArray>(
+        image.rgba,
+        rinzu.bytes.from(b"\xff\x77\x00\x11\x5a\x80\x80\x80\x22\x6b"),
+        "P3 rows preserve padding and alpha"
+    );
+    var rejected = false;
+    try {
+        let invalid = Image.admit(1, 2, 4, source, Space.Srgb(), false);
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "wrong bitmap extent is rejected");
+    rejected = false;
+    try {
+        let invalidColor = straight(0xff000080);
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "non-premultiplied native bytes cannot be silently admitted");
+}
+
+export Space;
+export Image;
+export canonical;
+export over;
+export blend;
+export premultiply;
+export straight;
+export word;
+export bytes;
+export maximumBytes;
