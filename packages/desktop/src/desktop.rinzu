@@ -1,3 +1,5 @@
+import rinzu_terminal.frame_scheduler as admission;
+import rinzu_terminal.render_preferences as preferences;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.io;
@@ -46,6 +48,15 @@ fn loginShell(size: geometry.Size) -> pty.LaunchSpec {
     );
 }
 
+fn systemPreferences(snapshot: macos.Environment) -> preferences.Preferences {
+    return {
+        reduceMotion = rinzu.number.bitAnd(snapshot.preferences, macos.preferenceReduceMotion) != 0,
+        increaseContrast = rinzu.number.bitAnd(snapshot.preferences, macos.preferenceIncreaseContrast) != 0,
+        differentiateWithoutColor = rinzu.number.bitAnd(snapshot.preferences, macos.preferenceDifferentiateWithoutColor)
+            != 0
+    };
+}
+
 /// One window, one PTY and one input owner. All mutable state stays on Main.
 class Pane {
     const scope: macos.UiScope,
@@ -56,9 +67,17 @@ class Pane {
     private const pending: keyboard.Queue,
     private const contentId: Int,
     private const surfaceId: Int,
-    private latest: Option<terminal.Frame>,
+    private latest: terminal.Frame,
     private flushScheduled: Bool,
     private fontRequest: Int,
+    private fontTransactions: Int,
+    private desiredFont: configuration.FontConfiguration,
+    private const environment: preferences.Projection,
+    private environmentScheduled: Bool,
+    private environmentReloads: Int,
+    private environmentFailures: Int,
+    private presentationVisible: Bool,
+    private presentationActive: Bool,
     width: Float,
     height: Float,
     size: geometry.Size,
@@ -102,15 +121,9 @@ class Pane {
         }
     }
 
+    /// The empty VT frame exists before shell startup and initial layout.
     fn frame(self: Pane) -> terminal.Frame {
-        switch self.latest {
-            case Option.Some(frame): {
-                return frame;
-            }
-            case Option.None: {
-                throw error(1, "terminal frame is not ready");
-            }
-        }
+        return self.latest;
     }
 
     /// Search remains a controller operation; the renderer retains ranges only.
@@ -327,13 +340,172 @@ class Pane {
     }
 
     async fn configureFont(self: Pane, settings: configuration.FontConfiguration) -> Bool {
-        return await self.changeFont(settings, false);
+        if self.fontTransactions >= 1024 {
+            throw error(1, "too many pending font settings");
+        }
+        var active = false;
+        try {
+            try {}
+            finally {
+                self.fontTransactions = self.fontTransactions + 1;
+                active = true;
+            }
+            let previous = self.fontRequest;
+            let changed = await self.changeFont(settings, false);
+            if self.fontRequest == previous + 1
+                && !self.closing
+                && (changed || configuration.equal(settings, self.fontConfiguration())) {
+                self.desiredFont = settings;
+            }
+            return changed;
+        }
+        finally {
+            if active {
+                self.fontTransactions = self.fontTransactions - 1;
+            }
+        }
     }
 
-    /// Explicit recovery entry point for a refreshed system font catalog.
-    /// Automatic OS font-change observation is separate SDK integration work.
-    async fn reloadFont(self: Pane) -> Bool {
-        return await self.changeFont(self.fontConfiguration(), true);
+    fn requestedFontConfiguration(self: Pane) -> configuration.FontConfiguration {
+        return self.desiredFont;
+    }
+
+    /// Preserve the requested face across disappearance and restore it on the next
+    /// catalog change. The fallback changes presentation, not stored preferences.
+    async fn reloadFont(self: Pane) throws(Error) -> Bool {
+        try {
+            return await self.changeFont(self.desiredFont, true);
+        }
+        catch original {
+            if self.closing || self.scope.isStopping() || self.desiredFont.name == "Menlo" {
+                rethrow original;
+            }
+            return await self.changeFont(
+                {
+                    ...self.desiredFont,
+                    name = "Menlo",
+                    axes = []
+                },
+                true
+            );
+        }
+    }
+
+    fn presentationPreferences(self: Pane) -> preferences.Preferences {
+        return self.environment.current();
+    }
+
+    fn environmentPending(self: Pane) -> Bool {
+        return self.environmentScheduled || self.environment.needsFonts();
+    }
+
+    fn deviceGeneration(self: Pane) -> Int {
+        return self.renderer.deviceGeneration;
+    }
+
+    fn requestDeviceRecovery(self: Pane) throws(Error) {
+        self.renderer.requestDeviceRecovery();
+    }
+
+    fn automaticFontReloads(self: Pane) -> Int {
+        return self.environmentReloads;
+    }
+
+    fn environmentFailureCount(self: Pane) -> Int {
+        return self.environmentFailures;
+    }
+
+    private fn initializeEnvironment(self: Pane) throws(Error) {
+        let snapshot = self.scope.session.environment();
+        let offered = self.environment.offer(snapshot.generation, snapshot.fontGeneration, systemPreferences(snapshot));
+        let acknowledged = self.environment.acknowledgeFonts(snapshot.fontGeneration);
+        let settings = self.environment.current();
+        let projected = self.renderer.setPresentationPreferences(settings);
+    }
+
+    private fn observeEnvironment(self: Pane) throws(Error) {
+        let snapshot = self.scope.session.environment();
+        let observed = self.environment.offer(
+            snapshot.generation,
+            snapshot.fontGeneration,
+            systemPreferences(snapshot)
+        );
+        let settings = self.environment.current();
+        if self.renderer.setPresentationPreferences(settings) {
+            let requested = self.output.invalidate();
+            self.flushLater();
+        }
+    }
+
+    private async fn runEnvironment(self: Pane, job: macos.UiJob) throws(Error) {
+        try {
+            var attempts = 0;
+            while self.environment.needsFonts() && !self.closing && !job.isStopping() {
+                if !self.ready {
+                    if self.ended {
+                        return;
+                    }
+                    await rinzu.timer.sleep(10);
+                    continue;
+                }
+                // OS reload must not supersede an in-flight user settings transaction.
+                if self.fontTransactions != 0 {
+                    await rinzu.timer.sleep(10);
+                    continue;
+                }
+                let target = self.environment.fonts();
+                try {
+                    if await self.reloadFont() {
+                        let acknowledged = self.environment.acknowledgeFonts(target);
+                        self.environmentReloads = self.environmentReloads + 1;
+                        attempts = 0;
+                    }
+                }
+                catch errors {
+                    attempts = attempts + 1;
+                    self.environmentFailures = self.environmentFailures + 1;
+                    if attempts >= 3 {
+                        return;
+                    }
+                    await rinzu.timer.sleep(100);
+                }
+                self.observeEnvironment();
+            }
+        }
+        finally {
+            self.environmentScheduled = false;
+        }
+    }
+
+    private fn refreshEnvironment(self: Pane, reason: Int) throws(Error) {
+        if self.closing || self.scope.isStopping() {
+            return;
+        }
+        self.observeEnvironment();
+        if rinzu.number.bitAnd(reason, macos.environmentDevices + macos.environmentWake) != 0 {
+            self.renderer.requestDeviceRecovery();
+        }
+        if self.ready && rinzu.number.bitAnd(reason, macos.environmentDisplays + macos.environmentWake) != 0 {
+            self.redraw();
+        }
+        if !self.environment.needsFonts() || self.environmentScheduled {
+            return;
+        }
+        var registered = false;
+        try {
+            self.environmentScheduled = true;
+            let started = self.scope.start(
+                async fn (job: macos.UiJob) {
+                    await self.runEnvironment(job);
+                }
+            );
+            registered = true;
+        }
+        finally {
+            if !registered {
+                self.environmentScheduled = false;
+            }
+        }
     }
 
     private fn flushLater(self: Pane) {
@@ -367,7 +539,13 @@ class Pane {
             && rinzu.number.bitAnd(flags, macos.windowOccluded) == 0
             && !self.output.view.isHidden();
         let active = rinzu.number.bitAnd(flags, macos.windowKey) != 0;
+        let resuming = visible && active && (!self.presentationVisible || !self.presentationActive);
+        self.presentationVisible = visible;
+        self.presentationActive = active;
         let changed = self.renderer.visibility(visible, active);
+        if resuming && self.output.recoveryPending() {
+            self.renderer.requestDeviceRecovery();
+        }
         if !visible {
             while self.output.drawing && !self.closing && !self.scope.isStopping() {
                 await rinzu.timer.sleep(1);
@@ -404,7 +582,7 @@ class Pane {
     }
 
     private fn render(self: Pane) {
-        self.latest = Option<terminal.Frame>.Some(value: self.terminal.frame());
+        self.latest = self.terminal.frame();
         if self.renderer.update(self.frame()) {
             let requested = self.output.invalidate();
         }
@@ -525,6 +703,7 @@ class Pane {
     fn stop(self: Pane) {
         if !self.closing {
             self.closing = true;
+            self.environment.close();
             self.ready = false;
             self.pending.close();
             self.terminal.requestClose(250);
@@ -533,7 +712,10 @@ class Pane {
     }
 
     async fn handle(self: Pane, event: macos.UiEvent) {
-        if event.kind == macos.eventQuitRequested {
+        if event.kind == macos.eventEnvironment {
+            self.refreshEnvironment(event.flags);
+        }
+        else if event.kind == macos.eventQuitRequested {
             self.stop();
         }
         else if event.windowId == self.scope.windowId {
@@ -579,6 +761,7 @@ class Pane {
         body: fn (Pane) -> Future<Unit>
     ) {
         let scope = app.primary;
+        let observing = scope.session.observeEnvironment(true);
         let device = scope.session.device();
         let renderer = painting.Renderer.withConfiguration(scope.session, device, settings);
         try {
@@ -605,9 +788,17 @@ class Pane {
                     pending: keyboard.Queue.create(),
                     contentId: content.identity(),
                     surfaceId: output.view.identity(),
-                    latest: Option<terminal.Frame>.None(),
+                    latest: session.frame(),
                     flushScheduled: false,
                     fontRequest: 0,
+                    fontTransactions: 0,
+                    desiredFont: settings,
+                    environment: preferences.Projection.create(),
+                    environmentScheduled: false,
+                    environmentReloads: 0,
+                    environmentFailures: 0,
+                    presentationVisible: false,
+                    presentationActive: false,
                     width: width,
                     height: height,
                     size: terminalSize(width, height),
@@ -615,6 +806,7 @@ class Pane {
                     ended: false,
                     closing: false
                 );
+                pane.initializeEnvironment();
                 await pane.refreshPresentation();
                 await pane.layout(width, height);
                 let registered = scope.start(
@@ -774,3 +966,6 @@ export painting.PresentationClock;
 export painting.FontBook;
 export painting.ShapeCache;
 export painting.ShapeEntry;
+export preferences.Preferences;
+export painting.preferencesScene;
+export admission.Scheduler;

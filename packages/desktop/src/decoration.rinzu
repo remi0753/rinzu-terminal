@@ -34,6 +34,7 @@ class Layer {
     const overline: Int,
     const marks: List<Mark>,
     const outline: Option<Outline>,
+    const additional: Option<Outline>,
     const cutLeft: Int,
     const cutRight: Int
 
@@ -43,7 +44,7 @@ class Layer {
         if left < 0 || width < 1 || left + width > self.width {
             throw error(1, "invalid row outline occlusion");
         }
-        if self.outline == Option<Outline>.None() {
+        if self.outline == Option<Outline>.None() && self.additional == Option<Outline>.None() {
             return self;
         }
         return Layer(
@@ -56,6 +57,7 @@ class Layer {
             overline: self.overline,
             marks: self.marks,
             outline: self.outline,
+            additional: self.additional,
             cutLeft: left,
             cutRight: left + width
         );
@@ -76,8 +78,14 @@ class Layer {
         let suffix = f"|outline:{outline.left}:{outline.width}:{outline.thickness}:{outline.color}";
         switch base {
             case Option.Some(layer): {
-                if layer.width != width || layer.height != height || layer.outline != Option<Outline>.None() {
+                if layer.width != width || layer.height != height || layer.additional != Option<Outline>.None() {
                     throw error(1, "incompatible terminal decoration layer");
+                }
+                var first = Option<Outline>.Some(value: outline);
+                var second = Option<Outline>.None();
+                if layer.outline != Option<Outline>.None() {
+                    first = layer.outline;
+                    second = Option<Outline>.Some(value: outline);
                 }
                 return Layer(
                     key: f"{layer.key}{suffix}",
@@ -88,7 +96,8 @@ class Layer {
                     strike: layer.strike,
                     overline: layer.overline,
                     marks: layer.marks,
-                    outline: Option<Outline>.Some(value: outline),
+                    outline: first,
+                    additional: second,
                     cutLeft: 0,
                     cutRight: 0
                 );
@@ -104,6 +113,7 @@ class Layer {
                     overline: 0,
                     marks: [],
                     outline: Option<Outline>.Some(value: outline),
+                    additional: Option<Outline>.None(),
                     cutLeft: 0,
                     cutRight: 0
                 );
@@ -111,8 +121,26 @@ class Layer {
         }
     }
 
+    private fn outlines(self: Layer) -> List<Outline> {
+        var result: List<Outline> = [];
+        switch self.outline {
+            case Option.Some(value): {
+                result = rinzu.list.append(result, value);
+            }
+            case Option.None: {}
+        }
+        switch self.additional {
+            case Option.Some(other): {
+                result = rinzu.list.append(result, other);
+            }
+            case Option.None: {}
+        }
+        return result;
+    }
+
     fn raster(self: Layer) throws(Error) -> ByteArray {
         var bands: List<ByteArray> = [];
+        let outlines = self.outlines();
         var y = 0;
         while y < self.height {
             var end = self.height;
@@ -130,15 +158,12 @@ class Layer {
                     end = edge;
                 }
             }
-            switch self.outline {
-                case Option.Some(outline): {
-                    for edge in [outline.thickness, self.height - outline.thickness] {
-                        if edge > y && edge < end {
-                            end = edge;
-                        }
+            for outline in outlines {
+                for edge in [outline.thickness, self.height - outline.thickness] {
+                    if edge > y && edge < end {
+                        end = edge;
                     }
                 }
-                case Option.None: {}
             }
             var parts: List<ByteArray> = [];
             var x = 0;
@@ -149,7 +174,10 @@ class Layer {
             }
             parts = rinzu.list.append(parts, repeat(rinzu.bytes.from(b"\x00\x00\x00\x00"), self.width - x));
             let original = rinzu.bytes.concatAll(parts);
-            var row = self.outlineRow(original, y);
+            var row = original;
+            for outline in outlines {
+                row = self.outlineRow(row, y, outline);
+            }
             if self.cutLeft < self.cutRight {
                 row = rinzu.bytes.concatAll(
                     [
@@ -165,37 +193,24 @@ class Layer {
         return rinzu.bytes.concatAll(bands);
     }
 
-    private fn outlineRow(self: Layer, row: ByteArray, y: Int) -> ByteArray {
-        switch self.outline {
-            case Option.None: {
-                return row;
-            }
-            case Option.Some(outline): {
-                let left = outline.left;
-                let right = left + outline.width;
-                let ink = rgba(outline.color, 255);
-                if y < outline.thickness
-                    || y >= self.height - outline.thickness
-                    || 2 * outline.thickness >= outline.width {
-                    return rinzu.bytes.concatAll(
-                        [
-                            util.bytes(row, 0, left * 4),
-                            repeat(ink, outline.width),
-                            util.bytes(row, right * 4, self.width * 4)
-                        ]
-                    );
-                }
-                return rinzu.bytes.concatAll(
-                    [
-                        util.bytes(row, 0, left * 4),
-                        repeat(ink, outline.thickness),
-                        util.bytes(row, (left + outline.thickness) * 4, (right - outline.thickness) * 4),
-                        repeat(ink, outline.thickness),
-                        util.bytes(row, right * 4, self.width * 4)
-                    ]
-                );
-            }
+    private fn outlineRow(self: Layer, row: ByteArray, y: Int, outline: Outline) -> ByteArray {
+        let left = outline.left;
+        let right = left + outline.width;
+        let ink = rgba(outline.color, 255);
+        if y < outline.thickness || y >= self.height - outline.thickness || 2 * outline.thickness >= outline.width {
+            return rinzu.bytes.concatAll(
+                [util.bytes(row, 0, left * 4), repeat(ink, outline.width), util.bytes(row, right * 4, self.width * 4)]
+            );
         }
+        return rinzu.bytes.concatAll(
+            [
+                util.bytes(row, 0, left * 4),
+                repeat(ink, outline.thickness),
+                util.bytes(row, (left + outline.thickness) * 4, (right - outline.thickness) * 4),
+                repeat(ink, outline.thickness),
+                util.bytes(row, right * 4, self.width * 4)
+            ]
+        );
     }
 
     private fn row(self: Layer, mark: Mark, y: Int) throws(Error) -> ByteArray {
@@ -355,6 +370,7 @@ fn plan(
             overline: 0,
             marks: marks,
             outline: Option<Outline>.None(),
+            additional: Option<Outline>.None(),
             cutLeft: 0,
             cutRight: 0
         )
@@ -603,6 +619,57 @@ fn test_decoration_outline_composition_edges_and_bounds() throws(Error) {
         y = y + 1;
     }
     rinzu.testing.assertEqual<ByteArray>(base.raster(), before, "composition leaves the original layer owned");
+    let doubled = Layer.outlined(
+        Option<Layer>.Some(value: combined),
+        8,
+        5,
+        {
+            left = 2,
+            width = 3,
+            thickness = 1,
+            color = 0x00ffff
+        }
+    );
+    let union = doubled.raster();
+    let occluded = doubled.occlude(2, 3);
+    let cut = occluded.raster();
+    var edgeRow = 0;
+    while edgeRow < 5 {
+        var edgeColumn = 0;
+        while edgeColumn < 8 {
+            let unionOffset = (edgeRow * 8 + edgeColumn) * 4;
+            var unionExpected = util.bytes(pixels, unionOffset, unionOffset + 4);
+            if edgeColumn >= 2
+                && edgeColumn < 5
+                && (edgeColumn == 2 || edgeColumn == 4 || edgeRow == 0 || edgeRow == 4) {
+                unionExpected = rinzu.bytes.from(b"\x00\xff\xff\xff");
+            }
+            rinzu.testing.assertEqual<ByteArray>(
+                util.bytes(union, unionOffset, unionOffset + 4),
+                unionExpected,
+                "selection edge and selected-search outline remain independent"
+            );
+            var occludedExpected = unionExpected;
+            if edgeColumn >= 2 && edgeColumn < 5 {
+                occludedExpected = util.bytes(before, unionOffset, unionOffset + 4);
+            }
+            rinzu.testing.assertEqual<ByteArray>(
+                util.bytes(cut, unionOffset, unionOffset + 4),
+                occludedExpected,
+                "preedit removes both outlines while preserving SGR"
+            );
+            edgeColumn = edgeColumn + 1;
+        }
+        edgeRow = edgeRow + 1;
+    }
+    var thirdRejected = false;
+    try {
+        let third = Layer.outlined(Option<Layer>.Some(value: doubled), 8, 5, outline);
+    }
+    catch errors {
+        thirdRejected = true;
+    }
+    rinzu.testing.assertTrue(thirdRejected, "row images admit at most two overlay outlines");
     for width in [1, 2] {
         let tiny = Layer.outlined(
             Option<Layer>.None(),
@@ -668,6 +735,7 @@ fn test_preedit_outline_occlusion_preserves_row_ink() {
             }
         ],
         outline: Option<Outline>.None(),
+        additional: Option<Outline>.None(),
         cutLeft: 0,
         cutRight: 0
     );

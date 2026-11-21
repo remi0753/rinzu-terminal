@@ -29,8 +29,18 @@ RINZU_TERMINAL_FONT='{"name":"Monaco","size":18,"ligatures":false,"axes":[]}' ri
 CoreText axis `identifier` and finite `value` within the selected font's published
 range. Unsupported axes are rejected. [Rendering](rendering.md#font-configuration-and-replacement)
 describes bounds, style fallback and the Rinzu `Pane.configureFont` / `reloadFont`
-APIs for live changes. A settings editor and automatic font-change notifications
-remain future work.
+APIs for live changes. OS font changes now trigger automatic catalog/atlas
+rebuilding. Missing fonts use a fallback while preserving the requested setting
+for later restoration. A settings editor remains future work.
+
+## Display preferences and recovery
+
+System contrast, differentiation without color and reduced motion affect only
+presentation. Stored terminal colors and text are unchanged. Font, display,
+wake and device notifications use the same owned environment route. Repeated GPU
+failures pause automatic work after three attempts; explicit recovery or a real
+visibility/focus resume can restart it. [Rendering lifecycle](rendering-lifecycle.md)
+describes the shared frame queue, ownership and diagnostics.
 
 ## Search rendering API
 
@@ -45,11 +55,13 @@ keybindings are later work.
 ## Build and package
 
 Use Apple Silicon macOS with Xcode and the published Rinzu v0.4.0
-toolchain. The portable module lock pins the external rinzu.macos v0.1.5
-SDK.
+toolchain. Portable relative module locks select the fixed generic rinzu.macos
+0.2.0 source under `vendor/rinzu-macos`. Its eight-file inventory matches the
+qualified upstream source; public release approval is pending.
 
 ```sh
-rinzu modules sync
+rinzu modules sync --offline
+python3 -B tools/check_macos_sdk.py
 rinzu check .
 rinzu bundle . --output "build/Rinzu Terminal.app"
 open "build/Rinzu Terminal.app"
@@ -70,7 +82,9 @@ APIs. Cell-mask selection and rasterization are Rinzu application code.
   The renderer and canvas share one Metal device. Textures are rasterized
   at the current backing scale and cached across completed frames. The
   scope stops and joins drawing before fonts are released. Output and
-  resize invalidate the canvas; its frame clock pauses while idle or hidden.
+  resize invalidate the canvas; its display-paced frame clock pauses while idle
+  or hidden. Bounded device recovery rebuilds resources after physical settlement,
+  preserving the surface and terminal content.
   A shared grid uses CoreText layout metrics and rounds each device-pixel
   edge independently. It is capped at 128 rows and 255 columns.
 - **Glyph storage** lives in [glyph-cache.rinzu](../packages/desktop/src/glyph-cache.rinzu).
@@ -79,7 +93,7 @@ APIs. Cell-mask selection and rasterization are Rinzu application code.
   at most 64 MiB of frame-local atlas pages, retired after GPU completion.
   [Atlas placement](../packages/desktop/src/atlas.rinzu) separates mask and
   color pages, clears gutters and reuses retired slots. Coverage uses R8
-  storage; native color uses RGBA8. A scale change starts
+  storage; canonical native color uses straight RGBA8 sRGB. A scale change starts
   a new generation, and color glyphs retain their native colors.
 - **Partial painting** retains prepared rows and a pair of opaque frame images.
   Local edits rebuild affected rows and repaint their old/new ink bounds while

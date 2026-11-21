@@ -18,5 +18,31 @@ completion acknowledgments.
 
 The native-free unit cases verify the independent linear-light fill vectors,
 selection edges, bell opacity, stale observations, overlapping font generations,
-failed adoption and close. The next application integration connects these
-values to the existing renderer and OS observation jobs.
+failed adoption and close. The integration below connects these values to the
+renderer and OS observation jobs.
+
+## Application integration
+
+The Pane opts into generic OS environment snapshots and projects their owned
+preference bits onto the renderer. Contrast selection/search colors, independent
+selection edges, contrast cursor/caret, bell opacity/border and reduced-motion
+suppression are transient presentation. VT cells, palette, selection source and
+stored font choices remain unchanged. Changed preferences invalidate prepared
+rows and retained authority; unchanged exposure reuses the prepared rows.
+
+Font notifications coalesce into a scope job. It waits for physical settlement,
+rebuilds the font catalog, styles, shaping and atlas generation, and updates grid
+geometry through the existing font transaction. A missing face uses a monospaced
+fallback; unsupported axes may fall back to Menlo without axes. The requested
+configuration remains available for a later catalog change to restore it. Only a
+successful adoption acknowledges the observed font generation. OS reloads wait
+for in-flight manual settings transactions so an older requested face cannot
+supersede a user change. Failures are
+bounded to three attempts per refresh job, and close rejects late snapshots.
+
+The pixel fixture covers normal, high contrast, differentiation without color,
+their combination, returning to normal, three bell policies and a contrast cursor
+at 1x/2x. Each retained result is compared with an independent complete repaint.
+The desktop fixture posts notifications within its own process and exercises the
+same automatic font route; it does not change installed fonts or OS preferences.
+See [rendering lifecycle](rendering-lifecycle.md) for device recovery and clocks.

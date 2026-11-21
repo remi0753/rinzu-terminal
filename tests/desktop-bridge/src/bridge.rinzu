@@ -1,4 +1,6 @@
 native {
+    fn postEnvironment(reason: Int) -> Int symbol "rinzu_terminal_test_environment";
+
     fn injectKey(code: Int, modifiers: Int, text: ByteArray, length: CSize, repeat: Int)
         -> Int symbol "rinzu_terminal_test_key";
 
@@ -13,3 +15,4 @@ export injectKey;
 export focused;
 export closeWindow;
 export describeSurface;
+export postEnvironment;

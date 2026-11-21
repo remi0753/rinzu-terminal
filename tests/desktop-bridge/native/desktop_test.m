@@ -99,3 +99,24 @@ int64_t rinzu_terminal_test_close(int64_t quit) {
     return 0;
   }
 }
+
+// In-process notifications only; no system preferences or installed fonts
+// change.
+int64_t rinzu_terminal_test_environment(int64_t reason) {
+  @autoreleasepool {
+    if (!NSThread.isMainThread)
+      return -1;
+    if (reason == 1)
+      [NSNotificationCenter.defaultCenter
+          postNotificationName:NSFontSetChangedNotification
+                        object:nil];
+    else if (reason == 2)
+      [NSWorkspace.sharedWorkspace.notificationCenter
+          postNotificationName:
+              NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                        object:nil];
+    else
+      return -2;
+    return 0;
+  }
+}

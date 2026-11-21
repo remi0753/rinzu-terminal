@@ -1,3 +1,4 @@
+import rinzu_terminal.render_preferences as preferences;
 import rinzu_terminal.render_color as color;
 import rinzu.bytes;
 import rinzu.list;
@@ -16,11 +17,19 @@ class SelectionPlan {
     const key: String,
     const rows: List<ByteArray>,
     const cells: Int,
+    private const presentation: preferences.Preferences,
     private const baseBackground: Int,
     private const filledBackground: Int
 
     fn empty() -> SelectionPlan {
-        return SelectionPlan(key: "clear", rows: [], cells: 0, baseBackground: 0, filledBackground: 0);
+        return SelectionPlan(
+            key: "clear",
+            rows: [],
+            cells: 0,
+            presentation: preferences.standard(),
+            baseBackground: 0,
+            filledBackground: 0
+        );
     }
 
     fn create(key: String, rows: List<ByteArray>, cells: Int, background: Int) -> SelectionPlan {
@@ -36,8 +45,23 @@ class SelectionPlan {
             key: key,
             rows: rows,
             cells: cells,
+            presentation: preferences.standard(),
             baseBackground: background,
             filledBackground: tint(background)
+        );
+    }
+
+    fn presented(self: SelectionPlan, settings: preferences.Preferences) throws(Error) -> SelectionPlan {
+        if self.cells == 0 || self.presentation.increaseContrast == settings.increaseContrast {
+            return self;
+        }
+        return SelectionPlan(
+            key: f"{self.key}|contrast:{settings.increaseContrast}",
+            rows: self.rows,
+            cells: self.cells,
+            presentation: settings,
+            baseBackground: self.baseBackground,
+            filledBackground: preferences.selection(settings, self.baseBackground)
         );
     }
 
@@ -55,7 +79,7 @@ class SelectionPlan {
         if cell.background == self.baseBackground {
             return self.filledBackground;
         }
-        return tint(cell.background);
+        return preferences.selection(self.presentation, cell.background);
     }
 }
 

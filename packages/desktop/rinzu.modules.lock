@@ -7,14 +7,16 @@
       "source": {
         "path": "."
       },
-      "declarations_sha256": "9c4c41e72e323f49e587910952f5df8f9d71692ae3e7351964d46401bd9aea25",
+      "declarations_sha256": "9ef1dc515ee87f31197b839c7fab423dd56d6fbfab78f501ee695ee240f140dc",
       "dependencies": {
         "rinzu.macos": 1,
         "rinzu_terminal.cell_mask": 2,
-        "rinzu_terminal.pty": 3,
-        "rinzu_terminal.render_color": 4,
-        "rinzu_terminal.session": 5,
-        "rinzu_terminal.vt": 6
+        "rinzu_terminal.frame_scheduler": 3,
+        "rinzu_terminal.pty": 4,
+        "rinzu_terminal.render_color": 5,
+        "rinzu_terminal.render_preferences": 6,
+        "rinzu_terminal.session": 7,
+        "rinzu_terminal.vt": 8
       }
     },
     {
@@ -29,6 +31,14 @@
       "name": "rinzu_terminal.cell_mask",
       "source": {
         "path": "../cell-mask"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.frame_scheduler",
+      "source": {
+        "path": "../frame-scheduler"
       },
       "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
       "dependencies": {}
@@ -50,14 +60,24 @@
       "dependencies": {}
     },
     {
+      "name": "rinzu_terminal.render_preferences",
+      "source": {
+        "path": "../render-preferences"
+      },
+      "declarations_sha256": "859e960ffd0b57f5b4f379da22e4394b18877c216a7e5b6f6f15731332abae11",
+      "dependencies": {
+        "rinzu_terminal.render_color": 5
+      }
+    },
+    {
       "name": "rinzu_terminal.session",
       "source": {
         "path": "../terminal-session"
       },
       "declarations_sha256": "939d0a66c287b9cb62663b837e0a869d243eca5d587eb2f33078b1cafab2706b",
       "dependencies": {
-        "rinzu_terminal.pty": 3,
-        "rinzu_terminal.vt": 6
+        "rinzu_terminal.pty": 4,
+        "rinzu_terminal.vt": 8
       }
     },
     {

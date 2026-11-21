@@ -8,14 +8,15 @@ persistent login shell and displays the active terminal grid in one window.
 Install Rinzu v0.4.0 for Apple Silicon and select Xcode for native builds.
 
 ```sh
-rinzu modules sync
+rinzu modules sync --offline
+python3 -B tools/check_macos_sdk.py
 rinzu run .
 ```
 
-Rinzu compiles the application before opening the window. Cold launches
-with the local debug build took two to three minutes on the development
-Mac. To see compiler timings with that build, run the following from
-this directory.
+The fixed generic macOS SDK source is included under `vendor/rinzu-macos`;
+its source inventory is verified by the command above. No SDK download is needed.
+Rinzu checks and compiles the application before opening the window. To see
+compiler timings with the local debug toolchain, run this from the repository:
 
 ```sh
 RINZU_COMPILE_TIMINGS=1 ../../rinzu/target/debug/rinzu run .

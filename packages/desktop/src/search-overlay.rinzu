@@ -1,3 +1,4 @@
+import rinzu_terminal.render_preferences as preferences;
 import rinzu_terminal.render_color as color;
 import rinzu.bytes;
 import rinzu.list;
@@ -21,6 +22,7 @@ class SearchPlan {
     const cells: Int,
     const selectedCells: Int,
     const selectedSpans: List<Option<SearchSpan>>,
+    private const presentation: preferences.Preferences,
     private const baseBackground: Int,
     private const normalBackground: Int,
     private const selectedBackground: Int,
@@ -33,6 +35,7 @@ class SearchPlan {
             cells: 0,
             selectedCells: 0,
             selectedSpans: [],
+            presentation: preferences.standard(),
             baseBackground: 0,
             normalBackground: 0,
             selectedBackground: 0,
@@ -83,10 +86,30 @@ class SearchPlan {
             cells: cells,
             selectedCells: selectedCells,
             selectedSpans: spans,
+            presentation: preferences.standard(),
             baseBackground: background,
             normalBackground: normal,
             selectedBackground: blend(0xffa000, 136, background),
             overlapBackground: blend(0xffa000, 136, normal)
+        );
+    }
+
+    fn presented(self: SearchPlan, settings: preferences.Preferences) throws(Error) -> SearchPlan {
+        if self.cells == 0 || self.presentation.increaseContrast == settings.increaseContrast {
+            return self;
+        }
+        let normal = preferences.search(settings, self.baseBackground, false);
+        return SearchPlan(
+            key: f"{self.key}|contrast:{settings.increaseContrast}",
+            rows: self.rows,
+            cells: self.cells,
+            selectedCells: self.selectedCells,
+            selectedSpans: self.selectedSpans,
+            presentation: settings,
+            baseBackground: self.baseBackground,
+            normalBackground: normal,
+            selectedBackground: preferences.search(settings, self.baseBackground, true),
+            overlapBackground: preferences.search(settings, normal, true)
         );
     }
 
@@ -130,10 +153,10 @@ class SearchPlan {
         }
         var result = background;
         if flags % 2 != 0 {
-            result = blend(0xf5c542, 80, result);
+            result = preferences.search(self.presentation, result, false);
         }
         if flags >= 2 {
-            result = blend(0xffa000, 136, result);
+            result = preferences.search(self.presentation, result, true);
         }
         return result;
     }

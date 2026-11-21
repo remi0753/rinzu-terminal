@@ -1,0 +1,9 @@
+[package]
+name = "rinzu_terminal_render_recovery_test"
+language = "0.5"
+[toolchain]
+version = "0.4.0"
+[dependencies]
+"rinzu_terminal.desktop" = { path = "../../packages/desktop" }
+"rinzu_terminal.vt" = { path = "../../packages/vt" }
+"rinzu.macos" = { path = "../../vendor/rinzu-macos" }

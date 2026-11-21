@@ -15,5 +15,8 @@ equal service for four panes, all 64 admissions, foreign-owner rejection,
 coalescing, cancellation, closing an active frame, late requests and duplicate
 release. Test inputs and all generated files are isolated and removed on exit.
 
-This checkpoint defines admission independently of the OS. The next integration
-connects tickets to visible canvas frames and verifies multiple real surfaces.
+The queue is connected to visible canvas frames by `Renderer.canvasScheduled`.
+Its shared lease spans both offscreen and visible GPU completion. The real
+two-surface fixture covers hot/cold progress, idle/hidden retirement and resumed
+current pixels. See [rendering lifecycle](rendering-lifecycle.md) for the ownership
+and recovery contract and the measurement runner.

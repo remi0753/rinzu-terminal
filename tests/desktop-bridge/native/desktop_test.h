@@ -10,5 +10,6 @@ int64_t rinzu_terminal_test_key(int64_t code, int64_t modifiers,
 int64_t rinzu_terminal_test_focused(void);
 int64_t rinzu_terminal_test_close(int64_t quit);
 int64_t rinzu_terminal_test_describe_surface(void);
+int64_t rinzu_terminal_test_environment(int64_t reason);
 
 #endif

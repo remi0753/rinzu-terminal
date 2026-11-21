@@ -1,3 +1,5 @@
+import rinzu_terminal.frame_scheduler as admission;
+import rinzu_terminal.render_preferences as preferences;
 import rinzu_terminal.render_color as colors;
 import rinzu.bytes;
 import rinzu.error;
@@ -143,10 +145,16 @@ class FontResources {
 /// The canvas and presentation survive replacement of a complete font generation.
 class Renderer {
     private const session: macos.Session,
-    private const device: macos.Device,
+    private device: macos.Device,
+    private ownsDevice: Bool,
+    private unavailable: Bool,
+    private requestedVisible: Bool,
+    private requestedActive: Bool,
+    deviceGeneration: Int,
     private surface: Option<canvas.PackedCanvas>,
     private resources: FontResources,
     private const state: presentation.Presentation,
+    private preferences: preferences.Preferences,
     private const searchState: searching.SearchOverlay,
     private searchKey: String,
     private const selectionState: selecting.SelectionOverlay,
@@ -204,9 +212,15 @@ class Renderer {
                     let renderer = Renderer(
                         session: session,
                         device: device,
+                        ownsDevice: false,
+                        unavailable: false,
+                        requestedVisible: true,
+                        requestedActive: true,
+                        deviceGeneration: 0,
                         surface: Option<canvas.PackedCanvas>.None(),
                         resources: resources,
                         state: presentation.Presentation.create(),
+                        preferences: preferences.standard(),
                         searchState: searching.SearchOverlay.create(),
                         searchKey: "clear",
                         selectionState: selecting.SelectionOverlay.create(),
@@ -262,6 +276,177 @@ class Renderer {
 
     fn grid(self: Renderer) -> geometry.Grid {
         return self.resources.grid;
+    }
+
+    fn presentationPreferences(self: Renderer) -> preferences.Preferences {
+        return self.preferences;
+    }
+
+    fn setPresentationPreferences(self: Renderer, settings: preferences.Preferences) throws(Error) -> Bool {
+        if self.closed || self.preferences == settings {
+            return false;
+        }
+        let changed = self.presentationClock.reduceMotion(settings.reduceMotion, rinzu.io.monotonicMillis());
+        self.preferences = settings;
+        self.preparedRows = [];
+        self.buildingRows = [];
+        self.preparedKey = "";
+        self.imageIdentity = 0;
+        self.searchKey = "";
+        self.selectionKey = "";
+        return true;
+    }
+
+    private fn searchProjection(self: Renderer, frame: vt.Frame) throws(Error) -> searching.SearchPlan {
+        let plan = self.searchState.plan(frame);
+        return plan.presented(self.preferences);
+    }
+
+    private fn selectionProjection(self: Renderer, frame: vt.Frame) throws(Error) -> selecting.SelectionPlan {
+        let plan = self.selectionState.plan(frame);
+        return plan.presented(self.preferences);
+    }
+
+    private fn rowLayer(
+        self: Renderer,
+        search: searching.SearchPlan,
+        selection: selecting.SelectionPlan,
+        frame: vt.Frame,
+        row: Int,
+        scale: Float,
+        base: Option<decoration.Layer>
+    ) -> Option<decoration.Layer> {
+        let color = outlining.contrast(frame.background);
+        let outlined = outlining.plan(search, self.resources.grid, row, frame.columns, scale, color, base);
+        if selection.cells == 0 || !preferences.selectionEdges(self.preferences) {
+            return outlined;
+        }
+        let mask = util.get(selection.rows, row);
+        var left = -1;
+        var right = 0;
+        var column = 0;
+        while column < rinzu.bytes.length(mask) {
+            if util.byte(mask, column) != 0 {
+                if left == -1 {
+                    left = column;
+                }
+                right = column + 1;
+            }
+            column = column + 1;
+        }
+        if left == -1 {
+            return outlined;
+        }
+        let full = self.resources.grid.cell(row, 0, frame.columns, scale);
+        let selected = self.resources.grid.cell(row, left, right - left, scale);
+        return Option<decoration.Layer>.Some(
+            value: decoration.Layer.outlined(
+                outlined,
+                full.width,
+                full.height,
+                {
+                    left = selected.x - full.x,
+                    width = selected.width,
+                    thickness = util.clamp(geometry.ceiling(scale), 1, util.minimum(selected.width, full.height)),
+                    color = color
+                }
+            )
+        );
+    }
+
+    private fn cursorColor(self: Renderer, frame: vt.Frame, row: Int, column: Int, marked: Bool) throws(Error) -> Int {
+        if !self.preferences.increaseContrast {
+            return frame.cursor.color;
+        }
+        let paintRow = util.get(frame.rows, row);
+        let search = self.searchProjection(frame);
+        let selection = self.selectionProjection(frame);
+        var background = frame.background;
+        for cell in paintRow.cells {
+            if cell.column <= column && column < cell.column + cell.columns {
+                background = cell.background;
+                if !marked {
+                    if selection.cells != 0 {
+                        background = selection.background(row, cell);
+                    }
+                    if search.cells != 0 {
+                        background = search.over(row, cell, background);
+                    }
+                }
+            }
+        }
+        return outlining.contrast(background);
+    }
+
+    private fn paintBell(
+        self: Renderer,
+        paint: painting.Paint,
+        frame: vt.Frame,
+        width: Int,
+        height: Int,
+        scale: Float
+    ) {
+        if !self.preferences.differentiateWithoutColor {
+            paint.fill(
+                {
+                    x = 0,
+                    y = 0,
+                    width = width,
+                    height = height
+                },
+                0xffffff,
+                Float(preferences.bellOpacity(self.preferences)) / 255.0
+            );
+            return;
+        }
+        let color = outlining.contrast(frame.background);
+        let stroke = util.clamp(geometry.ceiling(scale) * 2, 1, util.minimum(width, height));
+        paint.fill(
+            {
+                x = 0,
+                y = 0,
+                width = width,
+                height = stroke
+            },
+            color,
+            1.0
+        );
+        if height > stroke {
+            paint.fill(
+                {
+                    x = 0,
+                    y = height - stroke,
+                    width = width,
+                    height = stroke
+                },
+                color,
+                1.0
+            );
+        }
+        if height > 2 * stroke {
+            paint.fill(
+                {
+                    x = 0,
+                    y = stroke,
+                    width = stroke,
+                    height = height - 2 * stroke
+                },
+                color,
+                1.0
+            );
+            if width > stroke {
+                paint.fill(
+                    {
+                        x = width - stroke,
+                        y = stroke,
+                        width = stroke,
+                        height = height - 2 * stroke
+                    },
+                    color,
+                    1.0
+                );
+            }
+        }
     }
 
     fn configuration(self: Renderer) -> configuration.FontConfiguration {
@@ -345,9 +530,9 @@ class Renderer {
         var preeditKey = "clear";
         switch self.state.frame() {
             case Option.Some(frame): {
-                let plan = self.searchState.plan(frame);
+                let plan = self.searchProjection(frame);
                 key = plan.key;
-                let selection = self.selectionState.plan(frame);
+                let selection = self.selectionProjection(frame);
                 selectionKey = selection.key;
                 let preedit = self.preeditState.plan(frame);
                 preeditKey = preedit.key;
@@ -389,7 +574,7 @@ class Renderer {
     fn searchPlan(self: Renderer) -> searching.SearchPlan {
         switch self.state.frame() {
             case Option.Some(frame): {
-                return self.searchState.plan(frame);
+                return self.searchProjection(frame);
             }
             case Option.None: {
                 return searching.SearchPlan.empty();
@@ -454,7 +639,7 @@ class Renderer {
     fn selectionPlan(self: Renderer) -> selecting.SelectionPlan {
         switch self.state.frame() {
             case Option.Some(frame): {
-                return self.selectionState.plan(frame);
+                return self.selectionProjection(frame);
             }
             case Option.None: {
                 return selecting.SelectionPlan.empty();
@@ -462,7 +647,123 @@ class Renderer {
         }
     }
 
+    fn currentDevice(self: Renderer) -> macos.Device {
+        return self.device;
+    }
+
+    fn deviceUnavailable(self: Renderer) -> Bool {
+        return self.unavailable;
+    }
+
+    fn requestDeviceRecovery(self: Renderer) throws(Error) {
+        switch self.surface {
+            case Option.Some(output): {
+                output.requestRecovery();
+            }
+            case Option.None: {}
+        }
+    }
+
+    private fn suspendDevice(self: Renderer) throws(Error) {
+        self.unavailable = true;
+        let paused = self.presentationClock.visibility(false, self.requestedActive, rinzu.io.monotonicMillis());
+        self.releaseHiddenFrame();
+    }
+
+    /// All old GPU leases have settled. Failed acquisition keeps the old owner;
+    /// successful adoption rebuilds font, shape, atlas and packed GPU resources.
+    fn recoverDevice(self: Renderer) throws(Error) {
+        if self.closed {
+            throw error(1, "renderer is closed");
+        }
+        switch self.surface {
+            case Option.Some(output): {
+                if output.drawing {
+                    throw error(1, "device recovery requires physical settlement");
+                }
+            }
+            case Option.None: {}
+        }
+        self.resources.cache.assertSettled();
+        let device = self.session.device();
+        var acquired: Option<FontResources> = Option<FontResources>.None();
+        var adopted = false;
+        try {
+            try {}
+            finally {
+                acquired = Option<FontResources>.Some(
+                    value: FontResources.create(self.session, device, self.resources.configuration)
+                );
+            }
+            switch acquired {
+                case Option.Some(next): {
+                    switch self.surface {
+                        case Option.Some(output): {
+                            output.rebind(device);
+                        }
+                        case Option.None: {}
+                    }
+                    try {}
+                    finally {
+                        let previous = self.resources;
+                        let previousDevice = self.device;
+                        let owned = self.ownsDevice;
+                        self.resources = next;
+                        self.device = device;
+                        self.ownsDevice = true;
+                        self.unavailable = false;
+                        self.deviceGeneration = self.deviceGeneration + 1;
+                        self.fontGeneration = self.fontGeneration + 1;
+                        self.preparedRows = [];
+                        self.buildingRows = [];
+                        self.preparedKey = "";
+                        self.imageIdentity = 0;
+                        adopted = true;
+                        let resumed = self.presentationClock.visibility(
+                            self.requestedVisible,
+                            self.requestedActive,
+                            rinzu.io.monotonicMillis()
+                        );
+                        try {
+                            previous.close();
+                        }
+                        finally {
+                            if owned {
+                                let retiredDevice = previousDevice.destroy();
+                            }
+                        }
+                    }
+                    return;
+                }
+                case Option.None: {
+                    throw error(1, "device recovery failed to acquire fonts");
+                }
+            }
+        }
+        finally {
+            if !adopted {
+                try {
+                    switch acquired {
+                        case Option.Some(unused): {
+                            unused.close();
+                        }
+                        case Option.None: {}
+                    }
+                }
+                finally {
+                    let retired = device.destroy();
+                }
+            }
+        }
+    }
+
     fn canvas(self: Renderer, scope: macos.UiScope, frame: macos.Rect) throws(Error) -> canvas.PackedCanvas {
+        return self.canvasScheduled(scope, frame, admission.Scheduler.create(scope.windowId));
+    }
+
+    fn canvasScheduled(self: Renderer, scope: macos.UiScope, frame: macos.Rect, scheduler: admission.Scheduler) throws(
+        Error
+    ) -> canvas.PackedCanvas {
         switch self.surface {
             case Option.Some(existing): {
                 throw error(1, "renderer already owns a canvas");
@@ -473,32 +774,42 @@ class Renderer {
         try {}
         finally {
             self.surface = Option<canvas.PackedCanvas>.Some(
-                value: canvas.PackedCanvas.create(scope, self.device, frame)
+                value: canvas.PackedCanvas.createScheduled(scope, self.device, frame, scheduler)
             );
         }
         switch self.surface {
             case Option.Some(output): {
-                let started = scope.start(
-                    async fn (job: macos.UiJob) {
-                        await output.run(
-                            job,
-                            async fn (
-                                info: macos.FrameInfo,
-                                batch: packing.PackedBatch,
-                                previous: Option<macos.Texture>,
-                                target: Int
-                            ) -> Bool {
-                                return self.drawRetained(info, batch, previous, target);
-                            }
-                        );
-                    }
-                );
+                self.startCanvas(scope, output);
                 return output;
             }
             case Option.None: {
                 throw error(1, "packed canvas acquisition failed");
             }
         }
+    }
+
+    private fn startCanvas(self: Renderer, scope: macos.UiScope, output: canvas.PackedCanvas) throws(Error) {
+        let started = scope.start(
+            async fn (job: macos.UiJob) {
+                await self.runCanvas(job, output);
+            }
+        );
+    }
+
+    private async fn runCanvas(self: Renderer, job: macos.UiJob, output: canvas.PackedCanvas) throws(Error) {
+        await output.run(
+            job,
+            async fn (info: macos.FrameInfo, batch: packing.PackedBatch, previous: Option<macos.Texture>, target: Int)
+                -> Bool {
+                return self.drawRetained(info, batch, previous, target);
+            },
+            fn () {
+                self.suspendDevice();
+            },
+            async fn () {
+                self.recoverDevice();
+            }
+        );
     }
 
     fn waiting(self: Renderer) -> Bool {
@@ -552,7 +863,9 @@ class Renderer {
         if published {
             self.synchronize(now);
         }
-        let changed = self.presentationClock.visibility(visible, active, now);
+        self.requestedVisible = visible;
+        self.requestedActive = active;
+        let changed = self.presentationClock.visibility(visible && !self.unavailable, active, now);
         let searchChanged = self.refreshOverlays();
         return published || changed || searchChanged;
     }
@@ -609,9 +922,9 @@ class Renderer {
             }
             case Option.None: {}
         }
-        let search = self.searchState.plan(source);
+        let search = self.searchProjection(source);
         let searchActive = search.cells != 0;
-        let selection = self.selectionState.plan(source);
+        let selection = self.selectionProjection(source);
         let selectionActive = selection.cells != 0;
         var outlineColor = 0;
         if search.selectedCells != 0 {
@@ -662,7 +975,7 @@ class Renderer {
             else if cursor.shape == 2 {
                 rect = { ...rect, width = stroke };
             }
-            batch.fill(rect, cursor.color, 1.0);
+            batch.fill(rect, self.cursorColor(frame, cursor.row, cursor.column, preeditActive), 1.0);
         }
         y = 0;
         for row in frame.rows {
@@ -697,7 +1010,7 @@ class Renderer {
                 cursor,
                 cursorDrawn
             );
-            switch outlining.plan(search, self.resources.grid, y, frame.columns, scale, outlineColor, decorated) {
+            switch self.rowLayer(search, selection, frame, y, scale, decorated) {
                 case Option.Some(layer): {
                     var composedLayer = layer;
                     if preeditActive {
@@ -723,19 +1036,15 @@ class Renderer {
             y = y + 1;
         }
         if preeditActive {
-            batch.fill(preedit.caret(self.resources.grid, scale), frame.foreground, 1.0);
+            let caret = preedit.caret(self.resources.grid, scale);
+            var caretColor = frame.foreground;
+            if self.preferences.increaseContrast {
+                caretColor = self.cursorColor(frame, preedit.caretRow, preedit.caretColumn, true);
+            }
+            batch.fill(caret, caretColor, 1.0);
         }
         if self.presentationClock.bellActive() {
-            batch.fill(
-                {
-                    x = 0,
-                    y = 0,
-                    width = width,
-                    height = height
-                },
-                0xffffff,
-                48.0 / 255.0
-            );
+            self.paintBell(batch, frame, width, height, scale);
         }
     }
 
@@ -891,7 +1200,7 @@ class Renderer {
         if search.selectedCells != 0 {
             outlineColor = outlining.contrast(frame.background);
         }
-        switch outlining.plan(search, self.resources.grid, y, frame.columns, scale, outlineColor, decorated) {
+        switch self.rowLayer(search, selection, frame, y, scale, decorated) {
             case Option.Some(layer): {
                 var composedLayer = layer;
                 if preedit.frame != Option<vt.Frame>.None() {
@@ -1032,7 +1341,9 @@ class Renderer {
         frame: vt.Frame,
         preedit: preediting.PreeditPlan,
         clip: geometry.Pixels,
-        scale: Float
+        scale: Float,
+        width: Int,
+        height: Int
     ) throws(Error) {
         let cursor = frame.cursor;
         let cursorDrawn = cursor.visible && self.presentationClock.cursorDrawn();
@@ -1057,7 +1368,7 @@ class Renderer {
                 area = { ...area, width = stroke };
             }
             if painting.intersects(area, clip) {
-                paint.fill(area, cursor.color, 1.0);
+                paint.fill(area, self.cursorColor(frame, cursor.row, cursor.column, marked), 1.0);
             }
         }
         for row in self.preparedRows {
@@ -1075,11 +1386,15 @@ class Renderer {
         if marked {
             let caretArea = preedit.caret(self.resources.grid, scale);
             if painting.intersects(caretArea, clip) {
-                paint.fill(caretArea, frame.foreground, 1.0);
+                var caretColor = frame.foreground;
+                if self.preferences.increaseContrast {
+                    caretColor = self.cursorColor(frame, preedit.caretRow, preedit.caretColumn, true);
+                }
+                paint.fill(caretArea, caretColor, 1.0);
             }
         }
         if bell {
-            paint.fill(clip, 0xffffff, 48.0 / 255.0);
+            self.paintBell(paint, frame, width, height, scale);
         }
     }
 
@@ -1106,67 +1421,94 @@ class Renderer {
                     }
                     case Option.None: {}
                 }
-                let search = self.searchState.plan(source);
-                let selection = self.selectionState.plan(source);
-                let rowCount = rinzu.list.length(frame.rows);
-                if !util.between(rowCount, 1, maximumRows) || !util.between(frame.columns, 1, maximumColumns) {
-                    throw error(1, "terminal prepared rows exceed the viewport limit");
+                self.prepareRetained(info, previous, target, source, frame, preedit);
+                return self.encodeRetained(info, batch, previous, target, frame, preedit);
+            }
+        }
+    }
+
+    /// Prepare rows and damage before encoding commands. No GPU work has started.
+    private fn prepareRetained(
+        self: Renderer,
+        info: macos.FrameInfo,
+        previous: Option<macos.Texture>,
+        target: Int,
+        source: vt.Frame,
+        frame: vt.Frame,
+        preedit: preediting.PreeditPlan
+    ) throws(Error) {
+        let search = self.searchProjection(source);
+        let selection = self.selectionProjection(source);
+        let rowCount = rinzu.list.length(frame.rows);
+        if !util.between(rowCount, 1, maximumRows) || !util.between(frame.columns, 1, maximumColumns) {
+            throw error(1, "terminal prepared rows exceed the viewport limit");
+        }
+        let key =
+            f"{self.fontGeneration}:{info.scale}:{info.width}:{info.height}:{frame.generation}:{frame.columns}:{rowCount}:{frame.firstRow}:{frame.background}:{frame.foreground}";
+        let sameGeometry = key == self.preparedKey && rowCount == rinzu.list.length(self.preparedRows);
+        let cursor = frame.cursor;
+        let cursorDrawn = cursor.visible && self.presentationClock.cursorDrawn();
+        let bell = self.presentationClock.bellActive();
+        let changed = damage.Damage.create(info.width, info.height);
+        let baseIdentity = self.imageIdentity;
+        var canCopy = false;
+        switch previous {
+            case Option.Some(image): {
+                canCopy = sameGeometry && image.identity() == baseIdentity && target != 0;
+            }
+            case Option.None: {}
+        }
+        if !canCopy || bell != self.paintedBell {
+            changed.full();
+        }
+        // Adoption or packing can throw after updating CPU rows. Only a
+        // completed plan may become the authority for a physical image.
+        self.imageIdentity = 0;
+        self.buildRows(frame, info, search, selection, preedit, sameGeometry, changed, cursorDrawn);
+        self.preparedKey = key;
+        self.paintedBell = bell;
+        self.lastDamage = changed.area();
+        if self.lastDamage == Option<geometry.Pixels>.None() {
+            self.imageIdentity = baseIdentity;
+            self.unchangedPaints = self.unchangedPaints + 1;
+        }
+    }
+
+    private fn encodeRetained(
+        self: Renderer,
+        info: macos.FrameInfo,
+        batch: packing.PackedBatch,
+        previous: Option<macos.Texture>,
+        target: Int,
+        frame: vt.Frame,
+        preedit: preediting.PreeditPlan
+    ) throws(Error) -> Bool {
+        switch self.lastDamage {
+            case Option.None: {
+                return false;
+            }
+            case Option.Some(clip): {
+                let full = clip.y == 0 && clip.height == info.height;
+                if full {
+                    self.fullPaints = self.fullPaints + 1;
                 }
-                let key =
-                    f"{self.fontGeneration}:{info.scale}:{info.width}:{info.height}:{frame.generation}:{frame.columns}:{rowCount}:{frame.firstRow}:{frame.background}:{frame.foreground}";
-                let sameGeometry = key == self.preparedKey && rowCount == rinzu.list.length(self.preparedRows);
-                let cursor = frame.cursor;
-                let cursorDrawn = cursor.visible && self.presentationClock.cursorDrawn();
-                let bell = self.presentationClock.bellActive();
-                let changed = damage.Damage.create(info.width, info.height);
-                let baseIdentity = self.imageIdentity;
-                var canCopy = false;
-                switch previous {
-                    case Option.Some(image): {
-                        canCopy = sameGeometry && image.identity() == baseIdentity && target != 0;
-                    }
-                    case Option.None: {}
+                else {
+                    self.partialPaints = self.partialPaints + 1;
                 }
-                if !canCopy || bell != self.paintedBell {
-                    changed.full();
-                }
-                // Adoption or packing can throw after updating CPU rows. Only a
-                // completed plan may become the authority for a physical image.
-                self.imageIdentity = 0;
-                self.buildRows(frame, info, search, selection, preedit, sameGeometry, changed, cursorDrawn);
-                self.preparedKey = key;
-                self.paintedBell = bell;
-                self.lastDamage = changed.area();
-                switch self.lastDamage {
-                    case Option.None: {
-                        self.imageIdentity = baseIdentity;
-                        self.unchangedPaints = self.unchangedPaints + 1;
-                        return false;
-                    }
-                    case Option.Some(clip): {
-                        let full = clip.y == 0 && clip.height == info.height;
-                        if full {
-                            self.fullPaints = self.fullPaints + 1;
+                if !full {
+                    switch previous {
+                        case Option.Some(image): {
+                            batch.texture(image, info.width, info.height);
                         }
-                        else {
-                            self.partialPaints = self.partialPaints + 1;
+                        case Option.None: {
+                            throw error(1, "terminal partial frame is missing its base");
                         }
-                        if !full {
-                            switch previous {
-                                case Option.Some(image): {
-                                    batch.texture(image, info.width, info.height);
-                                }
-                                case Option.None: {
-                                    throw error(1, "terminal partial frame is missing its base");
-                                }
-                            }
-                        }
-                        batch.setClip(macos.Scissor(x: clip.x, y: clip.y, width: clip.width, height: clip.height));
-                        self.paintPrepared(batch, frame, preedit, clip, info.scale);
-                        self.imageIdentity = target;
-                        return true;
                     }
                 }
+                batch.setClip(macos.Scissor(x: clip.x, y: clip.y, width: clip.width, height: clip.height));
+                self.paintPrepared(batch, frame, preedit, clip, info.scale, info.width, info.height);
+                self.imageIdentity = target;
+                return true;
             }
         }
     }
@@ -1220,7 +1562,15 @@ class Renderer {
             }
         }
         finally {
-            self.resources.close();
+            try {
+                self.resources.close();
+            }
+            finally {
+                if self.ownsDevice {
+                    let deviceRetired = self.device.destroy();
+                    self.ownsDevice = false;
+                }
+            }
         }
     }
 }
@@ -1275,6 +1625,193 @@ async fn damageFrame(
         }
         case Option.None: {
             throw error(1, "damage fixture did not publish an image");
+        }
+    }
+}
+
+/// CPU color/edge vectors plus independent retained/full repaint at both scales.
+async fn preferencesScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let core = vt.Terminal.create(2, 8);
+    let renderer = Renderer.create(session, device);
+    let oracle = Renderer.create(session, device);
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[?25l\x1b]11;#203040\x07"));
+        let selection = core.selection(0, 1, 0, 4);
+        let selectedSearch = core.selection(0, 2, 0, 3);
+        let search = vt.SearchResult(
+            generation: selectedSearch.generation,
+            revision: selectedSearch.revision,
+            columns: selectedSearch.columns,
+            rows: selectedSearch.rows,
+            matches: [selectedSearch.range],
+            limitReached: false
+        );
+        let selected = renderer.publishSelection(1, Option<vt.SelectionSnapshot>.Some(value: selection));
+        let referenceSelected = oracle.publishSelection(1, Option<vt.SelectionSnapshot>.Some(value: selection));
+        let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: search), 0);
+        let referenceSearched = oracle.publishSearch(1, Option<vt.SearchResult>.Some(value: search), 0);
+        let canonical = core.snapshot();
+        let batch = packing.PackedBatch.create(device, 128);
+        let reference = packing.PackedBatch.create(device, 128);
+        let images = retention.RetainedFrame.create(device);
+        let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+        try {
+            var captures: List<ByteArray> = [];
+            let normal = preferences.standard();
+            let high: preferences.Preferences = { ...normal, increaseContrast = true };
+            let distinct: preferences.Preferences = {
+                ...normal,
+                differentiateWithoutColor = true
+            };
+            for style in [
+                normal,
+                high,
+                distinct,
+                {
+                    ...high,
+                    differentiateWithoutColor = true
+                },
+                normal
+            ] {
+                let changed = renderer.setPresentationPreferences(style);
+                let referenceChanged = oracle.setPresentationPreferences(style);
+                let pixels = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+                captures = rinzu.list.append(captures, pixels);
+                let grid = renderer.grid();
+                let area = grid.cell(0, 1, 1, Float(scale));
+                let expected = preferences.selection(style, 0x203040);
+                comparePacked(
+                    target.read(
+                        macos.Scissor(x: area.x + area.width / 2, y: area.y + area.height / 2, width: 1, height: 1)
+                    ),
+                    colors.bytes(expected * 256 + 255)
+                );
+                var edge = expected;
+                if preferences.selectionEdges(style) {
+                    edge = 0xffffff;
+                }
+                comparePacked(
+                    target.read(macos.Scissor(x: area.x, y: area.y + area.height / 2, width: 1, height: 1)),
+                    colors.bytes(edge * 256 + 255)
+                );
+                let searchedArea = grid.cell(0, 2, 2, Float(scale));
+                comparePacked(
+                    target.read(
+                        macos.Scissor(
+                            x: searchedArea.x,
+                            y: searchedArea.y + searchedArea.height / 2,
+                            width: 1,
+                            height: 1
+                        )
+                    ),
+                    colors.bytes(0xffffffff)
+                );
+                let prepared = renderer.prepared;
+                let unchanged = renderer.setPresentationPreferences(style);
+                let warm = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+                rinzu.testing.assertTrue(
+                    !unchanged && renderer.prepared == prepared && warm == pixels,
+                    "preference exposure reuses prepared rows and pixels"
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    core.snapshot(),
+                    canonical,
+                    "transient preferences preserve VT data"
+                );
+            }
+            for bellStyle in [high, distinct, { ...normal, reduceMotion = true }] {
+                let bellChanged = renderer.setPresentationPreferences(bellStyle);
+                let oracleBellChanged = oracle.setPresentationPreferences(bellStyle);
+                core.feed(rinzu.bytes.from(b"\x07"));
+                let bellPixels = await damageFrame(
+                    renderer,
+                    oracle,
+                    core,
+                    images,
+                    batch,
+                    reference,
+                    target,
+                    Float(scale)
+                );
+                captures = rinzu.list.append(captures, bellPixels);
+                var corner = 0x203040;
+                if !bellStyle.reduceMotion {
+                    corner = colors.blend(0xffffff, preferences.bellOpacity(bellStyle), corner);
+                    if bellStyle.differentiateWithoutColor {
+                        corner = 0xffffff;
+                    }
+                }
+                comparePacked(
+                    target.read(macos.Scissor(x: 0, y: 0, width: 1, height: 1)),
+                    colors.bytes(corner * 256 + 255)
+                );
+                if bellStyle.differentiateWithoutColor {
+                    comparePacked(
+                        target.read(macos.Scissor(x: 128, y: 64, width: 1, height: 1)),
+                        colors.bytes(0x203040ff)
+                    );
+                }
+                if bellStyle.reduceMotion {
+                    rinzu.testing.assertTrue(
+                        !renderer.presentationClock.bellActive(),
+                        "OS motion preference suppresses the visual bell"
+                    );
+                }
+            }
+            let cursorStyle = renderer.setPresentationPreferences(high);
+            let referenceCursorStyle = oracle.setPresentationPreferences(high);
+            core.feed(rinzu.bytes.from(b"\x1b[1;6H\x1b[48;2;255;255;255m \x1b[0m\x1b[1;6H\x1b[?25h\x1b[2 q"));
+            let cursorPixels = await damageFrame(
+                renderer,
+                oracle,
+                core,
+                images,
+                batch,
+                reference,
+                target,
+                Float(scale)
+            );
+            captures = rinzu.list.append(captures, cursorPixels);
+            let cursorGrid = renderer.grid();
+            let cursor = cursorGrid.cell(0, 5, 1, Float(scale));
+            comparePacked(
+                target.read(
+                    macos.Scissor(x: cursor.x + cursor.width / 2, y: cursor.y + cursor.height / 2, width: 1, height: 1)
+                ),
+                colors.bytes(0x000000ff)
+            );
+            return rinzu.bytes.concatAll(captures);
+        }
+        finally {
+            try {
+                images.close();
+            }
+            finally {
+                try {
+                    batch.destroy();
+                }
+                finally {
+                    try {
+                        reference.destroy();
+                    }
+                    finally {
+                        let targetRetired = target.destroy();
+                    }
+                }
+            }
+        }
+    }
+    finally {
+        try {
+            renderer.close();
+        }
+        finally {
+            try {
+                oracle.close();
+            }
+            finally {
+                core.close();
+            }
         }
     }
 }
@@ -3626,3 +4163,4 @@ export timing.PresentationClock;
 export shaping.FontBook;
 export shaping.ShapeCache;
 export shaping.ShapeEntry;
+export preferencesScene;

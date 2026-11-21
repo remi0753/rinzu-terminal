@@ -64,6 +64,14 @@ fn contains(frame: terminal.Frame, needle: String) -> Bool {
     return false;
 }
 
+async fn waitEnvironment(pane: desktop.Pane) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while pane.environmentPending() {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "environment projection did not settle");
+        await rinzu.timer.sleep(5);
+    }
+}
+
 async fn waitReady(pane: desktop.Pane) {
     let deadline = rinzu.io.monotonicMillis() + 15000;
     while !pane.ready || fixture.focused() != 1 {
@@ -427,18 +435,79 @@ async fn fontConfiguration(pane: desktop.Pane) {
         "font reload did not recover the current content"
     );
     await presented(pane);
+    await waitEnvironment(pane);
+    let automatic = pane.automaticFontReloads();
+    let beforeNotification = pane.fontGeneration();
+    expect(fixture.postEnvironment(1) == 0, "post owned OS font notification");
+    let notificationDeadline = rinzu.io.monotonicMillis() + 15000;
+    while pane.automaticFontReloads() == automatic || pane.environmentPending() {
+        expect(
+            !pane.ended && rinzu.io.monotonicMillis() < notificationDeadline,
+            "OS font notification did not rebuild the font generation"
+        );
+        await rinzu.timer.sleep(5);
+    }
+    expect(
+        pane.fontGeneration() > beforeNotification && pane.environmentFailureCount() == 0,
+        "automatic font recovery"
+    );
+    let requestedFont = pane.requestedFontConfiguration();
+    expect(
+        requestedFont.name == latest.name && requestedFont.size == latest.size,
+        "automatic reload preserves requested font settings"
+    );
+    expect(fixture.postEnvironment(2) == 0, "post owned OS preference notification");
+    await waitEnvironment(pane);
+    let afterAutomatic = pane.fontGeneration();
+    expect(fixture.postEnvironment(1) == 0, "font notification overlaps a manual settings transaction");
     let restored = await pane.configureFont(original);
+    await waitEnvironment(pane);
     expect(
         restored
-            && pane.fontGeneration() == generation + 3
+            && pane.fontGeneration() >= afterAutomatic + 1
             && pane.size.rows == originalSize.rows
             && pane.size.columns == originalSize.columns,
         "restoring settings did not restore grid dimensions"
+    );
+    let finalFont = pane.requestedFontConfiguration();
+    expect(
+        finalFont.name == original.name && finalFont.size == original.size,
+        "OS reload superseded manual font settings"
     );
     await presented(pane);
     line("printf 'PH4:FONTSTATE:%s:%s:%s\\n' \"$PHASE3_VALUE\" \"${PWD:t}\" \"$(stty size)\"");
     await waitText(pane, f"PH4:FONTSTATE:kept:sub:{originalSize.rows} {originalSize.columns}");
     await waitPrompt(pane);
+}
+
+async fn deviceRecovery(pane: desktop.Pane) {
+    await waitPrompt(pane);
+    await presented(pane);
+    let before = pane.deviceGeneration();
+    let frames = pane.output.frames;
+    let surface = pane.output.view.identity();
+    let model = pane.frame();
+    let settings = pane.fontConfiguration();
+    pane.requestDeviceRecovery();
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while pane.deviceGeneration() == before
+        || pane.output.frames <= frames
+        || pane.output.drawing
+        || pane.output.recoveryPending() {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "requested device recovery did not settle");
+        await rinzu.timer.sleep(5);
+    }
+    let after = pane.frame();
+    let restored = pane.fontConfiguration();
+    expect(
+        pane.output.view.identity() == surface
+            && after.generation == model.generation
+            && after.revision == model.revision
+            && after.columns == model.columns
+            && contains(after, "PH4:FONTSTATE:kept:sub"),
+        "device recovery changed surface or terminal content"
+    );
+    expect(restored.name == settings.name && restored.size == settings.size, "device recovery lost font configuration");
 }
 
 async fn synchronizedOutput(pane: desktop.Pane) {
@@ -465,13 +534,20 @@ async fn synchronizedOutput(pane: desktop.Pane) {
 }
 
 async fn presentationScheduling(pane: desktop.Pane) {
+    let preferences = pane.presentationPreferences();
+    let animated = !preferences.reduceMotion;
     line("unsetopt zle; stty -echo; printf '\\033[1 q\\033[5mX\\033[25mPH4:%s\\n' BLINK");
     await waitText(pane, "PH4:BLINK");
     await waitPrompt(pane);
     await presented(pane);
     let blinking = pane.output.frames;
-    await waitNewFrame(pane, blinking, "text blink");
-    expect(pane.presentationPending(), "visible blinking content did not own a presentation deadline");
+    if animated {
+        await waitNewFrame(pane, blinking, "text blink");
+        expect(pane.presentationPending(), "visible blinking content did not own a presentation deadline");
+    }
+    else {
+        expect(!pane.presentationPending(), "reduced motion retained a blink deadline");
+    }
     // A second ordinary SDK window covers this process's terminal window.
     // The covered terminal remains ordered in; only AppKit occlusion changes.
     let cover = pane.scope.session.window("Presentation occlusion probe", 1600.0, 1000.0);
@@ -506,7 +582,10 @@ async fn presentationScheduling(pane: desktop.Pane) {
     let uncovered = pane.scope.window.show();
     let refocused = pane.output.view.focus();
     await waitNewFrame(pane, coveredFrames, "uncover resume");
-    expect(!pane.visualBellActive() && pane.presentationPending(), "uncover did not resume without replaying bells");
+    expect(
+        !pane.visualBellActive() && pane.presentationPending() == animated,
+        "uncover did not resume without replaying bells"
+    );
     let hidden = pane.scope.window.hide();
     await rinzu.timer.sleep(100);
     let pauseDeadline = rinzu.io.monotonicMillis() + 15000;
@@ -532,7 +611,7 @@ async fn presentationScheduling(pane: desktop.Pane) {
     let focused = pane.output.view.focus();
     await waitNewFrame(pane, frames, "hidden resume");
     expect(!pane.visualBellActive(), "hidden bell replayed after resume");
-    expect(pane.presentationPending(), "resume did not restart visible blink deadlines");
+    expect(pane.presentationPending() == animated, "resume did not apply current motion preferences");
     // Remove the blinking cell and cursor before the idle observation window.
     line("printf '\\033[2J\\033[H\\033[2 qPH4:%s\\n' STEADY");
     await waitText(pane, "PH4:STEADY");
@@ -552,9 +631,11 @@ async fn presentationScheduling(pane: desktop.Pane) {
     expect(pane.output.retainedUpdates() == retained, "unchanged exposure rebuilt the retained image");
     line("printf '\\007PH4:%s\\n' BELL");
     await waitText(pane, "PH4:BELL");
-    expect(pane.visualBellActive(), "BEL-only presentation did not start its overlay");
-    let bell = pane.output.frames;
-    await waitNewFrame(pane, bell, "bell expiry");
+    expect(pane.visualBellActive() == animated, "BEL-only presentation did not apply motion preferences");
+    if animated {
+        let bell = pane.output.frames;
+        await waitNewFrame(pane, bell, "bell expiry");
+    }
     await rinzu.timer.sleep(150);
     expect(!pane.visualBellActive() && !pane.presentationPending(), "bell did not settle without more terminal output");
     line("stty echo; setopt zle");
@@ -642,6 +723,9 @@ class Result {
 }
 
 async fn drive(pane: desktop.Pane, result: Result) {
+    let startup = pane.frame();
+    expect(startup.columns > 0 && rinzu.list.length(startup.rows) > 0, "startup owns a valid empty VT frame");
+    pane.redraw();
     if result.mode == "cancel" {
         result.accepted = true;
         pane.stop();
@@ -710,6 +794,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     await selectionOverlay(pane);
     await preeditOverlay(pane);
     await fontConfiguration(pane);
+    await deviceRecovery(pane);
     await synchronizedOutput(pane);
     await presentationScheduling(pane);
     let raw = "stty -icanon -echo min 1 time 0; printf '\\033[?1hPH3:%s\\n' RAW;";
@@ -724,7 +809,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;preedit:marked:selection:caret:clear:stale;damage:retained:exposure:retire;font:live:latest:rollback:reload;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;preedit:marked:selection:caret:clear:stale;damage:retained:exposure:retire;font:live:latest:rollback:reload:automatic;device:rebind:content;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);
