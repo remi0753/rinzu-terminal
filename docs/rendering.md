@@ -1210,12 +1210,117 @@ cache libraries were preserved unchanged. Preedit, partial damage, recovery,
 linear-light/P3, accessibility preferences, fairness and the final performance
 gates remain open.
 
+## Preedit presentation
+
+`PreeditText.create` owns at most 64 KiB of UTF-8 text with a validated UTF-16
+selection. It rejects surrogate-interior and out-of-range endpoints before
+publication. Streaming UTF-8 decoding and the VT's Unicode 17 breaker/width
+measurement produce immutable clusters, split at 64 source scalars. Display
+controls become replacement characters; a zero-width leading cluster receives a
+dotted circle. Selection overlap and an interior caret resolve to whole graphemes.
+
+`Pane.preedit` anchors the buffer to the currently published frame, not pending
+DEC 2026 output. `publishPreedit` has a monotonic publication generation with
+conflict/regression checks and idempotence. `clearPreedit` removes the composition.
+Source generation/revision, viewport, grid dimensions and cursor coordinates must
+still match; cursor movement, editing, scrolling, resize and screen changes hide
+stale text. Hidden terminal cursors do not display preedit. Once retired,
+returning coordinates cannot revive it; a newer
+explicit publication is required. Synchronization metadata alone preserves the
+visual key, while the cached frame still carries current bell/sync metadata.
+Clear/close release
+retained state while previously returned snapshots/plans remain owned.
+
+Projection wraps whole wide clusters, clips to the viewport and clamps the caret.
+A cluster wider than the entire grid is omitted and marks the plan clipped.
+Only visible cells are retained in the plan; the layout cache is scale-independent
+and its identity contains no input text. `preeditCaret` returns the common grid's
+rounded device-pixel bar rectangle for later candidate-position conversion.
+It fails when no active composition is available.
+
+`Frame.foreground` resolves the default foreground, including global reverse,
+independently of the cursor's custom color. The immutable paint frame substitutes marked cells, repairing any partially
+covered underlying wide cell to blank complete cells. Canonical VT rows, copy,
+search and PTY bytes are unchanged. Normal glyphs draw first, followed by opaque
+preedit backgrounds and CoreText-owned marked glyphs, including narrow synthetic
+symbol candidates. Marked cells use resolved default foreground/background colors,
+a single underline, and selected RGB `4a90e2` at alpha 128/255 over the default
+background. Source search/selection fills do not tint marked cells. Row images
+retain the marked underline while excluding search outlines inside its region.
+The steady foreground bar draws last and suppresses the ordinary cursor blink
+deadline until clear. Every cell still has at most one background/glyph slot,
+every row one decoration quad and the frame one cursor; the 65,411/65,536 bound
+and existing atlas budgets/lifetime rules remain unchanged.
+
+This is the phase 4 rendering API. Native marked/replacement callbacks, OS IME
+commit/cancel, focus policy, text-input/AX snapshots and screen-coordinate candidate
+placement remain phase 5 work. It does not send the composition buffer to the PTY.
+
+## Preedit validation (2026-11-21)
+
+Selected-search outlines were committed as `52be21e` before this continuation.
+Text validation, source anchoring, projection, paint replacement, outline
+occlusion, caret geometry and publication are Rinzu code. Unicode measurement is
+shared with VT storage; `Frame.foreground` exposes the resolved default color.
+Native sources, `rinzu.macos`, the packed shader and all four published v0.1.5
+archive/source pins are unchanged.
+
+All 125 repository-owned files passed their formatters and checks before tests.
+The final coverage audit matches all 47 current unit declarations: 39 desktop,
+five VT and three cell-mask. Earlier preedit results were superseded by a final
+five-case run after permanent retirement and synchronization-key refinements.
+All selected cases passed without skips or timeouts, using a compilation-inclusive
+300-second case budget.
+
+New coverage includes the actual 64 KiB limit, linear UTF-8 decoding, UTF-16
+surrogate boundaries, whole wide/combining/ZWJ/flag clusters, display controls,
+zero-width dotted circles and the 64-scalar split. Layout tests cover wrapping,
+bottom clipping, complete cells after wide replacement, fractional device edges,
+immutable ownership, publication conflicts/regression and close. Cursor-only
+movement retires a source without a content revision change; returning coordinates
+or repeating its generation cannot revive it. A newer explicit publication can.
+Bell metadata stays current, while a synchronization-only change preserves the
+visual key.
+
+At 1x/2x every marked-space pixel over `203040` matches normal `20 30 40 ff`,
+selected `35 60 91 ff`, or underline `11 22 33 ff`. The entire steady caret
+uses default foreground `112233`, independently of custom cursor color `ff0000`.
+Selected search edges are excluded inside the marked region while its underline
+survives. CJK/combining/emoji and narrow box drawing take CoreText; warm frames
+add no shape/raster/texture work. Clear during an encoding row-atlas lease leaves
+old packed records owned and restores the exact original glyphs/cursor/search
+outline after settlement. DEC 2026 retains the published composition; released
+output hides it and a fresh snapshot paints the new source. Canonical VT bytes
+remain unchanged and the existing cell/row/cursor quad bound is maintained.
+
+The complete 434-scalar, multilingual, real/missing-style, SGR, font-configuration,
+search, selection, outline and preedit corpus passed JIT and source/cache-removed
+relocated AOT with byte-identical readbacks. Cell golden channel delta and added
+warm shape/raster work are zero. The independent all-RGB outline-contrast oracle
+also passed.
+
+Product/fixture checks, both signed bundle inventories/signatures, all nine
+real-window cases and configured product shell startup/SIGTERM teardown passed.
+JIT, relocated signed AOT and `open` agree on canonical output, state and the
+restored 32x99 grid/PTY. The fixture publishes marked Japanese/combining/emoji text,
+changes its selection without output, queries caret pixels, rejects stale and
+surrogate-interior updates, clears and hides it after new PTY output. The source
+screen/cursor remains unchanged by the rendering API. Final PTY/native/runtime
+resources are zero in every mode.
+
+All staged inputs, executables, bundles, cache, readbacks, reports and workspaces
+were removed. Formatting tools, logs and the dedicated temporary root were
+removed after final checks. The repository audit found no generated artifact
+from this work; ten pre-existing cache libraries were preserved unchanged.
+Native IME/AX/input integration remains phase 5 work; partial damage, recovery,
+sRGB/P3, fairness and final performance qualification remain open.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
 Packed product records already work through public vertex pulling. Product
 work includes automatic OS font-change observation/recovery, partial
-damage, preedit overlays, automatic device/font recovery,
+damage, automatic device/font recovery,
 and multi-pane fairness. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements

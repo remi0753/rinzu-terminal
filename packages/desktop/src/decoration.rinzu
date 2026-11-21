@@ -33,7 +33,33 @@ class Layer {
     const strike: Int,
     const overline: Int,
     const marks: List<Mark>,
-    const outline: Option<Outline>
+    const outline: Option<Outline>,
+    const cutLeft: Int,
+    const cutRight: Int
+
+    /// Restore the SGR row inside an opaque marked-text region, hiding any
+    /// search outline there while retaining the preedit's own underline.
+    fn occlude(self: Layer, left: Int, width: Int) -> Layer {
+        if left < 0 || width < 1 || left + width > self.width {
+            throw error(1, "invalid row outline occlusion");
+        }
+        if self.outline == Option<Outline>.None() {
+            return self;
+        }
+        return Layer(
+            key: f"{self.key}|cut:{left}:{width}",
+            width: self.width,
+            height: self.height,
+            thickness: self.thickness,
+            underline: self.underline,
+            strike: self.strike,
+            overline: self.overline,
+            marks: self.marks,
+            outline: self.outline,
+            cutLeft: left,
+            cutRight: left + width
+        );
+    }
 
     /// Merge an opaque outline into the same bounded row image as SGR lines.
     fn outlined(base: Option<Layer>, width: Int, height: Int, outline: Outline) -> Layer {
@@ -62,7 +88,9 @@ class Layer {
                     strike: layer.strike,
                     overline: layer.overline,
                     marks: layer.marks,
-                    outline: Option<Outline>.Some(value: outline)
+                    outline: Option<Outline>.Some(value: outline),
+                    cutLeft: 0,
+                    cutRight: 0
                 );
             }
             case Option.None: {
@@ -75,7 +103,9 @@ class Layer {
                     strike: 0,
                     overline: 0,
                     marks: [],
-                    outline: Option<Outline>.Some(value: outline)
+                    outline: Option<Outline>.Some(value: outline),
+                    cutLeft: 0,
+                    cutRight: 0
                 );
             }
         }
@@ -118,7 +148,17 @@ class Layer {
                 x = mark.left + mark.width;
             }
             parts = rinzu.list.append(parts, repeat(rinzu.bytes.from(b"\x00\x00\x00\x00"), self.width - x));
-            let row = self.outlineRow(rinzu.bytes.concatAll(parts), y);
+            let original = rinzu.bytes.concatAll(parts);
+            var row = self.outlineRow(original, y);
+            if self.cutLeft < self.cutRight {
+                row = rinzu.bytes.concatAll(
+                    [
+                        util.bytes(row, 0, self.cutLeft * 4),
+                        util.bytes(original, self.cutLeft * 4, self.cutRight * 4),
+                        util.bytes(row, self.cutRight * 4, self.width * 4)
+                    ]
+                );
+            }
             bands = rinzu.list.append(bands, repeat(row, end - y));
             y = end;
         }
@@ -321,7 +361,9 @@ fn plan(
             strike: strike,
             overline: 0,
             marks: marks,
-            outline: Option<Outline>.None()
+            outline: Option<Outline>.None(),
+            cutLeft: 0,
+            cutRight: 0
         )
     );
 }
@@ -609,6 +651,70 @@ fn test_decoration_outline_composition_edges_and_bounds() throws(Error) {
         oversized = true;
     }
     rinzu.testing.assertTrue(oversized, "outline shares the existing row byte/extent limit");
+}
+
+fn test_preedit_outline_occlusion_preserves_row_ink() {
+    let base = Layer(
+        key: "preedit-test",
+        width: 8,
+        height: 4,
+        thickness: 1,
+        underline: 2,
+        strike: 0,
+        overline: 0,
+        marks: [
+            {
+                left = 2,
+                width = 3,
+                style = 1,
+                strike = false,
+                overline = false,
+                foreground = 0xff0000,
+                underline = 0x00ff00,
+                alpha = 255
+            }
+        ],
+        outline: Option<Outline>.None(),
+        cutLeft: 0,
+        cutRight: 0
+    );
+    let outlined = Layer.outlined(
+        Option<Layer>.Some(value: base),
+        8,
+        4,
+        {
+            left = 0,
+            width = 8,
+            thickness = 1,
+            color = 0xffffff
+        }
+    );
+    let covered = outlined.occlude(2, 3);
+    let original = base.raster();
+    let allEdges = outlined.raster();
+    let result = covered.raster();
+    var y = 0;
+    while y < 4 {
+        var x = 0;
+        while x < 8 {
+            let offset = (y * 8 + x) * 4;
+            var expected = util.bytes(allEdges, offset, offset + 4);
+            if x >= 2 && x < 5 {
+                expected = util.bytes(original, offset, offset + 4);
+            }
+            rinzu.testing.assertEqual<ByteArray>(
+                util.bytes(result, offset, offset + 4),
+                expected,
+                "marked region hides search edges but retains its underline"
+            );
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    rinzu.testing.assertTrue(
+        covered.key != outlined.key && base.raster() == original,
+        "occlusion identity is geometry-only and owns its input"
+    );
 }
 
 export Layer;

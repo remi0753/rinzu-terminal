@@ -39,6 +39,7 @@ class Frame {
     const firstRow: Int,
     const rows: List<PaintRow>,
     const background: Int,
+    const foreground: Int,
     const synchronized: Bool,
     const bell: Int,
     const cursor: PaintCursor
@@ -143,8 +144,10 @@ fn snapshot(state: model.State) -> Frame {
         column = column - 1;
     }
     var clear = color(state, 0, 1);
+    var defaultForeground = color(state, 0, 0);
     if screen.reverse {
         clear = color(state, 0, 0);
+        defaultForeground = color(state, 0, 1);
     }
     return Frame(
         generation: state.clock.generation,
@@ -153,6 +156,7 @@ fn snapshot(state: model.State) -> Frame {
         firstRow: history - viewport,
         rows: rows,
         background: clear,
+        foreground: defaultForeground,
         synchronized: state.mode(2026),
         bell: state.bell,
         cursor: {

@@ -364,6 +364,7 @@ fn test_frame_resolves_palette_defaults_and_reverse() {
         let first = util.get(row.cells, 0);
         let inverse = util.get(row.cells, 1);
         let normal = util.get(row.cells, 2);
+        rinzu.testing.assertEqual<Int>(frame.foreground, 0x112233, "overlay default foreground is resolved");
         rinzu.testing.assertTrue(
             first.foreground == 0x010203 && first.background == 0x102030,
             "RGB and palette frame colors"
@@ -382,6 +383,7 @@ fn test_frame_resolves_palette_defaults_and_reverse() {
         let changedFirst = util.get(changed.cells, 0);
         let changedInverse = util.get(changed.cells, 1);
         rinzu.testing.assertEqual<Int>(reversed.background, 0x112233, "reverse default background");
+        rinzu.testing.assertEqual<Int>(reversed.foreground, 0x040506, "reverse overlay foreground");
         rinzu.testing.assertEqual<Int>(changedFirst.foreground, 0x102030, "global reverse applies to regular cells");
         rinzu.testing.assertEqual<Int>(changedInverse.foreground, 0x010203, "global reverse cancels cell inverse");
         rinzu.testing.assertEqual<Int>(frame.background, 0x040506, "old frame colors changed");

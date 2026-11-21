@@ -10,6 +10,7 @@ fn same(a: terminal.Frame, b: terminal.Frame) -> Bool {
         || a.columns != b.columns
         || a.firstRow != b.firstRow
         || a.background != b.background
+        || a.foreground != b.foreground
         || a.bell != b.bell
         || a.cursor != b.cursor
         || rinzu.list.length(a.rows) != rinzu.list.length(b.rows) {

@@ -25,6 +25,7 @@ import "font-configuration.rinzu" as configuration;
 import "search-overlay.rinzu" as searching;
 import "selection-overlay.rinzu" as selecting;
 import "search-outline.rinzu" as outlining;
+import "preedit.rinzu" as preediting;
 
 let cellWidth = 8;
 
@@ -147,6 +148,8 @@ class Renderer {
     private searchKey: String,
     private const selectionState: selecting.SelectionOverlay,
     private selectionKey: String,
+    private const preeditState: preediting.PreeditOverlay,
+    private preeditKey: String,
     const presentationClock: timing.PresentationClock,
     private closed: Bool,
     fontGeneration: Int
@@ -194,6 +197,8 @@ class Renderer {
                         searchKey: "clear",
                         selectionState: selecting.SelectionOverlay.create(),
                         selectionKey: "clear",
+                        preeditState: preediting.PreeditOverlay.create(),
+                        preeditKey: "clear",
                         presentationClock: timing.PresentationClock.create(),
                         closed: false,
                         fontGeneration: 0
@@ -312,18 +317,26 @@ class Renderer {
     private fn refreshOverlays(self: Renderer) throws(Error) -> Bool {
         var key = "clear";
         var selectionKey = "clear";
+        var preeditKey = "clear";
         switch self.state.frame() {
             case Option.Some(frame): {
                 let plan = self.searchState.plan(frame);
                 key = plan.key;
                 let selection = self.selectionState.plan(frame);
                 selectionKey = selection.key;
+                let preedit = self.preeditState.plan(frame);
+                preeditKey = preedit.key;
             }
             case Option.None: {}
         }
-        let changed = key != self.searchKey || selectionKey != self.selectionKey;
+        let preeditChanged = preeditKey != self.preeditKey;
+        let changed = key != self.searchKey || selectionKey != self.selectionKey || preeditChanged;
         self.searchKey = key;
         self.selectionKey = selectionKey;
+        self.preeditKey = preeditKey;
+        if preeditChanged {
+            self.synchronize(rinzu.io.monotonicMillis());
+        }
         return changed;
     }
 
@@ -370,6 +383,43 @@ class Renderer {
 
     fn selectionGeneration(self: Renderer) -> Int {
         return self.selectionState.generation;
+    }
+
+    fn preparePreedit(self: Renderer, value: preediting.PreeditText) -> preediting.PreeditSnapshot {
+        if self.closed {
+            throw error(1, "terminal renderer is closed");
+        }
+        switch self.state.frame() {
+            case Option.Some(frame): {
+                return preediting.PreeditSnapshot.create(frame, value);
+            }
+            case Option.None: {
+                throw error(1, "terminal preedit frame is unavailable");
+            }
+        }
+    }
+
+    fn publishPreedit(self: Renderer, generation: Int, snapshot: Option<preediting.PreeditSnapshot>) -> Bool {
+        if self.closed {
+            throw error(1, "terminal renderer is closed");
+        }
+        let published = self.preeditState.publish(generation, snapshot);
+        return self.refreshOverlays();
+    }
+
+    fn preeditGeneration(self: Renderer) -> Int {
+        return self.preeditState.generation;
+    }
+
+    fn preeditPlan(self: Renderer) -> preediting.PreeditPlan {
+        switch self.state.frame() {
+            case Option.Some(frame): {
+                return self.preeditState.plan(frame);
+            }
+            case Option.None: {
+                return preediting.PreeditPlan.empty();
+            }
+        }
     }
 
     fn selectionSnapshot(self: Renderer) -> Option<vt.SelectionSnapshot> {
@@ -439,7 +489,15 @@ class Renderer {
     private fn synchronize(self: Renderer, now: Int) throws(Error) {
         switch self.state.frame() {
             case Option.Some(frame): {
-                self.presentationClock.synchronize(frame, now);
+                let preedit = self.preeditState.plan(frame);
+                switch preedit.frame {
+                    case Option.Some(composed): {
+                        self.presentationClock.synchronize(composed, now);
+                    }
+                    case Option.None: {
+                        self.presentationClock.synchronize(frame, now);
+                    }
+                }
             }
             case Option.None: {}
         }
@@ -495,15 +553,24 @@ class Renderer {
     private fn paint(
         self: Renderer,
         batch: painting.Paint,
-        frame: terminal.Frame,
+        source: terminal.Frame,
         scale: Float,
         width: Int,
         height: Int
     ) throws(Error) {
         self.resources.cache.begin(scale);
-        let search = self.searchState.plan(frame);
+        let preedit = self.preeditState.plan(source);
+        let preeditActive = preedit.frame != Option<vt.Frame>.None();
+        var frame = source;
+        switch preedit.frame {
+            case Option.Some(composed): {
+                frame = composed;
+            }
+            case Option.None: {}
+        }
+        let search = self.searchState.plan(source);
         let searchActive = search.cells != 0;
-        let selection = self.selectionState.plan(frame);
+        let selection = self.selectionState.plan(source);
         let selectionActive = selection.cells != 0;
         var outlineColor = 0;
         if search.selectedCells != 0 {
@@ -522,6 +589,9 @@ class Renderer {
         var y = 0;
         for row in frame.rows {
             for cell in row.cells {
+                if rinzu.number.bitAnd(cell.attrs, preediting.marked) != 0 {
+                    continue;
+                }
                 var background = cell.background;
                 if selectionActive {
                     background = selection.background(y, cell);
@@ -538,7 +608,7 @@ class Renderer {
         }
         let cursor = frame.cursor;
         let cursorDrawn = cursor.visible && self.presentationClock.cursorDrawn();
-        if cursorDrawn {
+        if cursorDrawn && !preeditActive {
             var rect = self.resources.grid.cell(cursor.row, cursor.column, cursor.columns, scale);
             let stroke = geometry.ceiling(scale);
             if cursor.shape == 1 {
@@ -555,37 +625,22 @@ class Renderer {
         }
         y = 0;
         for row in frame.rows {
-            for span in shaping.spans(row.cells, cursor, y) {
-                let first = util.get(span.cells, 0);
-                let cell = first.cell;
-                if rinzu.number.bitAnd(cell.attrs, 256) == 0
-                    && (rinzu.number.bitAnd(cell.attrs, 64) == 0 || self.presentationClock.textDrawn()) {
-                    if span.synthetic {
-                        self.paintRaster(batch, self.glyph(cell, y, scale), cell, cursor, cursorDrawn, y, scale);
-                    }
-                    else {
-                        let entry = self.resources.shapes.get(span.text, cell.attrs);
-                        try {
-                            for cluster in shaping.clusters(span, entry.value) {
-                                let key = shaping.rasterKey(entry.value, cluster.start, cluster.end);
-                                let flags = shaping.synthesis(entry.value, cluster.start, cluster.end, cell.attrs);
-                                let raster = self.resources.cache.styledFragment(
-                                    key,
-                                    entry.layout,
-                                    cluster.start,
-                                    cluster.end,
-                                    flags
-                                );
-                                self.paintRaster(batch, raster, cluster.cell, cursor, cursorDrawn, y, scale);
-                            }
-                        }
-                        finally {
-                            entry.release();
-                        }
-                    }
-                }
-            }
+            self.paintRow(batch, row, cursor, cursorDrawn, y, scale, false);
             y = y + 1;
+        }
+        if preeditActive {
+            for item in preedit.cells {
+                batch.fill(
+                    self.resources.grid.cell(item.row, item.cell.column, item.cell.columns, scale),
+                    item.cell.background,
+                    1.0
+                );
+            }
+            y = 0;
+            for row in frame.rows {
+                self.paintRow(batch, row, cursor, cursorDrawn, y, scale, true);
+                y = y + 1;
+            }
         }
         y = 0;
         for row in frame.rows {
@@ -603,12 +658,31 @@ class Renderer {
             );
             switch outlining.plan(search, self.resources.grid, y, frame.columns, scale, outlineColor, decorated) {
                 case Option.Some(layer): {
-                    let raster = self.resources.cache.decoration(layer);
+                    var composedLayer = layer;
+                    if preeditActive {
+                        switch util.get(preedit.regions, y) {
+                            case Option.Some(region): {
+                                let area = self.resources.grid.cell(y, 0, frame.columns, scale);
+                                let covered = self.resources.grid.cell(
+                                    y,
+                                    region.start,
+                                    region.end - region.start,
+                                    scale
+                                );
+                                composedLayer = layer.occlude(covered.x - area.x, covered.width);
+                            }
+                            case Option.None: {}
+                        }
+                    }
+                    let raster = self.resources.cache.decoration(composedLayer);
                     batch.image(raster.region, self.resources.grid.cell(y, 0, frame.columns, scale), 0xffffff, 1.0);
                 }
                 case Option.None: {}
             }
             y = y + 1;
+        }
+        if preeditActive {
+            batch.fill(preedit.caret(self.resources.grid, scale), frame.foreground, 1.0);
         }
         if self.presentationClock.bellActive() {
             batch.fill(
@@ -621,6 +695,49 @@ class Renderer {
                 0xffffff,
                 48.0 / 255.0
             );
+        }
+    }
+
+    private fn paintRow(
+        self: Renderer,
+        batch: painting.Paint,
+        row: vt.PaintRow,
+        cursor: vt.PaintCursor,
+        cursorDrawn: Bool,
+        y: Int,
+        scale: Float,
+        marked: Bool
+    ) {
+        for span in shaping.spans(row.cells, cursor, y) {
+            let first = util.get(span.cells, 0);
+            let cell = first.cell;
+            if (rinzu.number.bitAnd(cell.attrs, preediting.marked) != 0) == marked
+                && rinzu.number.bitAnd(cell.attrs, 256) == 0
+                && (rinzu.number.bitAnd(cell.attrs, 64) == 0 || self.presentationClock.textDrawn()) {
+                if span.synthetic {
+                    self.paintRaster(batch, self.glyph(cell, y, scale), cell, cursor, cursorDrawn, y, scale);
+                }
+                else {
+                    let entry = self.resources.shapes.get(span.text, cell.attrs);
+                    try {
+                        for cluster in shaping.clusters(span, entry.value) {
+                            let key = shaping.rasterKey(entry.value, cluster.start, cluster.end);
+                            let flags = shaping.synthesis(entry.value, cluster.start, cluster.end, cell.attrs);
+                            let raster = self.resources.cache.styledFragment(
+                                key,
+                                entry.layout,
+                                cluster.start,
+                                cluster.end,
+                                flags
+                            );
+                            self.paintRaster(batch, raster, cluster.cell, cursor, cursorDrawn, y, scale);
+                        }
+                    }
+                    finally {
+                        entry.release();
+                    }
+                }
+            }
         }
     }
 
@@ -708,6 +825,7 @@ class Renderer {
         self.state.close();
         self.searchState.close();
         self.selectionState.close();
+        self.preeditState.close();
         try {
             switch self.surface {
                 case Option.Some(output): {
@@ -1336,6 +1454,281 @@ async fn test_search_outline_readback_merge_contrast_clip_and_cleanup() {
             && stats.bufferBytes == 0
             && stats.commands == 0,
         "search outline rows leave zero native/GPU resources"
+    );
+}
+
+fn assertPreeditSpaces(renderer: Renderer, target: macos.Texture, scale: Int) {
+    let plan = renderer.preeditPlan();
+    switch plan.frame {
+        case Option.Some(frame): {
+            let grid = renderer.grid();
+            let book = renderer.fonts();
+            let regular = book.font(0);
+            let metrics = regular.metrics();
+            let row = util.get(frame.rows, 0);
+            switch decoration.plan(
+                grid,
+                0,
+                8,
+                Float(scale),
+                metrics.underlinePosition,
+                metrics.underlineThickness,
+                row.cells,
+                true,
+                frame.cursor,
+                true
+            ) {
+                case Option.Some(layer): {
+                    for column in [0, 1] {
+                        let area = grid.cell(0, column, 1, Float(scale));
+                        let pixels = target.read(
+                            macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height)
+                        );
+                        var offset = 0;
+                        while offset < rinzu.bytes.length(pixels) {
+                            var expected = rinzu.bytes.from(b"\x20\x30\x40\xff");
+                            if column == 1 {
+                                expected = rinzu.bytes.from(b"\x35\x60\x91\xff");
+                            }
+                            let y = offset / 4 / area.width;
+                            if y >= layer.underline && y < layer.underline + layer.thickness {
+                                expected = rinzu.bytes.from(b"\x11\x22\x33\xff");
+                            }
+                            rinzu.testing.assertEqual<ByteArray>(
+                                util.bytes(pixels, offset, offset + 4),
+                                expected,
+                                "every marked space pixel matches default/selected/underline bytes and hides search edges"
+                            );
+                            offset = offset + 4;
+                        }
+                    }
+                }
+                case Option.None: {
+                    throw error(1, "missing marked underline");
+                }
+            }
+            let caret = plan.caret(grid, Float(scale));
+            let ink = target.read(macos.Scissor(x: caret.x, y: caret.y, width: caret.width, height: caret.height));
+            var index = 0;
+            while index < rinzu.bytes.length(ink) {
+                rinzu.testing.assertEqual<ByteArray>(
+                    util.bytes(ink, index, index + 4),
+                    rinzu.bytes.from(b"\x11\x22\x33\xff"),
+                    "steady caret uses default foreground instead of the terminal's custom cursor color"
+                );
+                index = index + 4;
+            }
+        }
+        case Option.None: {
+            throw error(1, "missing marked frame");
+        }
+    }
+}
+
+fn preeditLease(
+    renderer: Renderer,
+    device: macos.Device,
+    target: macos.Texture,
+    batch: packing.PackedBatch,
+    scale: Int
+) {
+    let plan = renderer.preeditPlan();
+    switch plan.frame {
+        case Option.Some(frame): {
+            let grid = renderer.grid();
+            let book = renderer.fonts();
+            let regular = book.font(0);
+            let metrics = regular.metrics();
+            let row = util.get(frame.rows, 0);
+            let base = decoration.plan(
+                grid,
+                0,
+                8,
+                Float(scale),
+                metrics.underlinePosition,
+                metrics.underlineThickness,
+                row.cells,
+                true,
+                frame.cursor,
+                true
+            );
+            switch outlining.plan(
+                renderer.searchPlan(),
+                grid,
+                0,
+                8,
+                Float(scale),
+                outlining.contrast(frame.background),
+                base
+            ) {
+                case Option.Some(layer): {
+                    let covered = layer.occlude(0, grid.x(6, Float(scale)) - grid.x(0, Float(scale)));
+                    let cache = renderer.cache();
+                    let before = cache.rasterized;
+                    let raster = cache.decoration(covered);
+                    rinzu.testing.assertEqual<Int>(cache.rasterized, before, "lease reuses the marked row image");
+                    let command = device.command();
+                    try {
+                        let began = command.beginRenderTexture(target, color(0, 1.0));
+                        let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                        let owned = batch.data();
+                        let cleared = renderer.publishPreedit(3, Option<preediting.PreeditSnapshot>.None());
+                        rinzu.testing.assertTrue(
+                            cleared && owned == batch.data(),
+                            "clear leaves GPU-leased marked records owned"
+                        );
+                    }
+                    finally {
+                        try {
+                            let abandoned = command.abandon();
+                        }
+                        finally {
+                            let destroyed = command.destroy();
+                        }
+                    }
+                }
+                case Option.None: {
+                    throw error(1, "missing marked lease row");
+                }
+            }
+        }
+        case Option.None: {
+            throw error(1, "missing marked lease frame");
+        }
+    }
+}
+
+async fn preeditScene(session: macos.Session, device: macos.Device, scale: Int) -> ByteArray {
+    let renderer = Renderer.create(session, device);
+    let core = vt.Terminal.create(3, 8);
+    let cache = renderer.cache();
+    let shapes = renderer.shapes();
+    try {
+        core.feed(
+            rinzu.string.encodeUtf8(
+                "\u{1b}]10;#112233\u{7}\u{1b}]11;#203040\u{7}\u{1b}]12;#ff0000\u{7}\u{1b}[2 q日AB\r\nCDEFG\r\nx\u{1b}[H"
+            )
+        );
+        let offered = renderer.update(core.frame());
+        let canonical = core.snapshot();
+        let matches = core.search(rinzu.string.encodeUtf8("日"));
+        let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: matches), 0);
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(256, 128, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                let baseline = await searchOverlayFrame(renderer, batch, target, scale);
+                let source = renderer.preparePreedit(preediting.PreeditText.create("  ", 1, 1));
+                let published = renderer.publishPreedit(1, Option<preediting.PreeditSnapshot>.Some(value: source));
+                let marked = await searchOverlayFrame(renderer, batch, target, scale);
+                assertPreeditSpaces(renderer, target, scale);
+                let rasterized = cache.rasterized;
+                let shaped = shapes.shaped;
+                let stats = macos.statistics();
+                let warm = await searchOverlayFrame(renderer, batch, target, scale);
+                let warmStats = macos.statistics();
+                rinzu.testing.assertTrue(
+                    marked == warm
+                        && rasterized == cache.rasterized
+                        && shaped == shapes.shaped
+                        && stats.textures == warmStats.textures
+                        && stats.textureBytes == warmStats.textureBytes,
+                    "warm marked text reuses projection, shapes, raster and atlas allocation"
+                );
+                rinzu.testing.assertTrue(
+                    !renderer.waiting(),
+                    "steady marked caret creates no blink/presentation timer"
+                );
+                let multilingual = renderer.preparePreedit(preediting.PreeditText.create("日e\u{301}👩‍💻─", 1, 2));
+                let changed = renderer.publishPreedit(2, Option<preediting.PreeditSnapshot>.Some(value: multilingual));
+                let multilingualPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                let plan = renderer.preeditPlan();
+                switch plan.frame {
+                    case Option.Some(frame): {
+                        let row = util.get(frame.rows, 0);
+                        for span in shaping.spans(row.cells, frame.cursor, 0) {
+                            let first = util.get(span.cells, 0);
+                            if util.has(first.cell.attrs, preediting.marked) {
+                                rinzu.testing.assertTrue(
+                                    !span.synthetic,
+                                    "even narrow preedit box drawing remains CoreText-owned"
+                                );
+                            }
+                        }
+                    }
+                    case Option.None: {
+                        throw error(1, "missing multilingual marked frame");
+                    }
+                }
+                rinzu.testing.assertTrue(
+                    batch.count <= 54 && core.snapshot() == canonical,
+                    "marked replacements preserve the existing two-quads-per-cell/one-row bound and VT state"
+                );
+                preeditLease(renderer, device, target, batch, scale);
+                let clear = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(
+                    clear,
+                    baseline,
+                    "clear restores exact original glyphs, cursor and search outline"
+                );
+                let restored = renderer.publishPreedit(4, Option<preediting.PreeditSnapshot>.Some(value: source));
+                core.feed(rinzu.bytes.from(b"\x1b[?2026hZ"));
+                let held = renderer.update(core.frame());
+                let heldPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    !held && heldPixels == marked,
+                    "preedit stays bound to the published synchronized frame"
+                );
+                core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+                let released = renderer.update(core.frame());
+                let stale = renderer.preeditPlan();
+                rinzu.testing.assertTrue(
+                    released && stale.frame == Option<vt.Frame>.None(),
+                    "released output invalidates old marked text"
+                );
+                let stalePixels = await searchOverlayFrame(renderer, batch, target, scale);
+                let fresh = renderer.preparePreedit(preediting.PreeditText.create("  ", 0, 2));
+                let refreshed = renderer.publishPreedit(5, Option<preediting.PreeditSnapshot>.Some(value: fresh));
+                let refreshedPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                return rinzu.bytes.concatAll(
+                    [baseline, marked, multilingualPixels, clear, stalePixels, refreshedPixels]
+                );
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        core.close();
+        renderer.close();
+    }
+}
+
+async fn test_preedit_readback_occlusion_coretext_sync_and_cleanup() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await preeditScene(session, device, 1);
+        let second = await preeditScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "marked text retires all native/GPU resources"
     );
 }
 
@@ -2143,6 +2536,7 @@ async fn test_renderer_offscreen_and_cleanup() {
                             )
                         ],
                         background: 0,
+                        foreground: 0xffffff,
                         synchronized: false,
                         bell: 0,
                         cursor: {
@@ -2318,6 +2712,14 @@ export searching.SearchSpan;
 export searching.SearchOverlay;
 export selecting.SelectionPlan;
 export selecting.SelectionOverlay;
+export preediting.PreeditText;
+export preediting.PreeditCluster;
+export preediting.PreeditSnapshot;
+export preediting.PreeditAnchor;
+export preediting.PreeditCell;
+export preediting.PreeditRegion;
+export preediting.PreeditPlan;
+export preediting.PreeditOverlay;
 export packing.PackedBatch;
 export packing.PackedSpan;
 export canvas.PackedCanvas;
@@ -2326,6 +2728,7 @@ export fontConfigurationScene;
 export searchOverlayScene;
 export selectionOverlayScene;
 export searchOutlineScene;
+export preeditScene;
 export fontStyleScene;
 export decoration.Layer;
 export decoration.Mark;

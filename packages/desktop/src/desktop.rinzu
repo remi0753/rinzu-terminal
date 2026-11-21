@@ -197,6 +197,49 @@ class Pane {
         return self.renderer.selectionPlan();
     }
 
+    /// Rendering-only marked text; native IME commit/routing belongs to phase 5.
+    fn preedit(self: Pane, text: String, selectionLocation: Int, selectionLength: Int) -> painting.PreeditSnapshot {
+        if self.closing || !self.ready {
+            throw error(1, "terminal preedit is unavailable");
+        }
+        let snapshot = self.renderer.preparePreedit(
+            painting.PreeditText.create(text, selectionLocation, selectionLength)
+        );
+        let changed = self.publishPreedit(
+            self.renderer.preeditGeneration() + 1,
+            Option<painting.PreeditSnapshot>.Some(value: snapshot)
+        );
+        return snapshot;
+    }
+
+    fn publishPreedit(self: Pane, generation: Int, snapshot: Option<painting.PreeditSnapshot>) -> Bool {
+        if self.closing {
+            return false;
+        }
+        let changed = self.renderer.publishPreedit(generation, snapshot);
+        if changed {
+            let requested = self.output.invalidate();
+        }
+        return changed;
+    }
+
+    fn clearPreedit(self: Pane) -> Bool {
+        return self.publishPreedit(self.renderer.preeditGeneration() + 1, Option<painting.PreeditSnapshot>.None());
+    }
+
+    fn preeditGeneration(self: Pane) -> Int {
+        return self.renderer.preeditGeneration();
+    }
+
+    fn preeditPlan(self: Pane) -> painting.PreeditPlan {
+        return self.renderer.preeditPlan();
+    }
+
+    fn preeditCaret(self: Pane, scale: Float) -> geometry.Pixels {
+        let plan = self.renderer.preeditPlan();
+        return plan.caret(self.renderer.grid(), scale);
+    }
+
     fn dimensions(self: Pane, width: Float, height: Float) -> geometry.Size {
         let grid = self.renderer.grid();
         return grid.fit(width, height);
@@ -690,6 +733,14 @@ export painting.SearchSpan;
 export painting.SearchOverlay;
 export painting.SelectionPlan;
 export painting.SelectionOverlay;
+export painting.PreeditText;
+export painting.PreeditCluster;
+export painting.PreeditAnchor;
+export painting.PreeditSnapshot;
+export painting.PreeditCell;
+export painting.PreeditRegion;
+export painting.PreeditPlan;
+export painting.PreeditOverlay;
 export painting.Paint;
 export painting.PackedBatch;
 export painting.PackedSpan;
@@ -700,6 +751,7 @@ export painting.fontConfigurationScene;
 export painting.searchOverlayScene;
 export painting.selectionOverlayScene;
 export painting.searchOutlineScene;
+export painting.preeditScene;
 export painting.Layer;
 export painting.Mark;
 export painting.Outline;

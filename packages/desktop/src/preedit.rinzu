@@ -1,0 +1,758 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import rinzu.testing;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.unicode as unicode;
+import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
+
+let marked = 2048;
+
+type PreeditCluster = {
+    text: String,
+    start: Int,
+    end: Int,
+    columns: Int
+};
+
+type PreeditCell = {
+    row: Int,
+    cell: vt.PaintCell,
+    selected: Bool
+};
+
+type PreeditRegion = { start: Int, end: Int };
+
+type PreeditAnchor = {
+    generation: Int,
+    revision: Int,
+    columns: Int,
+    rows: Int,
+    firstRow: Int,
+    row: Int,
+    column: Int
+};
+
+fn display(tables: unicode.Tables, scalars: List<Int>, start: Int, end: Int) -> PreeditCluster {
+    var visible: List<Int> = [];
+    for scalar in scalars {
+        var shown = scalar;
+        if scalar < 32 || util.between(scalar, 127, 159) || scalar == 0x2028 || scalar == 0x2029 {
+            shown = 0xfffd;
+        }
+        visible = rinzu.list.append(visible, shown);
+    }
+    let cluster = unicode.measure(tables, visible);
+    if cluster.width == 0 {
+        return {
+            text = f"◌{cluster.text}",
+            start = start,
+            end = end,
+            columns = 1
+        };
+    }
+    return {
+        text = cluster.text,
+        start = start,
+        end = end,
+        columns = cluster.width
+    };
+}
+
+/// Immutable UTF-16 selection over bounded text; only this factory can construct it.
+class PreeditText {
+    const text: String,
+    const selectionLocation: Int,
+    const selectionLength: Int,
+    const utf16Length: Int,
+    const clusters: List<PreeditCluster>,
+    private const validated: Bool
+
+    fn create(text: String, selectionLocation: Int, selectionLength: Int) -> PreeditText {
+        let encoded = rinzu.string.encodeUtf8(text);
+        let byteLength = rinzu.bytes.length(encoded);
+        if byteLength > 65536
+            || selectionLocation < 0
+            || selectionLength < 0
+            || selectionLocation > 65536
+            || selectionLength > 65536 {
+            throw error(1, "invalid preedit text/selection bounds");
+        }
+        let tables = unicode.Tables.create();
+        let breaker = unicode.Breaker.create();
+        let decoder = unicode.Decoder.create();
+        var clusters: List<PreeditCluster> = [];
+        var scalars: List<Int> = [];
+        var offset = 0;
+        var start = 0;
+        var index = 0;
+        // Decode once in linear time; repeated scalar-index String.get would
+        // rescan long UTF-8 input. Native IME ranges use UTF-16 units.
+        while index < byteLength {
+            let scalar = decoder.add(util.byte(encoded, index));
+            if scalar >= 0 {
+                var length = 1;
+                if scalar > 0xffff {
+                    length = 2;
+                }
+                if length == 2
+                    && (selectionLocation == offset + 1 || selectionLocation + selectionLength == offset + 1) {
+                    throw error(1, "preedit selection splits a surrogate pair");
+                }
+                let boundary = breaker.add(tables.get(scalar));
+                if rinzu.list.length(scalars) != 0 && (boundary || rinzu.list.length(scalars) == 64) {
+                    clusters = rinzu.list.append(clusters, display(tables, scalars, start, offset));
+                    scalars = [];
+                    breaker.reset();
+                    let restarted = breaker.add(tables.get(scalar));
+                }
+                if rinzu.list.length(scalars) == 0 {
+                    start = offset;
+                }
+                scalars = rinzu.list.append(scalars, scalar);
+                offset = offset + length;
+            }
+            index = index + 1;
+        }
+        if selectionLocation > offset || selectionLength > offset - selectionLocation {
+            throw error(1, "preedit selection exceeds UTF-16 text");
+        }
+        if rinzu.list.length(scalars) != 0 {
+            clusters = rinzu.list.append(clusters, display(tables, scalars, start, offset));
+        }
+        return PreeditText(
+            text: text,
+            selectionLocation: selectionLocation,
+            selectionLength: selectionLength,
+            utf16Length: offset,
+            clusters: clusters,
+            validated: true
+        );
+    }
+}
+
+class PreeditSnapshot {
+    const anchor: PreeditAnchor,
+    const value: PreeditText,
+    private const validated: Bool
+
+    fn create(frame: vt.Frame, value: PreeditText) -> PreeditSnapshot {
+        if frame.columns < 1
+            || frame.columns > geometry.maximumColumns
+            || rinzu.list.length(frame.rows) < 1
+            || rinzu.list.length(frame.rows) > geometry.maximumRows
+            || frame.firstRow < 0
+            || !util.between(frame.cursor.row, 0, rinzu.list.length(frame.rows) - 1)
+            || !util.between(frame.cursor.column, 0, frame.columns - 1) {
+            throw error(1, "invalid preedit source frame");
+        }
+        return PreeditSnapshot(
+            anchor: {
+                generation = frame.generation,
+                revision = frame.revision,
+                columns = frame.columns,
+                rows = rinzu.list.length(frame.rows),
+                firstRow = frame.firstRow,
+                row = frame.cursor.row,
+                column = frame.cursor.column
+            },
+            value: value,
+            validated: true
+        );
+    }
+}
+
+fn same(a: Option<PreeditSnapshot>, b: Option<PreeditSnapshot>) -> Bool {
+    switch a {
+        case Option.None: {
+            return b == Option<PreeditSnapshot>.None();
+        }
+        case Option.Some(first): {
+            switch b {
+                case Option.None: {
+                    return false;
+                }
+                case Option.Some(second): {
+                    return first.anchor == second.anchor
+                        && first.value.text == second.value.text
+                        && first.value.selectionLocation == second.value.selectionLocation
+                        && first.value.selectionLength == second.value.selectionLength;
+                }
+            }
+        }
+    }
+}
+
+fn tint(background: Int) -> Int {
+    var result = 0;
+    for divisor in [65536, 256, 1] {
+        result = result + ((0x4a90e2 / divisor % 256 * 128 + background / divisor % 256 * 127 + 127) / 255) * divisor;
+    }
+    return result;
+}
+
+fn merge(row: vt.PaintRow, cells: List<vt.PaintCell>, region: PreeditRegion) -> vt.PaintRow {
+    var result: List<vt.PaintCell> = [];
+    var inserted = false;
+    for cell in row.cells {
+        let right = cell.column + cell.columns;
+        if right <= region.start || cell.column >= region.end {
+            if !inserted && cell.column >= region.end {
+                for next in cells {
+                    result = rinzu.list.append(result, next);
+                }
+                inserted = true;
+            }
+            result = rinzu.list.append(result, cell);
+        }
+        else {
+            var left = cell.column;
+            while left < region.start {
+                result = rinzu.list.append(
+                    result,
+                    {
+                        ...cell,
+                        column = left,
+                        columns = 1,
+                        text = ""
+                    }
+                );
+                left = left + 1;
+            }
+            if !inserted {
+                for next in cells {
+                    result = rinzu.list.append(result, next);
+                }
+                inserted = true;
+            }
+            var tail = region.end;
+            while tail < right {
+                result = rinzu.list.append(
+                    result,
+                    {
+                        ...cell,
+                        column = tail,
+                        columns = 1,
+                        text = ""
+                    }
+                );
+                tail = tail + 1;
+            }
+        }
+    }
+    return vt.PaintRow(id: row.id, offset: row.offset, revision: row.revision, cells: result);
+}
+
+class PreeditPlan {
+    const key: String,
+    const frame: Option<vt.Frame>,
+    const cells: List<PreeditCell>,
+    const regions: List<Option<PreeditRegion>>,
+    const caretRow: Int,
+    const caretColumn: Int,
+    const clipped: Bool
+
+    fn empty() -> PreeditPlan {
+        return PreeditPlan(
+            key: "clear",
+            frame: Option<vt.Frame>.None(),
+            cells: [],
+            regions: [],
+            caretRow: 0,
+            caretColumn: 0,
+            clipped: false
+        );
+    }
+
+    fn caret(self: PreeditPlan, grid: geometry.Grid, scale: Float) -> geometry.Pixels {
+        if self.frame == Option<vt.Frame>.None() || !(scale > 0.0 && scale <= 8.0) {
+            throw error(1, "inactive or invalid preedit caret geometry");
+        }
+        let area = grid.cell(self.caretRow, self.caretColumn, 1, scale);
+        if area.width < 1 || area.height < 1 {
+            throw error(1, "preedit caret has no device pixels");
+        }
+        return {
+            ...area,
+            width = util.minimum(area.width, util.maximum(1, geometry.pixel(scale)))
+        };
+    }
+}
+
+class PreeditOverlay {
+    private source: Option<PreeditSnapshot>,
+    private paintRevision: Int,
+    private cachedKey: String,
+    private cached: PreeditPlan,
+    private closed: Bool,
+    private retired: Bool,
+    generation: Int,
+    plans: Int,
+    hits: Int
+
+    fn create() -> PreeditOverlay {
+        return PreeditOverlay(
+            source: Option<PreeditSnapshot>.None(),
+            paintRevision: 0,
+            cachedKey: "",
+            cached: PreeditPlan.empty(),
+            closed: false,
+            retired: false,
+            generation: 0,
+            plans: 0,
+            hits: 0
+        );
+    }
+
+    fn publish(self: PreeditOverlay, generation: Int, source: Option<PreeditSnapshot>) -> Bool {
+        if self.closed || generation < 1 || generation < self.generation {
+            throw error(1, "invalid preedit publication generation");
+        }
+        let equal = same(self.source, source);
+        if generation == self.generation {
+            if !equal {
+                throw error(1, "conflicting preedit publication generation");
+            }
+            return false;
+        }
+        self.generation = generation;
+        if equal && !self.retired {
+            return false;
+        }
+        self.source = source;
+        self.retired = false;
+        self.paintRevision = self.paintRevision + 1;
+        self.cachedKey = "";
+        return true;
+    }
+
+    fn plan(self: PreeditOverlay, frame: vt.Frame) -> PreeditPlan {
+        if self.closed {
+            throw error(1, "preedit overlay is closed");
+        }
+        switch self.source {
+            case Option.Some(source): {
+                let anchor = source.anchor;
+                if !self.retired
+                    && source.value.text != ""
+                    && frame.cursor.visible
+                    && anchor.generation == frame.generation
+                    && anchor.revision == frame.revision
+                    && anchor.columns == frame.columns
+                    && anchor.rows == rinzu.list.length(frame.rows)
+                    && anchor.firstRow == frame.firstRow
+                    && anchor.row == frame.cursor.row
+                    && anchor.column == frame.cursor.column {
+                    let key =
+                        f"{self.paintRevision}:{frame.generation}:{frame.revision}:{frame.firstRow}:{frame.foreground}:{frame.background}:{frame.bell}";
+                    let cacheKey = f"{key}:{frame.synchronized}";
+                    if self.cachedKey == cacheKey {
+                        self.hits = self.hits + 1;
+                        return self.cached;
+                    }
+                    let plan = self.build(frame, source.value, key);
+                    self.cachedKey = cacheKey;
+                    self.cached = plan;
+                    self.plans = self.plans + 1;
+                    return plan;
+                }
+                if source.value.text != "" {
+                    self.retired = true;
+                }
+            }
+            case Option.None: {}
+        }
+        if self.cachedKey != "clear" {
+            self.cachedKey = "clear";
+            self.cached = PreeditPlan.empty();
+        }
+        self.hits = self.hits + 1;
+        return self.cached;
+    }
+
+    private fn build(self: PreeditOverlay, frame: vt.Frame, value: PreeditText, key: String) -> PreeditPlan {
+        let height = rinzu.list.length(frame.rows);
+        var cells: List<PreeditCell> = [];
+        var row = frame.cursor.row;
+        var column = frame.cursor.column;
+        var caretRow = row;
+        var caretColumn = column;
+        var caretPlaced = false;
+        var clipped = false;
+        let end = value.selectionLocation + value.selectionLength;
+        let selectedBackground = tint(frame.background);
+        for cluster in value.clusters {
+            if column + cluster.columns > frame.columns {
+                row = row + 1;
+                column = 0;
+            }
+            if !caretPlaced && end <= cluster.start {
+                caretRow = row;
+                caretColumn = column;
+                caretPlaced = true;
+            }
+            let selected = value.selectionLength > 0 && cluster.start < end && cluster.end > value.selectionLocation;
+            if row >= height {
+                clipped = true;
+                break;
+            }
+            if cluster.columns <= frame.columns {
+                var background = frame.background;
+                if selected {
+                    background = selectedBackground;
+                }
+                cells = rinzu.list.append(
+                    cells,
+                    {
+                        row = row,
+                        selected = selected,
+                        cell = {
+                            column = column,
+                            columns = cluster.columns,
+                            text = cluster.text,
+                            foreground = frame.foreground,
+                            background = background,
+                            underline = frame.foreground,
+                            attrs = marked + 8
+                        }
+                    }
+                );
+            }
+            else {
+                clipped = true;
+            }
+            column = column + cluster.columns;
+            if column >= frame.columns {
+                row = row + 1;
+                column = 0;
+            }
+            if !caretPlaced && end <= cluster.end {
+                caretRow = row;
+                caretColumn = column;
+                caretPlaced = true;
+            }
+        }
+        if !caretPlaced {
+            caretRow = row;
+            caretColumn = column;
+        }
+        if caretRow >= height {
+            caretRow = height - 1;
+            caretColumn = frame.columns - 1;
+            clipped = true;
+        }
+        var rows: List<vt.PaintRow> = [];
+        var regions: List<Option<PreeditRegion>> = [];
+        var index = 0;
+        var cellIndex = 0;
+        for original in frame.rows {
+            var replacements: List<vt.PaintCell> = [];
+            var first = frame.columns;
+            var last = 0;
+            while cellIndex < rinzu.list.length(cells) {
+                let next = util.get(cells, cellIndex);
+                if next.row != index {
+                    break;
+                }
+                first = util.minimum(first, next.cell.column);
+                last = next.cell.column + next.cell.columns;
+                replacements = rinzu.list.append(replacements, next.cell);
+                cellIndex = cellIndex + 1;
+            }
+            var region = Option<PreeditRegion>.None();
+            var composed = original;
+            if first < last {
+                let range: PreeditRegion = { start = first, end = last };
+                region = Option<PreeditRegion>.Some(value: range);
+                composed = merge(original, replacements, range);
+            }
+            regions = rinzu.list.append(regions, region);
+            rows = rinzu.list.append(rows, composed);
+            index = index + 1;
+        }
+        let composedFrame = vt.Frame(
+            generation: frame.generation,
+            revision: frame.revision,
+            columns: frame.columns,
+            firstRow: frame.firstRow,
+            rows: rows,
+            foreground: frame.foreground,
+            background: frame.background,
+            synchronized: frame.synchronized,
+            bell: frame.bell,
+            cursor: {
+                ...frame.cursor,
+                row = caretRow,
+                column = caretColumn,
+                columns = 1,
+                visible = true,
+                blink = false,
+                shape = 2,
+                color = frame.foreground
+            }
+        );
+        return PreeditPlan(
+            key: key,
+            frame: Option<vt.Frame>.Some(value: composedFrame),
+            cells: cells,
+            regions: regions,
+            caretRow: caretRow,
+            caretColumn: caretColumn,
+            clipped: clipped
+        );
+    }
+
+    fn close(self: PreeditOverlay) {
+        self.closed = true;
+        self.retired = true;
+        self.source = Option<PreeditSnapshot>.None();
+        self.cached = PreeditPlan.empty();
+        self.cachedKey = "";
+    }
+}
+
+fn test_preedit_text_utf16_clusters_controls_and_limits() {
+    let value = PreeditText.create("A日e\u{301}👩‍💻🇯🇵", 4, 5);
+    rinzu.testing.assertTrue(
+        value.utf16Length == 13 && rinzu.list.length(value.clusters) == 5,
+        "Unicode 17 graphemes retain raw UTF-16 ranges"
+    );
+    let emoji = util.get(value.clusters, 3);
+    rinzu.testing.assertTrue(emoji.start == 4 && emoji.end == 9 && emoji.columns == 2, "ZWJ emoji is atomic");
+    for location in [5, 8] {
+        var rejected = false;
+        try {
+            let invalid = PreeditText.create(value.text, location, 0);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "surrogate interiors are rejected");
+    }
+    let controls = PreeditText.create("\u{301}\u{1b}\n\u{2028}", 0, 0);
+    let leading = util.get(controls.clusters, 0);
+    rinzu.testing.assertTrue(
+        leading.text == "◌\u{301}" && leading.columns == 1,
+        "zero-width leading marks receive a dotted circle"
+    );
+    let escaped = util.get(controls.clusters, 1);
+    rinzu.testing.assertEqual<String>(escaped.text, "�", "control text is displayed, never parsed as VT commands");
+    var clusterText = "e";
+    var count = 0;
+    while count < 64 {
+        clusterText = f"{clusterText}\u{301}";
+        count = count + 1;
+    }
+    let bounded = PreeditText.create(clusterText, 65, 0);
+    rinzu.testing.assertEqual<Int>(rinzu.list.length(bounded.clusters), 2, "source clusters split at 64 scalars");
+    var large = "a";
+    while rinzu.bytes.length(rinzu.string.encodeUtf8(large)) < 65536 {
+        large = f"{large}{large}";
+    }
+    let maximum = PreeditText.create(large, 65536, 0);
+    rinzu.testing.assertTrue(
+        maximum.utf16Length == 65536 && rinzu.list.length(maximum.clusters) == 65536,
+        "64 KiB input bound is accepted"
+    );
+    var oversized = false;
+    try {
+        let tooLarge = PreeditText.create(f"{large}a", 0, 0);
+    }
+    catch errors {
+        oversized = true;
+    }
+    rinzu.testing.assertTrue(oversized, "input above 64 KiB fails before segmentation");
+}
+
+fn test_preedit_projection_wide_wrap_clipping_and_owned_frames() {
+    let core = vt.Terminal.create(2, 4);
+    let state = PreeditOverlay.create();
+    try {
+        core.feed(rinzu.string.encodeUtf8("日AB\r\nC日D\u{1b}[H"));
+        let frame = core.frame();
+        let canonical = core.snapshot();
+        let source = PreeditSnapshot.create(frame, PreeditText.create("a日e\u{301}👩‍💻", 1, 1));
+        let published = state.publish(1, Option<PreeditSnapshot>.Some(value: source));
+        let plan = state.plan(frame);
+        rinzu.testing.assertTrue(
+            published && rinzu.list.length(plan.cells) == 4 && plan.caretRow == 0 && plan.caretColumn == 3,
+            "partial grapheme selection places caret after the wide cell"
+        );
+        let first = util.get(plan.cells, 0);
+        let wide = util.get(plan.cells, 1);
+        let wrapped = util.get(plan.cells, 3);
+        rinzu.testing.assertTrue(
+            first.row == 0
+                && first.cell.column == 0
+                && wide.selected
+                && wide.cell.columns == 2
+                && wrapped.row == 1
+                && wrapped.cell.column == 0,
+            "wide/combining/ZWJ layout wraps atomically"
+        );
+        switch plan.frame {
+            case Option.Some(composed): {
+                for row in composed.rows {
+                    var column = 0;
+                    for cell in row.cells {
+                        rinzu.testing.assertEqual<Int>(cell.column, column, "composed cells remain canonical");
+                        column = column + cell.columns;
+                    }
+                    rinzu.testing.assertEqual<Int>(column, 4, "no wide continuation is stranded");
+                }
+                rinzu.testing.assertTrue(
+                    composed.cursor.shape == 2 && !composed.cursor.blink,
+                    "marked caret is a steady bar"
+                );
+            }
+            case Option.None: {
+                throw error(1, "missing composed preedit frame");
+            }
+        }
+        let builds = state.plans;
+        let warm = state.plan(frame);
+        rinzu.testing.assertTrue(
+            warm.key == plan.key && builds == state.plans,
+            "scale-independent projection is cached"
+        );
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let grid = geometry.Grid.create(7.25, 15.5, 12.25, 0.25);
+            let caret = plan.caret(grid, scale);
+            rinzu.testing.assertTrue(
+                caret.x == grid.x(3, scale) && caret.y == grid.y(0, scale) && caret.width == geometry.pixel(scale),
+                "candidate caret uses the common rounded grid"
+            );
+        }
+        let longSource = PreeditSnapshot.create(frame, PreeditText.create("abcdefghij", 10, 0));
+        let replaced = state.publish(2, Option<PreeditSnapshot>.Some(value: longSource));
+        let clipped = state.plan(frame);
+        rinzu.testing.assertTrue(
+            clipped.clipped
+                && rinzu.list.length(clipped.cells) == 8
+                && clipped.caretRow == 1
+                && clipped.caretColumn == 3,
+            "clipped text/caret stay within the viewport"
+        );
+        rinzu.testing.assertEqual<ByteArray>(core.snapshot(), canonical, "preedit never changes canonical VT bytes");
+        let clear = state.publish(3, Option<PreeditSnapshot>.None());
+        let empty = state.plan(frame);
+        rinzu.testing.assertTrue(
+            empty.frame == Option<vt.Frame>.None() && rinzu.list.length(plan.cells) == 4,
+            "clear releases current projection without mutating old ownership"
+        );
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+fn test_preedit_publication_stale_cursor_and_close() {
+    let core = vt.Terminal.create(1, 4);
+    let state = PreeditOverlay.create();
+    try {
+        let frame = core.frame();
+        let source = PreeditSnapshot.create(frame, PreeditText.create("日", 1, 0));
+        let first = state.publish(1, Option<PreeditSnapshot>.Some(value: source));
+        let repeat = state.publish(1, Option<PreeditSnapshot>.Some(value: source));
+        let newer = state.publish(2, Option<PreeditSnapshot>.Some(value: source));
+        rinzu.testing.assertTrue(
+            first && !repeat && !newer && state.generation == 2,
+            "publication is monotonic and idempotent"
+        );
+        var conflict = false;
+        try {
+            let bad = state.publish(2, Option<PreeditSnapshot>.None());
+        }
+        catch errors {
+            conflict = true;
+        }
+        var older = false;
+        try {
+            let regressed = state.publish(1, Option<PreeditSnapshot>.None());
+        }
+        catch errors {
+            older = true;
+        }
+        rinzu.testing.assertTrue(conflict && older && state.generation == 2, "rejections preserve current composition");
+        core.feed(rinzu.bytes.from(b"\x07"));
+        let bellFrame = core.frame();
+        let bell = state.plan(bellFrame);
+        switch bell.frame {
+            case Option.Some(composed): {
+                rinzu.testing.assertEqual<Int>(
+                    composed.bell,
+                    bellFrame.bell,
+                    "cached marked frames carry new visual bells"
+                );
+            }
+            case Option.None: {
+                throw error(1, "bell unexpectedly retired marked text");
+            }
+        }
+        core.feed(rinzu.bytes.from(b"\x1b[?2026h"));
+        let held = state.plan(core.frame());
+        core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+        let released = state.plan(core.frame());
+        rinzu.testing.assertEqual<String>(
+            held.key,
+            released.key,
+            "synchronization metadata alone is not visual damage"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[C"));
+        let moved = core.frame();
+        let stale = state.plan(moved);
+        rinzu.testing.assertTrue(
+            moved.revision == frame.revision && stale.frame == Option<vt.Frame>.None(),
+            "cursor movement invalidates the source without a content edit"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[H"));
+        let returned = state.plan(core.frame());
+        rinzu.testing.assertTrue(
+            returned.frame == Option<vt.Frame>.None(),
+            "returning cursor coordinates do not revive retired composition"
+        );
+        let sameGeneration = state.publish(2, Option<PreeditSnapshot>.Some(value: source));
+        let stillRetired = state.plan(core.frame());
+        rinzu.testing.assertTrue(
+            !sameGeneration && stillRetired.frame == Option<vt.Frame>.None(),
+            "same-generation retry cannot revive retired text"
+        );
+        let renewed = state.publish(3, Option<PreeditSnapshot>.Some(value: source));
+        let active = state.plan(core.frame());
+        rinzu.testing.assertTrue(
+            renewed && active.frame != Option<vt.Frame>.None(),
+            "a newer explicit publication may renew a valid anchor"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?47h"));
+        let alternate = state.plan(core.frame());
+        rinzu.testing.assertTrue(
+            alternate.frame == Option<vt.Frame>.None(),
+            "alternate-screen generation invalidates the source"
+        );
+        state.close();
+        var closed = false;
+        try {
+            let after = state.publish(4, Option<PreeditSnapshot>.None());
+        }
+        catch errors {
+            closed = true;
+        }
+        rinzu.testing.assertTrue(closed, "closed preedit owner rejects publications");
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+export marked;
+export PreeditText;
+export PreeditCluster;
+export PreeditAnchor;
+export PreeditSnapshot;
+export PreeditCell;
+export PreeditRegion;
+export PreeditPlan;
+export PreeditOverlay;

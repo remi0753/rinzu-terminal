@@ -11,6 +11,7 @@ import rinzu_terminal.cell_mask as masks;
 import rinzu_terminal.vt as vt;
 import rinzu_terminal.vt.support as util;
 import "font-configuration.rinzu" as configuration;
+import "preedit.rinzu" as preedit;
 
 fn style(attrs: Int) -> Int {
     var result = rinzu.number.bitAnd(attrs, 1);
@@ -38,6 +39,9 @@ fn utf16Length(text: String) -> Int {
 }
 
 fn scalarCell(cell: vt.PaintCell) -> Bool {
+    if rinzu.number.bitAnd(cell.attrs, preedit.marked) != 0 {
+        return false;
+    }
     switch masks.scalar(cell.text, cell.columns, false) {
         case Option.Some(value): {
             return true;

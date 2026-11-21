@@ -123,6 +123,14 @@ from the same terminal. Selection changes request a frame independently of PTY
 output and compose beneath search highlights. The current API is the rendering
 foundation for phase 5 pointer, auto-scroll and clipboard integration.
 
+`Pane.preedit(text, selectionLocation, selectionLength)` publishes rendering-only
+marked text using UTF-16 selection offsets. `clearPreedit` removes it, and
+`publishPreedit` accepts an owned snapshot with a monotonic publication generation.
+`preeditCaret(scale)` returns the active caret's device-pixel rectangle in the
+terminal view. Old cursor/content/viewport generations retire the composition.
+The buffer never changes terminal cells or sends PTY input; native IME
+commit/cancel and candidate screen-coordinate conversion remain phase 5 work.
+
 The title resource is resolved through the bundle in AOT. For JIT, run
 from the repository directory or set `RINZU_TERMINAL_RESOURCE_ROOT` to its
 absolute path. [Desktop acceptance](desktop-acceptance.md) describes the

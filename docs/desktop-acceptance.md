@@ -79,6 +79,11 @@ The acceptance checks:
   and new output invalidates stale coordinates. The 1x/2x corpus checks exact
   blank selection/overlap colors, warm resource reuse, leased packed-frame
   ownership, DEC 2026 hold/release and restoration of original pixels.
+- Preedit publishes wide/combining/emoji text without terminal output, changes
+  only the marked selection/caret, rejects surrogate-interior/stale publications,
+  clears and becomes inactive after PTY output. The image corpus checks exact
+  selected-space/underline/caret pixels, search-outline occlusion, CoreText
+  ownership, GPU leases, warm reuse and synchronized publication at 1x/2x.
 - All five SGR underline styles, independent underline color, strike and
   overline with wide Japanese text from the real shell. The image corpus
   compares decoration-only CPU/Metal rows at 1x/2x in JIT and relocated AOT,

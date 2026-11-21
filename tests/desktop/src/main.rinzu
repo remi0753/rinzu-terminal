@@ -259,6 +259,69 @@ async fn selectionOverlay(pane: desktop.Pane) {
     await presented(pane);
 }
 
+async fn preeditOverlay(pane: desktop.Pane) {
+    await waitPrompt(pane);
+    await presented(pane);
+    let original = pane.frame();
+    let source = pane.preedit("日本e\u{301}👩‍💻─", 2, 2);
+    let plan = pane.preeditPlan();
+    expect(
+        rinzu.list.length(plan.cells) == 5 && plan.caretColumn == original.cursor.column + 5,
+        "real-pane preedit did not preserve wide/combining/emoji boundaries"
+    );
+    let caret = pane.preeditCaret(1.0);
+    expect(caret.width == 1 && caret.height > 0, "candidate caret has no physical pixels");
+    await presented(pane);
+    let unchanged = pane.frame();
+    expect(
+        unchanged.generation == original.generation
+            && unchanged.revision == original.revision
+            && unchanged.cursor == original.cursor,
+        "marked text changed the terminal input or canonical cursor"
+    );
+    while pane.output.drawing {
+        await rinzu.timer.sleep(1);
+    }
+    let before = pane.output.frames;
+    let selection = pane.preedit(source.value.text, 2, 0);
+    await waitNewFrame(pane, before);
+    let generation = pane.preeditGeneration();
+    var older = false;
+    try {
+        let rejected = pane.publishPreedit(generation - 1, Option<desktop.PreeditSnapshot>.Some(value: source));
+    }
+    catch errors {
+        older = true;
+    }
+    var surrogate = false;
+    try {
+        let invalid = pane.preedit("👩", 1, 0);
+    }
+    catch errors {
+        surrogate = true;
+    }
+    expect(
+        older && surrogate && pane.preeditGeneration() == generation,
+        "invalid marked publication replaced the current composition"
+    );
+    let clear = pane.clearPreedit();
+    let empty = pane.preeditPlan();
+    expect(clear && empty.frame == Option<terminal.Frame>.None(), "preedit clear retained a rendered frame");
+    await presented(pane);
+    let restored = pane.preedit(source.value.text, 2, 2);
+    line("printf 'PH4:%s\\n' PREEDITEDIT");
+    await waitText(pane, "PH4:PREEDITEDIT");
+    await waitPrompt(pane);
+    let stale = pane.preeditPlan();
+    expect(stale.frame == Option<terminal.Frame>.None(), "new PTY output retained stale marked text");
+    let retired = pane.clearPreedit();
+    expect(
+        source.value.text == "日本e\u{301}👩‍💻─" && rinzu.list.length(plan.cells) == 5,
+        "publication/clear mutated the caller's owned preedit data"
+    );
+    await presented(pane);
+}
+
 class FontChanges {
     firstDone: Bool,
     secondDone: Bool,
@@ -620,6 +683,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     let restored = pane.scope.window.setContentSize(816.0, 548.0);
     await searchOverlay(pane);
     await selectionOverlay(pane);
+    await preeditOverlay(pane);
     await fontConfiguration(pane);
     await synchronizedOutput(pane);
     await presentationScheduling(pane);
@@ -635,7 +699,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;font:live:latest:rollback:reload;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;preedit:marked:selection:caret:clear:stale;font:live:latest:rollback:reload;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);

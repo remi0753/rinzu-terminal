@@ -282,6 +282,28 @@ class Cluster {
     const width: Int
 }
 
+/// Uncached measurement shared by terminal storage and bounded presentation text.
+fn clusterColumns(tables: Tables, scalars: List<Int>) -> Int {
+    var columns = 0;
+    var regionalCount = 0;
+    for scalar in scalars {
+        let properties = tables.get(scalar);
+        if properties.kind == regional {
+            regionalCount = regionalCount + 1;
+        }
+        columns = util.maximum(columns, properties.columns);
+        if scalar == 0xfe0f || scalar == 0x20e3 || regionalCount >= 2 {
+            columns = 2;
+        }
+    }
+    return columns;
+}
+
+fn measure(tables: Tables, scalars: List<Int>) -> Cluster {
+    let text = rinzu.string.decodeUtf8(rinzu.bytes.concatAll(rinzu.list.map(scalars, encode)));
+    return Cluster(scalars: scalars, text: text, width: clusterColumns(tables, scalars));
+}
+
 class Clusters {
     const tables: Tables,
     private entries: Map<String, Cluster>,
@@ -304,19 +326,7 @@ class Clusters {
         if rinzu.map.length(self.entries) >= 4096 || count > 64 || self.scalarCount + count > 65536 {
             return Option<Cluster>.None();
         }
-        var columns = 0;
-        var regionalCount = 0;
-        for scalar in scalars {
-            let properties = self.tables.get(scalar);
-            if properties.kind == regional {
-                regionalCount = regionalCount + 1;
-            }
-            columns = util.maximum(columns, properties.columns);
-            if scalar == 0xfe0f || scalar == 0x20e3 || regionalCount >= 2 {
-                columns = 2;
-            }
-        }
-        let cluster = Cluster(scalars: scalars, text: text, width: columns);
+        let cluster = Cluster(scalars: scalars, text: text, width: clusterColumns(self.tables, scalars));
         self.entries = rinzu.map.insert(self.entries, text, cluster);
         self.scalarCount = self.scalarCount + count;
         return Option<Cluster>.Some(value: cluster);
@@ -330,4 +340,5 @@ export Properties;
 export Breaker;
 export Tables;
 export Cluster;
+export measure;
 export Clusters;
