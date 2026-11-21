@@ -1479,12 +1479,115 @@ python3 -B tools/test_gpu_color.py --rinzu /path/to/rinzu
 python3 -B tools/test_cell_render.py --rinzu /path/to/rinzu
 ```
 
-## Remaining phase 4 work
+## Owned environment and rendering recovery (2026-11-22)
 
-Automatic OS font/device recovery, accessibility preference application,
-multiple real-surface admission and product display pacing are the next
-integration checkpoint. The native-free scheduler and preference policy are
-already independently tested. Product 60 Hz cadence and jitter remain to be
-measured. A 120 Hz screen is unavailable, as confirmed by the user. Finer damage
-regions and the phase 12 parser/input/transfer/comparison performance gates remain
-open; color qualification does not qualify those performance gates.
+The product projects generic SDK environment snapshots onto Rinzu font and
+presentation policies. Font changes coalesce into a settled catalog/style/shape/
+atlas transaction. Requested settings survive fallback and later catalog changes;
+auto reload waits for in-flight manual settings transactions. Contrast selection
+and search fills, independent non-color selection edges, cursor/caret contrast,
+bell border/opacity and reduced-motion suppression leave VT data and stored
+palette unchanged.
+
+Display-paced canvases admit work through the shared pure Rinzu FIFO scheduler.
+GPU failure first drains physical work, then drops pins, rows, retained images
+and presentation deadlines. Rebinding replaces GPU/font resources while keeping
+the view and terminal model. Three consecutive failures stop automatic retries;
+only a completed visible frame resets the count. Explicit recovery, OS wake/device
+change or a real focus/visibility resume can restart it. Ordinary repeated state
+notifications do not renew the retry budget.
+
+Preparation of rows/damage and encoding of GPU commands now use separate methods.
+This keeps the retained-image authority rules while avoiding excessive compiler
+error-flow state duplication. A full product check completed in 111 seconds with
+the local debug toolchain after earlier diagnostic attempts exceeded 300 seconds. This is a compile-time observation, not a frame-time measurement.
+
+After all repository-owned files passed formatting and format checks, the full
+pixel corpus passed JIT and source/cache-removed relocated AOT at 1x and 2x.
+Nine additional snapshots per scale cover preference combinations, returning to
+normal, three bell policies and a contrast cursor. Retained results equal full
+repaints; CPU color/edge checks, warm row reuse and unchanged VT snapshots pass.
+All three affected decoration unit declarations also pass, including independent
+two-outline colors, preedit removing both outlines while retaining SGR and
+rejecting a third outline.
+
+The real-window recovery fixture injects 1 or 3 error statuses only after real
+Metal completion in its isolated test SDK. Both JIT and source/cache-removed
+relocated AOT pass: the third failure pauses without active presentation timers,
+queue turns, pins, retained images or presentation deadlines; explicit resume
+rebuilds resources, preserves VT state and yields byte-exact full-repaint pixels.
+No native/runtime resources remain. This is controlled completion failure,
+not a physical GPU-removal or driver-crash capture. SDK source inventory remains
+byte exact. [Lifecycle, contracts and runners](rendering-lifecycle.md) describe
+ownership, cancellation, display clocks and the timing measurement boundaries.
+
+## Final desktop and two-surface qualification
+
+The final implementation is committed in `b423e6e`. All nine real-window cases
+passed: JIT, source/cache-removed relocated signed AOT and LaunchServices `open`,
+each with close, quit and startup cancellation. Product and fixture inventories
+and signatures pass; configured shell startup and SIGTERM teardown pass. Final
+PTY, native and runtime resources are zero. These cases include automatic font
+notifications, an overlapping manual font settings transaction, explicit Device
+replacement with unchanged surface/model and hidden/occluded retained-image
+retirement. A failed preflight exposed a startup environment-redraw race: the
+Pane now owns the empty VT frame before initial layout/shell readiness. Every
+final mode explicitly redraws during startup. OS reloads also wait for manual font
+transactions instead of superseding them. Failed and superseded runs remove
+their workspaces too.
+
+With the desktop matrix and other task compilers stopped, two actual canvases
+shared one admission queue. JIT and relocated AOT both verify mutual exclusion,
+hot/cold progress, idle/hidden presentation timers at zero, released pins/images,
+resumed current pixels, unchanged VT state and zero final resources. The existing
+pure queue cases additionally cover equal service across four panes and all 64
+admissions. The window's CADisplayLink reported 60 Hz; a 120 Hz screen was
+unavailable, as confirmed by the user.
+
+| Product measurement                               | JIT       | Relocated AOT |
+| ------------------------------------------------- | --------- | ------------- |
+| Warm callback interval median, 120 samples        | 16.667 ms | 16.666 ms     |
+| p95 absolute jitter from 16.667 ms                | 0.054 ms  | 0.065 ms      |
+| Maximum observed callback interval                | 16.755 ms | 16.864 ms     |
+| Retained preparation/encoding p95                 | 1 ms      | 1 ms          |
+| Submission through GPU completion delivery p95    | 2 ms      | 2 ms          |
+| Model damage to GPU completion p95, idle baseline | 37 ms     | 34 ms         |
+| Model damage to GPU completion p95, hot partner   | 20 ms     | 20 ms         |
+
+Each surface is 320×180 logical points with an independent 2×20 VT grid and a
+hidden cursor. The hot producer changes a cell every millisecond. Cadence uses
+120 warm retained/exposure frames after that producer stops; these timings do
+not characterize full-screen text damage or 65,536-quad streams.
+
+Latency uses 20 baseline and 40 hot-partner updates. Baseline updates can wake a
+paused display link, while the partner keeps clocks warm. These are observations
+of this fixture, not a claim that arbitrary load improves latency or a matched
+100 MiB PTY comparison. Preparation/GPU-wait diagnostics have 1 ms resolution;
+GPU wait includes completion delivery, not just device execution. Callback time
+and retained pixels do not measure optical presentation or OS key-to-visible
+latency. Full commands and measurement boundaries are in
+[rendering lifecycle](rendering-lifecycle.md).
+
+## Qualification limits and the worker decision
+
+Phase 4 software checkpoints and available-screen qualification are complete.
+120 Hz remains unmeasured. Actual hardware unplug/driver failure, Intel, optical
+input latency and the phase 12 parser, transfer, 100 MiB partner-input, idle
+CPU/RSS and Ghostty comparison gates remain separate qualifications. Finer damage
+regions are a later optimization; current correctness uses one full-width band.
+
+The [recorded Rinzu parser benchmark](phase2.md) remains about 0.28 MiB/s; this
+change does not alter that parser. `Session.nextEvent` still feeds an owned PTY
+chunk synchronously. At that recorded rate a 16 KiB chunk implies about 56 ms of
+work (an estimate, not a new capture), beyond a 60 Hz frame period. The phase 4
+architecture decision is therefore to keep parser/model behavior in Rinzu and
+isolate bulk PTY/parser work from Main using the owned helper/transport work in
+phase 7. Worker lifecycle, bounded admission/ACK, ordering and recovery belong
+there; no terminal parser policy belongs in the macOS SDK. The paint-only
+fairness fixture does not qualify bulk-parser GUI responsiveness.
+
+All 167 owned repository files passed their formatters and checks before final
+executable tests. SDK source bytes are verified against the fixed eight-file
+inventory; public SDK publication remains approval-dependent. Task cleanup removes
+all copied sources, executables, bundles, caches, reports, logs, tools and the SDK
+worktree. The ten pre-existing repository cache libraries are preserved unchanged.
