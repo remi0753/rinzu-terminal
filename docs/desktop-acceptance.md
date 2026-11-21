@@ -53,6 +53,10 @@ The acceptance checks:
   `tools/test_cell_render.py` in JIT and relocated AOT at 1x/2x. That runner
   also compares multilingual run/cluster shaping, all four font styles,
   visible ink per corpus row, and warm shape/raster reuse.
+- The focused image corpus uses Monaco's unavailable real styles to check
+  Rinzu synthetic bold/italic at 1x/2x, CPU/Metal coverage and baseline placement,
+  native color fallback, separate raster identities and warm reuse. Product
+  desktop scenarios continue to use the configured default font.
 - All five SGR underline styles, independent underline color, strike and
   overline with wide Japanese text from the real shell. The image corpus
   compares decoration-only CPU/Metal rows at 1x/2x in JIT and relocated AOT,

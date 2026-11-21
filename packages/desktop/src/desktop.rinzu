@@ -490,6 +490,7 @@ export painting.PackedBatch;
 export painting.PackedSpan;
 export painting.PackedCanvas;
 export painting.decorationScene;
+export painting.fontStyleScene;
 export painting.Layer;
 export painting.Mark;
 export geometry.Grid;

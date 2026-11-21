@@ -60,11 +60,31 @@ fn before(a: String, b: String) -> Bool {
     return rinzu.bytes.length(x) < rinzu.bytes.length(y);
 }
 
+fn retireFonts(fonts: List<macos.Font>) throws(Error) {
+    var failures: List<Error> = [];
+    for font in fonts {
+        try {
+            let retired = font.destroy();
+        }
+        catch errors {
+            for problem in errors {
+                failures = rinzu.list.append(failures, problem);
+            }
+        }
+    }
+    if rinzu.list.length(failures) != 0 {
+        throw util.get(failures, 0);
+    }
+}
+
 /// Product font selection, four style ownership and configuration stay in Rinzu.
 class FontBook {
     const faces: List<macos.Font>,
     const catalog: macos.FontCatalog,
-    const ligatures: Bool
+    const ligatures: Bool,
+    const infos: List<macos.FontInfo>,
+    private const owned: List<macos.Font>,
+    private closed: Bool
 
     fn create(session: macos.Session, requested: String, size: Float, ligatures: Bool) throws(Error) -> FontBook {
         let catalog = session.fontCatalog();
@@ -89,36 +109,113 @@ class FontBook {
         if name == "" {
             throw error(1, "no monospaced font is available");
         }
-        var fonts: List<macos.Font> = [];
+        var owned: List<macos.Font> = [];
         var adopted = false;
+        var acquired: Option<FontBook> = Option<FontBook>.None();
         try {
-            let regular = session.font(name, size, false);
-            fonts = rinzu.list.append(fonts, regular);
-            var traits = 1;
-            while traits < 4 {
-                fonts = rinzu.list.append(fonts, regular.withTraits(traits));
-                traits = traits + 1;
+            try {}
+            finally {
+                let regular = session.font(name, size, false);
+                owned = rinzu.list.append(owned, regular);
+                let baseInfo = regular.info();
+                var fonts: List<macos.Font> = [regular];
+                var infos: List<macos.FontInfo> = [baseInfo];
+                var wanted = 1;
+                while wanted < 4 {
+                    var selected = regular;
+                    var selectedInfo = baseInfo;
+                    var rank = -1;
+                    var index = 0;
+                    while index < rinzu.list.length(fonts) {
+                        let candidate = util.get(infos, index);
+                        let actual = rinzu.number.bitAnd(candidate.traits, 3);
+                        // Prefer a real subset, with bold before italic on a tie.
+                        let score = actual % 2 * 2 + actual / 2;
+                        if rinzu.number.bitAnd(actual, wanted) == actual && score > rank {
+                            selected = util.get(fonts, index);
+                            selectedInfo = candidate;
+                            rank = score;
+                        }
+                        index = index + 1;
+                    }
+                    var derived: Option<macos.Font> = Option<macos.Font>.None();
+                    try {
+                        let createdFace = regular.withTraits(wanted);
+                        owned = rinzu.list.append(owned, createdFace);
+                        derived = Option<macos.Font>.Some(value: createdFace);
+                    }
+                    catch errors {
+                        // Valid trait requests report ARGUMENT only when unavailable.
+                        // Closing, missing ownership and native exceptions still fail.
+                        for problem in errors {
+                            if rinzu.error.nativeStatus(problem) != Option<Int>.Some(value: -7804)
+                                && rinzu.error.code(problem) != Option<Int>.Some(value: -7804) {
+                                throw problem;
+                            }
+                        }
+                    }
+                    switch derived {
+                        case Option.Some(resolvedFace): {
+                            let info = resolvedFace.info();
+                            if info.family == baseInfo.family && rinzu.number.bitAnd(info.traits, 3) == wanted {
+                                selected = resolvedFace;
+                                selectedInfo = info;
+                            }
+                        }
+                        case Option.None: {}
+                    }
+                    fonts = rinzu.list.append(fonts, selected);
+                    infos = rinzu.list.append(infos, selectedInfo);
+                    wanted = wanted + 1;
+                }
+                acquired = Option<FontBook>.Some(
+                    value: FontBook(
+                        faces: fonts,
+                        catalog: catalog,
+                        ligatures: ligatures,
+                        infos: infos,
+                        owned: owned,
+                        closed: false
+                    )
+                );
             }
-            let book = FontBook(faces: fonts, catalog: catalog, ligatures: ligatures);
-            adopted = true;
-            return book;
-        }
-        finally {
-            if !adopted {
-                for font in fonts {
-                    let retired = font.destroy();
+            switch acquired {
+                case Option.Some(book): {
+                    adopted = true;
+                    return book;
+                }
+                case Option.None: {
+                    throw error(1, "terminal font selection failed");
                 }
             }
         }
+        finally {
+            if !adopted {
+                retireFonts(owned);
+            }
+        }
     }
 
-    fn font(self: FontBook, attrs: Int) -> macos.Font {
+    fn font(self: FontBook, attrs: Int) throws(Error) -> macos.Font {
+        if self.closed {
+            throw error(1, "terminal font book is closed");
+        }
         return util.get(self.faces, style(attrs));
     }
 
+    fn missing(self: FontBook, attrs: Int) throws(Error) -> Int {
+        if self.closed {
+            throw error(1, "terminal font book is closed");
+        }
+        let requested = style(attrs);
+        let actual = util.get(self.infos, requested);
+        return requested - rinzu.number.bitAnd(requested, actual.traits);
+    }
+
     fn close(self: FontBook) throws(Error) {
-        for font in self.faces {
-            let retired = font.destroy();
+        if !self.closed {
+            self.closed = true;
+            retireFonts(self.owned);
         }
     }
 }
@@ -344,6 +441,36 @@ fn rasterKey(shape: macos.TextShape, start: Int, end: Int) throws(Error) -> Stri
     return key;
 }
 
+/// A cluster is atomic: only traits absent from every selected run are synthesized.
+/// Color glyphs remain native; existing real traits are never applied a second time.
+fn synthesis(shape: macos.TextShape, start: Int, end: Int, attrs: Int) throws(Error) -> Int {
+    let requested = style(attrs);
+    if requested == 0 {
+        return 0;
+    }
+    var missing = requested;
+    var found = false;
+    for run in shape.runs {
+        var selected = false;
+        for glyph in run.glyphs {
+            if glyph.start >= start && glyph.start < end {
+                selected = true;
+            }
+        }
+        if selected {
+            found = true;
+            if rinzu.number.bitAnd(run.font.traits, 8) != 0 {
+                return 0;
+            }
+            missing = rinzu.number.bitAnd(missing, requested - rinzu.number.bitAnd(requested, run.font.traits));
+        }
+    }
+    if !found {
+        return 0;
+    }
+    return missing;
+}
+
 class ShapeEntry {
     const layout: macos.TextLayout,
     const value: macos.TextShape,
@@ -480,6 +607,125 @@ export utf16Length;
 export spans;
 export clusters;
 export rasterKey;
+export synthesis;
+
+fn styleRun(traits: Int) -> macos.TextRun {
+    let matrix: macos.FontMatrix = {
+        a = 1.0,
+        b = 0.0,
+        c = 0.0,
+        d = 1.0,
+        tx = 0.0,
+        ty = 0.0
+    };
+    return {
+        start = 0,
+        end = 1,
+        rtl = false,
+        isFallback = false,
+        font = {
+            version = 1,
+            postscriptName = "Fixture",
+            family = "Fixture",
+            size = 18.0,
+            traits = traits,
+            matrix = matrix,
+            axes = []
+        },
+        matrix = matrix,
+        glyphs = [
+            {
+                identity = 1,
+                start = 0,
+                end = 1,
+                x = 0.0,
+                y = 0.0,
+                advanceX = 10.0,
+                advanceY = 0.0
+            }
+        ]
+    };
+}
+
+fn test_font_style_selection_uses_actual_runs_and_preserves_clusters() throws(Error) {
+    let regular: macos.TextShape = {
+        version = 1,
+        utf16Length = 1,
+        advance = 10.0,
+        runs = [styleRun(4)]
+    };
+    rinzu.testing.assertEqual<Int>(synthesis(regular, 0, 1, 0), 0, "regular needs no synthesis");
+    rinzu.testing.assertEqual<Int>(synthesis(regular, 0, 1, 5), 3, "both missing traits are selected");
+    let realBold = { ...regular, runs = [styleRun(5)] };
+    rinzu.testing.assertEqual<Int>(synthesis(realBold, 0, 1, 5), 2, "a real bold face receives only italic");
+    rinzu.testing.assertEqual<Int>(synthesis(realBold, 0, 1, 1), 0, "a real bold face is not emboldened again");
+    let mixed = {
+        ...regular,
+        runs = [styleRun(5), styleRun(4)]
+    };
+    rinzu.testing.assertEqual<Int>(
+        synthesis(mixed, 0, 1, 5),
+        2,
+        "an atomic mixed-face cluster receives only traits missing from every component"
+    );
+    let nativeBoth = { ...regular, runs = [styleRun(7)] };
+    rinzu.testing.assertEqual<Int>(synthesis(nativeBoth, 0, 1, 5), 0, "real combined styles stay unchanged");
+    let color = { ...regular, runs = [styleRun(8)] };
+    rinzu.testing.assertEqual<Int>(synthesis(color, 0, 1, 5), 0, "native color glyphs preserve their intrinsic pixels");
+    rinzu.testing.assertEqual<Int>(synthesis(regular, 1, 1, 5), 0, "empty ranges do not request a transform");
+}
+
+async fn test_font_style_missing_faces_fallback_and_retire_once() throws(Error) {
+    let session = macos.open();
+    try {
+        let book = FontBook.create(session, "Monaco", 18.0, true);
+        try {
+            let baseInfo = util.get(book.infos, 0);
+            rinzu.testing.assertEqual<String>(
+                baseInfo.postscriptName,
+                "Monaco",
+                "the configured single-face font stays selected"
+            );
+            rinzu.testing.assertTrue(
+                rinzu.list.length(book.faces) == 4 && book.missing(5) != 0,
+                "unavailable style faces fall back instead of failing renderer startup"
+            );
+            for info in book.infos {
+                rinzu.testing.assertEqual<String>(
+                    info.family,
+                    "Monaco",
+                    "style fallback retains the configured family"
+                );
+            }
+            let selected = book.font(5);
+            let layout = selected.shape("g", false);
+            try {
+                rinzu.testing.assertEqual<Int>(
+                    synthesis(layout.shaping(), 0, 1, 5),
+                    book.missing(5),
+                    "the real selected run reports the missing style bits"
+                );
+            }
+            finally {
+                let retiredLayout = layout.destroy();
+            }
+        }
+        finally {
+            book.close();
+            book.close();
+        }
+        let retiredStats = macos.statistics();
+        rinzu.testing.assertEqual<Int>(retiredStats.fonts, 0, "aliased style slots close each owned native font once");
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0 && stats.fonts == 0 && stats.textLayouts == 0,
+        "font fallback leaves no native layouts or fonts"
+    );
+}
 
 fn sampleCell(column: Int, columns: Int, text: String, attrs: Int) -> vt.PaintCell {
     return {

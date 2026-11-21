@@ -22,14 +22,39 @@ launch and the same measured grid is applied when the pane starts.
 
 ## Font catalog and run/cluster shaping
 
-`shaping.rinzu` owns font selection, four real regular/bold/italic/bold-italic
-faces, bounded shape caching and terminal source mapping. The default chooses
+`shaping.rinzu` owns font selection, four regular/bold/italic/bold-italic
+slots, bounded shape caching and terminal source mapping. The default chooses
 Menlo-Regular from the SDK catalog; an unavailable requested face falls back to
 Menlo-Regular, then the lexically first regular monospaced descriptor. `Renderer.configured` accepts
 an explicit face, point size and optional-ligature policy. Actual fallback face,
 font matrix and active axis values are supplied by CoreText and included in raster
 identity. Generic variation derivation is available in the SDK; configuration UI
 and font-change observation belong to later work.
+
+Style slots prefer real traits in the configured family. When CoreText cannot
+derive a requested style, the slot reuses the best available real subset, with
+bold preferred over italic for the combined slot. Aliased slots share a handle;
+a separate acquisition list closes each owned font once. Acquisition and adoption
+are cancellation-masked. Unavailable-trait errors are handled, while closing,
+ownership and other native failures propagate.
+
+For each atomic cluster, actual run traits determine the missing style bits.
+`font-style.rinzu` synthesizes white coverage in Rinzu: bold is horizontal maximum
+coverage extending one logical pixel to the right (`ceil(scale)`, at most four
+device pixels); italic translates each row by a 1/5 baseline-relative slant.
+Pixel-center shifts round signed ties away from zero. Bounds include both
+ascender and descender overhang, and the integer left offset is added after the
+original CoreText bearing is rounded. Source text, cluster membership, advances,
+grid widths and vertical placement stay canonical.
+
+Only traits absent from every selected run are added to a mixed-face cluster;
+this preserves real styles within the atomic cluster. Color-font clusters and
+intrinsic RGBA pixels preserve their original image. Synthetic coverage has
+its own raster-key namespace and shares the existing atlas byte limits, LRU,
+frame pins, overflow retirement and scale generation. Each dimension is capped
+at 4,096 pixels and transformed coverage at 4 MiB. Layouts and source textures
+retire after upload, including failed synthesis. These policies use published
+SDK v0.1.5 with no SDK, native shim or Metal shader changes.
 
 A row is segmented at attributes, resolved colors, underline state, gaps,
 synthetic cells and visible block-cursor cells. Cursor boundaries stay stable
@@ -814,11 +839,53 @@ the runner replaces only its staged copy and prints the source digest. Each run
 removes its staged inputs, binary, cache, readbacks and resource reports, including
 failed builds. Temporary probe inputs and tools are removed after final checks.
 
+## Missing-face font style validation (2026-11-21)
+
+The preceding SGR, packed stream and CPU accumulation work was committed as
+`dd38bf0` before this continuation. Missing-face synthesis adds no native or
+SDK code and keeps all four published v0.1.5 archive/source pins unchanged.
+
+All 120 repository-owned files passed their formatters and format checks before
+testing. All 29 current unit functions passed in disjoint batches: 23 desktop,
+three cell-mask and three VT. New coverage includes byte-exact bold/italic and
+combined masks, signed slant ties, descender bounds, 2x bold width, maximum scale,
+invalid dimensions/lengths and owned output. Trait policy tests cover real,
+partial, mixed-face and color runs. The actual Monaco catalog/trait path keeps
+four usable slots when styles are unavailable, preserves the configured family
+and closes aliased native fonts once. Native layout/font resources return to zero.
+
+The shared GPU scene checks regular/bold/italic/combined `g` against a CPU
+coverage and baseline-placement oracle at 1x/2x, plus faint wide Japanese text,
+color emoji, distinct styled raster identities and warm shape/raster/atlas reuse.
+The complete corpus, including all 434 symbols and the existing multilingual,
+four-real-style and SGR-decoration scenes, passed JIT and source/cache-removed
+relocated AOT. New style readbacks and unchanged warm frames are byte identical;
+synthetic cell golden channel delta and final native/runtime resources are zero.
+
+After the console was unlocked, all 120 repository-owned files passed their
+formatters and checks again. Product/fixture type checks and both signed bundles'
+inventory/signature verification passed. JIT, source/cache-removed relocated AOT
+and `open` AOT passed all nine close/quit/startup-cancel scenarios without skips.
+Output and terminal states matched, including the 32x99 grid/PTY resize,
+synchronized output, blink/bell/hidden/occluded resume, input and decorations.
+PTY/native/runtime resources returned to zero in every execution path.
+
+The relocated product bundle excluded the test injector, started its real shell
+with a synthetic home, and exited on SIGTERM with zero final runtime resources.
+The runner verified an unlocked console before opening each test application.
+Every staged source, application, cache and report was removed, followed by the
+dedicated formatting tools, logs and temporary root; removal was verified.
+After the repository format/check procedure, reproduce this desktop run with:
+
+```sh
+python3 tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu --skip-unit
+```
+
 ## Remaining phase 4 work
 
 The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
 Packed product records already work through public vertex pulling. Product
-work includes live font/axis configuration, missing-style synthesis and font-change recovery, partial
+work includes live font/axis configuration and font-change recovery, partial
 damage and selection/preedit/search overlays, automatic device/font recovery,
 and multi-pane fairness. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure

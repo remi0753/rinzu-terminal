@@ -19,6 +19,7 @@ import "decoration.rinzu" as decoration;
 import "paint.rinzu" as painting;
 import "packed.rinzu" as packing;
 import "packed-canvas.rinzu" as canvas;
+import "font-style.rinzu" as fontStyle;
 
 let cellWidth = 8;
 
@@ -277,7 +278,14 @@ class Renderer {
                         try {
                             for cluster in shaping.clusters(span, entry.value) {
                                 let key = shaping.rasterKey(entry.value, cluster.start, cluster.end);
-                                let raster = self.cache.fragment(key, entry.layout, cluster.start, cluster.end);
+                                let flags = shaping.synthesis(entry.value, cluster.start, cluster.end, cell.attrs);
+                                let raster = self.cache.styledFragment(
+                                    key,
+                                    entry.layout,
+                                    cluster.start,
+                                    cluster.end,
+                                    flags
+                                );
                                 self.paintRaster(batch, raster, cluster.cell, cursor, cursorDrawn, y, scale);
                             }
                         }
@@ -354,6 +362,7 @@ class Renderer {
             foreground = 0xffffff;
         }
         var originX = geometry.pixel(Float(self.grid.x(cell.column, scale)) + metrics.left * scale);
+        originX = originX + metrics.offsetX;
         var originY = geometry.pixel(
             Float(self.grid.textBaseline(row, scale)) + (metrics.top - metrics.baseline) * scale
         );
@@ -593,6 +602,194 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
         renderer.close();
         core.close();
     }
+}
+
+/// Single-face font, actual missing styles, native color fallback and CPU/Metal placement.
+async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = Renderer.configured(session, device, "Monaco", 18.0, true);
+    let core = vt.Terminal.create(6, 8);
+    try {
+        rinzu.testing.assertTrue(renderer.fonts.missing(5) != 0, "Monaco exercises an unavailable real style");
+        core.feed(
+            rinzu.string.encodeUtf8(
+                "\u{1b}]10;#ffffff\u{7}\u{1b}]11;#000000\u{7}\u{1b}[?25lg\r\n\u{1b}[1mg\r\n\u{1b}[0;3mg\r\n\u{1b}[1mg\r\n\u{1b}[2m日 \u{1b}[0m😀"
+            )
+        );
+        let frame = core.frame();
+        let firstRow = util.get(frame.rows, 0);
+        let firstCell = util.get(firstRow.cells, 0);
+        rinzu.testing.assertTrue(
+            frame.background == 0 && firstCell.foreground == 0xffffff,
+            "CPU placement oracle uses white coverage over black"
+        );
+        let offered = renderer.update(frame);
+        let batch = packing.PackedBatch.create(device, 256);
+        try {
+            let target = device.texture2D(512, 512, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                var first = rinzu.bytes.from(b"");
+                var rasterized = 0;
+                var shaped = 0;
+                var pass = 0;
+                while pass < 2 {
+                    batch.reset(512, 512);
+                    renderer.drawPacked(
+                        macos.FrameInfo(
+                            sequence: pass + 1,
+                            width: 512,
+                            height: 512,
+                            scale: Float(scale),
+                            time: 0.0,
+                            delta: 0.0
+                        ),
+                        batch
+                    );
+                    let rendered = await batch.renderTexture(target, color(0, 1.0));
+                    let actual = target.read(macos.Scissor(x: 0, y: 0, width: 512, height: 512));
+                    if pass == 0 {
+                        first = actual;
+                        rasterized = renderer.cache.rasterized;
+                        shaped = renderer.shapes.shaped;
+                        var row = 0;
+                        for attrs in [0, 1, 4, 5] {
+                            let entry = renderer.shapes.get("g", attrs);
+                            try {
+                                let flags = shaping.synthesis(entry.value, 0, 1, attrs);
+                                let layout = entry.layout.fragment(0, 1);
+                                try {
+                                    let metrics = layout.metrics();
+                                    let width = geometry.ceiling(metrics.rasterWidth * Float(scale));
+                                    let height = geometry.ceiling(metrics.rasterHeight * Float(scale));
+                                    let source = device.rasterText(layout, Float(scale));
+                                    try {
+                                        let coverage = source.readChannel(
+                                            macos.Scissor(x: 0, y: 0, width: width, height: height),
+                                            3
+                                        );
+                                        let plan = fontStyle.plan(
+                                            width,
+                                            height,
+                                            geometry.pixel((metrics.baseline - metrics.top) * Float(scale)),
+                                            flags,
+                                            Float(scale)
+                                        );
+                                        let expected = fontStyle.raster(plan, coverage);
+                                        let x = geometry.pixel(
+                                            Float(renderer.grid.x(0, Float(scale))) + metrics.left * Float(scale)
+                                        ) + plan.left;
+                                        let y = geometry.pixel(
+                                            Float(renderer.grid.textBaseline(row, Float(scale))) + (
+                                                metrics.top - metrics.baseline
+                                            ) * Float(scale)
+                                        );
+                                        rinzu.testing.assertEqual<ByteArray>(
+                                            target.readChannel(
+                                                macos.Scissor(x: x, y: y, width: plan.width, height: plan.height),
+                                                0
+                                            ),
+                                            expected,
+                                            "synthetic coverage and baseline placement match the CPU oracle at 1x/2x"
+                                        );
+                                    }
+                                    finally {
+                                        let sourceRetired = source.destroy();
+                                    }
+                                }
+                                finally {
+                                    let fragmentRetired = layout.destroy();
+                                }
+                            }
+                            finally {
+                                entry.release();
+                            }
+                            row = row + 1;
+                        }
+                        let plain = renderer.shapes.get("g", 0);
+                        try {
+                            let key = shaping.rasterKey(plain.value, 0, 1);
+                            let regular = renderer.cache.styledFragment(key, plain.layout, 0, 1, 0);
+                            let bold = renderer.cache.styledFragment(key, plain.layout, 0, 1, 1);
+                            rinzu.testing.assertTrue(
+                                regular.serial != bold.serial && bold.region.width == regular.region.width + scale,
+                                "missing-style rasters have separate cache identity and scale-aware bounds"
+                            );
+                        }
+                        finally {
+                            plain.release();
+                        }
+                        let emoji = renderer.shapes.get("😀", 5);
+                        try {
+                            let emojiFlags = shaping.synthesis(emoji.value, 0, 2, 5);
+                            rinzu.testing.assertEqual<Int>(emojiFlags, 0, "native color fallback is never synthesized");
+                            let emojiKey = shaping.rasterKey(emoji.value, 0, 2);
+                            let colorRaster = renderer.cache.styledFragment(emojiKey, emoji.layout, 0, 2, emojiFlags);
+                            rinzu.testing.assertTrue(
+                                colorRaster.colored && colorRaster.metrics.offsetX == 0,
+                                "emoji keeps its intrinsic RGBA and original bearing"
+                            );
+                        }
+                        finally {
+                            emoji.release();
+                        }
+                        // Explicitly forcing a missing bold trait may create one additional
+                        // fixture entry on systems that provide a native bold Monaco face.
+                        rinzu.testing.assertTrue(
+                            renderer.cache.rasterized <= rasterized + 1 && renderer.shapes.shaped <= shaped + 1,
+                            "placement checks reuse rendered rasters apart from the explicit identity fixture"
+                        );
+                        rasterized = renderer.cache.rasterized;
+                        shaped = renderer.shapes.shaped;
+                    }
+                    else {
+                        rinzu.testing.assertEqual<ByteArray>(
+                            actual,
+                            first,
+                            "warm missing-style frame is byte identical"
+                        );
+                        rinzu.testing.assertTrue(
+                            renderer.cache.rasterized == rasterized && renderer.shapes.shaped == shaped,
+                            "warm synthetic styles reuse shaping, transformed coverage and atlas slots"
+                        );
+                    }
+                    pass = pass + 1;
+                }
+                return first;
+            }
+            finally {
+                let targetRetired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        renderer.close();
+        core.close();
+    }
+}
+
+async fn test_renderer_font_style_readback_and_cleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        for scale in [1, 2] {
+            let pixels = await fontStyleScene(session, device, scale);
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "synthetic font scenes retire after GPU settlement"
+    );
 }
 
 async fn test_renderer_decoration_readback_and_cleanup() throws(Error) {
@@ -958,6 +1155,7 @@ export packing.PackedBatch;
 export packing.PackedSpan;
 export canvas.PackedCanvas;
 export decorationScene;
+export fontStyleScene;
 export decoration.Layer;
 export decoration.Mark;
 export geometry.Grid;

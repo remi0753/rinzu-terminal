@@ -92,6 +92,8 @@ async fn run() {
             await save(f"{textPrefix}-text-{textScale}.rgba", textPixels);
             let decorationPixels = await desktop.decorationScene(session, device, textScale);
             await save(f"{textPrefix}-decoration-{textScale}.rgba", decorationPixels);
+            let stylePixels = await desktop.fontStyleScene(session, device, textScale);
+            await save(f"{textPrefix}-font-style-{textScale}.rgba", stylePixels);
             textScale = textScale + 1;
         }
         let regular = session.font("Menlo", 13.0, false);
