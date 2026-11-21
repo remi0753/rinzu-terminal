@@ -1,5 +1,6 @@
 import rinzu.error as err;
 import rinzu.macos as macos;
+import rinzu.timer;
 import "packed.rinzu" as packing;
 
 /// App-owned frame admission over the SDK's generic surface, clock and scope jobs.
@@ -10,6 +11,7 @@ class PackedCanvas {
     const batch: packing.PackedBatch,
     frames: Int,
     drawing: Bool,
+    private holds: Int,
     private running: Bool,
     private stopped: Bool,
     private disposed: Bool
@@ -28,6 +30,7 @@ class PackedCanvas {
                         batch: batch,
                         frames: 0,
                         drawing: false,
+                        holds: 0,
                         running: false,
                         stopped: false,
                         disposed: false
@@ -70,6 +73,25 @@ class PackedCanvas {
         }
     }
 
+    /// Stop admitting new frames while an owner waits for physical settlement.
+    /// Overlapping requests each release their own hold in a finally block.
+    fn hold(self: PackedCanvas) throws(Error) {
+        if self.disposed || self.stopped || self.holds >= 1024 {
+            throw error(1, "invalid packed canvas hold");
+        }
+        self.holds = self.holds + 1;
+    }
+
+    fn release(self: PackedCanvas) throws(Error) {
+        if self.holds == 0 {
+            throw error(1, "unbalanced packed canvas hold");
+        }
+        self.holds = self.holds - 1;
+        if self.holds == 0 {
+            let requested = self.invalidate();
+        }
+    }
+
     async fn run(
         self: PackedCanvas,
         job: macos.UiJob,
@@ -78,11 +100,20 @@ class PackedCanvas {
         self.running = true;
         try {
             while !job.isStopping() && !self.stopped {
+                while self.holds != 0 && !job.isStopping() && !self.stopped {
+                    await rinzu.timer.sleep(1);
+                }
+                if job.isStopping() || self.stopped {
+                    return;
+                }
                 switch await self.clock.next() {
                     case Option.None: {
                         return;
                     }
                     case Option.Some(info): {
+                        while self.holds != 0 && !job.isStopping() && !self.stopped {
+                            await rinzu.timer.sleep(1);
+                        }
                         if job.isStopping() || self.stopped {
                             return;
                         }

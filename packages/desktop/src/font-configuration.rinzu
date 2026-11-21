@@ -1,0 +1,160 @@
+import rinzu.json;
+import rinzu.list;
+import rinzu.process;
+import rinzu.string;
+import rinzu.testing;
+
+type FontAxisSetting = { identifier: Int, value: Float };
+
+type FontConfiguration = {
+    name: String,
+    size: Float,
+    ligatures: Bool,
+    axes: List<FontAxisSetting>
+};
+
+fn defaults() -> FontConfiguration {
+    return {
+        name = "Menlo-Regular",
+        size = 13.0,
+        ligatures = true,
+        axes = []
+    };
+}
+
+/// Product limits are checked before opening any native font resource.
+fn validate(value: FontConfiguration) throws(Error) {
+    if value.name == ""
+        || rinzu.string.utf8ByteLength(value.name) > 1024
+        || rinzu.string.find(value.name, "\u{0}", 0) != Option<Int>.None()
+        || !(value.size >= 1.0 && value.size <= 512.0)
+        || rinzu.list.length(value.axes) > 64 {
+        throw error(1, "invalid terminal font configuration");
+    }
+    var seen: List<Int> = [];
+    for axis in value.axes {
+        if axis.identifier < 0 || axis.identifier > 4294967295 || !(axis.value - axis.value == 0.0) {
+            throw error(1, "invalid terminal font axis");
+        }
+        for identifier in seen {
+            if axis.identifier == identifier {
+                throw error(1, "duplicate terminal font axis");
+            }
+        }
+        seen = rinzu.list.append(seen, axis.identifier);
+    }
+}
+
+/// Axis order does not change a configuration's identity.
+fn equal(a: FontConfiguration, b: FontConfiguration) -> Bool {
+    if a.name != b.name
+        || a.size != b.size
+        || a.ligatures != b.ligatures
+        || rinzu.list.length(a.axes) != rinzu.list.length(b.axes) {
+        return false;
+    }
+    for left in a.axes {
+        var found = false;
+        for right in b.axes {
+            if left.identifier == right.identifier && left.value == right.value {
+                found = true;
+            }
+        }
+        if !found {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn parse(source: String) throws(Error) -> FontConfiguration {
+    if source == "" {
+        return defaults();
+    }
+    if rinzu.string.utf8ByteLength(source) > 8192 {
+        throw error(1, "terminal font configuration exceeds input limit");
+    }
+    let value = rinzu.json.parseStringWithTyAndLimits<FontConfiguration>(
+        source,
+        {
+            maxInputBytes = 8192,
+            maxDepth = 8,
+            maxNodes = 512
+        }
+    );
+    validate(value);
+    return value;
+}
+
+fn environment() throws(Error) -> FontConfiguration {
+    return parse(rinzu.process.setting("RINZU_TERMINAL_FONT", ""));
+}
+
+fn test_font_configuration_schema_bounds_and_axis_identity() throws(Error) {
+    let standard = defaults();
+    rinzu.testing.assertTrue(equal(parse(""), standard), "an absent setting keeps the default font");
+    let value = parse(
+        "{\"name\":\"Monaco\",\"size\":18.5,\"ligatures\":false,\"axes\":[{\"identifier\":2,\"value\":1.5},{\"identifier\":1,\"value\":-2}]}"
+    );
+    rinzu.testing.assertTrue(value.name == "Monaco" && value.size == 18.5 && !value.ligatures, "typed font settings");
+    rinzu.testing.assertTrue(
+        equal(
+            value,
+            {
+                name = "Monaco",
+                size = 18.5,
+                ligatures = false,
+                axes = [{ identifier = 1, value = -2.0 }, { identifier = 2, value = 1.5 }]
+            }
+        ),
+        "variation identity is independent of input axis order"
+    );
+    for source in [
+        "{}",
+        "{\"name\":\"Monaco\",\"size\":0,\"ligatures\":true,\"axes\":[]}",
+        "{\"name\":\"\",\"size\":13,\"ligatures\":true,\"axes\":[]}",
+        "{\"name\":\"M\\u0000\",\"size\":13,\"ligatures\":true,\"axes\":[]}",
+        "{\"name\":\"M\",\"size\":513,\"ligatures\":true,\"axes\":[]}",
+        "{\"name\":\"M\",\"size\":13,\"ligatures\":true,\"axes\":[{\"identifier\":-1,\"value\":0}]}",
+        "{\"name\":\"M\",\"size\":13,\"ligatures\":true,\"axes\":[{\"identifier\":1,\"value\":0},{\"identifier\":1,\"value\":2}]}",
+        "{\"name\":\"M\",\"size\":13,\"ligatures\":true,\"axes\":[],\"extra\":1}"
+    ] {
+        var rejected = false;
+        try {
+            let invalid = parse(source);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid font settings fail before acquisition");
+    }
+    var axes: List<FontAxisSetting> = [];
+    var index = 0;
+    while index < 65 {
+        axes = rinzu.list.append(axes, { identifier = index, value = 0.0 });
+        index = index + 1;
+    }
+    var rejected = false;
+    try {
+        validate(
+            {
+                name = "M",
+                size = 13.0,
+                ligatures = true,
+                axes = axes
+            }
+        );
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "axis count is bounded");
+}
+
+export FontAxisSetting;
+export FontConfiguration;
+export defaults;
+export validate;
+export equal;
+export parse;
+export environment;

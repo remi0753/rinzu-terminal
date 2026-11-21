@@ -57,6 +57,11 @@ The acceptance checks:
   Rinzu synthetic bold/italic at 1x/2x, CPU/Metal coverage and baseline placement,
   native color fallback, separate raster identities and warm reuse. Product
   desktop scenarios continue to use the configured default font.
+- Live font changes retain the surface, shell state and input route while updating
+  grid and PTY geometry. Overlapping requests choose the latest configuration;
+  invalid geometry preserves the active pane, and explicit reload restores its
+  content. The focused corpus also checks real variable axes in every style,
+  failed acquisition/geometry rollback and GPU-lease rejection at 1x/2x.
 - All five SGR underline styles, independent underline color, strike and
   overline with wide Japanese text from the real shell. The image corpus
   compares decoration-only CPU/Metal rows at 1x/2x in JIT and relocated AOT,

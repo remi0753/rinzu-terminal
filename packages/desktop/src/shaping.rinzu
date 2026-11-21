@@ -10,6 +10,7 @@ import rinzu.testing;
 import rinzu_terminal.cell_mask as masks;
 import rinzu_terminal.vt as vt;
 import rinzu_terminal.vt.support as util;
+import "font-configuration.rinzu" as configuration;
 
 fn style(attrs: Int) -> Int {
     var result = rinzu.number.bitAnd(attrs, 1);
@@ -77,6 +78,55 @@ fn retireFonts(fonts: List<macos.Font>) throws(Error) {
     }
 }
 
+fn supportsAxes(info: macos.FontInfo, values: List<configuration.FontAxisSetting>) -> Bool {
+    for value in values {
+        var supported = false;
+        for axis in info.axes {
+            if axis.identifier == value.identifier && value.value >= axis.minimum && value.value <= axis.maximum {
+                supported = true;
+            }
+        }
+        if !supported {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Called in the font factory's cancellation-masked acquisition block.
+/// The caller owns the source; only the final derived font escapes this helper.
+fn varied(font: macos.Font, values: List<configuration.FontAxisSetting>) throws(Error) -> macos.Font {
+    let acquired = util.Ring<macos.Font>.create(64);
+    var selected = font;
+    var adopted = false;
+    try {
+        for value in values {
+            selected = selected.withVariation(value.identifier, value.value);
+            if !acquired.push(selected) {
+                let retired = selected.destroy();
+                throw error(1, "terminal font axis acquisition overflow");
+            }
+        }
+        while acquired.count > 1 {
+            let previous = acquired.at(0);
+            let retired = previous.destroy();
+            acquired.drop();
+        }
+        adopted = true;
+        return selected;
+    }
+    finally {
+        if !adopted {
+            var pending: List<macos.Font> = [];
+            while acquired.count != 0 {
+                pending = rinzu.list.append(pending, acquired.at(0));
+                acquired.drop();
+            }
+            retireFonts(pending);
+        }
+    }
+}
+
 /// Product font selection, four style ownership and configuration stay in Rinzu.
 class FontBook {
     const faces: List<macos.Font>,
@@ -87,6 +137,19 @@ class FontBook {
     private closed: Bool
 
     fn create(session: macos.Session, requested: String, size: Float, ligatures: Bool) throws(Error) -> FontBook {
+        return FontBook.configured(
+            session,
+            {
+                name = requested,
+                size = size,
+                ligatures = ligatures,
+                axes = []
+            }
+        );
+    }
+
+    fn configured(session: macos.Session, settings: configuration.FontConfiguration) throws(Error) -> FontBook {
+        configuration.validate(settings);
         let catalog = session.fontCatalog();
         var name = "";
         for face in catalog.faces {
@@ -102,8 +165,8 @@ class FontBook {
             }
         }
         for face in catalog.faces {
-            if face.postscriptName == requested {
-                name = requested;
+            if face.postscriptName == settings.name {
+                name = settings.name;
             }
         }
         if name == "" {
@@ -115,8 +178,15 @@ class FontBook {
         try {
             try {}
             finally {
-                let regular = session.font(name, size, false);
+                var regular = session.font(name, settings.size, false);
                 owned = rinzu.list.append(owned, regular);
+                if !supportsAxes(regular.info(), settings.axes) {
+                    throw error(1, "terminal font axis is unavailable or outside its range");
+                }
+                if rinzu.list.length(settings.axes) != 0 {
+                    regular = varied(regular, settings.axes);
+                    owned = rinzu.list.append(owned, regular);
+                }
                 let baseInfo = regular.info();
                 var fonts: List<macos.Font> = [regular];
                 var infos: List<macos.FontInfo> = [baseInfo];
@@ -156,9 +226,19 @@ class FontBook {
                     }
                     switch derived {
                         case Option.Some(resolvedFace): {
-                            let info = resolvedFace.info();
-                            if info.family == baseInfo.family && rinzu.number.bitAnd(info.traits, 3) == wanted {
-                                selected = resolvedFace;
+                            var styledFace = resolvedFace;
+                            var info = styledFace.info();
+                            if info.family == baseInfo.family
+                                && supportsAxes(info, settings.axes)
+                                && rinzu.list.length(settings.axes) != 0 {
+                                styledFace = varied(styledFace, settings.axes);
+                                owned = rinzu.list.append(owned, styledFace);
+                                info = styledFace.info();
+                            }
+                            if info.family == baseInfo.family
+                                && supportsAxes(info, settings.axes)
+                                && rinzu.number.bitAnd(info.traits, 3) == wanted {
+                                selected = styledFace;
                                 selectedInfo = info;
                             }
                         }
@@ -172,7 +252,7 @@ class FontBook {
                     value: FontBook(
                         faces: fonts,
                         catalog: catalog,
-                        ligatures: ligatures,
+                        ligatures: settings.ligatures,
                         infos: infos,
                         owned: owned,
                         closed: false

@@ -134,6 +134,9 @@ def product_smoke(bundle, work, env):
         "SHELL": "/bin/zsh",
         "RINZU_RESOURCE_REPORT": str(report),
         "RINZU_TERMINAL_RESOURCE_ROOT": str(work / "absent-development-assets"),
+        "RINZU_TERMINAL_FONT": json.dumps(
+            {"name": "Monaco", "size": 18, "ligatures": False, "axes": []}
+        ),
     }
     settings.pop("RINZU_TOOLCHAIN_ROOT", None)
     settings.pop("RINZU_CACHE_DIR", None)
@@ -169,6 +172,7 @@ def product_smoke(bundle, work, env):
         "phase3 product bundle excludes test code; shell startup and signal teardown passed",
         flush=True,
     )
+    print("phase4 configured product font startup passed", flush=True)
 
 
 def stage(work, sdk):

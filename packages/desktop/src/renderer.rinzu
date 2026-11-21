@@ -1,6 +1,7 @@
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.io;
+import rinzu.list;
 import rinzu.macos as macos;
 import rinzu.number;
 import rinzu.stdio;
@@ -20,6 +21,7 @@ import "paint.rinzu" as painting;
 import "packed.rinzu" as packing;
 import "packed-canvas.rinzu" as canvas;
 import "font-style.rinzu" as fontStyle;
+import "font-configuration.rinzu" as configuration;
 
 let cellWidth = 8;
 
@@ -45,62 +47,243 @@ fn rectangle(pixels: geometry.Pixels) -> macos.Rect {
     return macos.Rect(x: Float(pixels.x), y: Float(pixels.y), width: Float(pixels.width), height: Float(pixels.height));
 }
 
-/// One renderer owns its font grid and a bounded, frame-pinned glyph cache.
-/// PackedCanvas settles the previous physical GPU frame before calling draw again.
-class Renderer {
-    private const device: macos.Device,
-    private surface: Option<canvas.PackedCanvas>,
+/// A replaceable font generation owns every shape, raster and measured metric.
+class FontResources {
     const fonts: shaping.FontBook,
     const shapes: shaping.ShapeCache,
-    private const state: presentation.Presentation,
-    const presentationClock: timing.PresentationClock,
     const cache: caching.GlyphCache,
-    private const lineThickness: Float,
-    private const underlinePosition: Float,
-    const grid: geometry.Grid
+    const grid: geometry.Grid,
+    const lineThickness: Float,
+    const underlinePosition: Float,
+    const configuration: configuration.FontConfiguration,
+    private closed: Bool
 
-    fn create(session: macos.Session, device: macos.Device) throws(Error) -> Renderer {
-        return Renderer.configured(session, device, "Menlo-Regular", 13.0, true);
-    }
-
-    fn configured(session: macos.Session, device: macos.Device, name: String, size: Float, ligatures: Bool) throws(
-        Error
-    ) -> Renderer {
-        let fonts = shaping.FontBook.create(session, name, size, ligatures);
+    /// The renderer calls this in a cancellation-masked acquisition block.
+    fn create(session: macos.Session, device: macos.Device, settings: configuration.FontConfiguration) throws(Error)
+        -> FontResources {
+        let fonts = shaping.FontBook.configured(session, settings);
         var adopted = false;
+        var acquired: Option<FontResources> = Option<FontResources>.None();
         try {
             let regular = fonts.font(0);
             let sample = regular.shape("M", false);
             try {
                 let metrics = sample.metrics();
                 let face = regular.metrics();
-                let renderer = Renderer(
-                    device: device,
-                    surface: Option<canvas.PackedCanvas>.None(),
+                let grid = geometry.Grid.create(
+                    metrics.width,
+                    face.ascent + face.descent + face.leading,
+                    face.ascent,
+                    Float(inset)
+                );
+                let createdResources = FontResources(
                     fonts: fonts,
                     shapes: shaping.ShapeCache.create(fonts),
-                    state: presentation.Presentation.create(),
-                    presentationClock: timing.PresentationClock.create(),
                     cache: caching.GlyphCache.create(device, regular, fonts.font(1)),
+                    grid: grid,
                     lineThickness: face.underlineThickness,
                     underlinePosition: face.underlinePosition,
-                    grid: geometry.Grid.create(
-                        metrics.width,
-                        face.ascent + face.descent + face.leading,
-                        face.ascent,
-                        Float(inset)
-                    )
+                    configuration: settings,
+                    closed: false
                 );
-                adopted = true;
-                return renderer;
+                acquired = Option<FontResources>.Some(value: createdResources);
             }
             finally {
                 let retired = sample.destroy();
             }
+            switch acquired {
+                case Option.Some(readyResources): {
+                    adopted = true;
+                    return readyResources;
+                }
+                case Option.None: {
+                    throw error(1, "terminal font metrics acquisition failed");
+                }
+            }
         }
         finally {
             if !adopted {
-                fonts.close();
+                switch acquired {
+                    case Option.Some(unusedResources): {
+                        unusedResources.close();
+                    }
+                    case Option.None: {
+                        fonts.close();
+                    }
+                }
+            }
+        }
+    }
+
+    fn close(self: FontResources) throws(Error) {
+        if !self.closed {
+            self.closed = true;
+            try {
+                self.cache.close();
+            }
+            finally {
+                try {
+                    self.shapes.close();
+                }
+                finally {
+                    self.fonts.close();
+                }
+            }
+        }
+    }
+}
+
+/// The canvas and presentation survive replacement of a complete font generation.
+class Renderer {
+    private const session: macos.Session,
+    private const device: macos.Device,
+    private surface: Option<canvas.PackedCanvas>,
+    private resources: FontResources,
+    private const state: presentation.Presentation,
+    const presentationClock: timing.PresentationClock,
+    private closed: Bool,
+    fontGeneration: Int
+
+    fn create(session: macos.Session, device: macos.Device) throws(Error) -> Renderer {
+        return Renderer.withConfiguration(session, device, configuration.defaults());
+    }
+
+    fn configured(session: macos.Session, device: macos.Device, name: String, size: Float, ligatures: Bool) throws(
+        Error
+    ) -> Renderer {
+        return Renderer.withConfiguration(
+            session,
+            device,
+            {
+                name = name,
+                size = size,
+                ligatures = ligatures,
+                axes = []
+            }
+        );
+    }
+
+    fn withConfiguration(
+        session: macos.Session,
+        device: macos.Device,
+        settings: configuration.FontConfiguration
+    ) throws(Error) -> Renderer {
+        var acquired: Option<FontResources> = Option<FontResources>.None();
+        var adopted = false;
+        try {
+            try {}
+            finally {
+                acquired = Option<FontResources>.Some(value: FontResources.create(session, device, settings));
+            }
+            switch acquired {
+                case Option.Some(resources): {
+                    let renderer = Renderer(
+                        session: session,
+                        device: device,
+                        surface: Option<canvas.PackedCanvas>.None(),
+                        resources: resources,
+                        state: presentation.Presentation.create(),
+                        presentationClock: timing.PresentationClock.create(),
+                        closed: false,
+                        fontGeneration: 0
+                    );
+                    adopted = true;
+                    return renderer;
+                }
+                case Option.None: {
+                    throw error(1, "terminal font acquisition failed");
+                }
+            }
+        }
+        finally {
+            if !adopted {
+                switch acquired {
+                    case Option.Some(resources): {
+                        resources.close();
+                    }
+                    case Option.None: {}
+                }
+            }
+        }
+    }
+
+    fn fonts(self: Renderer) -> shaping.FontBook {
+        return self.resources.fonts;
+    }
+
+    fn shapes(self: Renderer) -> shaping.ShapeCache {
+        return self.resources.shapes;
+    }
+
+    fn cache(self: Renderer) -> caching.GlyphCache {
+        return self.resources.cache;
+    }
+
+    fn grid(self: Renderer) -> geometry.Grid {
+        return self.resources.grid;
+    }
+
+    fn configuration(self: Renderer) -> configuration.FontConfiguration {
+        return self.resources.configuration;
+    }
+
+    /// The caller settles drawing first. apply validates and updates pane/PTY geometry
+    /// before adoption; an acquisition or geometry failure leaves this owner unchanged.
+    fn configureFont(
+        self: Renderer,
+        settings: configuration.FontConfiguration,
+        force: Bool,
+        apply: fn (geometry.Grid) -> Unit
+    ) throws(Error) -> Bool {
+        configuration.validate(settings);
+        if self.closed {
+            throw error(1, "terminal renderer is closed");
+        }
+        if !force && configuration.equal(settings, self.configuration()) {
+            return false;
+        }
+        switch self.surface {
+            case Option.Some(output): {
+                if output.drawing {
+                    throw error(1, "terminal font change requires GPU settlement");
+                }
+            }
+            case Option.None: {}
+        }
+        self.resources.cache.assertSettled();
+        var acquired: Option<FontResources> = Option<FontResources>.None();
+        var adopted = false;
+        try {
+            try {}
+            finally {
+                acquired = Option<FontResources>.Some(value: FontResources.create(self.session, self.device, settings));
+            }
+            switch acquired {
+                case Option.Some(next): {
+                    try {}
+                    finally {
+                        apply(next.grid);
+                        let previous = self.resources;
+                        self.resources = next;
+                        self.fontGeneration = self.fontGeneration + 1;
+                        adopted = true;
+                        previous.close();
+                    }
+                    return true;
+                }
+                case Option.None: {
+                    throw error(1, "terminal font acquisition failed");
+                }
+            }
+        }
+        finally {
+            if !adopted {
+                switch acquired {
+                    case Option.Some(next): {
+                        next.close();
+                    }
+                    case Option.None: {}
+                }
             }
         }
     }
@@ -196,23 +379,23 @@ class Renderer {
 
     fn releaseHiddenFrame(self: Renderer) throws(Error) {
         if !self.presentationClock.isVisible() {
-            self.cache.releaseFrame();
+            self.resources.cache.releaseFrame();
         }
     }
 
     private fn glyph(self: Renderer, cell: vt.PaintCell, row: Int, scale: Float) throws(Error) -> caching.Raster {
         switch cells.scalar(cell.text, cell.columns, false) {
             case Option.Some(scalar): {
-                let pixels = self.grid.cell(row, cell.column, cell.columns, scale);
+                let pixels = self.resources.grid.cell(row, cell.column, cell.columns, scale);
                 let thickness = util.clamp(
-                    geometry.ceiling(self.lineThickness * scale),
+                    geometry.ceiling(self.resources.lineThickness * scale),
                     1,
                     util.minimum(pixels.width, pixels.height)
                 );
-                return self.cache.cell(scalar, pixels.width, pixels.height, thickness);
+                return self.resources.cache.cell(scalar, pixels.width, pixels.height, thickness);
             }
             case Option.None: {
-                return self.cache.get(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0);
+                return self.resources.cache.get(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0);
             }
         }
     }
@@ -225,7 +408,7 @@ class Renderer {
         width: Int,
         height: Int
     ) throws(Error) {
-        self.cache.begin(scale);
+        self.resources.cache.begin(scale);
         batch.fill(
             {
                 x = 0,
@@ -240,7 +423,7 @@ class Renderer {
         for row in frame.rows {
             for cell in row.cells {
                 if cell.background != frame.background {
-                    let pixels = self.grid.cell(y, cell.column, cell.columns, scale);
+                    let pixels = self.resources.grid.cell(y, cell.column, cell.columns, scale);
                     batch.fill(pixels, cell.background, 1.0);
                 }
             }
@@ -249,7 +432,7 @@ class Renderer {
         let cursor = frame.cursor;
         let cursorDrawn = cursor.visible && self.presentationClock.cursorDrawn();
         if cursorDrawn {
-            var rect = self.grid.cell(cursor.row, cursor.column, cursor.columns, scale);
+            var rect = self.resources.grid.cell(cursor.row, cursor.column, cursor.columns, scale);
             let stroke = geometry.ceiling(scale);
             if cursor.shape == 1 {
                 rect = {
@@ -274,12 +457,12 @@ class Renderer {
                         self.paintRaster(batch, self.glyph(cell, y, scale), cell, cursor, cursorDrawn, y, scale);
                     }
                     else {
-                        let entry = self.shapes.get(span.text, cell.attrs);
+                        let entry = self.resources.shapes.get(span.text, cell.attrs);
                         try {
                             for cluster in shaping.clusters(span, entry.value) {
                                 let key = shaping.rasterKey(entry.value, cluster.start, cluster.end);
                                 let flags = shaping.synthesis(entry.value, cluster.start, cluster.end, cell.attrs);
-                                let raster = self.cache.styledFragment(
+                                let raster = self.resources.cache.styledFragment(
                                     key,
                                     entry.layout,
                                     cluster.start,
@@ -300,20 +483,20 @@ class Renderer {
         y = 0;
         for row in frame.rows {
             switch decoration.plan(
-                self.grid,
+                self.resources.grid,
                 y,
                 frame.columns,
                 scale,
-                self.underlinePosition,
-                self.lineThickness,
+                self.resources.underlinePosition,
+                self.resources.lineThickness,
                 row.cells,
                 self.presentationClock.textDrawn(),
                 cursor,
                 cursorDrawn
             ) {
                 case Option.Some(layer): {
-                    let raster = self.cache.decoration(layer);
-                    batch.image(raster.region, self.grid.cell(y, 0, frame.columns, scale), 0xffffff, 1.0);
+                    let raster = self.resources.cache.decoration(layer);
+                    batch.image(raster.region, self.resources.grid.cell(y, 0, frame.columns, scale), 0xffffff, 1.0);
                 }
                 case Option.None: {}
             }
@@ -361,14 +544,14 @@ class Renderer {
         if raster.colored {
             foreground = 0xffffff;
         }
-        var originX = geometry.pixel(Float(self.grid.x(cell.column, scale)) + metrics.left * scale);
+        var originX = geometry.pixel(Float(self.resources.grid.x(cell.column, scale)) + metrics.left * scale);
         originX = originX + metrics.offsetX;
         var originY = geometry.pixel(
-            Float(self.grid.textBaseline(row, scale)) + (metrics.top - metrics.baseline) * scale
+            Float(self.resources.grid.textBaseline(row, scale)) + (metrics.top - metrics.baseline) * scale
         );
         if raster.gridAligned {
-            originX = self.grid.x(cell.column, scale);
-            originY = self.grid.y(row, scale);
+            originX = self.resources.grid.x(cell.column, scale);
+            originY = self.resources.grid.y(row, scale);
         }
         batch.image(
             region,
@@ -409,6 +592,10 @@ class Renderer {
     }
 
     fn close(self: Renderer) throws(Error) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
         self.presentationClock.close();
         self.state.close();
         try {
@@ -421,25 +608,307 @@ class Renderer {
             }
         }
         finally {
-            try {
-                self.cache.close();
-            }
-            finally {
-                try {
-                    self.shapes.close();
-                }
-                finally {
-                    self.fonts.close();
-                }
-            }
+            self.resources.close();
         }
     }
+}
+
+fn variableConfiguration(session: macos.Session) throws(Error) -> configuration.FontConfiguration {
+    let catalog = session.fontCatalog();
+    for face in catalog.faces {
+        let font = session.font(face.postscriptName, 13.0, false);
+        try {
+            let info = font.info();
+            var axes: List<configuration.FontAxisSetting> = [];
+            for axis in info.axes {
+                if axis.maximum > axis.minimum && rinzu.list.length(axes) < 2 {
+                    axes = rinzu.list.append(
+                        axes,
+                        {
+                            identifier = axis.identifier,
+                            value = axis.minimum + (axis.maximum - axis.minimum) * 0.75
+                        }
+                    );
+                }
+            }
+            if rinzu.list.length(axes) != 0 {
+                return {
+                    name = face.postscriptName,
+                    size = 13.0,
+                    ligatures = false,
+                    axes = axes
+                };
+            }
+        }
+        finally {
+            let retired = font.destroy();
+        }
+    }
+    throw error(1, "the font-configuration fixture requires an installed variable face");
+}
+
+async fn configurationFrame(renderer: Renderer, batch: packing.PackedBatch, target: macos.Texture, scale: Int) throws(
+    Error
+) -> ByteArray {
+    batch.reset(512, 256);
+    renderer.drawPacked(
+        macos.FrameInfo(sequence: 1, width: 512, height: 256, scale: Float(scale), time: 0.0, delta: 0.0),
+        batch
+    );
+    let drawn = await batch.renderTexture(target, color(0, 1.0));
+    return target.read(macos.Scissor(x: 0, y: 0, width: 512, height: 256));
+}
+
+class FontApplicationProbe {
+    called: Bool
+}
+
+/// Shared lifecycle and pixel contract for unit, JIT and relocated-AOT verification.
+async fn fontConfigurationScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = Renderer.create(session, device);
+    try {
+        let core = vt.Terminal.create(3, 12);
+        core.feed(
+            rinzu.string.encodeUtf8(
+                "\u{1b}]10;#ffffff\u{7}\u{1b}]11;#000000\u{7}\u{1b}[?25lMfi 日😀\r\n\u{1b}[1mg\u{1b}[3mg\u{1b}[1mg\u{1b}[0m"
+            )
+        );
+        let changed = renderer.update(core.frame());
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(512, 256, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                let baseline = await configurationFrame(renderer, batch, target, scale);
+                let originalCache = renderer.cache();
+                let originalShapes = renderer.shapes();
+                let originalBook = renderer.fonts();
+                let originalGrid = renderer.grid();
+                let originalWidth = originalGrid.width;
+                let custom: configuration.FontConfiguration = {
+                    name = "Monaco",
+                    size = 18.0,
+                    ligatures = false,
+                    axes = []
+                };
+                let installed = renderer.configureFont(
+                    custom,
+                    false,
+                    fn (grid: geometry.Grid) {
+                        let size = grid.fit(720.0, 468.0);
+                        rinzu.testing.assertTrue(size.rows >= 1, "a candidate supplies usable geometry");
+                    }
+                );
+                let installedGrid = renderer.grid();
+                rinzu.testing.assertTrue(
+                    installed && renderer.fontGeneration == 1 && installedGrid.width != originalWidth,
+                    "font adoption replaces measured geometry and increments its generation"
+                );
+                rinzu.testing.assertTrue(
+                    originalCache.bytes == 0 && originalCache.pinnedCount() == 0 && originalShapes.bytes == 0,
+                    "old pinned rasters, atlas pages and shapes retire before old fonts"
+                );
+                var bookRetired = false;
+                try {
+                    let font = originalBook.font(0);
+                }
+                catch errors {
+                    bookRetired = true;
+                }
+                rinzu.testing.assertTrue(bookRetired, "previous font handles cannot be reused");
+                let current = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(current != baseline, "a live font change affects rendered pixels");
+                var activeCache = renderer.cache();
+                var activeShapes = renderer.shapes();
+                let rasterized = activeCache.rasterized;
+                let shaped = activeShapes.shaped;
+                let warm = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(warm, current, "a configured warm frame is stable");
+                rinzu.testing.assertTrue(
+                    activeCache.rasterized == rasterized && activeShapes.shaped == shaped,
+                    "a configured warm frame reuses both caches"
+                );
+                let before = macos.statistics();
+                let application = FontApplicationProbe(called: false);
+                var rejected = false;
+                try {
+                    let axisFailure = renderer.configureFont(
+                        {
+                            name = "Monaco",
+                            size = 18.0,
+                            ligatures = false,
+                            axes = [{ identifier = 0, value = 0.0 }]
+                        },
+                        false,
+                        fn (grid: geometry.Grid) {
+                            application.called = true;
+                        }
+                    );
+                }
+                catch errors {
+                    rejected = true;
+                }
+                rinzu.testing.assertTrue(
+                    rejected
+                        && !application.called
+                        && renderer.fontGeneration == 1
+                        && configuration.equal(renderer.configuration(), custom),
+                    "an unavailable axis leaves the active owner unchanged"
+                );
+                rejected = false;
+                try {
+                    let geometryFailure = renderer.configureFont(
+                        configuration.defaults(),
+                        false,
+                        fn (grid: geometry.Grid) {
+                            throw error(1, "fixture rejects candidate geometry");
+                        }
+                    );
+                }
+                catch errors {
+                    rejected = true;
+                }
+                let after = macos.statistics();
+                rinzu.testing.assertTrue(
+                    rejected
+                        && renderer.fontGeneration == 1
+                        && after.fonts == before.fonts
+                        && after.textLayouts == before.textLayouts
+                        && after.textures == before.textures,
+                    "rejected geometry retires the candidate without changing native resources"
+                );
+                let unchanged = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(unchanged, current, "failed changes preserve pixels and caches");
+                let same = renderer.configureFont(
+                    custom,
+                    false,
+                    fn (grid: geometry.Grid) {
+                        throw error(1, "identical settings must not apply geometry");
+                    }
+                );
+                rinzu.testing.assertTrue(!same && renderer.fontGeneration == 1, "identical settings are a no-op");
+                let reloaded = renderer.configureFont(custom, true, fn (grid: geometry.Grid) {});
+                activeCache = renderer.cache();
+                activeShapes = renderer.shapes();
+                rinzu.testing.assertTrue(
+                    reloaded && renderer.fontGeneration == 2 && activeCache.bytes == 0 && activeShapes.bytes == 0,
+                    "explicit reload replaces the font generation even for equal settings"
+                );
+                let recovered = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(recovered, current, "reload fully reconstructs identical content");
+                let variable = variableConfiguration(session);
+                let varied = renderer.configureFont(variable, false, fn (grid: geometry.Grid) {});
+                let variableBook = renderer.fonts();
+                for info in variableBook.infos {
+                    for wanted in variable.axes {
+                        var found = false;
+                        for axis in info.axes {
+                            if axis.identifier == wanted.identifier {
+                                let delta = axis.value - wanted.value;
+                                found = delta >= -0.00001 && delta <= 0.00001;
+                            }
+                        }
+                        rinzu.testing.assertTrue(found, "every selected style preserves explicit variation values");
+                    }
+                }
+                let variablePixels = await configurationFrame(renderer, batch, target, scale);
+                let variableWarm = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(
+                    variablePixels,
+                    variableWarm,
+                    "variable-face warm pixels are stable"
+                );
+                let restored = renderer.configureFont(configuration.defaults(), false, fn (grid: geometry.Grid) {});
+                let final = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(
+                    final,
+                    baseline,
+                    "restoring the font restores exact original pixels"
+                );
+                let latestCache = renderer.cache();
+                let raster = latestCache.get("M", false);
+                let command = device.command();
+                try {
+                    let began = command.beginRenderTexture(target, color(0, 1.0));
+                    let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                    rejected = false;
+                    application.called = false;
+                    try {
+                        let leaseFailure = renderer.configureFont(
+                            custom,
+                            false,
+                            fn (grid: geometry.Grid) {
+                                application.called = true;
+                            }
+                        );
+                    }
+                    catch errors {
+                        rejected = true;
+                    }
+                    rinzu.testing.assertTrue(
+                        rejected
+                            && !application.called
+                            && renderer.fontGeneration == 4
+                            && configuration.equal(renderer.configuration(), configuration.defaults()),
+                        "an encoding GPU lease rejects replacement without partial retirement"
+                    );
+                }
+                finally {
+                    try {
+                        let abandoned = command.abandon();
+                    }
+                    finally {
+                        let destroyed = command.destroy();
+                    }
+                }
+                let intact = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(intact, baseline, "lease rejection preserves the active atlas");
+                return rinzu.bytes.concatAll([baseline, current, variablePixels]);
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        renderer.close();
+    }
+}
+
+async fn test_font_configuration_live_pixels_axes_rollback_and_cleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await fontConfigurationScene(session, device, 1);
+        let second = await fontConfigurationScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "font generations leave no native or GPU resources"
+    );
 }
 
 /// Shared by the unit gate and the JIT/relocated-AOT readback corpus.
 async fn decorationScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
     let core = vt.Terminal.create(2, 12);
     let renderer = Renderer.create(session, device);
+    let fontCache = renderer.cache();
+    let shapeCache = renderer.shapes();
+    let fontBook = renderer.fonts();
+    let fontGrid = renderer.grid();
     try {
         core.feed(
             rinzu.string.encodeUtf8(
@@ -479,15 +948,15 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                     let actual = target.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
                     if iteration == 0 {
                         first = actual;
-                        rasterized = renderer.cache.rasterized;
-                        shaped = renderer.shapes.shaped;
-                        let regular = renderer.fonts.font(0);
+                        rasterized = fontCache.rasterized;
+                        shaped = shapeCache.shaped;
+                        let regular = fontBook.font(0);
                         let face = regular.metrics();
                         var row = 0;
                         while row < 2 {
                             let paintRow = util.get(frame.rows, row);
                             switch decoration.plan(
-                                renderer.grid,
+                                fontGrid,
                                 row,
                                 frame.columns,
                                 Float(scale),
@@ -500,7 +969,7 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                             ) {
                                 case Option.Some(layer): {
                                     let pixels = layer.raster();
-                                    let area = renderer.grid.cell(row, 0, frame.columns, Float(scale));
+                                    let area = fontGrid.cell(row, 0, frame.columns, Float(scale));
                                     let readback = target.read(
                                         macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height)
                                     );
@@ -540,7 +1009,7 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                     else {
                         rinzu.testing.assertEqual<ByteArray>(actual, first, "warm decoration frame is byte identical");
                         rinzu.testing.assertTrue(
-                            renderer.cache.rasterized == rasterized && renderer.shapes.shaped == shaped,
+                            fontCache.rasterized == rasterized && shapeCache.shaped == shaped,
                             "decoration frames reuse glyph, shape and row rasters"
                         );
                     }
@@ -548,8 +1017,8 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                 }
                 let packed = packing.PackedBatch.create(device, 128);
                 try {
-                    let packedRasterized = renderer.cache.rasterized;
-                    let packedShaped = renderer.shapes.shaped;
+                    let packedRasterized = fontCache.rasterized;
+                    let packedShaped = shapeCache.shaped;
                     var compact = rinzu.bytes.from(b"");
                     var pass = 0;
                     while pass < 2 {
@@ -579,7 +1048,7 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                             );
                         }
                         rinzu.testing.assertTrue(
-                            renderer.cache.rasterized == packedRasterized && renderer.shapes.shaped == packedShaped,
+                            fontCache.rasterized == packedRasterized && shapeCache.shaped == packedShaped,
                             "switching paint backends preserves warm shape and raster identity"
                         );
                         pass = pass + 1;
@@ -607,9 +1076,13 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
 /// Single-face font, actual missing styles, native color fallback and CPU/Metal placement.
 async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
     let renderer = Renderer.configured(session, device, "Monaco", 18.0, true);
+    let fontCache = renderer.cache();
+    let shapeCache = renderer.shapes();
+    let fontBook = renderer.fonts();
+    let fontGrid = renderer.grid();
     let core = vt.Terminal.create(6, 8);
     try {
-        rinzu.testing.assertTrue(renderer.fonts.missing(5) != 0, "Monaco exercises an unavailable real style");
+        rinzu.testing.assertTrue(fontBook.missing(5) != 0, "Monaco exercises an unavailable real style");
         core.feed(
             rinzu.string.encodeUtf8(
                 "\u{1b}]10;#ffffff\u{7}\u{1b}]11;#000000\u{7}\u{1b}[?25lg\r\n\u{1b}[1mg\r\n\u{1b}[0;3mg\r\n\u{1b}[1mg\r\n\u{1b}[2m日 \u{1b}[0m😀"
@@ -648,11 +1121,11 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                     let actual = target.read(macos.Scissor(x: 0, y: 0, width: 512, height: 512));
                     if pass == 0 {
                         first = actual;
-                        rasterized = renderer.cache.rasterized;
-                        shaped = renderer.shapes.shaped;
+                        rasterized = fontCache.rasterized;
+                        shaped = shapeCache.shaped;
                         var row = 0;
                         for attrs in [0, 1, 4, 5] {
-                            let entry = renderer.shapes.get("g", attrs);
+                            let entry = shapeCache.get("g", attrs);
                             try {
                                 let flags = shaping.synthesis(entry.value, 0, 1, attrs);
                                 let layout = entry.layout.fragment(0, 1);
@@ -675,10 +1148,10 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                                         );
                                         let expected = fontStyle.raster(plan, coverage);
                                         let x = geometry.pixel(
-                                            Float(renderer.grid.x(0, Float(scale))) + metrics.left * Float(scale)
+                                            Float(fontGrid.x(0, Float(scale))) + metrics.left * Float(scale)
                                         ) + plan.left;
                                         let y = geometry.pixel(
-                                            Float(renderer.grid.textBaseline(row, Float(scale))) + (
+                                            Float(fontGrid.textBaseline(row, Float(scale))) + (
                                                 metrics.top - metrics.baseline
                                             ) * Float(scale)
                                         );
@@ -704,11 +1177,11 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                             }
                             row = row + 1;
                         }
-                        let plain = renderer.shapes.get("g", 0);
+                        let plain = shapeCache.get("g", 0);
                         try {
                             let key = shaping.rasterKey(plain.value, 0, 1);
-                            let regular = renderer.cache.styledFragment(key, plain.layout, 0, 1, 0);
-                            let bold = renderer.cache.styledFragment(key, plain.layout, 0, 1, 1);
+                            let regular = fontCache.styledFragment(key, plain.layout, 0, 1, 0);
+                            let bold = fontCache.styledFragment(key, plain.layout, 0, 1, 1);
                             rinzu.testing.assertTrue(
                                 regular.serial != bold.serial && bold.region.width == regular.region.width + scale,
                                 "missing-style rasters have separate cache identity and scale-aware bounds"
@@ -717,12 +1190,12 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                         finally {
                             plain.release();
                         }
-                        let emoji = renderer.shapes.get("😀", 5);
+                        let emoji = shapeCache.get("😀", 5);
                         try {
                             let emojiFlags = shaping.synthesis(emoji.value, 0, 2, 5);
                             rinzu.testing.assertEqual<Int>(emojiFlags, 0, "native color fallback is never synthesized");
                             let emojiKey = shaping.rasterKey(emoji.value, 0, 2);
-                            let colorRaster = renderer.cache.styledFragment(emojiKey, emoji.layout, 0, 2, emojiFlags);
+                            let colorRaster = fontCache.styledFragment(emojiKey, emoji.layout, 0, 2, emojiFlags);
                             rinzu.testing.assertTrue(
                                 colorRaster.colored && colorRaster.metrics.offsetX == 0,
                                 "emoji keeps its intrinsic RGBA and original bearing"
@@ -734,11 +1207,11 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                         // Explicitly forcing a missing bold trait may create one additional
                         // fixture entry on systems that provide a native bold Monaco face.
                         rinzu.testing.assertTrue(
-                            renderer.cache.rasterized <= rasterized + 1 && renderer.shapes.shaped <= shaped + 1,
+                            fontCache.rasterized <= rasterized + 1 && shapeCache.shaped <= shaped + 1,
                             "placement checks reuse rendered rasters apart from the explicit identity fixture"
                         );
-                        rasterized = renderer.cache.rasterized;
-                        shaped = renderer.shapes.shaped;
+                        rasterized = fontCache.rasterized;
+                        shaped = shapeCache.shaped;
                     }
                     else {
                         rinzu.testing.assertEqual<ByteArray>(
@@ -747,7 +1220,7 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                             "warm missing-style frame is byte identical"
                         );
                         rinzu.testing.assertTrue(
-                            renderer.cache.rasterized == rasterized && renderer.shapes.shaped == shaped,
+                            fontCache.rasterized == rasterized && shapeCache.shaped == shaped,
                             "warm synthetic styles reuse shaping, transformed coverage and atlas slots"
                         );
                     }
@@ -829,6 +1302,10 @@ fn comparePacked(actual: ByteArray, expected: ByteArray) throws(Error) {
 async fn verifyPresentationPixels(session: macos.Session, device: macos.Device) {
     let core = vt.Terminal.create(1, 2);
     let renderer = Renderer.create(session, device);
+    let fontCache = renderer.cache();
+    let shapeCache = renderer.shapes();
+    let fontBook = renderer.fonts();
+    let fontGrid = renderer.grid();
     try {
         core.feed(rinzu.string.encodeUtf8("\u{1b}[5;38;2;255;0;0;48;2;0;0;255m█\u{1b}[0m\u{1b}[1 q"));
         let changed = renderer.update(core.frame());
@@ -871,8 +1348,8 @@ async fn verifyPresentationPixels(session: macos.Session, device: macos.Device) 
                             )
                         );
                         let rendered = await batch.renderTexture(target, color(0, 1.0));
-                        let cell = renderer.grid.cell(0, 0, 1, Float(scale));
-                        let cursor = renderer.grid.cell(0, 1, 1, Float(scale));
+                        let cell = fontGrid.cell(0, 0, 1, Float(scale));
+                        let cursor = fontGrid.cell(0, 1, 1, Float(scale));
                         if phase == 0 || phase == 1 || phase == 3 {
                             var expected = rinzu.bytes.from(b"\x00\x00\xff\xff");
                             var cursorExpected = rinzu.bytes.from(b"\x00\x00\x00\xff");
@@ -900,7 +1377,7 @@ async fn verifyPresentationPixels(session: macos.Session, device: macos.Device) 
                         phase = phase + 1;
                     }
                     rinzu.testing.assertEqual<Int>(
-                        renderer.cache.rasterized,
+                        fontCache.rasterized,
                         scale,
                         "presentation-only frames reuse the existing raster"
                     );
@@ -926,6 +1403,10 @@ async fn test_renderer_offscreen_and_cleanup() {
     try {
         let device = session.device();
         let renderer = Renderer.create(session, device);
+        let fontCache = renderer.cache();
+        let shapeCache = renderer.shapes();
+        let fontBook = renderer.fonts();
+        let fontGrid = renderer.grid();
         try {
             let batch = device.batch2D(32);
             try {
@@ -1030,22 +1511,22 @@ async fn test_renderer_offscreen_and_cleanup() {
                                 "warm cached frame is byte-identical"
                             );
                             rinzu.testing.assertEqual<Int>(
-                                renderer.cache.rasterized,
+                                fontCache.rasterized,
                                 3,
                                 "unchanged text is not rasterized again"
                             );
                         }
                         else {
                             rinzu.testing.assertTrue(
-                                renderer.cache.rasterized == 6 && renderer.cache.generation == 2,
+                                fontCache.rasterized == 6 && fontCache.generation == 2,
                                 "retina frame uses a fresh scale generation"
                             );
                         }
                         let background = target.read(macos.Scissor(x: 6 * scale, y: 6 * scale, width: 1, height: 1));
                         let cursor = target.read(
                             macos.Scissor(
-                                x: renderer.grid.x(3, Float(scale)),
-                                y: renderer.grid.y(0, Float(scale)),
+                                x: fontGrid.x(3, Float(scale)),
+                                y: fontGrid.y(0, Float(scale)),
                                 width: 1,
                                 height: 1
                             )
@@ -1062,10 +1543,10 @@ async fn test_renderer_offscreen_and_cleanup() {
                         );
                         let glyph = target.read(
                             macos.Scissor(
-                                x: renderer.grid.x(1, Float(scale)),
-                                y: renderer.grid.y(0, Float(scale)),
-                                width: renderer.grid.x(3, Float(scale)) - renderer.grid.x(1, Float(scale)),
-                                height: renderer.grid.y(1, Float(scale)) - renderer.grid.y(0, Float(scale))
+                                x: fontGrid.x(1, Float(scale)),
+                                y: fontGrid.y(0, Float(scale)),
+                                width: fontGrid.x(3, Float(scale)) - fontGrid.x(1, Float(scale)),
+                                height: fontGrid.y(1, Float(scale)) - fontGrid.y(0, Float(scale))
                             )
                         );
                         var ink = false;
@@ -1079,10 +1560,10 @@ async fn test_renderer_offscreen_and_cleanup() {
                         rinzu.testing.assertTrue(ink, "Unicode glyph readback is empty");
                         let emoji = target.read(
                             macos.Scissor(
-                                x: renderer.grid.x(4, Float(scale)),
-                                y: renderer.grid.y(0, Float(scale)),
-                                width: renderer.grid.x(6, Float(scale)) - renderer.grid.x(4, Float(scale)),
-                                height: renderer.grid.y(1, Float(scale)) - renderer.grid.y(0, Float(scale))
+                                x: fontGrid.x(4, Float(scale)),
+                                y: fontGrid.y(0, Float(scale)),
+                                width: fontGrid.x(6, Float(scale)) - fontGrid.x(4, Float(scale)),
+                                height: fontGrid.y(1, Float(scale)) - fontGrid.y(0, Float(scale))
                             )
                         );
                         var naturalColor = false;
@@ -1099,8 +1580,8 @@ async fn test_renderer_offscreen_and_cleanup() {
                         rinzu.testing.assertEqual<ByteArray>(
                             target.read(
                                 macos.Scissor(
-                                    x: renderer.grid.x(6, Float(scale)),
-                                    y: renderer.grid.y(0, Float(scale)),
+                                    x: fontGrid.x(6, Float(scale)),
+                                    y: fontGrid.y(0, Float(scale)),
                                     width: 1,
                                     height: 1
                                 )
@@ -1155,6 +1636,7 @@ export packing.PackedBatch;
 export packing.PackedSpan;
 export canvas.PackedCanvas;
 export decorationScene;
+export fontConfigurationScene;
 export fontStyleScene;
 export decoration.Layer;
 export decoration.Mark;

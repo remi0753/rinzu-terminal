@@ -12,6 +12,7 @@ import rinzu_terminal.session as terminal;
 import "input.rinzu" as keyboard;
 import "renderer.rinzu" as painting;
 import "geometry.rinzu" as geometry;
+import "font-configuration.rinzu" as configuration;
 
 let windowWidth = 720;
 
@@ -57,6 +58,7 @@ class Pane {
     private const surfaceId: Int,
     private latest: Option<terminal.Frame>,
     private flushScheduled: Bool,
+    private fontRequest: Int,
     width: Float,
     height: Float,
     size: geometry.Size,
@@ -112,7 +114,99 @@ class Pane {
     }
 
     fn dimensions(self: Pane, width: Float, height: Float) -> geometry.Size {
-        return self.renderer.grid.fit(width, height);
+        let grid = self.renderer.grid();
+        return grid.fit(width, height);
+    }
+
+    fn fontConfiguration(self: Pane) -> configuration.FontConfiguration {
+        return self.renderer.configuration();
+    }
+
+    fn fontGeneration(self: Pane) -> Int {
+        return self.renderer.fontGeneration;
+    }
+
+    /// Newer requests supersede waiting changes. The canvas admits no new GPU
+    /// frame until the current one settles and the font/PTY transaction completes.
+    private async fn changeFont(self: Pane, settings: configuration.FontConfiguration, force: Bool) -> Bool {
+        configuration.validate(settings);
+        self.fontRequest = self.fontRequest + 1;
+        let request = self.fontRequest;
+        if self.closing || !self.ready || self.scope.isStopping() {
+            return false;
+        }
+        if !force && configuration.equal(settings, self.fontConfiguration()) {
+            return false;
+        }
+        var held = false;
+        var changed = false;
+        try {
+            try {}
+            finally {
+                self.output.hold();
+                held = true;
+            }
+            // Coalesce requests admitted in the same Main turn and provide a
+            // cancellation point before any font or PTY state is replaced.
+            await rinzu.timer.sleep(1);
+            while self.output.drawing && request == self.fontRequest && !self.closing && !self.scope.isStopping() {
+                await rinzu.timer.sleep(1);
+            }
+            if request != self.fontRequest || self.closing || !self.ready || self.scope.isStopping() {
+                return false;
+            }
+            try {}
+            finally {
+                changed = self.renderer.configureFont(
+                    settings,
+                    force,
+                    fn (grid: geometry.Grid) {
+                        let next = grid.fit(self.width, self.height);
+                        if next.rows < 1 || next.columns < 1 {
+                            throw error(1, "terminal font leaves no complete cell in the pane");
+                        }
+                        let previous = self.size;
+                        try {
+                            self.terminal.geometry(next.width, next.height);
+                            if next.rows != previous.rows || next.columns != previous.columns {
+                                self.terminal.resize(next.rows, next.columns);
+                            }
+                        }
+                        catch errors {
+                            try {
+                                if next.rows != previous.rows || next.columns != previous.columns {
+                                    self.terminal.resize(previous.rows, previous.columns);
+                                }
+                            }
+                            finally {
+                                self.terminal.geometry(previous.width, previous.height);
+                            }
+                            rethrow errors;
+                        }
+                        self.size = next;
+                    }
+                );
+                if changed {
+                    self.render();
+                }
+            }
+            return changed;
+        }
+        finally {
+            if held {
+                self.output.release();
+            }
+        }
+    }
+
+    async fn configureFont(self: Pane, settings: configuration.FontConfiguration) -> Bool {
+        return await self.changeFont(settings, false);
+    }
+
+    /// Explicit recovery entry point for a refreshed system font catalog.
+    /// Automatic OS font-change observation is separate SDK integration work.
+    async fn reloadFont(self: Pane) -> Bool {
+        return await self.changeFont(self.fontConfiguration(), true);
     }
 
     private fn flushLater(self: Pane) {
@@ -170,7 +264,8 @@ class Pane {
     }
 
     fn presentationPins(self: Pane) -> Int {
-        return self.renderer.cache.pinnedCount();
+        let cache = self.renderer.cache();
+        return cache.pinnedCount();
     }
 
     fn redraw(self: Pane) {
@@ -353,11 +448,12 @@ class Pane {
         spec: pty.LaunchSpec,
         width: Float,
         height: Float,
+        settings: configuration.FontConfiguration,
         body: fn (Pane) -> Future<Unit>
     ) {
         let scope = app.primary;
         let device = scope.session.device();
-        let renderer = painting.Renderer.create(scope.session, device);
+        let renderer = painting.Renderer.withConfiguration(scope.session, device, settings);
         try {
             let placeholder = macos.Rect(x: 0.0, y: 0.0, width: 12.0, height: 12.0);
             let output = renderer.canvas(scope, placeholder);
@@ -384,6 +480,7 @@ class Pane {
                     surfaceId: output.view.identity(),
                     latest: Option<terminal.Frame>.None(),
                     flushScheduled: false,
+                    fontRequest: 0,
                     width: width,
                     height: height,
                     size: terminalSize(width, height),
@@ -431,7 +528,18 @@ async fn withPane(
     height: Float,
     body: fn (Pane) -> Future<Unit>
 ) {
-    await Pane.serve(app, spec, width, height, body);
+    await Pane.serve(app, spec, width, height, configuration.defaults(), body);
+}
+
+async fn withPaneConfigured(
+    app: macos.UiApplication,
+    spec: pty.LaunchSpec,
+    width: Float,
+    height: Float,
+    settings: configuration.FontConfiguration,
+    body: fn (Pane) -> Future<Unit>
+) {
+    await Pane.serve(app, spec, width, height, settings, body);
 }
 
 async fn title(session: macos.Session, developmentRoot: String) -> String {
@@ -459,11 +567,12 @@ async fn showWindow(app: macos.UiApplication) {
     let changed = app.primary.window.setTitle(heading);
     let width = Float(windowWidth);
     let height = Float(windowHeight);
-    await withPane(
+    await withPaneConfigured(
         app,
         loginShell(terminalSize(width, height)),
         width,
         height,
+        configuration.environment(),
         async fn (pane: Pane) {
             await pane.dispatch();
         }
@@ -480,6 +589,9 @@ export terminalSize;
 export loginShell;
 export title;
 export withPane;
+export withPaneConfigured;
+export configuration.FontConfiguration;
+export configuration.FontAxisSetting;
 export windowWidth;
 export windowHeight;
 export run;
@@ -491,6 +603,7 @@ export painting.PackedSpan;
 export painting.PackedCanvas;
 export painting.decorationScene;
 export painting.fontStyleScene;
+export painting.fontConfigurationScene;
 export painting.Layer;
 export painting.Mark;
 export geometry.Grid;

@@ -325,6 +325,16 @@ class Atlas {
         }
     }
 
+    /// A one-byte read is a non-mutating public SDK GPU-lease check.
+    fn assertSettled(self: Atlas) throws(Error) {
+        if self.closed {
+            throw error(1, "terminal atlas is closed");
+        }
+        for page in self.pages {
+            let checked = page.texture.readChannel(macos.Scissor(x: 0, y: 0, width: 1, height: 1), 0);
+        }
+    }
+
     fn reset(self: Atlas) throws(Error) {
         for page in self.pages {
             page.close();

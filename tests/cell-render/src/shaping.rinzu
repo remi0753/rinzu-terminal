@@ -24,6 +24,10 @@ async fn draw(renderer: desktop.Renderer, batch: macos.Batch2D, target: macos.Te
 
 async fn scene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
     let renderer = desktop.Renderer.configured(session, device, "TimesNewRomanPSMT", 18.0, true);
+    let fontCache = renderer.cache();
+    let shapeCache = renderer.shapes();
+    let fontBook = renderer.fonts();
+    let fontGrid = renderer.grid();
     let core = vt.Terminal.create(10, 32);
     try {
         core.feed(
@@ -37,8 +41,8 @@ async fn scene(session: macos.Session, device: macos.Device, scale: Int) throws(
             let target = device.texture2D(1024, 512, macos.pixelRGBA8, macos.textureRenderTarget);
             try {
                 let cold = await draw(renderer, batch, target, scale);
-                let rasterized = renderer.cache.rasterized;
-                let shaped = renderer.shapes.shaped;
+                let rasterized = fontCache.rasterized;
+                let shaped = shapeCache.shaped;
                 let packed = desktop.PackedBatch.create(device, 1024);
                 var compact = rinzu.bytes.from(b"");
                 try {
@@ -89,11 +93,11 @@ async fn scene(session: macos.Session, device: macos.Device, scale: Int) throws(
                 rinzu.testing.assertTrue(
                     rasterized > 10
                         && shaped >= 10
-                        && renderer.cache.rasterized == rasterized
-                        && renderer.shapes.shaped == shaped,
+                        && fontCache.rasterized == rasterized
+                        && shapeCache.shaped == shaped,
                     "all seven corpus rows and four styles reuse their shape and raster caches"
                 );
-                let grid = renderer.grid;
+                let grid = fontGrid;
                 var row = 0;
                 while row < 8 {
                     let y = grid.y(row, Float(scale));

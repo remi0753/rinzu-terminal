@@ -164,6 +164,14 @@ class GlyphCache {
         return self.pinned + rinzu.map.length(self.transient);
     }
 
+    fn assertSettled(self: GlyphCache) throws(Error) {
+        if self.closed {
+            throw error(1, "terminal glyph cache is closed");
+        }
+        self.atlas.assertSettled();
+        self.overflow.assertSettled();
+    }
+
     private fn evictOldest(self: GlyphCache) throws(Error) -> Bool {
         if self.pinned == rinzu.map.length(self.cached) {
             return false;

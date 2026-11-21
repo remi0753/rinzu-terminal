@@ -28,8 +28,8 @@ Menlo-Regular from the SDK catalog; an unavailable requested face falls back to
 Menlo-Regular, then the lexically first regular monospaced descriptor. `Renderer.configured` accepts
 an explicit face, point size and optional-ligature policy. Actual fallback face,
 font matrix and active axis values are supplied by CoreText and included in raster
-identity. Generic variation derivation is available in the SDK; configuration UI
-and font-change observation belong to later work.
+identity. Explicit variation values use the SDK's existing generic derivation API.
+Configuration UI and automatic OS font-change observation belong to later work.
 
 Style slots prefer real traits in the configured family. When CoreText cannot
 derive a requested style, the slot reuses the best available real subset, with
@@ -79,6 +79,51 @@ unwrapped line and exposes owned run/glyph/UTF-16 metadata. Its generic fragment
 API retains the original shaping and rasterizes complete clusters. Segmentation,
 cell geometry, font choice, cache admission and paint policy remain Rinzu code.
 
+## Font configuration and replacement
+
+`font-configuration.rinzu` defines the product's `FontConfiguration`: PostScript
+`name`, point `size`, optional-ligature `ligatures` flag and an `axes` list of
+numeric CoreText axis `identifier`/`value` pairs. The product reads the complete JSON
+record from `RINZU_TERMINAL_FONT` at startup; an absent or empty setting retains
+Menlo-Regular at 13 points with optional ligatures enabled. JSON fields are
+required and unknown fields are rejected. Input is limited to 8 KiB, names to
+1,024 UTF-8 bytes without NUL, size to 1–512 points, and axes to 64 unique unsigned
+32-bit identifiers with finite values. Axis order does not affect equality.
+
+The selected base face must support every explicit axis and value. Each real
+style also receives these values; a style that cannot preserve them falls back
+to a configured real subset and the existing missing-trait synthesis policy.
+Unsupported or out-of-range axes fail the candidate instead of silently dropping
+settings. Intermediate variation handles retire during acquisition. The SDK
+only derives fonts; validation, fallback and ownership remain Rinzu code.
+
+`Pane.configureFont` applies a live configuration. `Pane.reloadFont` forces the
+same acquisition path with a refreshed catalog even for equal settings, providing
+an explicit font-recovery entry point. `withPaneConfigured` accepts initial
+settings for embedded panes. Configuration editors and an OS font-notification
+source are later integration work.
+
+Live requests hold canvas admission, yield once to coalesce the current Main
+turn, and wait for the current physical GPU frame to settle. A newer waiting
+request supersedes its predecessor. Holds release in `finally`, including
+cancellation and close. Renderer preflight checks each old atlas page's GPU lease
+with the public one-byte channel read before retiring any resource.
+
+A candidate owns a complete font book, shape/raster caches, measured grid and
+decoration metrics. The pane rejects a grid without a complete cell, updates VT
+pixel geometry and PTY rows/columns, then adopts the new generation in a
+cancellation-masked block. Acquisition and geometry failures preserve the current
+font owner and restore prior PTY geometry. Old atlas pages and shapes retire
+before their fonts. The same canvas, presentation state, shell and input queue
+survive the change; the next frame redraws the current content. Synchronized
+output continues to follow its existing publication policy.
+
+`Renderer.fonts()`, `shapes()`, `cache()` and `grid()` return the current generation's
+resources. Callers retaining snapshots must reacquire them after replacement.
+Equal live settings are a no-op; forced reload clears shapes and rasters. A
+device change still requires a new renderer owner. No SDK, native or shader
+change is needed for font configuration.
+
 ## Glyph ownership and bounds
 
 Each renderer owns one font set and device. Its persistent LRU cache is
@@ -120,7 +165,8 @@ The canvas settles physical GPU work before the next drawing callback.
 The next frame retires overflow rasters and releases pins. A scale change
 also retires the persistent cache and increments its generation. Window
 shutdown joins drawing and timeout jobs before releasing rasters and
-fonts. Replacing a device or font set requires a new renderer owner.
+fonts. A font replacement swaps its resource generation after physical GPU
+settlement; replacing the device requires a new renderer owner.
 
 ## Packed quad stream
 
@@ -881,11 +927,54 @@ After the repository format/check procedure, reproduce this desktop run with:
 python3 tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu --skip-unit
 ```
 
+## Font configuration validation (2026-11-21)
+
+Missing-face synthesis was committed as `598ec64` before this continuation.
+Font settings, variation policy, complete resource generations, canvas admission
+holds and VT/PTY geometry replacement are implemented in Rinzu. The SDK, native
+sources and Metal shader are unchanged; all four consumers retain the published
+v0.1.5 archive/source pins.
+
+All 121 repository-owned files passed their formatters and checks before tests.
+All 31 current unit functions passed: 25 desktop, three cell-mask and three VT.
+The final coverage audit matched every current declaration without missing or
+duplicated cases. New coverage checks strict JSON settings, bounds, duplicate
+axes and order-independent equality. The GPU scene applies actual installed
+variable-font axes to all four selected style slots, replaces measured geometry,
+retires the old font/shape/raster owner, and verifies warm reuse.
+
+At 1x/2x, live font changes alter pixels; restoring the default restores exact
+original pixels. Equal settings are a no-op and forced reload reconstructs exact
+content with fresh caches. Unsupported axes, rejected geometry and an encoding
+GPU lease preserve the active owner and pixels. Probes explicitly verify that
+unsupported axes and GPU leases fail before the geometry callback runs.
+
+The complete 434-scalar, multilingual, real/missing-style, decoration and font
+configuration corpus passed JIT and source/cache-removed relocated AOT. All
+readbacks match between execution modes; the synthetic-cell CPU golden channel
+delta and additional warm shape/raster work are zero. Font configuration output
+contains default, configured and actual variable-face frames at each scale.
+
+Product/fixture checks, both signed bundles' inventory/signature verification,
+and all nine real-window scenarios passed without skips. JIT, relocated signed
+AOT and `open` AOT agree on output, state and the restored 32x99 grid/PTY. The
+window fixture verifies that only the latest waiting request is adopted, invalid
+geometry preserves the pane, explicit reload preserves its content, and the
+original settings restore dimensions. The surface identity, real shell cwd/env
+and input route survive every change. The relocated product also starts with
+Monaco/18-point JSON settings, excludes the injector and exits on SIGTERM.
+Final PTY/native/runtime resources are zero in every execution path.
+
+All staged source, applications, executables, cache, readbacks and resource
+reports were removed, including unsuccessful preparation attempts. Formatting
+tools, logs and the dedicated temporary root were removed after final checks;
+the repository audit found no task-generated binary or temporary file.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
 Packed product records already work through public vertex pulling. Product
-work includes live font/axis configuration and font-change recovery, partial
+work includes automatic OS font-change observation/recovery, partial
 damage and selection/preedit/search overlays, automatic device/font recovery,
 and multi-pane fairness. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure

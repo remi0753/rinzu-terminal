@@ -11,15 +11,31 @@ the window. Command shortcuts stay with AppKit.
 
 The output uses a fixed cell grid drawn with CoreText text textures and
 Metal. It displays Unicode graphemes, foreground and background colors,
-bold and dim text, and a steady terminal cursor. Arrow keys follow the
+bold and dim text, SGR decorations and a blinking terminal cursor. Arrow keys follow the
 shell application's normal/application cursor mode. Pointer selection,
-history navigation, cursor blinking, IME and extended keyboard protocols
+history navigation, IME and extended keyboard protocols
 are later work.
+
+## Font settings
+
+The default font is Menlo-Regular at 13 points. Set `RINZU_TERMINAL_FONT` to a
+complete JSON record when starting the product, for example:
+
+```sh
+RINZU_TERMINAL_FONT='{"name":"Monaco","size":18,"ligatures":false,"axes":[]}' rinzu run .
+```
+
+`name` is a PostScript face name. Each optional entry in `axes` has a numeric
+CoreText axis `identifier` and finite `value` within the selected font's published
+range. Unsupported axes are rejected. [Rendering](rendering.md#font-configuration-and-replacement)
+describes bounds, style fallback and the Rinzu `Pane.configureFont` / `reloadFont`
+APIs for live changes. A settings editor and automatic font-change notifications
+remain future work.
 
 ## Build and package
 
 Use Apple Silicon macOS with Xcode and the published Rinzu v0.4.0
-toolchain. The portable module lock pins the external rinzu.macos v0.1.3
+toolchain. The portable module lock pins the external rinzu.macos v0.1.5
 SDK.
 
 ```sh

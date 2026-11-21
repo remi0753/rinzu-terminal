@@ -137,6 +137,117 @@ async fn waitNewFrame(pane: desktop.Pane, before: Int) {
     }
 }
 
+class FontChanges {
+    firstDone: Bool,
+    secondDone: Bool,
+    first: Bool,
+    second: Bool
+}
+
+async fn fontConfiguration(pane: desktop.Pane) {
+    await waitPrompt(pane);
+    await presented(pane);
+    let original = pane.fontConfiguration();
+    let originalSize = pane.size;
+    let originalSurface = pane.output.view.identity();
+    let generation = pane.fontGeneration();
+    let changes = FontChanges(firstDone: false, secondDone: false, first: true, second: false);
+    let older: desktop.FontConfiguration = {
+        name = "Monaco",
+        size = 15.0,
+        ligatures = true,
+        axes = []
+    };
+    let latest: desktop.FontConfiguration = {
+        name = "Monaco",
+        size = 18.0,
+        ligatures = false,
+        axes = []
+    };
+    let first = pane.scope.start(
+        async fn (job: macos.UiJob) {
+            changes.first = await pane.configureFont(older);
+            changes.firstDone = true;
+        }
+    );
+    let second = pane.scope.start(
+        async fn (job: macos.UiJob) {
+            changes.second = await pane.configureFont(latest);
+            changes.secondDone = true;
+        }
+    );
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while !changes.firstDone || !changes.secondDone {
+        expect(rinzu.io.monotonicMillis() < deadline, "font requests did not settle");
+        await rinzu.timer.sleep(1);
+    }
+    expect(
+        !changes.first && changes.second && pane.fontGeneration() == generation + 1,
+        "the latest waiting font request must win without adopting its predecessor"
+    );
+    let settings = pane.fontConfiguration();
+    expect(
+        settings.name == "Monaco" && settings.size == 18.0 && !settings.ligatures,
+        "font settings did not reach the renderer"
+    );
+    let wanted = pane.dimensions(pane.width, pane.height);
+    expect(
+        pane.size.rows == wanted.rows
+            && pane.size.columns == wanted.columns
+            && (wanted.rows != originalSize.rows || wanted.columns != originalSize.columns),
+        "font geometry did not reach the VT grid"
+    );
+    expect(pane.output.view.identity() == originalSurface, "font changes replaced the native drawing surface");
+    await presented(pane);
+    line("printf 'PH4:FONTSIZE:%s\\n' \"$(stty size)\"");
+    await waitText(pane, f"PH4:FONTSIZE:{wanted.rows} {wanted.columns}");
+    await waitPrompt(pane);
+    line("printf 'PH4:%s\\n' FONTKEEP");
+    await waitText(pane, "PH4:FONTKEEP");
+    var rejected = false;
+    try {
+        let invalid = await pane.configureFont(
+            {
+                name = "Menlo-Regular",
+                size = 512.0,
+                ligatures = true,
+                axes = []
+            }
+        );
+    }
+    catch errors {
+        rejected = true;
+    }
+    expect(
+        rejected
+            && pane.fontGeneration() == generation + 1
+            && pane.size.rows == wanted.rows
+            && pane.size.columns == wanted.columns
+            && contains(pane.frame(), "PH4:FONTKEEP"),
+        "invalid font geometry changed the live pane"
+    );
+    let same = await pane.configureFont(latest);
+    expect(!same && pane.fontGeneration() == generation + 1, "identical settings rebuilt the font owner");
+    let recovered = await pane.reloadFont();
+    expect(
+        recovered && pane.fontGeneration() == generation + 2 && contains(pane.frame(), "PH4:FONTKEEP"),
+        "font reload did not recover the current content"
+    );
+    await presented(pane);
+    let restored = await pane.configureFont(original);
+    expect(
+        restored
+            && pane.fontGeneration() == generation + 3
+            && pane.size.rows == originalSize.rows
+            && pane.size.columns == originalSize.columns,
+        "restoring settings did not restore grid dimensions"
+    );
+    await presented(pane);
+    line("printf 'PH4:FONTSTATE:%s:%s:%s\\n' \"$PHASE3_VALUE\" \"${PWD:t}\" \"$(stty size)\"");
+    await waitText(pane, f"PH4:FONTSTATE:kept:sub:{originalSize.rows} {originalSize.columns}");
+    await waitPrompt(pane);
+}
+
 async fn synchronizedOutput(pane: desktop.Pane) {
     line("unsetopt zle; stty -echo; printf '\\033[2 qPH4:%s\\n' QUIET");
     await waitText(pane, "PH4:QUIET");
@@ -385,6 +496,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
         await rinzu.timer.sleep(1);
     }
     let restored = pane.scope.window.setContentSize(816.0, 548.0);
+    await fontConfiguration(pane);
     await synchronizedOutput(pane);
     await presentationScheduling(pane);
     let raw = "stty -icanon -echo min 1 time 0; printf '\\033[?1hPH3:%s\\n' RAW;";
@@ -399,7 +511,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;font:live:latest:rollback:reload;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);
