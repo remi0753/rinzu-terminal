@@ -1,0 +1,241 @@
+import rinzu.bytes;
+import rinzu.number;
+import rinzu.testing;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
+import "paint.rinzu" as painting;
+import "glyph-cache.rinzu" as caching;
+
+/// One full-width band bounds both old and new ink. Disjoint edits may merge;
+/// no quad is duplicated and all passes keep their original global paint order.
+class Damage {
+    const width: Int,
+    const height: Int,
+    private top: Int,
+    private bottom: Int
+
+    fn create(width: Int, height: Int) throws(Error) -> Damage {
+        if !util.between(width, 1, 32768) || !util.between(height, 1, 32768) {
+            throw error(1, "invalid terminal damage extent");
+        }
+        return Damage(width: width, height: height, top: height, bottom: 0);
+    }
+
+    fn add(self: Damage, top: Int, bottom: Int) {
+        let clippedTop = util.clamp(top, 0, self.height);
+        let clippedBottom = util.clamp(bottom, 0, self.height);
+        if clippedBottom > clippedTop {
+            self.top = util.minimum(self.top, clippedTop);
+            self.bottom = util.maximum(self.bottom, clippedBottom);
+        }
+    }
+
+    fn full(self: Damage) {
+        self.top = 0;
+        self.bottom = self.height;
+    }
+
+    fn area(self: Damage) -> Option<geometry.Pixels> {
+        if self.bottom <= self.top {
+            return Option<geometry.Pixels>.None();
+        }
+        return Option<geometry.Pixels>.Some(
+            value: {
+                x = 0,
+                y = self.top,
+                width = self.width,
+                height = self.bottom - self.top
+            }
+        );
+    }
+}
+
+fn blinking(row: vt.PaintRow) -> Bool {
+    for cell in row.cells {
+        if rinzu.number.bitAnd(cell.attrs, 64) != 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// At most 128 immutable row snapshots. Atlas references are checked and pinned
+/// again after begin; an evicted or frame-local raster makes its row rebuild.
+class RowPaint {
+    const source: vt.PaintRow,
+    const search: ByteArray,
+    const selection: ByteArray,
+    const preedit: String,
+    const cursor: String,
+    const textOn: Bool,
+    const hasBlink: Bool,
+    const area: geometry.Pixels,
+    const backgrounds: painting.Record,
+    const glyphs: painting.Record,
+    const markedBackgrounds: painting.Record,
+    const markedGlyphs: painting.Record,
+    const decorations: painting.Record
+
+    fn matches(
+        self: RowPaint,
+        row: vt.PaintRow,
+        search: ByteArray,
+        selection: ByteArray,
+        preedit: String,
+        cursor: String,
+        textOn: Bool
+    ) -> Bool {
+        return self.source.id == row.id
+            && self.source.offset == row.offset
+            && self.source.revision == row.revision
+            && self.search == search
+            && self.selection == selection
+            && self.preedit == preedit
+            && self.cursor == cursor
+            && (!self.hasBlink || self.textOn == textOn);
+    }
+
+    fn pin(self: RowPaint, cache: caching.GlyphCache) throws(Error) -> Bool {
+        return self.backgrounds.pin(cache)
+            && self.glyphs.pin(cache)
+            && self.markedBackgrounds.pin(cache)
+            && self.markedGlyphs.pin(cache)
+            && self.decorations.pin(cache);
+    }
+
+    fn include(self: RowPaint, damage: Damage) throws(Error) {
+        damage.add(self.area.y, self.area.y + self.area.height);
+        for commands in [self.backgrounds, self.glyphs, self.markedBackgrounds, self.markedGlyphs, self.decorations] {
+            if commands.count != 0 {
+                damage.add(commands.top, commands.bottom);
+            }
+        }
+    }
+}
+
+fn test_damage_band_clips_old_new_ink_and_merges_edits() {
+    let damage = Damage.create(200, 100);
+    rinzu.testing.assertEqual<Option<geometry.Pixels>>(
+        damage.area(),
+        Option<geometry.Pixels>.None(),
+        "unchanged frames have no damage"
+    );
+    damage.add(-30, -1);
+    damage.add(100, 150);
+    rinzu.testing.assertEqual<Option<geometry.Pixels>>(
+        damage.area(),
+        Option<geometry.Pixels>.None(),
+        "offscreen ink does not manufacture damage"
+    );
+    damage.add(23, 38);
+    damage.add(15, 35);
+    damage.add(76, 120);
+    rinzu.testing.assertEqual<Option<geometry.Pixels>>(
+        damage.area(),
+        Option<geometry.Pixels>.Some(
+            value: {
+                x = 0,
+                y = 15,
+                width = 200,
+                height = 85
+            }
+        ),
+        "old overhang and new ink merge into one bounded band"
+    );
+    damage.full();
+    rinzu.testing.assertEqual<Option<geometry.Pixels>>(
+        damage.area(),
+        Option<geometry.Pixels>.Some(
+            value: {
+                x = 0,
+                y = 0,
+                width = 200,
+                height = 100
+            }
+        ),
+        "a global change covers margins as well as cells"
+    );
+    rinzu.testing.assertTrue(
+        !painting.intersects(
+            {
+                x = 0,
+                y = 0,
+                width = 8,
+                height = 15
+            },
+            {
+                x = 0,
+                y = 15,
+                width = 200,
+                height = 85
+            }
+        ),
+        "half-open ink edges do not overlap"
+    );
+    rinzu.testing.assertTrue(
+        painting.intersects(
+            {
+                x = -5,
+                y = 14,
+                width = 8,
+                height = 2
+            },
+            {
+                x = 0,
+                y = 15,
+                width = 200,
+                height = 85
+            }
+        ),
+        "neighboring ink that enters a dirty row must replay"
+    );
+}
+
+fn test_prepared_paint_blocks_filter_half_open_ink_bounds() throws(Error) {
+    let source = painting.Record.create();
+    let paint = painting.Paint.recording(source);
+    var y = 0;
+    while y < 130 {
+        paint.fill(
+            {
+                x = 0,
+                y = y,
+                width = 8,
+                height = 1
+            },
+            y,
+            1.0
+        );
+        y = y + 1;
+    }
+    let destination = painting.Record.create();
+    source.replay(
+        painting.Paint.recording(destination),
+        {
+            x = 0,
+            y = 63,
+            width = 8,
+            height = 4
+        }
+    );
+    rinzu.testing.assertTrue(
+        source.count == 130 && destination.count == 4 && destination.top == 63 && destination.bottom == 67,
+        "damage across sealed and pending blocks includes exactly four intersecting rows"
+    );
+    let outside = painting.Record.create();
+    source.replay(
+        painting.Paint.recording(outside),
+        {
+            x = 8,
+            y = 0,
+            width = 1,
+            height = 130
+        }
+    );
+    rinzu.testing.assertEqual<Int>(outside.count, 0, "touching horizontal edges produce no packed paint");
+}
+
+export Damage;
+export RowPaint;
+export blinking;

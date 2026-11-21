@@ -383,8 +383,10 @@ separate quad would not preserve that bound.
 The immutable VT frame exposes DEC 2026 state. Presentation admission
 compares generation, dimensions, background, cursor and visible row
 identity/offset/revision. An unchanged frame, including SGR-only output,
-does not invalidate the canvas. Changed output still rebuilds the complete
-quad batch; this is not partial GPU damage rendering.
+does not invalidate the canvas. The product canvas prepares only changed rows
+and repaints a retained image through a bounded damage band, as described below.
+`drawPacked` and the legacy batch keep the complete-repaint path for comparison
+and fallback.
 
 While synchronized output is active, admission retains the latest complete
 frame. Reset publishes it atomically. The first held update starts a
@@ -438,6 +440,51 @@ deduplicated out of the public event queue. Rinzu could therefore inspect
 physical visibility only by polling, without a notification to re-arm a paused
 product clock. The new state bit preserves those transitions; all terminal
 deadlines, cursor policy, blink and bell logic remain Rinzu.
+
+## Retained partial painting
+
+The product canvas owns two opaque RGBA8 textures, with a combined 64 MiB limit.
+Each dimension must also fit the published SDK's 8,192-pixel texture limit.
+Larger surfaces use direct full repaint. Hidden/occluded presentation releases
+both images and prepared rows after GPU settlement; resume reconstructs the
+latest published frame. All policy, paint recording and damage calculation are
+Rinzu code. The SDK, native sources and packed shader are unchanged.
+
+The renderer retains at most 128 prepared rows. Row identity/offset/revision,
+per-row search and selection masks, marked-text source, cursor state and the
+visible text-blink phase determine reuse. Geometry, viewport, VT/palette epoch,
+default colors, scale or font generation changes rebuild the scene. Global reverse
+updates the VT color epoch even when both defaults are equal; duplicate mode
+settings preserve the epoch. Reusable
+rasters are checked against the current cache key, serial and atlas slot and
+re-pinned before a dirty row can allocate/evict anything. Retired frame-local
+rasters or evicted entries make their row rebuild. Existing atlas entry/byte,
+overflow and physical GPU-lifetime limits still apply.
+
+Changed rows contribute both old and new cell/ink bounds, including vertical
+overhang. One full-width device-pixel band contains their union. Unchanged
+neighboring glyphs that enter that band are replayed in the original global
+background/cursor/glyph/marked/decorations/caret/bell order, preserving overlap
+and blending. Separate edits can merge into a larger band. A quad is never
+duplicated across dirty rectangles. Bell onset/removal and changes to the scene
+geometry/epoch repaint the entire image, including margins.
+
+The existing clear-only SDK render pass is sufficient: copy the previous opaque
+image, set a scissor and clear/repaint only the dirty band into the other image.
+Publish that image only after successful physical completion, then present it
+with one quad. A failed or unreceived render cannot become the next damage base;
+an image-identity mismatch forces a complete retry. Authority is invalidated before
+CPU row adoption/packing too, so an encoding/capacity error cannot leave new CPU
+rows associated with old pixels. An unchanged exposure uses
+the existing image without row preparation, quad packing or offscreen upload.
+The extra retained-copy quad raises the worst paint-pass bound from 65,411 to
+65,412, below the existing 65,536 capacity. Records use blocks of 64 operations.
+
+Partial updates still copy the full previous image, and every physical frame
+presents one full image; this is not regional drawable preservation or a Metal
+load pass.
+The optimization reduces CPU preparation, packed transfer and glyph draws for
+local changes. The 60/120 Hz, jitter and final performance gates remain open.
 
 ## Drawable resize admission
 
@@ -1315,13 +1362,77 @@ from this work; ten pre-existing cache libraries were preserved unchanged.
 Native IME/AX/input integration remains phase 5 work; partial damage, recovery,
 sRGB/P3, fairness and final performance qualification remain open.
 
+## Retained damage validation (2026-11-22)
+
+Preedit was committed as `5261e18` before this continuation. Prepared paint,
+row stamps, raster re-pinning, old/new ink bounds, retained-image publication,
+visibility retirement and failure authority are Rinzu implementation. Global
+reverse advances the VT resolved-color epoch without editing stored row content;
+repeating the mode leaves the epoch unchanged. Native sources, `rinzu.macos`,
+all four v0.1.5 archive/source pins and the packed shader are unchanged.
+
+All 127 repository-owned files passed their formatters and checks before tests.
+All 50 current unit declarations passed: 42 desktop, five VT and three cell-mask.
+The desktop declarations were divided into three disjoint 14-case groups in
+isolated copies; their union matches the current declarations without omissions
+or duplicate cases. VT was rerun after the reverse-epoch change, and the current
+GPU case was rerun after adding CPU encoding-failure authority. The standard
+runner now gives each case a compilation-inclusive 300-second budget and scales
+the package deadline with its declarations. Superseded checks and failed setup
+runs were cleaned through the same isolated-workspace finalizers.
+
+At 1x/2x, sixteen retained states match a separate complete-repaint renderer byte
+for byte, including multilingual/combining/emoji, synthetic cells, italic ink,
+SGR, cursor movement, search/selection/preedit, clear, DEC 2026, bell and resume.
+One row edit prepares one row and emits fewer quads than full repaint. Unchanged
+exposure adds no row preparation, packed records or offscreen upload. Cursor
+movement rebuilds both affected rows. Per-row operation tests cross sealed and
+pending 64-operation blocks and verify half-open ink intersections.
+
+Additional checks cover 1.25x/2.25x fractional scale, forced font replacement,
+VT resize, physical target resize, text-only blink and equal-default-color global
+reverse. The latter changes custom cell pixels despite unchanged default colors
+and row content; a repeated mode produces no image update. Cache pressure rejects
+retired overflow, evicted serials and old-scale rasters before reuse.
+
+A one-quad batch deliberately fails after CPU row adoption and the retained copy
+quad. The next attempt must fully repaint and equal the independent oracle.
+Another prepared attempt is deliberately never rendered/published and also
+forces a full retry. Hidden release clears frame pins and both images. Oversized
+and over-budget image pairs return to direct painting without retaining textures.
+The complete 434-scalar, multilingual, style, decoration, font, search, selection,
+outline, preedit and retained-damage corpus passed JIT and source/cache-removed
+relocated AOT with byte-identical readbacks, cell golden delta zero, warm reuse
+and zero final resources. The all-RGB contrast oracle also passed.
+
+One earlier relocated AOT desktop run timed out waiting for an additional frame.
+Named waits now retain frame/clock/window diagnostics on failure. Three relocated
+AOT close-scenario probes then passed with zero resources, without a product-code
+change for that timeout; its initial cause was not reproduced. With these
+retained diagnostics, the final complete matrix passed all nine cases:
+JIT, source/cache-removed relocated signed AOT and LaunchServices `open`, each
+with close/quit/startup-cancel. Canonical output, state and the restored 32x99
+grid/PTY match. The real fixture checks retained-image retirement while
+hidden/occluded, bounded recreation on resume and unchanged exposure without
+an offscreen repaint. Both bundle inventories/signatures and configured product
+shell startup/SIGTERM teardown passed; final PTY/native/runtime resources are zero.
+
+All isolated runs removed their staged inputs, executables, bundles, caches,
+readbacks, reports and workspaces, including failed/superseded preflights and the
+AOT timeout. The final audit matched all current unit declarations and the nine
+canonical desktop results. Formatting tools, diagnostic samples, logs and the
+dedicated temporary root were removed after final checks; no task-generated
+repository artifact remains. Ten pre-existing cache libraries were preserved
+unchanged. The design still uses one full-width damage band and whole-image copies. sRGB/P3,
+linear-light goldens, automatic recovery/preferences, fairness and 60/120 Hz
+performance qualification remain open.
+
 ## Remaining phase 4 work
 
 The generic SDK still needs hardware instance draws and sRGB targets/surfaces.
 Packed product records already work through public vertex pulling. Product
-work includes automatic OS font-change observation/recovery, partial
-damage, automatic device/font recovery,
-and multi-pane fairness. System accessibility preferences still need application
+work includes automatic OS font-change observation/recovery, automatic device/font recovery,
+and multi-pane fairness. Finer damage regions and transfer/performance qualification remain open. System accessibility preferences still need application
 integration. P3 and linear-light CPU/GPU goldens and GPU failure
 recovery remain unqualified. The 60/120 Hz refresh and jitter measurements
 and final performance gates have not been measured by these tests.

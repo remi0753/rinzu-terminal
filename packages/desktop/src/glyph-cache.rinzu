@@ -35,6 +35,7 @@ fn coverageOnly(pixels: ByteArray) -> Bool {
 }
 
 class Raster {
+    const key: String,
     const region: storage.AtlasRegion,
     const metrics: RasterMetrics,
     const gridAligned: Bool,
@@ -164,6 +165,29 @@ class GlyphCache {
         return self.pinned + rinzu.map.length(self.transient);
     }
 
+    /// Reuse a prepared row only while this exact cached raster still exists.
+    /// Call for every reusable row before any new raster can evict an old slot.
+    fn pin(self: GlyphCache, raster: Raster) throws(Error) -> Bool {
+        if self.closed || !self.frameOpen {
+            throw error(1, "invalid terminal prepared raster frame");
+        }
+        switch rinzu.map.get(self.cached, raster.key) {
+            case Option.Some(current): {
+                if current.serial == raster.serial
+                    && current.region.page.textureId == raster.region.page.textureId
+                    && current.region.slot == raster.region.slot {
+                    if current.used != self.epoch {
+                        self.pinned = self.pinned + 1;
+                    }
+                    current.used = self.epoch;
+                    return true;
+                }
+            }
+            case Option.None: {}
+        }
+        return false;
+    }
+
     fn assertSettled(self: GlyphCache) throws(Error) {
         if self.closed {
             throw error(1, "terminal glyph cache is closed");
@@ -263,6 +287,7 @@ class GlyphCache {
                 var retained = false;
                 try {
                     let raster = Raster(
+                        key: key,
                         region: region,
                         metrics: metrics,
                         gridAligned: gridAligned,
@@ -564,9 +589,17 @@ async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
                 }
                 rinzu.testing.assertTrue(pausedRejected, "paused frames cannot acquire new pins");
                 cache.begin(1.0);
+                rinzu.testing.assertTrue(
+                    cache.pin(aRaster) && !cache.pin(cRaster),
+                    "prepared persistent rasters re-pin while retired overflow is rejected"
+                );
                 rinzu.testing.assertEqual<Int>(identity(cache.get("A", false)), a, "warm frame reuses its raster");
                 let replaced = identity(cache.get("C", false));
                 rinzu.testing.assertTrue(replaced != c && cache.evicted == 1, "unpinned old entries can be evicted");
+                rinzu.testing.assertTrue(
+                    !cache.pin(bRaster) && !cache.pin(cRaster),
+                    "old serials cannot re-pin evicted or reused slots"
+                );
                 rinzu.testing.assertEqual<ByteArray>(
                     aRegion.page.texture.read(aRegion.pixels()),
                     aPixels,
@@ -578,6 +611,7 @@ async fn test_glyph_cache_pressure_pins_scale_and_cleanup() {
                     "newly pinned glyph survives LRU eviction"
                 );
                 cache.begin(2.0);
+                rinzu.testing.assertTrue(!cache.pin(aRaster), "scale retirement invalidates every prepared raster");
                 let retina = identity(cache.get("A", false));
                 rinzu.testing.assertTrue(
                     retina != a && cache.generation == 2 && cache.rasterized == 5,

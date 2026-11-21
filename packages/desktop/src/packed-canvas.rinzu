@@ -2,6 +2,7 @@ import rinzu.error as err;
 import rinzu.macos as macos;
 import rinzu.timer;
 import "packed.rinzu" as packing;
+import "retained-frame.rinzu" as retention;
 
 /// App-owned frame admission over the SDK's generic surface, clock and scope jobs.
 /// Its Renderer adopts this resource before the ordinary job-admission boundary.
@@ -9,6 +10,7 @@ class PackedCanvas {
     const view: macos.View,
     const clock: macos.FrameClock,
     const batch: packing.PackedBatch,
+    private const images: retention.RetainedFrame,
     frames: Int,
     drawing: Bool,
     private holds: Int,
@@ -28,6 +30,7 @@ class PackedCanvas {
                         view: view,
                         clock: clock,
                         batch: batch,
+                        images: retention.RetainedFrame.create(device),
                         frames: 0,
                         drawing: false,
                         holds: 0,
@@ -66,6 +69,51 @@ class PackedCanvas {
         return self.clock.invalidate();
     }
 
+    fn retainedBytes(self: PackedCanvas) -> Int {
+        return self.images.bytes;
+    }
+
+    fn retainedUpdates(self: PackedCanvas) -> Int {
+        return self.images.updates;
+    }
+
+    fn releaseRetained(self: PackedCanvas) throws(Error) {
+        if self.drawing {
+            throw error(1, "terminal retained frame requires GPU settlement");
+        }
+        self.images.release();
+    }
+
+    private async fn compose(
+        self: PackedCanvas,
+        info: macos.FrameInfo,
+        draw: fn (macos.FrameInfo, packing.PackedBatch, Option<macos.Texture>, Int) -> Future<Bool>
+    ) throws(Error) {
+        self.batch.reset(info.width, info.height);
+        switch self.images.prepare(info.width, info.height) {
+            case Option.Some(target): {
+                let updated = await draw(info, self.batch, self.images.previous(), target.identity());
+                if updated {
+                    let rendered = await self.batch.renderTexture(
+                        target,
+                        macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                    );
+                    self.images.publish();
+                }
+                switch self.images.previous() {
+                    case Option.Some(front): {
+                        self.batch.reset(info.width, info.height);
+                        self.batch.texture(front, info.width, info.height);
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {
+                let updated = await draw(info, self.batch, Option<macos.Texture>.None(), 0);
+            }
+        }
+    }
+
     fn stop(self: PackedCanvas) throws(Error) {
         if !self.stopped {
             self.stopped = true;
@@ -95,7 +143,7 @@ class PackedCanvas {
     async fn run(
         self: PackedCanvas,
         job: macos.UiJob,
-        draw: fn (macos.FrameInfo, packing.PackedBatch) -> Future<Unit>
+        draw: fn (macos.FrameInfo, packing.PackedBatch, Option<macos.Texture>, Int) -> Future<Bool>
     ) throws(Error) {
         self.running = true;
         try {
@@ -119,8 +167,7 @@ class PackedCanvas {
                         }
                         self.drawing = true;
                         try {
-                            self.batch.reset(info.width, info.height);
-                            await draw(info, self.batch);
+                            await self.compose(info, draw);
                             if !job.isStopping() && !self.stopped {
                                 let rendered = await self.batch.render(
                                     self.view,
@@ -170,7 +217,12 @@ class PackedCanvas {
             }
             finally {
                 try {
-                    self.batch.destroy();
+                    try {
+                        self.images.close();
+                    }
+                    finally {
+                        self.batch.destroy();
+                    }
                 }
                 finally {
                     try {

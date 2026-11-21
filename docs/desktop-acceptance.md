@@ -6,8 +6,9 @@ required by AGENTS.md. The runner stages inputs and owns all temporary
 applications, logs, reports, compiler caches and synthetic shell homes.
 It removes them and verifies removal on success and failure.
 Each isolated unit case checks and compiles its package again. With the local
-debug toolchain, a desktop case takes about two minutes; the runner allows up to
-one hour per unit package while retaining the three-minute limit per case.
+debug toolchain, a desktop case takes about two minutes. Each case has a
+five-minute compilation-inclusive limit; the package limit includes that budget
+per declared case plus preparation time, with a minimum of one hour.
 
 ```sh
 rinzu modules sync
@@ -92,6 +93,10 @@ The acceptance checks:
 - Cursor/text blink, visual-bell expiry without further output, hidden/occluded output
   with zero frames and presentation timers, visible-phase resume without bell
   replay, and a steady idle observation window with no requested frames.
+- Retained images retire with hidden/occluded frame pins, resume within the
+  64 MiB pair budget and serve unchanged exposures without repaint. The focused
+  1x/2x corpus compares partial painting with independent full repaint through
+  row edits, cursor/overlay changes, synchronization, bell, retry and cleanup.
 - Ctrl-C during output, close and quit during continuous output, startup
   cancellation, rejected late input, and zero PTY/native/GPU resources.
 - The same title asset in JIT and a moved, signed AOT bundle after the

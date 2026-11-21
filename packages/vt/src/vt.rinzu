@@ -382,11 +382,24 @@ fn test_frame_resolves_palette_defaults_and_reverse() {
         let changed = util.get(reversed.rows, 0);
         let changedFirst = util.get(changed.cells, 0);
         let changedInverse = util.get(changed.cells, 1);
+        rinzu.testing.assertEqual<Int>(
+            reversed.generation,
+            frame.generation + 1,
+            "global reverse changes the resolved-color epoch"
+        );
+        rinzu.testing.assertEqual<Int>(changed.revision, row.revision, "reverse does not mutate stored row content");
         rinzu.testing.assertEqual<Int>(reversed.background, 0x112233, "reverse default background");
         rinzu.testing.assertEqual<Int>(reversed.foreground, 0x040506, "reverse overlay foreground");
         rinzu.testing.assertEqual<Int>(changedFirst.foreground, 0x102030, "global reverse applies to regular cells");
         rinzu.testing.assertEqual<Int>(changedInverse.foreground, 0x010203, "global reverse cancels cell inverse");
         rinzu.testing.assertEqual<Int>(frame.background, 0x040506, "old frame colors changed");
+        terminal.feed(rinzu.bytes.from(b"\x1b[?5h"));
+        let repeatedReverse = terminal.frame();
+        rinzu.testing.assertEqual<Int>(
+            repeatedReverse.generation,
+            reversed.generation,
+            "repeating reverse mode is not damage"
+        );
     }
     finally {
         terminal.close();

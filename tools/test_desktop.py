@@ -266,12 +266,16 @@ def main():
                 project / "packages/vt",
                 project / "packages/desktop",
             ):
+                cases = sum(
+                    len(re.findall(r"(?m)^(?:async )?fn test_", source.read_text()))
+                    for source in (package / "src").glob("*.rinzu")
+                )
                 stdout, stderr = run(
-                    [cli, "test", package, "--unit", "--timeout-ms", "180000"],
+                    [cli, "test", package, "--unit", "--timeout-ms", "300000"],
                     project,
                     env,
                     # Each isolated case checks and compiles the desktop package.
-                    timeout=3600,
+                    timeout=max(3600, 600 + 300 * cases),
                 )
                 print(stdout, end="", flush=True)
             if args.unit_only:

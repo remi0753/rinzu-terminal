@@ -411,6 +411,17 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         self.add(region.page.texture, region.page.textureId, area, pixels, rgb, alpha);
     }
 
+    /// Product-owned retained frames use the same public texture draw path.
+    fn texture(self: PackedBatch, texture: macos.Texture, width: Int, height: Int) throws(Error) {
+        let area: geometry.Pixels = {
+            x = 0,
+            y = 0,
+            width = width,
+            height = height
+        };
+        self.add(texture, texture.identity(), area, area, 0xffffff, 1.0);
+    }
+
     fn data(self: PackedBatch) throws(Error) -> ByteArray {
         switch self.snapshot {
             case Option.Some(value): {

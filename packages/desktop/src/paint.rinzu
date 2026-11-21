@@ -1,7 +1,9 @@
 import rinzu.macos as macos;
+import rinzu.list;
 import "geometry.rinzu" as geometry;
 import "atlas.rinzu" as atlas;
 import "packed.rinzu" as packing;
+import "glyph-cache.rinzu" as caching;
 
 fn color(rgb: Int, alpha: Float) -> macos.Color {
     return macos.Color(
@@ -16,21 +18,139 @@ fn rect(area: geometry.Pixels) -> macos.Rect {
     return macos.Rect(x: Float(area.x), y: Float(area.y), width: Float(area.width), height: Float(area.height));
 }
 
+fn intersects(area: geometry.Pixels, clip: geometry.Pixels) -> Bool {
+    return area.x < clip.x + clip.width
+        && clip.x < area.x + area.width
+        && area.y < clip.y + clip.height
+        && clip.y < area.y + area.height;
+}
+
+enum Operation {
+    Fill(area: geometry.Pixels, rgb: Int, alpha: Float),
+    Image(raster: caching.Raster, area: geometry.Pixels, rgb: Int, alpha: Float)
+}
+
+/// Prepared CPU paint is bounded by the existing per-cell quad limit. It owns
+/// no native allocation and must re-pin every raster before another frame uses it.
+class Record {
+    private blocks: List<List<Operation>>,
+    private pending: List<Operation>,
+    count: Int,
+    top: Int,
+    bottom: Int
+
+    fn create() -> Record {
+        return Record(blocks: [], pending: [], count: 0, top: 0, bottom: 0);
+    }
+
+    fn add(self: Record, operation: Operation, area: geometry.Pixels) throws(Error) {
+        if self.count >= 65536 {
+            throw error(1, "terminal prepared paint capacity exhausted");
+        }
+        if self.count == 0 || area.y < self.top {
+            self.top = area.y;
+        }
+        if self.count == 0 || area.y + area.height > self.bottom {
+            self.bottom = area.y + area.height;
+        }
+        self.pending = rinzu.list.append(self.pending, operation);
+        if rinzu.list.length(self.pending) == 64 {
+            self.blocks = rinzu.list.append(self.blocks, self.pending);
+            self.pending = [];
+        }
+        self.count = self.count + 1;
+    }
+
+    private fn pinBlock(self: Record, block: List<Operation>, cache: caching.GlyphCache) throws(Error) -> Bool {
+        for operation in block {
+            switch operation {
+                case Operation.Fill(area, rgb, alpha): {}
+                case Operation.Image(raster, area, rgb, alpha): {
+                    if !cache.pin(raster) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    fn pin(self: Record, cache: caching.GlyphCache) throws(Error) -> Bool {
+        for block in self.blocks {
+            if !self.pinBlock(block, cache) {
+                return false;
+            }
+        }
+        return self.pinBlock(self.pending, cache);
+    }
+
+    private fn replayBlock(self: Record, block: List<Operation>, paint: Paint, clip: geometry.Pixels) throws(Error) {
+        for operation in block {
+            switch operation {
+                case Operation.Fill(area, rgb, alpha): {
+                    if intersects(area, clip) {
+                        paint.fill(area, rgb, alpha);
+                    }
+                }
+                case Operation.Image(raster, area, rgb, alpha): {
+                    if intersects(area, clip) {
+                        paint.raster(raster, area, rgb, alpha);
+                    }
+                }
+            }
+        }
+    }
+
+    fn replay(self: Record, paint: Paint, clip: geometry.Pixels) throws(Error) {
+        if self.count == 0 || self.bottom <= clip.y || self.top >= clip.y + clip.height {
+            return;
+        }
+        for block in self.blocks {
+            self.replayBlock(block, paint, clip);
+        }
+        self.replayBlock(self.pending, paint, clip);
+    }
+}
+
 /// The same terminal paint plan drives the legacy oracle and compact production path.
 class Paint {
     private const legacy: Option<macos.Batch2D>,
-    private const packed: Option<packing.PackedBatch>
+    private const packed: Option<packing.PackedBatch>,
+    private const commands: Option<Record>
 
     fn original(batch: macos.Batch2D) throws(Error) -> Paint {
         batch.setFilter(macos.filterNearest);
-        return Paint(legacy: Option<macos.Batch2D>.Some(value: batch), packed: Option<packing.PackedBatch>.None());
+        return Paint(
+            legacy: Option<macos.Batch2D>.Some(value: batch),
+            packed: Option<packing.PackedBatch>.None(),
+            commands: Option<Record>.None()
+        );
     }
 
     fn compact(batch: packing.PackedBatch) -> Paint {
-        return Paint(legacy: Option<macos.Batch2D>.None(), packed: Option<packing.PackedBatch>.Some(value: batch));
+        return Paint(
+            legacy: Option<macos.Batch2D>.None(),
+            packed: Option<packing.PackedBatch>.Some(value: batch),
+            commands: Option<Record>.None()
+        );
+    }
+
+    fn recording(commands: Record) -> Paint {
+        return Paint(
+            legacy: Option<macos.Batch2D>.None(),
+            packed: Option<packing.PackedBatch>.None(),
+            commands: Option<Record>.Some(value: commands)
+        );
     }
 
     fn fill(self: Paint, area: geometry.Pixels, rgb: Int, alpha: Float) throws(Error) {
+        switch self.commands {
+            case Option.Some(commands): {
+                commands.add(Operation.Fill(area: area, rgb: rgb, alpha: alpha), area);
+                return;
+            }
+            case Option.None: {}
+        }
         switch self.legacy {
             case Option.Some(batch): {
                 batch.fillRect(rect(area), color(rgb, alpha));
@@ -46,6 +166,17 @@ class Paint {
                 throw error(1, "missing terminal paint backend");
             }
         }
+    }
+
+    fn raster(self: Paint, raster: caching.Raster, area: geometry.Pixels, rgb: Int, alpha: Float) throws(Error) {
+        switch self.commands {
+            case Option.Some(commands): {
+                commands.add(Operation.Image(raster: raster, area: area, rgb: rgb, alpha: alpha), area);
+                return;
+            }
+            case Option.None: {}
+        }
+        self.image(raster.region, area, rgb, alpha);
     }
 
     fn image(self: Paint, region: atlas.AtlasRegion, area: geometry.Pixels, rgb: Int, alpha: Float) throws(Error) {
@@ -68,3 +199,6 @@ class Paint {
 }
 
 export Paint;
+export Record;
+export Operation;
+export intersects;

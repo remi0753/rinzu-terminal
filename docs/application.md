@@ -81,6 +81,12 @@ APIs. Cell-mask selection and rasterization are Rinzu application code.
   color pages, clears gutters and reuses retired slots. Coverage uses R8
   storage; native color uses RGBA8. A scale change starts
   a new generation, and color glyphs retain their native colors.
+- **Partial painting** retains prepared rows and a pair of opaque frame images.
+  Local edits rebuild affected rows and repaint their old/new ink bounds while
+  preserving neighboring overhang. The image pair is limited to 64 MiB and
+  released when hidden; larger surfaces use direct full repaint. Unchanged
+  exposures reuse the image. [Rendering](rendering.md#retained-partial-painting)
+  describes bounds, physical publication and retry behavior.
 - **Cell geometry** lives in [packages/cell-mask](../packages/cell-mask).
   A reviewed 434-scalar Box/Block/Braille/Powerline set uses exact device-cell
   alpha geometry. Wide cells, multi-scalar graphemes and other text keep
