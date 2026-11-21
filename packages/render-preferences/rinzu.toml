@@ -1,0 +1,8 @@
+[package]
+name = "rinzu_terminal.render_preferences"
+kind = "sdk"
+language = "0.5"
+entry = "src/preferences.rinzu"
+
+[dependencies]
+"rinzu_terminal.render_color" = { path = "../render-color" }
