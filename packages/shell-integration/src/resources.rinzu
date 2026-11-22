@@ -8,23 +8,23 @@ let inventory: List<
 > = [
     {
         path = "shell-integration/zsh/.zshenv",
-        bytes = 1602,
-        sha256 = "3cc6501efede4703b4653c018df12ea2cfd17ec191236b79a5b4821898a958d5"
+        bytes = 1768,
+        sha256 = "69f7d20af72345c219ea41da6bc372ba5040dc30966c7d530e777cfcddddc4b9"
     },
     {
         path = "shell-integration/zsh/.zprofile",
-        bytes = 102,
-        sha256 = "d3774685eb17436164aa8e2a3d739c495a18fb16cb60dcb6c85bda828b95906b"
+        bytes = 280,
+        sha256 = "49f40f0bb20fb456679c6abf9046e6b7e86fa504ce430cc95187f7450326b38a"
     },
     {
         path = "shell-integration/zsh/.zshrc",
-        bytes = 113,
-        sha256 = "4fd0cc5998a832882716e0c38c51b31531610f366976b6822269bcea630460ec"
+        bytes = 559,
+        sha256 = "ca43ef2e5c1e64de230837be72608422ae3d6bbaa2b411661093c9301c0703ad"
     },
     {
         path = "shell-integration/zsh/.zlogin",
-        bytes = 72,
-        sha256 = "51ac2886d3fc0b7cea7c25d6c48b95128a5284fafc295a9868de4bc7f7b3dfa4"
+        bytes = 248,
+        sha256 = "cadb45e12f0f8858783cfa06f63e445f346c34bb765d84b29a4495ae6b2839a5"
     },
     {
         path = "shell-integration/zsh/rinzu-terminal.zsh",

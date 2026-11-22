@@ -5,6 +5,7 @@ this runner installs nothing globally and removes its entire workspace on exit.
 """
 
 import argparse
+import hashlib
 import errno
 import json
 import os
@@ -106,6 +107,8 @@ def startup(home, kind):
             "export USER_PROFILE_COUNT=$(( ${USER_PROFILE_COUNT:-0} + 1 ))\n"
         )
         (home / ".zshrc").write_text(
+            'export USER_DEFAULT_HISTFILE="$HISTFILE"\n'
+            'typeset USER_TYPED=kept\ntypeset -U path\npath=("$HOME/custom-bin" $path)\n'
             "function user_pre() { printf 'USER:PRE;' ; }\n"
             "function user_exec() { printf 'USER:EXEC;' ; }\n"
             "precmd_functions=(user_pre)\npreexec_functions=(user_exec)\nPS1='SHELL> '\n"
@@ -148,6 +151,17 @@ def main():
         project, _ = runner.stage(work, args.sdk)
         resources = work / "resources space'quote"
         shutil.copytree(project / "assets", resources / "assets")
+
+        def resource_tree():
+            return {
+                str(path.relative_to(resources)): hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
+                for path in resources.rglob("*")
+                if path.is_file()
+            }
+
+        original_resources = resource_tree()
         env = os.environ | {
             "HOME": str(work),
             "TMPDIR": str(work),
@@ -179,6 +193,7 @@ def main():
             startup(home, kind)
             childenv = env | {
                 "HOME": str(home),
+                "ZDOTDIR": str(home),
                 "SHELL": str(shell),
                 "ENV": "original-env",
                 "XDG_CONFIG_HOME": str(home / ".config"),
@@ -217,6 +232,11 @@ def main():
                 command = 'printf \'\\nSHELL:%s:%s:%s:%s:%s\\n\' "$RINZU_TERMINAL_SHELL_INTEGRATION_VERSION" "$RINZU_TERMINAL_SHELL_INTEGRATION_SHELL" "$USER_PROFILE_COUNT" "${USER_ENV_COUNT:-0}" "${ENV-}"; false'
                 expected = f"SHELL:2:{kind}:1:{1 if kind == 'zsh' else 0}:original-env".encode()
                 until = rb"SHELL:2:" + kind.encode() + rb":1:.*?\x1b\]133;D;1\x07"
+                if kind == "zsh":
+                    command = (
+                        'printf \'\\nZSH:%s:%s:%s\\n\' "$USER_TYPED" "$USER_DEFAULT_HISTFILE" "${path[1]}"; '
+                        + command
+                    )
             elif kind == "fish":
                 command = "printf '\\nSHELL:%s:%s:%s:%s\\n' $RINZU_TERMINAL_SHELL_INTEGRATION_VERSION $RINZU_TERMINAL_SHELL_INTEGRATION_SHELL $USER_PROFILE_COUNT $XDG_DATA_DIRS; false"
                 expected = b"SHELL:2:fish:1:/original/data:/usr/share"
@@ -229,6 +249,28 @@ def main():
             assert expected in transcript, transcript
             assert b"USER:PRE;" in transcript or b"USER:PRE:" in transcript, transcript
             assert b"\x1b]133;C\x07" in transcript, transcript
+            if kind == "zsh":
+                assert (
+                    f"ZSH:kept:{home}/.zsh_history:{home}/custom-bin".encode()
+                    in transcript
+                ), transcript
+                for custom_history in (False, True):
+                    if custom_history:
+                        with (home / ".zshrc").open("a") as file:
+                            file.write('HISTFILE="$HOME/custom-history"\n')
+                    settings = dict(childenv)
+                    settings.pop("ZDOTDIR", None)
+                    output, _ = runner.run([executable], work, settings)
+                    variant = json.loads(output)
+                    history = home / (
+                        "custom-history" if custom_history else ".zsh_history"
+                    )
+                    check = 'printf \'\\nHISTORY:%s:%s\\n\' "$HISTFILE" "$USER_TYPED"'
+                    expected_history = f"HISTORY:{history}:kept".encode()
+                    observed = interactive(
+                        variant, check, re.compile(re.escape(expected_history))
+                    )
+                    assert expected_history in observed, observed
             print(
                 f"phase5 {kind}: real startup, user hooks, command markers/status and resource cleanup passed",
                 flush=True,
@@ -268,12 +310,15 @@ def main():
             key.startswith("RINZU_TERMINAL_BASH_") for key in apple["environment"]
         ), apple
         source = resources / "assets/shell-integration/zsh/.zshenv"
+        assert (
+            resource_tree() == original_resources
+        ), "shell startup wrote into immutable resources"
         source.write_text(source.read_text() + "echo TAMPERED\n")
         output, _ = runner.run([executable], work, childenv | {"SHELL": "/bin/zsh"})
         fallback = json.loads(output)
-        assert (
-            not fallback["integrated"] and "ZDOTDIR" not in fallback["environment"]
-        ), fallback
+        assert not fallback["integrated"] and fallback["environment"].get(
+            "ZDOTDIR"
+        ) == childenv.get("ZDOTDIR"), fallback
         assert "TERMINFO" not in fallback["environment"], fallback
         print(
             "phase5 cwd validation, terminfo/infocmp and tampered resource fallback passed",

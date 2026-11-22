@@ -15,13 +15,13 @@ disables injection and uses the system `xterm-256color` database. Changes to
 resources require formatting first, then `tools/shell_resources.py`, then
 formatting and `tools/shell_resources.py --check`.
 
-| Shell                 | Startup behavior                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------------------ |
-| zsh                   | Chain the user's four startup files once, restore their ZDOTDIR, then install hooks.                         |
-| GNU bash              | Restore ENV, leave POSIX bootstrap mode, preserve startup files and prompt hooks; use PS0 for command start. |
-| fish                  | Load vendor configuration, restore XDG_DATA_DIRS including unset/empty state, preserve user hooks.           |
-| Nushell               | Load the module after user configuration and append hooks. Paths use JSON string quoting.                    |
-| Apple `/bin/bash` 3.2 | Start normally without automatic integration, matching the reference fallback.                               |
+| Shell                 | Startup behavior                                                                                                              |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| zsh                   | Chain the user's four startup files once at top level, restore ZDOTDIR and the bootstrap history default, then install hooks. |
+| GNU bash              | Restore ENV, leave POSIX bootstrap mode, preserve startup files and prompt hooks; use PS0 for command start.                  |
+| fish                  | Load vendor configuration, restore XDG_DATA_DIRS including unset/empty state, preserve user hooks.                            |
+| Nushell               | Load the module after user configuration and append hooks. Paths use JSON string quoting.                                     |
+| Apple `/bin/bash` 3.2 | Start normally without automatic integration, matching the reference fallback.                                                |
 
 Hooks emit OSC 133 prompt/command/status markers, OSC 7 cwd and bounded title
 metadata. Metadata excludes terminal control characters. User hook ordering and
@@ -46,6 +46,7 @@ python3 -B tools/shell_resources.py --check
 The isolated real-shell suite passed with zsh, GNU bash 5.3, fish 4.9.3 and
 Nushell 0.117.0. It checks startup files and hooks, all four OSC 133 markers,
 status 7, cwd inheritance and invalid fallback, spaces/apostrophes in paths,
+top-level zsh `typeset`/PATH, default/custom history, immutable resources,
 Fish unset/empty XDG state, Apple bash fallback, `infocmp` required/forbidden
 capabilities and changed-resource rejection. Utilities finish with zero PTY
 resources. Each run removes copied inputs, caches, databases and reports.
