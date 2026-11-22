@@ -1,4 +1,5 @@
 import rinzu.testing;
+import rinzu.list;
 
 let maximumRows = 128;
 
@@ -125,6 +126,114 @@ class Grid {
     }
 }
 
+/// One device-pixel edge table for an immutable grid and backing scale.
+/// Adjacent cells share exact edges without repeating bounded rounding for
+/// every text cluster. Storage is at most 256 horizontal + 129 vertical edges.
+class Edges {
+    private const grid: Grid,
+    private const scale: Float,
+    private const horizontal: List<Int>,
+    private const vertical: List<Int>,
+    private const columns: Int,
+    private const rows: Int
+
+    fn create(grid: Grid, rows: Int, columns: Int, scale: Float) -> Edges {
+        if rows < 1 || rows > maximumRows || columns < 1 || columns > maximumColumns || !(scale > 0.0 && scale <= 8.0) {
+            throw error(1, "invalid cached grid geometry");
+        }
+        var horizontal: List<Int> = [];
+        var column = 0;
+        while column <= columns {
+            horizontal = rinzu.list.append(horizontal, grid.x(column, scale));
+            column = column + 1;
+        }
+        var vertical: List<Int> = [];
+        var row = 0;
+        while row <= rows {
+            vertical = rinzu.list.append(vertical, grid.y(row, scale));
+            row = row + 1;
+        }
+        return Edges(
+            grid: grid,
+            scale: scale,
+            horizontal: horizontal,
+            vertical: vertical,
+            columns: columns,
+            rows: rows
+        );
+    }
+
+    fn cell(self: Edges, row: Int, column: Int, columns: Int) -> Pixels {
+        if row < 0
+            || row >= self.rows
+            || column < 0
+            || column > self.columns
+            || columns < 0
+            || columns > self.columns - column {
+            // Preserve the original geometry for a clipped wide preedit or
+            // another request extending beyond the cached viewport.
+            return self.grid.cell(row, column, columns, self.scale);
+        }
+        let x = edge(self.horizontal, column);
+        let y = edge(self.vertical, row);
+        return {
+            x = x,
+            y = y,
+            width = edge(self.horizontal, column + columns) - x,
+            height = edge(self.vertical, row + 1) - y
+        };
+    }
+}
+
+fn edge(values: List<Int>, index: Int) -> Int {
+    switch rinzu.list.get(values, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "missing cached grid edge");
+        }
+    }
+}
+
+fn test_cached_grid_edges_preserve_fractional_wide_and_newline_rectangles() {
+    let grid = Grid.create(7.25, 15.5, 12.25, 0.25);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let edges = Edges.create(grid, maximumRows, maximumColumns, scale);
+        for row in [0, 1, 63, 127] {
+            var column = 0;
+            while column <= maximumColumns {
+                for width in [0, 1, 2] {
+                    if column + width <= maximumColumns {
+                        let actual = edges.cell(row, column, width);
+                        let expected = grid.cell(row, column, width, scale);
+                        rinzu.testing.assertTrue(
+                            actual.x == expected.x
+                                && actual.y == expected.y
+                                && actual.width == expected.width
+                                && actual.height == expected.height,
+                            "cached geometry preserves independently rounded device edges"
+                        );
+                    }
+                }
+                column = column + 1;
+            }
+        }
+    }
+    let bounded = Edges.create(grid, 1, 1, 1.0);
+    for row in [-1, 0, 1] {
+        let outside = bounded.cell(row, 0, 2);
+        let original = grid.cell(row, 0, 2, 1.0);
+        rinzu.testing.assertTrue(
+            outside.x == original.x
+                && outside.y == original.y
+                && outside.width == original.width
+                && outside.height == original.height,
+            "clipped wide spans retain the original geometry outside the cache"
+        );
+    }
+}
+
 fn test_fractional_grid_rounds_edges_and_preserves_wide_cells() {
     let grid = Grid.create(7.25, 15.5, 12.25, 0.25);
     rinzu.testing.assertEqual<Int>(grid.x(1, 1.0), 8, "half pixel rounds up");
@@ -149,6 +258,7 @@ fn test_fractional_grid_rounds_edges_and_preserves_wide_cells() {
 }
 
 export Grid;
+export Edges;
 export Size;
 export Pixels;
 export maximumRows;

@@ -108,6 +108,8 @@ async fn run() {
             await save(f"{textPrefix}-preferences-{textScale}.rgba", preferencesPixels);
             let damagePixels = await desktop.damageScene(session, device, textScale);
             await save(f"{textPrefix}-damage-{textScale}.rgba", damagePixels);
+            let scrollPixels = await desktop.scrollScene(session, device, textScale);
+            await save(f"{textPrefix}-scroll-{textScale}.rgba", scrollPixels);
             textScale = textScale + 1;
         }
         let regular = session.font("Menlo", 13.0, false);

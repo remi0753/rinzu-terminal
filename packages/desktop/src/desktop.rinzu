@@ -55,6 +55,8 @@ class Pane {
     private const pending: keyboard.Queue,
     private const inputOwner: textInput.Authority,
     private const nativeInput: nativeInput.NativeInput,
+    private inputDrainScheduled: Bool,
+    private historyDeferred: Bool,
     private const inputKeyboard: protocols.Keyboard,
     private keyProposal: Option<protocols.Key>,
     private const permissions: policy.Authority,
@@ -574,6 +576,9 @@ class Pane {
                 var full = false;
                 try {
                     let packet = self.output.view.inputPacket(event);
+                    if packet.kind != 11 {
+                        self.finishHistoryScroll();
+                    }
                     if packet.kind == 12 {
                         let entered = rinzu.number.bitAnd(packet.flags, 1) != 0;
                         self.revokeInputFocus(entered, event.sequence);
@@ -650,9 +655,45 @@ class Pane {
             }
         }
         finally {
-            self.nativeInput.draining = false;
+            try {
+                self.finishHistoryScroll();
+            }
+            finally {
+                self.nativeInput.draining = false;
+            }
         }
         self.publishNativeInput();
+    }
+
+    /// A short owned job collects adjacent wheel packets. Non-wheel input
+    /// drains the FIFO immediately, preserving its ordering before keys/focus.
+    private fn drainInputSoon(self: Pane) throws(Error) {
+        if self.inputDrainScheduled || self.closing {
+            return;
+        }
+        self.inputDrainScheduled = true;
+        var scheduled = false;
+        try {
+            let started = self.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        await rinzu.timer.sleep(8);
+                        if !job.isStopping() && !self.closing {
+                            self.drainNativeInput();
+                        }
+                    }
+                    finally {
+                        self.inputDrainScheduled = false;
+                    }
+                }
+            );
+            scheduled = true;
+        }
+        finally {
+            if !scheduled {
+                self.inputDrainScheduled = false;
+            }
+        }
     }
 
     private fn receiveNativeInput(self: Pane, event: macos.UiEvent) throws(Error) {
@@ -673,7 +714,12 @@ class Pane {
         if !self.ready {
             self.nativeInput.revoke(event.sequence);
         }
-        self.drainNativeInput();
+        if event.flags == 11 && self.nativeInput.count() != 0 && !self.permissions.pending() {
+            self.drainInputSoon();
+        }
+        else {
+            self.drainNativeInput();
+        }
     }
 
     fn grid(self: Pane) -> geometry.Grid {
@@ -1035,6 +1081,13 @@ class Pane {
         }
     }
 
+    private fn publishHistory(self: Pane) throws(Error) {
+        self.latest = self.terminal.frame();
+        let changed = self.renderer.reveal(self.latest);
+        let requested = self.output.invalidate();
+        self.publishNativeInput();
+    }
+
     fn scrollHistory(self: Pane, rows: Int) throws(Error) -> Bool {
         if self.closing || !self.ready {
             return false;
@@ -1044,11 +1097,29 @@ class Pane {
         if current == previous {
             return false;
         }
-        self.latest = self.terminal.frame();
-        let changed = self.renderer.reveal(self.latest);
-        let requested = self.output.invalidate();
-        self.publishNativeInput();
+        self.publishHistory();
         return true;
+    }
+
+    private fn deferHistoryScroll(self: Pane, rows: Int) throws(Error) {
+        if !self.nativeInput.draining {
+            let changed = self.scrollHistory(rows);
+            return;
+        }
+        let previous = self.terminal.viewportRows();
+        let current = self.terminal.scrollViewport(previous + rows);
+        if current != previous {
+            self.historyDeferred = true;
+        }
+    }
+
+    private fn finishHistoryScroll(self: Pane) throws(Error) {
+        if self.historyDeferred {
+            self.historyDeferred = false;
+            if self.ready && !self.closing {
+                self.publishHistory();
+            }
+        }
     }
 
     private fn publishPointerSelection(self: Pane, value: Option<vt.SelectionSnapshot>) throws(Error) {
@@ -1161,7 +1232,7 @@ class Pane {
             }
         }
         else if mode.mouse == 0 || override {
-            let scrolled = self.scrollHistory(steps.y);
+            self.deferHistoryScroll(steps.y);
         }
         self.inputScroll = proposal;
         self.lastWheel = Option<macos.InputPacket>.Some(value: packet);
@@ -2026,6 +2097,8 @@ class Pane {
                     pending: keyboard.Queue.create(),
                     inputOwner: textInput.Authority.create(output.view.identity()),
                     nativeInput: nativeInput.NativeInput.create(output.view),
+                    inputDrainScheduled: false,
+                    historyDeferred: false,
                     inputKeyboard: protocols.Keyboard.create(),
                     keyProposal: Option<protocols.Key>.None(),
                     permissions: policy.Authority.create(
@@ -2244,10 +2317,12 @@ export painting.selectionOverlayScene;
 export painting.searchOutlineScene;
 export painting.preeditScene;
 export painting.damageScene;
+export painting.scrollScene;
 export painting.Layer;
 export painting.Mark;
 export painting.Outline;
 export geometry.Grid;
+export geometry.Edges;
 export geometry.Pixels;
 export painting.GlyphCache;
 export painting.Raster;

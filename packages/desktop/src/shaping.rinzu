@@ -483,6 +483,11 @@ fn clusters(span: Span, shape: macos.TextShape) throws(Error) -> List<Cluster> {
 }
 
 fn exact(value: Float) throws(Error) -> String {
+    // Glyph-relative x and baseline y are usually zero. Avoid constructing a
+    // JSON number and encoder for each such coordinate in every painted cell.
+    if value == 0.0 {
+        return "0";
+    }
     return rinzu.json.stringify(rinzu.json.floatValue(value));
 }
 
@@ -501,9 +506,22 @@ fn faceKey(value: macos.FontInfo) throws(Error) -> String {
 
 /// Actual face, glyph and relative geometry identify a raster independently of surrounding text.
 fn rasterKey(shape: macos.TextShape, start: Int, end: Int) throws(Error) -> String {
+    return preparedRasterKey(shape, runKeys(shape), start, end);
+}
+
+fn runKeys(shape: macos.TextShape) throws(Error) -> List<String> {
+    var keys: List<String> = [];
+    for run in shape.runs {
+        keys = rinzu.list.append(keys, f"{faceKey(run.font)}:{matrixKey(run.matrix)}");
+    }
+    return keys;
+}
+
+fn preparedRasterKey(shape: macos.TextShape, keys: List<String>, start: Int, end: Int) throws(Error) -> String {
     var key = "shape:";
     var found = false;
     var anchor = 0.0;
+    var index = 0;
     for run in shape.runs {
         var runKey = "";
         for glyph in run.glyphs {
@@ -513,7 +531,7 @@ fn rasterKey(shape: macos.TextShape, start: Int, end: Int) throws(Error) -> Stri
                     anchor = glyph.x;
                 }
                 if runKey == "" {
-                    runKey = f"{faceKey(run.font)}:{matrixKey(run.matrix)}";
+                    runKey = util.get(keys, index);
                 }
                 runKey = f"{runKey}/{glyph.identity}:{exact(glyph.x - anchor)},{exact(glyph.y)}";
             }
@@ -521,6 +539,7 @@ fn rasterKey(shape: macos.TextShape, start: Int, end: Int) throws(Error) -> Stri
         if runKey != "" {
             key = f"{key}{rinzu.string.utf8ByteLength(runKey)}:{runKey};";
         }
+        index = index + 1;
     }
     return key;
 }
@@ -558,9 +577,14 @@ fn synthesis(shape: macos.TextShape, start: Int, end: Int, attrs: Int) throws(Er
 class ShapeEntry {
     const layout: macos.TextLayout,
     const value: macos.TextShape,
+    const runKeys: List<String>,
     const bytes: Int,
     const ephemeral: Bool,
     used: Int
+
+    fn rasterKey(self: ShapeEntry, start: Int, end: Int) throws(Error) -> String {
+        return preparedRasterKey(self.value, self.runKeys, start, end);
+    }
 
     fn release(self: ShapeEntry) throws(Error) {
         if self.ephemeral {
@@ -643,12 +667,14 @@ class ShapeCache {
         var adopted = false;
         try {
             let value = layout.shaping();
+            let keys = runKeys(value);
             // Logical UTF-8 and record budget; this is not a runtime RSS estimate.
             var bytes = Int(rinzu.string.utf8ByteLength(text)) * 4 + 256;
+            var runIndex = 0;
             for run in value.runs {
-                bytes = bytes + 512 + Int(rinzu.string.utf8ByteLength(faceKey(run.font))) * 4 + rinzu.list.length(
-                    run.glyphs
-                ) * 256;
+                bytes = bytes + 512 + Int(rinzu.string.utf8ByteLength(util.get(keys, runIndex)))
+                    * 4 + rinzu.list.length(run.glyphs) * 256;
+                runIndex = runIndex + 1;
             }
             let ephemeral = bytes > self.budget;
             if !ephemeral {
@@ -656,7 +682,14 @@ class ShapeCache {
                     self.evict();
                 }
             }
-            let entry = ShapeEntry(layout: layout, value: value, bytes: bytes, ephemeral: ephemeral, used: self.tick);
+            let entry = ShapeEntry(
+                layout: layout,
+                value: value,
+                runKeys: keys,
+                bytes: bytes,
+                ephemeral: ephemeral,
+                used: self.tick
+            );
             if !ephemeral {
                 self.entries = rinzu.map.insert(self.entries, key, entry);
                 self.bytes = self.bytes + bytes;

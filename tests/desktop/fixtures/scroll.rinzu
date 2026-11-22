@@ -1,0 +1,192 @@
+// AOT performance fixture for the real Pane, SDK ingress and Metal surface.
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.json;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.timer;
+import rinzu_terminal.desktop as desktop;
+import rinzu_terminal.desktop_test as fixture;
+import rinzu_terminal.pty as pty;
+
+fn expect(value: Bool, message: String) {
+    if !value {
+        throw error(1, message);
+    }
+}
+
+fn ready(pane: desktop.Pane) -> Bool {
+    let frame = pane.frame();
+    for row in frame.rows {
+        var text = "";
+        for cell in row.cells {
+            text = f"{text}{cell.text}";
+        }
+        if rinzu.string.find(text, "SCROLL-READY", 0) != Option<Int>.None() {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn firstRow(pane: desktop.Pane) -> Int {
+    let frame = pane.frame();
+    return frame.firstRow;
+}
+
+fn waiting(pane: desktop.Pane) -> Bool {
+    return pane.output.drawing || pane.output.profilePresentedRow != firstRow(pane);
+}
+
+async fn idle(pane: desktop.Pane) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 30000;
+    while waiting(pane) {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "scroll frame did not settle");
+        await rinzu.timer.sleep(1);
+    }
+}
+
+async fn measure(pane: desktop.Pane, kind: String, count: Int) throws(Error) {
+    await idle(pane);
+    let before = firstRow(pane);
+    let frames = pane.output.frames;
+    let grid = pane.grid();
+    let start = rinzu.io.monotonicMillis();
+    var index = 0;
+    while index < count {
+        expect(
+            fixture.pointer(11, grid.inset + grid.width, grid.inset + grid.height, 0, 0, 0.0, 1.0, 0, 0, 0) == 0,
+            "owned native scroll packet"
+        );
+        index = index + 1;
+    }
+    let deadline = start + 30000;
+    while firstRow(pane) != before - count {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "scroll packets did not reach their target");
+        await rinzu.timer.sleep(1);
+    }
+    let model = rinzu.io.monotonicMillis() - start;
+    while pane.output.frames <= frames {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "scroll did not reach the GPU");
+        await rinzu.timer.sleep(1);
+    }
+    await idle(pane);
+    let total = rinzu.io.monotonicMillis() - start;
+    rinzu.stdio.writeLine(
+        f"SCROLL:SAMPLE:{kind}:{count}:{model}:{total}:{pane.output.paintMillis}:{pane.output.gpuMillis}:{pane.output.frames - frames}:{before}:{firstRow(pane)}"
+    );
+}
+
+async fn drive(pane: desktop.Pane) throws(Error) {
+    try {
+        let deadline = rinzu.io.monotonicMillis() + 30000;
+        while !pane.ready || !ready(pane) || fixture.inputQueue() != 0 {
+            expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "scroll fixture did not start");
+            await rinzu.timer.sleep(5);
+        }
+        let shown = pane.scope.window.show();
+        let focused = pane.output.view.focus();
+        await pane.refreshPresentation();
+        await idle(pane);
+        let frame = pane.frame();
+        rinzu.stdio.writeLine(f"SCROLL:BEGIN:{rinzu.list.length(frame.rows)}:{frame.columns}");
+        var warm = 0;
+        while warm < 4 {
+            await measure(pane, "warm", 1);
+            warm = warm + 1;
+        }
+        var sample = 0;
+        while sample < 20 {
+            await measure(pane, "single", 1);
+            sample = sample + 1;
+        }
+        await measure(pane, "burst", 120);
+        expect(fixture.inputQueue() == 0, "scroll ingress remained queued");
+        rinzu.stdio.writeLine("SCROLL:END");
+    }
+    finally {
+        pane.stop();
+    }
+}
+
+async fn main() {
+    try {
+        let width: Int = rinzu.json.parseWithTy(
+            rinzu.string.encodeUtf8(rinzu.process.setting("RINZU_SCROLL_WIDTH", "720"))
+        );
+        let height: Int = rinzu.json.parseWithTy(
+            rinzu.string.encodeUtf8(rinzu.process.setting("RINZU_SCROLL_HEIGHT", "468"))
+        );
+        let home = rinzu.process.setting("RINZU_PHASE3_HOME", "/private/tmp");
+        let size = desktop.terminalSize(Float(width), Float(height));
+        let spec = pty.LaunchSpec(
+            executable: "/bin/zsh",
+            arguments: [
+                "-df",
+                "-c",
+                "printf '\\033[?25l'; for ((i=0;i<600;i++)); do printf 'ROW-%04d abcdefghijklmnopqrstuvwxyz 0123456789 日😀 ABCDEFGHIJKLMNOPQRSTUVWXYZ\\r\\n' $i; done; printf 'SCROLL-%s\\r\\n' READY; IFS= read -r value"
+            ],
+            environment: [
+                pty.EnvEntry(name: "HOME", value: home),
+                pty.EnvEntry(name: "ZDOTDIR", value: home),
+                pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin"),
+                pty.EnvEntry(name: "TERM", value: "xterm-256color"),
+                pty.EnvEntry(name: "LANG", value: "en_US.UTF-8")
+            ],
+            cwd: home,
+            login: false,
+            rows: size.rows,
+            columns: size.columns
+        );
+        let ran = await macos.applicationWithSignals(
+            "Rinzu Scroll Performance",
+            Float(width),
+            Float(height),
+            async fn (app: macos.UiApplication) {
+                await desktop.withPane(
+                    app,
+                    spec,
+                    Float(width),
+                    Float(height),
+                    async fn (pane: desktop.Pane) {
+                        let measuring = pane.scope.start(
+                            async fn (job: macos.UiJob) {
+                                await drive(pane);
+                            }
+                        );
+                        await pane.dispatch();
+                    }
+                );
+            }
+        );
+        let nativeStats = macos.statistics();
+        let transport = pty.resources();
+        expect(
+            nativeStats.sessions == 0
+                && nativeStats.windows == 0
+                && nativeStats.views == 0
+                && nativeStats.devices == 0
+                && nativeStats.commands == 0
+                && nativeStats.bufferBytes == 0
+                && nativeStats.textures == 0
+                && nativeStats.fonts == 0
+                && nativeStats.textLayouts == 0
+                && nativeStats.frameClocks == 0
+                && nativeStats.frameTimers == 0
+                && nativeStats.frameWaiters == 0
+                && transport.sessions == 0
+                && transport.descriptors == 0
+                && transport.children == 0
+                && transport.reactors == 0
+                && transport.waits == 0,
+            "scroll fixture resources remained live"
+        );
+        rinzu.stdio.writeLine("SCROLL:resources=0");
+    }
+    catch problems {
+        panic(f"Scroll performance: {problems}");
+    }
+}

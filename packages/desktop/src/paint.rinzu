@@ -35,15 +35,36 @@ enum Operation {
 class Record {
     private blocks: List<List<Operation>>,
     private pending: List<Operation>,
+    private cellOffset: Int,
+    private glyphOffset: Int,
+    private fillHeight: Int,
+    private baseTop: Int,
+    private baseBottom: Int,
+    gridAligned: Bool,
     count: Int,
     top: Int,
     bottom: Int
 
     fn create() -> Record {
-        return Record(blocks: [], pending: [], count: 0, top: 0, bottom: 0);
+        return Record(
+            blocks: [],
+            pending: [],
+            cellOffset: 0,
+            glyphOffset: 0,
+            fillHeight: 0,
+            baseTop: 0,
+            baseBottom: 0,
+            gridAligned: false,
+            count: 0,
+            top: 0,
+            bottom: 0
+        );
     }
 
     fn add(self: Record, operation: Operation, area: geometry.Pixels) throws(Error) {
+        if self.cellOffset != 0 || self.glyphOffset != 0 || self.fillHeight != 0 {
+            throw error(1, "translated paint records are immutable");
+        }
         if self.count >= 65536 {
             throw error(1, "terminal prepared paint capacity exhausted");
         }
@@ -53,12 +74,51 @@ class Record {
         if self.count == 0 || area.y + area.height > self.bottom {
             self.bottom = area.y + area.height;
         }
+        self.baseTop = self.top;
+        self.baseBottom = self.bottom;
+        switch operation {
+            case Operation.Fill(fillArea, fillRgb, fillAlpha): {}
+            case Operation.Image(raster, imageArea, imageRgb, imageAlpha): {
+                self.gridAligned = self.gridAligned || raster.gridAligned;
+            }
+        }
         self.pending = rinzu.list.append(self.pending, operation);
         if rinzu.list.length(self.pending) == 64 {
             self.blocks = rinzu.list.append(self.blocks, self.pending);
             self.pending = [];
         }
         self.count = self.count + 1;
+    }
+
+    /// Share immutable operations while moving cell edges and glyph baselines
+    /// independently. Bounds derive from the original record, never accumulate.
+    fn moved(self: Record, cell: Int, glyph: Int, height: Int) -> Record {
+        let cellOffset = self.cellOffset + cell;
+        let glyphOffset = self.glyphOffset + glyph;
+        let fillHeight = self.fillHeight + height;
+        var lower = cellOffset;
+        var upper = glyphOffset;
+        if lower > upper {
+            lower = glyphOffset;
+            upper = cellOffset;
+        }
+        var extra = fillHeight;
+        if extra < 0 {
+            extra = 0;
+        }
+        return Record(
+            blocks: self.blocks,
+            pending: self.pending,
+            cellOffset: cellOffset,
+            glyphOffset: glyphOffset,
+            fillHeight: fillHeight,
+            baseTop: self.baseTop,
+            baseBottom: self.baseBottom,
+            gridAligned: self.gridAligned,
+            count: self.count,
+            top: self.baseTop + lower,
+            bottom: self.baseBottom + upper + extra
+        );
     }
 
     private fn pinBlock(self: Record, block: List<Operation>, cache: caching.GlyphCache) throws(Error) -> Bool {
@@ -88,13 +148,23 @@ class Record {
         for operation in block {
             switch operation {
                 case Operation.Fill(area, rgb, alpha): {
-                    if intersects(area, clip) {
-                        paint.fill(area, rgb, alpha);
+                    let shifted: geometry.Pixels = {
+                        ...area,
+                        y = area.y + self.cellOffset,
+                        height = area.height + self.fillHeight
+                    };
+                    if intersects(shifted, clip) {
+                        paint.fill(shifted, rgb, alpha);
                     }
                 }
                 case Operation.Image(raster, area, rgb, alpha): {
-                    if intersects(area, clip) {
-                        paint.raster(raster, area, rgb, alpha);
+                    var offset = self.glyphOffset;
+                    if raster.gridAligned {
+                        offset = self.cellOffset;
+                    }
+                    let shiftedImage: geometry.Pixels = { ...area, y = area.y + offset };
+                    if intersects(shiftedImage, clip) {
+                        paint.raster(raster, shiftedImage, rgb, alpha);
                     }
                 }
             }

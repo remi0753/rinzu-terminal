@@ -77,6 +77,34 @@ class RowPaint {
     const markedGlyphs: painting.Record,
     const decorations: painting.Record
 
+    fn moved(self: RowPaint, source: vt.PaintRow, area: geometry.Pixels, baseline: Int) -> Option<RowPaint> {
+        let cell = area.y - self.area.y;
+        let height = area.height - self.area.height;
+        // Row-layer images depend on both rounded cell height and baseline.
+        // Grid-aligned glyph bitmaps must be rasterized at a changed height.
+        if (self.decorations.count != 0 && (height != 0 || cell != baseline))
+            || (height != 0 && (self.glyphs.gridAligned || self.markedGlyphs.gridAligned)) {
+            return Option<RowPaint>.None();
+        }
+        return Option<RowPaint>.Some(
+            value: RowPaint(
+                source: source,
+                search: self.search,
+                selection: self.selection,
+                preedit: self.preedit,
+                cursor: self.cursor,
+                textOn: self.textOn,
+                hasBlink: self.hasBlink,
+                area: area,
+                backgrounds: self.backgrounds.moved(cell, cell, height),
+                glyphs: self.glyphs.moved(cell, baseline, 0),
+                markedBackgrounds: self.markedBackgrounds.moved(cell, cell, height),
+                markedGlyphs: self.markedGlyphs.moved(cell, baseline, 0),
+                decorations: self.decorations.moved(cell, cell, 0)
+            )
+        );
+    }
+
     fn matches(
         self: RowPaint,
         row: vt.PaintRow,

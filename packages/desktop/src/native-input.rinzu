@@ -191,6 +191,8 @@ class NativeInput {
     private acknowledged: Int,
     private revision: Int,
     private key: String,
+    private edgeKey: String,
+    private edges: Option<geometry.Edges>,
     private projected: Option<document.Document>,
     private const projections: util.Ring<ProjectionMeta>,
     draining: Bool
@@ -204,6 +206,8 @@ class NativeInput {
             acknowledged: 0,
             revision: 0,
             key: "",
+            edgeKey: "",
+            edges: Option<geometry.Edges>.None(),
             projected: Option<document.Document>.None(),
             projections: util.Ring<ProjectionMeta>.create(64),
             draining: false
@@ -357,6 +361,25 @@ class NativeInput {
         return Option<vt.SelectionSnapshot>.None();
     }
 
+    private fn deviceEdges(self: NativeInput, frame: vt.Frame, grid: geometry.Grid, scale: Float) -> geometry.Edges {
+        let rowCount = rinzu.list.length(frame.rows);
+        let key = f"{rowCount}:{frame.columns}:{grid.width}:{grid.height}:{grid.inset}:{scale}";
+        if key != self.edgeKey {
+            self.edges = Option<geometry.Edges>.Some(
+                value: geometry.Edges.create(grid, rowCount, frame.columns, scale)
+            );
+            self.edgeKey = key;
+        }
+        switch self.edges {
+            case Option.Some(value): {
+                return value;
+            }
+            case Option.None: {
+                throw error(1, "input grid edges are unavailable");
+            }
+        }
+    }
+
     fn publish(
         self: NativeInput,
         binding: editing.Binding,
@@ -383,7 +406,8 @@ class NativeInput {
             return;
         }
         let projected = document.bounded(frame, plan, composition, selection);
-        var caret = grid.cell(frame.cursor.row, frame.cursor.column, 1, scale);
+        let deviceGrid = self.deviceEdges(frame, grid, scale);
+        var caret = deviceGrid.cell(frame.cursor.row, frame.cursor.column, 1);
         caret = {
             ...caret,
             width = util.minimum(caret.width, util.maximum(1, geometry.pixel(scale)))
@@ -395,10 +419,10 @@ class NativeInput {
             inputLength = projected.selectedLength;
             caret = plan.caret(grid, scale);
         }
-        let spans = rinzu.list.map(
+        let spans: List<macos.InputSpan> = rinzu.list.map(
             projected.clusters,
             fn (item: document.Cluster) -> macos.InputSpan {
-                let rect = grid.cell(item.row, item.column, item.columns, scale);
+                let rect = deviceGrid.cell(item.row, item.column, item.columns);
                 return {
                     start = item.start,
                     length = item.length,
