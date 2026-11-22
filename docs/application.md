@@ -12,9 +12,22 @@ the window. Command shortcuts stay with AppKit.
 The output uses a fixed cell grid drawn with CoreText text textures and
 Metal. It displays Unicode graphemes, foreground and background colors,
 bold and dim text, SGR decorations and a blinking terminal cursor. Arrow keys follow the
-shell application's normal/application cursor mode. Pointer selection,
-history navigation, IME and extended keyboard protocols
-are later work.
+shell application's normal/application cursor mode. Drag to select text, scroll
+to browse history, and use Edit/Copy, Edit/Paste or their Command shortcuts.
+Command-click an OSC 8 link to open an allowed web or mail URL. Large or risky
+pastes require confirmation. Terminal-requested clipboard access requires a
+separate permission for each request.
+
+The application connects the normal macOS text system and accessibility text
+queries. Kitty keyboard, modifyOtherKeys, focus and mouse reports follow the
+foreground application's requested modes. Human Japanese IME, hardware layout,
+VoiceOver and Full Keyboard Access acceptance remains pending.
+[Input behavior and verification](text-input.md) records the limits.
+
+Verified zsh, GNU bash, fish and Nushell resources provide prompt, command,
+status and cwd metadata while preserving user startup files and hooks.
+Apple's `/bin/bash` starts normally without automatic injection.
+[Shell integration](shell-integration.md) describes fallback and terminfo.
 
 ## Font settings
 

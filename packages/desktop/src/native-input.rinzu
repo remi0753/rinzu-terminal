@@ -4,6 +4,7 @@ import rinzu.map;
 import rinzu.number;
 import rinzu.string;
 import rinzu_terminal.text_input as editing;
+import rinzu_terminal.input_protocols as protocols;
 import rinzu_terminal.vt as vt;
 import rinzu_terminal.vt.support as util;
 import "geometry.rinzu" as geometry;
@@ -15,6 +16,17 @@ enum Ingress {
     Stale,
     Overflow
 }
+
+type ProjectionMeta = {
+    nativeRevision: Int,
+    generation: Int,
+    revision: Int,
+    columns: Int,
+    firstRow: Int,
+    width: Float,
+    height: Float,
+    inset: Float
+};
 
 fn replacement(packet: macos.InputPacket, current: Option<editing.Composition>) -> String {
     if packet.replacementStart < 0 {
@@ -34,7 +46,9 @@ fn replacement(packet: macos.InputPacket, current: Option<editing.Composition>) 
     }
 }
 
-fn edit(packet: macos.InputPacket, current: Option<editing.Composition>) -> Option<editing.Event> {
+fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: protocols.Modes) -> Option<
+    editing.Event
+> {
     if packet.kind == 3 {
         var location = packet.selectionStart;
         if packet.replacementStart >= 0 {
@@ -47,6 +61,29 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>) -> Opti
         );
     }
     if packet.kind == 4 {
+        // Physical layout commits supply associated text for progressive key
+        // protocols. IME, dead-key, Hex Input and non-key inserts stay commits.
+        if (mode.kitty != 0 || mode.modifyOtherKeys != 0 || mode.keypad)
+            && packet.keyType == 10
+            && !util.has(packet.flags, 4)
+            && current == Option<editing.Composition>.None()
+            && rinzu.string.utf8ByteLength(packet.text) <= 256
+            && rinzu.string.utf8ByteLength(packet.unmodified) <= 256
+            && rinzu.string.find(packet.source, "com.apple.keylayout.", 0) == Option<Int>.Some(value: 0)
+            && rinzu.string.find(packet.source, "UnicodeHexInput", 0) == Option<Int>.None() {
+            return Option<editing.Event>.Some(
+                value: editing.Event.Key(
+                    value: {
+                        code = packet.keyCode,
+                        text = packet.text,
+                        modifiers = packet.modifiers,
+                        repeated = util.has(packet.flags, 1),
+                        released = false,
+                        owner = editing.KeyOwner.Terminal()
+                    }
+                )
+            );
+        }
         return Option<editing.Event>.Some(value: editing.Event.Commit(text: replacement(packet, current)));
     }
     if packet.kind == 5 || ((packet.kind == 1 || packet.kind == 6) && packet.command == "cancelOperation:") {
@@ -54,6 +91,30 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>) -> Opti
     }
     if packet.kind == 7 {
         return Option<editing.Event>.Some(value: editing.Event.Overflow());
+    }
+    if packet.kind == 14 && util.has(mode.kitty, 8) {
+        // Device-side modifier bits distinguish left/right even when another
+        // key still keeps the aggregate modifier set.
+        let masks: Map<Int, Int> = {
+            56: 2, 60: 4, 59: 1, 62: 8192, 55: 8, 54: 16, 58: 32, 61: 64
+        };
+        switch rinzu.map.get(masks, packet.keyCode) {
+            case Option.Some(mask): {
+                return Option<editing.Event>.Some(
+                    value: editing.Event.Key(
+                        value: {
+                            code = packet.keyCode,
+                            text = "",
+                            modifiers = packet.modifiers,
+                            repeated = false,
+                            released = !util.has(packet.modifiers, mask),
+                            owner = editing.KeyOwner.Terminal()
+                        }
+                    )
+                );
+            }
+            case Option.None: {}
+        }
     }
     var code = packet.keyCode;
     if packet.kind == 6 {
@@ -131,6 +192,7 @@ class NativeInput {
     private revision: Int,
     private key: String,
     private projected: Option<document.Document>,
+    private const projections: util.Ring<ProjectionMeta>,
     draining: Bool
 
     fn create(view: macos.View) throws(Error) -> NativeInput {
@@ -143,6 +205,7 @@ class NativeInput {
             revision: 0,
             key: "",
             projected: Option<document.Document>.None(),
+            projections: util.Ring<ProjectionMeta>.create(64),
             draining: false
         );
     }
@@ -201,10 +264,67 @@ class NativeInput {
         self.bytes = 0;
         self.key = "";
         self.projected = Option<document.Document>.None();
+        self.projections.clear();
     }
 
     fn ownsProjection(self: NativeInput, packet: macos.InputPacket) -> Bool {
         return packet.revision == self.revision && self.projected != Option<document.Document>.None();
+    }
+
+    fn ownsFrame(self: NativeInput, packet: macos.InputPacket, frame: vt.Frame, grid: geometry.Grid) -> Bool {
+        var index = 0;
+        while index < self.projections.count {
+            let source = self.projections.at(index);
+            if source.nativeRevision == packet.revision {
+                return source.generation == frame.generation
+                    && source.revision == frame.revision
+                    && source.columns == frame.columns
+                    && source.firstRow == frame.firstRow
+                    && source.width == grid.width
+                    && source.height == grid.height
+                    && source.inset == grid.inset;
+            }
+            index = index + 1;
+        }
+        return false;
+    }
+
+    fn copy(self: NativeInput, selection: vt.SelectionSnapshot) throws(Error) -> Option<String> {
+        switch self.projected {
+            case Option.Some(value): {
+                return document.selectionText(value, selection);
+            }
+            case Option.None: {
+                return Option<String>.None();
+            }
+        }
+    }
+
+    fn selectAll(self: NativeInput) throws(Error) -> Option<vt.SelectionSnapshot> {
+        switch self.projected {
+            case Option.Some(value): {
+                if value.limited || value.markedStart >= 0 {
+                    return Option<vt.SelectionSnapshot>.None();
+                }
+                switch value.cellRange(0, document.units(value.text)) {
+                    case Option.Some(range): {
+                        let frame = value.frame;
+                        return Option<vt.SelectionSnapshot>.Some(
+                            value: vt.SelectionSnapshot(
+                                generation: frame.generation,
+                                revision: frame.revision,
+                                columns: frame.columns,
+                                rows: frame.firstRow + rinzu.list.length(frame.rows),
+                                range: range
+                            )
+                        );
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<vt.SelectionSnapshot>.None();
     }
 
     fn selection(self: NativeInput, packet: macos.InputPacket) throws(Error) -> Option<vt.SelectionSnapshot> {
@@ -248,7 +368,8 @@ class NativeInput {
         focused: Bool,
         selection: Option<vt.SelectionSnapshot>,
         selectionGeneration: Int,
-        fontGeneration: Int
+        fontGeneration: Int,
+        mode: protocols.Modes
     ) throws(Error) {
         let backing = self.view.convertRect(macos.Rect(x: 0.0, y: 0.0, width: 1.0, height: 1.0), 0);
         let scale = backing.width;
@@ -256,7 +377,7 @@ class NativeInput {
             throw error(1, "invalid input backing scale");
         }
         let key =
-            f"{binding.epoch}:{enabled}:{focused}:{frame.generation}:{frame.revision}:{frame.firstRow}:{frame.cursor.row}:{frame.cursor.column}:{fontGeneration}:{scale}:{plan.key}:{selectionGeneration}";
+            f"{binding.epoch}:{enabled}:{focused}:{frame.generation}:{frame.revision}:{frame.firstRow}:{frame.cursor.row}:{frame.cursor.column}:{fontGeneration}:{scale}:{plan.key}:{selectionGeneration}:{mode.kitty}:{mode.modifyOtherKeys}:{mode.keypad}";
         if key == self.key {
             let acknowledged = self.view.acknowledgeInput(binding.epoch, self.acknowledged);
             return;
@@ -341,13 +462,36 @@ class NativeInput {
                     101,
                     109,
                     103,
-                    111
+                    111,
+                    105,
+                    107,
+                    113,
+                    106,
+                    64,
+                    79,
+                    80,
+                    90
                 ]
             }
         );
         self.revision = next;
         self.key = key;
         self.projected = Option<document.Document>.Some(value: projected);
+        if self.projections.count == self.projections.capacity {
+            self.projections.drop();
+        }
+        let remembered = self.projections.push(
+            {
+                nativeRevision = next,
+                generation = frame.generation,
+                revision = frame.revision,
+                columns = frame.columns,
+                firstRow = frame.firstRow,
+                width = grid.width,
+                height = grid.height,
+                inset = grid.inset
+            }
+        );
     }
 }
 

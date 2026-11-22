@@ -1,0 +1,124 @@
+import rinzu.io;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.timer;
+import rinzu_terminal.desktop as desktop;
+import rinzu_terminal.desktop_test as fixture;
+import rinzu_terminal.pty as pty;
+
+fn expect(value: Bool, message: String) {
+    if !value {
+        throw error(1, message);
+    }
+}
+
+class Result {
+    done: Bool,
+    accepted: Bool,
+    quit: Bool
+}
+
+async fn drive(pane: desktop.Pane, result: Result) throws(Error) {
+    try {
+        let deadline = rinzu.io.monotonicMillis() + 15000;
+        while !pane.ready || !pane.inputEligible() {
+            expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "close fixture did not start");
+            await rinzu.timer.sleep(5);
+        }
+        let paste = pane.scope.start(
+            async fn (job: macos.UiJob) {
+                result.accepted = await pane.pasteText("close\n");
+                result.done = true;
+            }
+        );
+        while !pane.modalActive() || fixture.interaction(10) != 1 {
+            expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "close fixture sheet did not appear");
+            await rinzu.timer.sleep(5);
+        }
+        rinzu.stdio.writeLine("PH5:CLOSE:SHEET");
+        expect(!result.done, "paste remains pending before Quit");
+        expect(fixture.quitProposal() == 0, "owned native Quit delegate proposal");
+        rinzu.stdio.writeLine("PH5:CLOSE:REQUESTED");
+        let quitDeadline = rinzu.io.monotonicMillis() + 5000;
+        while !pane.scope.isStopping() {
+            expect(rinzu.io.monotonicMillis() < quitDeadline, "Quit delegate proposal did not stop the Pane");
+            await rinzu.timer.sleep(5);
+        }
+        result.quit = true;
+    }
+    catch problems {
+        pane.stop();
+        rethrow problems;
+    }
+}
+
+async fn main() {
+    try {
+        let home = rinzu.process.setting("RINZU_PHASE3_HOME", "/private/tmp");
+        let size = desktop.terminalSize(720.0, 468.0);
+        let spec = pty.LaunchSpec(
+            executable: "/bin/zsh",
+            arguments: ["-df", "-c", "printf 'CLOSE-READY\\n'; IFS= read -r value"],
+            environment: [
+                pty.EnvEntry(name: "HOME", value: home),
+                pty.EnvEntry(name: "ZDOTDIR", value: home),
+                pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin"),
+                pty.EnvEntry(name: "TERM", value: "xterm-256color")
+            ],
+            cwd: home,
+            login: false,
+            rows: size.rows,
+            columns: size.columns
+        );
+        let result = Result(done: false, accepted: false, quit: false);
+        let ran = await macos.applicationWithSignals(
+            "Rinzu Close Sheet Acceptance",
+            720.0,
+            468.0,
+            async fn (app: macos.UiApplication) {
+                await desktop.withPane(
+                    app,
+                    spec,
+                    720.0,
+                    468.0,
+                    async fn (pane: desktop.Pane) {
+                        let driving = pane.scope.start(
+                            async fn (job: macos.UiJob) {
+                                await drive(pane, result);
+                            }
+                        );
+                        await pane.dispatch();
+                    }
+                );
+            }
+        );
+        expect(result.quit && result.done && !result.accepted, "Quit cancels and settles the pending paste");
+        let resources = macos.statistics();
+        let transport = pty.resources();
+        expect(
+            resources.sessions == 0
+                && resources.windows == 0
+                && resources.views == 0
+                && resources.devices == 0
+                && resources.commands == 0
+                && resources.bufferBytes == 0
+                && resources.textures == 0
+                && resources.fonts == 0
+                && resources.textLayouts == 0
+                && resources.frameClocks == 0
+                && resources.frameTimers == 0
+                && resources.frameWaiters == 0
+                && transport.sessions == 0
+                && transport.descriptors == 0
+                && transport.children == 0
+                && transport.reactors == 0
+                && transport.waits == 0,
+            "close fixture resources remained live"
+        );
+        rinzu.stdio.writeLine("PHASE3:mode=close;native:Quit:pending-sheet:cancelled-paste;resources=0");
+    }
+    catch [problem: Error, ...rest] {
+        panic(f"Close sheet: {problem.message}");
+    }
+}

@@ -1,3 +1,4 @@
+import "interactions.rinzu" as interactions;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.io;
@@ -1095,6 +1096,23 @@ async fn drive(pane: desktop.Pane, result: Result) {
         pane.stop();
         return;
     }
+    if rinzu.process.setting("RINZU_PHASE5_INTERACTIONS", "0") == "1" {
+        await interactions.run(pane);
+        result
+            .transcript =
+            "native:keyboard:release:Kitty:MOK:Unicode;pointer:mouse:pixel:wide-copy:OSC8;paste:modal:stream;clipboard:permission:echo:focus";
+        result.accepted = true;
+        await interactions.prepareClose(pane);
+        rinzu.stdio.writeLine("PH5:CLOSE:SHEET");
+        expect(fixture.quitProposal() == 0, "owned Quit delegate proposal while an input confirmation is pending");
+        rinzu.stdio.writeLine("PH5:CLOSE:REQUESTED");
+        let pendingQuitDeadline = rinzu.io.monotonicMillis() + 5000;
+        while !pane.scope.isStopping() {
+            expect(rinzu.io.monotonicMillis() < pendingQuitDeadline, "Quit proposal did not stop the Pane");
+            await rinzu.timer.sleep(5);
+        }
+        return;
+    }
     await inputOwnership(pane);
     await nativeTextClient(pane);
     await nativeAccessibility(pane);
@@ -1231,7 +1249,13 @@ async fn application(app: macos.UiApplication, result: Result) {
         async fn (pane: desktop.Pane) {
             let started = pane.scope.start(
                 async fn (job: macos.UiJob) {
-                    await drive(pane, result);
+                    try {
+                        await drive(pane, result);
+                    }
+                    catch problems {
+                        pane.stop();
+                        rethrow problems;
+                    }
                 }
             );
             await pane.dispatch();

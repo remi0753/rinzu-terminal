@@ -10,6 +10,7 @@ import rinzu.process;
 import rinzu.string;
 import rinzu.timer;
 import rinzu_terminal.pty as pty;
+import rinzu_terminal.shell_integration as shellIntegration;
 import rinzu_terminal.session as terminal;
 import rinzu_terminal.text_input as textInput;
 import "input.rinzu" as keyboard;
@@ -18,6 +19,13 @@ import "geometry.rinzu" as geometry;
 import "font-configuration.rinzu" as configuration;
 import "native-input.rinzu" as nativeInput;
 import "text-document.rinzu" as document;
+import rinzu_terminal.input_protocols as protocols;
+import rinzu_terminal.input_policy as policy;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
+import "pointer.rinzu" as pointer;
+
+type PermissionOperation = policy.Operation;
 
 let windowWidth = 720;
 
@@ -26,29 +34,6 @@ let windowHeight = 468;
 fn terminalSize(width: Float, height: Float) -> geometry.Size {
     let grid = geometry.Grid.standard();
     return grid.fit(width, height);
-}
-
-fn loginShell(size: geometry.Size) -> pty.LaunchSpec {
-    let home = rinzu.process.setting("HOME", "/");
-    let shell = rinzu.process.setting("SHELL", "/bin/zsh");
-    let user = rinzu.process.setting("USER", "");
-    return pty.LaunchSpec(
-        executable: shell,
-        arguments: ["-i"],
-        environment: [
-            pty.EnvEntry(name: "HOME", value: home),
-            pty.EnvEntry(name: "SHELL", value: shell),
-            pty.EnvEntry(name: "USER", value: user),
-            pty.EnvEntry(name: "LOGNAME", value: rinzu.process.setting("LOGNAME", user)),
-            pty.EnvEntry(name: "PATH", value: rinzu.process.setting("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")),
-            pty.EnvEntry(name: "LANG", value: rinzu.process.setting("LANG", "en_US.UTF-8")),
-            pty.EnvEntry(name: "TERM", value: "vt100")
-        ],
-        cwd: home,
-        login: true,
-        rows: size.rows,
-        columns: size.columns
-    );
 }
 
 fn systemPreferences(snapshot: macos.Environment) -> preferences.Preferences {
@@ -70,8 +55,24 @@ class Pane {
     private const pending: keyboard.Queue,
     private const inputOwner: textInput.Authority,
     private const nativeInput: nativeInput.NativeInput,
+    private const inputKeyboard: protocols.Keyboard,
+    private keyProposal: Option<protocols.Key>,
+    private const permissions: policy.Authority,
+    private const reports: policy.Reports,
+    private const inputPointer: pointer.Pointer,
+    private inputScroll: protocols.Scroll,
+    private inputStream: Option<protocols.Paste>,
+    private streamEpoch: Int,
+    private streamTail: ByteArray,
+    private clipboardScheduled: Bool,
+    private pasteScheduled: Bool,
+    private scrollScheduled: Bool,
+    private lastWheel: Option<macos.InputPacket>,
+    private lastWheelScale: Float,
     private inputComposition: Option<textInput.Composition>,
     private inputFocused: Bool,
+    private focusReported: Bool,
+    private permissionBarrier: Int,
     private inputSequence: Int,
     private inputFrameGeneration: Int,
     private const contentId: Int,
@@ -279,6 +280,10 @@ class Pane {
     fn setInputEnabled(self: Pane, enabled: Bool) throws(Error) -> Bool {
         let changed = self.inputOwner.setEnabled(enabled);
         if changed {
+            self.cancelInputStream();
+            self.inputPointer.reset();
+            self.inputScroll.reset();
+            self.inputKeyboard.reset();
             self.inputSequence = 0;
             self.pending.clear();
             self.nativeInput.revoke(0);
@@ -309,6 +314,11 @@ class Pane {
             }
         }
         if changed || stale {
+            self.permissions.reset(self.latest.generation);
+            self.cancelInputStream();
+            self.inputPointer.reset();
+            self.inputScroll.reset();
+            self.inputKeyboard.reset();
             self.inputFrameGeneration = self.latest.generation;
             self.inputOwner.reset();
             self.inputSequence = 0;
@@ -332,8 +342,38 @@ class Pane {
     private fn admitInput(self: Pane, event: textInput.Event) throws(Error) -> Bool {
         switch event {
             case textInput.Event.Key(key): {
-                let bytes = keyboard.encode(key.code, key.text, key.modifiers, self.terminal.applicationCursor());
-                return rinzu.bytes.length(bytes) == 0 || self.pending.append(bytes);
+                if self.hasInputStream() {
+                    return false;
+                }
+                var proposal: protocols.Key = {
+                    code = key.code,
+                    text = key.text,
+                    unmodified = "",
+                    source = "",
+                    modifiers = key.modifiers,
+                    repeated = key.repeated,
+                    released = key.released
+                };
+                switch self.keyProposal {
+                    case Option.Some(value): {
+                        proposal = {
+                            ...value,
+                            code = key.code,
+                            text = key.text,
+                            modifiers = key.modifiers,
+                            repeated = key.repeated,
+                            released = key.released
+                        };
+                    }
+                    case Option.None: {}
+                }
+                let mode = self.terminal.inputModes();
+                let binding = self.inputBinding();
+                let bytes = self.inputKeyboard.prepare(proposal, mode, binding.epoch);
+                if rinzu.bytes.length(bytes) != 0 && !self.pending.append(bytes) {
+                    return false;
+                }
+                self.inputKeyboard.accepted(proposal, mode, binding.epoch);
             }
             case textInput.Event.Preedit(value): {
                 let snapshot = self.preedit(value.text, value.selectionLocation, value.selectionLength);
@@ -343,8 +383,19 @@ class Pane {
                 if self.preeditGeneration() == 9223372036854775807 {
                     throw error(1, "text-input publication exhausted");
                 }
-                let bytes = rinzu.string.encodeUtf8(text);
-                if rinzu.bytes.length(bytes) != 0 && !self.pending.append(bytes) {
+                if self.hasInputStream() {
+                    return false;
+                }
+                let mode = self.terminal.inputModes();
+                let bytes = protocols.committed(text, mode);
+                if rinzu.bytes.length(bytes) > 65536 {
+                    let binding = self.inputBinding();
+                    self.inputStream = Option<protocols.Paste>.Some(
+                        value: protocols.Paste.encoded(bytes, mode.generation)
+                    );
+                    self.streamEpoch = binding.epoch;
+                }
+                else if rinzu.bytes.length(bytes) != 0 && !self.pending.append(bytes) {
                     return false;
                 }
                 let cleared = self.clearPreedit();
@@ -388,6 +439,8 @@ class Pane {
             }
         }
         self.reconcileInput();
+        let mode = self.terminal.inputModes();
+        self.inputOwner.releaseReports(rinzu.number.bitAnd(mode.kitty, 2) != 0);
         let result = self.inputOwner.route(
             binding,
             sequence,
@@ -400,6 +453,8 @@ class Pane {
             self.inputSequence = sequence;
         }
         if result == textInput.Disposition.OverflowReset() {
+            self.cancelInputStream();
+            self.inputKeyboard.reset();
             self.inputSequence = 0;
         }
         if result == textInput.Disposition.Full() {
@@ -433,6 +488,7 @@ class Pane {
         if focused != self.inputFocused {
             self.revokeInputFocus(focused, 0);
         }
+        self.reportInputFocus(focused);
         var composition = Option<textInput.Composition>.None();
         if self.inputOwner.composing() {
             composition = self.inputComposition;
@@ -454,16 +510,30 @@ class Pane {
             focused,
             self.renderer.selectionSnapshot(),
             self.renderer.selectionGeneration(),
-            self.fontGeneration()
+            self.fontGeneration(),
+            self.terminal.inputModes()
         );
     }
 
-    private fn revokeInputFocus(self: Pane, focused: Bool, sequence: Int) throws(Error) {
-        if focused {
-            self.inputFocused = true;
+    private fn reportInputFocus(self: Pane, focused: Bool) throws(Error) {
+        if self.permissions.pending() || focused == self.focusReported {
             return;
         }
-        self.inputFocused = focused;
+        let data = protocols.focus(focused, self.terminal.inputModes());
+        if rinzu.bytes.length(data) == 0 {
+            self.focusReported = focused;
+        }
+        else if self.reports.offer(self.latest.generation, data) {
+            self.focusReported = focused;
+            self.flush();
+        }
+    }
+
+    private fn resetInputIngress(self: Pane, sequence: Int) throws(Error) {
+        self.cancelInputStream();
+        self.inputPointer.reset();
+        self.inputScroll.reset();
+        self.inputKeyboard.reset();
         self.inputOwner.reset();
         self.inputSequence = 0;
         self.pending.clear();
@@ -471,12 +541,20 @@ class Pane {
         let cleared = self.clearPreedit();
     }
 
+    private fn revokeInputFocus(self: Pane, focused: Bool, sequence: Int) throws(Error) {
+        self.inputFocused = focused;
+        if focused {
+            return;
+        }
+        if !self.permissions.pending() {
+            self.permissions.revoke();
+        }
+        self.resetInputIngress(sequence);
+    }
+
     private fn rejectNativeInput(self: Pane, sequence: Int) throws(Error) {
-        self.inputOwner.reset();
-        self.inputSequence = 0;
-        self.pending.clear();
-        self.nativeInput.revoke(sequence);
-        let cleared = self.clearPreedit();
+        self.permissions.revoke();
+        self.resetInputIngress(sequence);
         self.message("Text input could not be applied.");
     }
 
@@ -501,8 +579,17 @@ class Pane {
                         self.revokeInputFocus(entered, event.sequence);
                         if entered {
                             self.nativeInput.consumed();
+                        }
+                        if entered {
                             continue;
                         }
+                        break;
+                    }
+                    if packet.kind == 8 && self.inputOwner.composing() {
+                        let discarded = self.output.view.discardMarkedText();
+                        let cancelled = self.routeInput(binding, self.inputSequence + 1, textInput.Event.Cancel());
+                        self.nativeInput.consumed();
+                        self.resetInputIngress(event.sequence);
                         break;
                     }
                     if packet.kind == 13 && self.nativeInput.ownsProjection(packet) {
@@ -521,7 +608,25 @@ class Pane {
                             }
                         }
                     }
-                    switch nativeInput.edit(packet, self.inputComposition) {
+                    self.keyProposal = Option<protocols.Key>.Some(
+                        value: {
+                            code = packet.keyCode,
+                            text = packet.text,
+                            unmodified = packet.unmodified,
+                            source = packet.source,
+                            modifiers = packet.modifiers,
+                            repeated = rinzu.number.bitAnd(packet.flags, 1) != 0,
+                            released = packet.kind == 2
+                        }
+                    );
+                    var editing = Option<textInput.Event>.None();
+                    if packet.kind >= 8 && packet.kind <= 11 {
+                        full = !self.pointerPacket(packet, event.scale);
+                    }
+                    else if !self.inputShortcut(packet) {
+                        editing = nativeInput.edit(packet, self.inputComposition, self.terminal.inputModes());
+                    }
+                    switch editing {
                         case Option.Some(value): {
                             if self.inputSequence == 9223372036854775807 {
                                 throw error(1, "input sequence exhausted");
@@ -533,9 +638,11 @@ class Pane {
                     }
                 }
                 catch errors {
+                    self.keyProposal = Option<protocols.Key>.None();
                     self.rejectNativeInput(event.sequence);
                     break;
                 }
+                self.keyProposal = Option<protocols.Key>.None();
                 if full {
                     break;
                 }
@@ -552,6 +659,13 @@ class Pane {
         if self.closing {
             return;
         }
+        if self.permissions.pending() && event.flags == 12 && event.sequence > self.permissionBarrier {
+            let focusPacket = self.output.view.inputPacket(event);
+            if rinzu.number.bitAnd(focusPacket.flags, 2) == 0 {
+                self.permissions.revoke();
+                let dismissed = self.scope.window.dismissSheet();
+            }
+        }
         let offered = self.nativeInput.offer(event);
         if offered == nativeInput.Ingress.Overflow() {
             self.rejectNativeInput(event.sequence);
@@ -560,6 +674,10 @@ class Pane {
             self.nativeInput.revoke(event.sequence);
         }
         self.drainNativeInput();
+    }
+
+    fn grid(self: Pane) -> geometry.Grid {
+        return self.renderer.grid();
     }
 
     fn dimensions(self: Pane, width: Float, height: Float) -> geometry.Size {
@@ -906,15 +1024,754 @@ class Pane {
         let changed = self.status.setText(value);
     }
 
+    private fn pointerFrame(self: Pane) throws(Error) -> vt.Frame {
+        switch self.renderer.visibleFrame() {
+            case Option.Some(value): {
+                return value;
+            }
+            case Option.None: {
+                return self.frame();
+            }
+        }
+    }
+
+    fn scrollHistory(self: Pane, rows: Int) throws(Error) -> Bool {
+        if self.closing || !self.ready {
+            return false;
+        }
+        let previous = self.terminal.viewportRows();
+        let current = self.terminal.scrollViewport(previous + rows);
+        if current == previous {
+            return false;
+        }
+        self.latest = self.terminal.frame();
+        let changed = self.renderer.reveal(self.latest);
+        let requested = self.output.invalidate();
+        self.publishNativeInput();
+        return true;
+    }
+
+    private fn publishPointerSelection(self: Pane, value: Option<vt.SelectionSnapshot>) throws(Error) {
+        if value != Option<vt.SelectionSnapshot>.None() {
+            let changed = self.publishSelection(self.selectionGeneration() + 1, value);
+        }
+    }
+
+    private fn autoScrollSelection(self: Pane) throws(Error) {
+        if self.inputPointer.scheduled || self.inputPointer.scrolling() == 0 || !self.inputPointer.dragging() {
+            return;
+        }
+        self.inputPointer.scheduled = true;
+        var scheduled = false;
+        try {
+            let started = self.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        while !job.isStopping()
+                            && self.inputEligible()
+                            && self.inputPointer.dragging()
+                            && self.inputPointer.scrolling() != 0 {
+                            if !self.scrollHistory(self.inputPointer.scrolling()) {
+                                break;
+                            }
+                            self.publishPointerSelection(
+                                self.inputPointer.tick(self.pointerFrame(), self.renderer.grid())
+                            );
+                            self.publishNativeInput();
+                            await rinzu.timer.sleep(40);
+                        }
+                    }
+                    finally {
+                        self.inputPointer.scheduled = false;
+                    }
+                }
+            );
+            scheduled = true;
+        }
+        finally {
+            if !scheduled {
+                self.inputPointer.scheduled = false;
+            }
+        }
+    }
+
+    private fn acceptScroll(self: Pane, packet: macos.InputPacket, scale: Float) throws(Error) -> Bool {
+        if !self.inputEligible() || !self.inputOwner.acceptsInput() || self.permissions.pending() {
+            return true;
+        }
+        let mode = self.terminal.inputModes();
+        let frame = self.pointerFrame();
+        let grid = self.renderer.grid();
+        let hit = pointer.hit(frame, grid, packet.x, packet.y, scale);
+        if !hit.inside {
+            return true;
+        }
+        if rinzu.number.bitAnd(packet.phase, 16) != 0
+            || (rinzu.number.bitAnd(packet.phase, 1) != 0 && packet.momentum == 0) {
+            self.inputScroll.reset();
+        }
+        let proposal = self.inputScroll.copied();
+        let steps = proposal.add(
+            packet.deltaX,
+            packet.deltaY,
+            rinzu.number.bitAnd(packet.flags, 1) != 0,
+            grid.width,
+            grid.height,
+            packet.phase,
+            packet.momentum
+        );
+        var data = rinzu.bytes.from(b"");
+        let override = rinzu.number.bitAnd(packet.modifiers, 0x20000) != 0;
+        if mode.mouse != 0 && !override {
+            data = pointer.wheel(steps, packet.modifiers, hit, mode);
+        }
+        else if mode.alternate && !override {
+            var parts: List<ByteArray> = [];
+            var count = steps.y;
+            while count != 0 {
+                var code = 126;
+                if count < 0 {
+                    code = 125;
+                    count = count + 1;
+                }
+                else {
+                    count = count - 1;
+                }
+                parts = rinzu.list.append(
+                    parts,
+                    protocols.encode(
+                        {
+                            code = code,
+                            text = "",
+                            unmodified = "",
+                            source = "scroll",
+                            modifiers = 0,
+                            repeated = false,
+                            released = false
+                        },
+                        mode
+                    )
+                );
+            }
+            data = rinzu.bytes.concatAll(parts);
+        }
+        if rinzu.bytes.length(data) != 0 {
+            if self.hasInputStream() || !self.pending.append(data) {
+                return false;
+            }
+        }
+        else if mode.mouse == 0 || override {
+            let scrolled = self.scrollHistory(steps.y);
+        }
+        self.inputScroll = proposal;
+        self.lastWheel = Option<macos.InputPacket>.Some(value: packet);
+        self.lastWheelScale = scale;
+        self.flush();
+        return true;
+    }
+
+    private fn finishScroll(self: Pane) throws(Error) {
+        if self.scrollScheduled || !self.inputScroll.pending() {
+            return;
+        }
+        self.scrollScheduled = true;
+        var scheduled = false;
+        try {
+            let started = self.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        while !job.isStopping() && self.inputEligible() && self.inputScroll.pending() {
+                            switch self.lastWheel {
+                                case Option.Some(packet): {
+                                    let accepted = self.acceptScroll(
+                                        {
+                                            ...packet,
+                                            deltaX = 0.0,
+                                            deltaY = 0.0,
+                                            phase = 0,
+                                            momentum = 0
+                                        },
+                                        self.lastWheelScale
+                                    );
+                                }
+                                case Option.None: {
+                                    self.inputScroll.reset();
+                                }
+                            }
+                            await rinzu.timer.sleep(10);
+                        }
+                    }
+                    finally {
+                        self.scrollScheduled = false;
+                    }
+                }
+            );
+            scheduled = true;
+        }
+        finally {
+            if !scheduled {
+                self.scrollScheduled = false;
+            }
+        }
+    }
+
+    private fn pointerPacket(self: Pane, packet: macos.InputPacket, scale: Float) throws(Error) -> Bool {
+        if packet.kind == 11 {
+            let accepted = self.acceptScroll(packet, scale);
+            if accepted {
+                self.finishScroll();
+            }
+            return accepted;
+        }
+        if !self.inputEligible() || !self.inputOwner.acceptsInput() || self.permissions.pending() {
+            return true;
+        }
+        let frame = self.pointerFrame();
+        let grid = self.renderer.grid();
+        let hit = pointer.hit(frame, grid, packet.x, packet.y, scale);
+        let mode = self.terminal.inputModes();
+        let owns = self.nativeInput.ownsFrame(packet, frame, grid);
+        var link = Option<String>.None();
+        if hit.inside && owns {
+            link = self.terminal.hyperlink(frame.firstRow + hit.row, hit.column, frame.generation, frame.revision);
+        }
+        var cursor = 1;
+        switch link {
+            case Option.Some(uri): {
+                if policy.allowedURL(uri) {
+                    cursor = 2;
+                }
+            }
+            case Option.None: {}
+        }
+        if self.inputPointer.cursorHint(cursor) {
+            let changedCursor = self.output.view.setCursor(cursor);
+        }
+        if packet.kind == 8 && packet.button == 0 && rinzu.number.bitAnd(packet.modifiers, 0x100000) != 0 {
+            switch link {
+                case Option.Some(uri): {
+                    if policy.allowedURL(uri) {
+                        switch self.permissions.begin(
+                            policy.Operation.OpenLink(),
+                            frame.generation,
+                            self.inputEligible()
+                        ) {
+                            case Option.Some(ticket): {
+                                if self.permissions.finish(ticket, self.latest.generation, self.inputEligible(), true) {
+                                    let opened = self.scope.session.openURL(uri);
+                                }
+                            }
+                            case Option.None: {}
+                        }
+                    }
+                }
+                case Option.None: {}
+            }
+            return true;
+        }
+        let override = rinzu.number.bitAnd(packet.modifiers, 0x20000) != 0;
+        if mode.mouse != 0 && !override {
+            let data = pointer.report(packet.kind, packet.button, packet.buttons, packet.modifiers, hit, mode);
+            if rinzu.bytes.length(data) == 0 {
+                return true;
+            }
+            if self.hasInputStream() || !self.pending.append(data) {
+                return false;
+            }
+            self.flush();
+            return true;
+        }
+        if !owns {
+            return true;
+        }
+        if packet.kind == 8 && packet.button == 0 {
+            let began = self.inputPointer.begin(frame, grid, packet.x, packet.y);
+            if began {
+                let cleared = self.clearSelection();
+            }
+        }
+        else if packet.kind == 10 && self.inputPointer.dragging() {
+            self.publishPointerSelection(self.inputPointer.extend(frame, grid, packet.x, packet.y));
+            self.autoScrollSelection();
+        }
+        else if packet.kind == 9 && packet.button == 0 {
+            self.publishPointerSelection(self.inputPointer.finish(frame, grid, packet.x, packet.y));
+        }
+        return true;
+    }
+
+    private fn hasInputStream(self: Pane) -> Bool {
+        switch self.inputStream {
+            case Option.Some(stream): {
+                return true;
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    fn inputEligible(self: Pane) throws(Error) -> Bool {
+        if !self.ready || self.closing || self.ended || !self.nativeInput.focused() {
+            return false;
+        }
+        let state = self.scope.window.state();
+        return rinzu.number.bitAnd(state, macos.windowKey) != 0
+            && rinzu.number.bitAnd(state, macos.windowVisible) != 0
+            && rinzu.number.bitAnd(state, macos.windowMinimized) == 0;
+    }
+
+    fn modalActive(self: Pane) -> Bool {
+        return self.permissions.pending();
+    }
+
+    fn inputStreamActive(self: Pane) -> Bool {
+        return self.hasInputStream() || rinzu.bytes.length(self.streamTail) != 0;
+    }
+
+    fn ptyWrittenBytes(self: Pane) -> Int {
+        return self.terminal.writtenBytes();
+    }
+
+    fn ptyWritesPending(self: Pane) -> Int {
+        return self.terminal.writesPending();
+    }
+
+    private fn cancelInputStream(self: Pane) throws(Error) {
+        switch self.inputStream {
+            case Option.Some(stream): {
+                self.streamTail = stream.cancel();
+            }
+            case Option.None: {}
+        }
+        self.inputStream = Option<protocols.Paste>.None();
+        if rinzu.bytes.length(self.streamTail) == 0 {
+            self.terminal.endInputStream();
+        }
+    }
+
+    private async fn confirmInput(
+        self: Pane,
+        operation: policy.Operation,
+        generation: Int,
+        title: String,
+        message: String,
+        approve: String
+    ) throws(Error) -> Bool {
+        if self.hasInputStream() || rinzu.bytes.length(self.streamTail) != 0 {
+            return false;
+        }
+        switch self.permissions.begin(operation, generation, self.inputEligible()) {
+            case Option.Some(ticket): {
+                self.permissionBarrier = self.scope.session.eventSequence();
+                try {
+                    let process = self.terminal.processSnapshot();
+                    if operation == policy.Operation.ClipboardRead() && !process.echo {
+                        return false;
+                    }
+                    self.terminal.setWritesEnabled(false);
+                    let disabled = self.setInputEnabled(false);
+                    let deadline = rinzu.io.monotonicMillis() + 5000;
+                    while self.terminal.writesPending() != 0 && !self.closing {
+                        if rinzu.io.monotonicMillis() >= deadline {
+                            return false;
+                        }
+                        await rinzu.timer.sleep(5);
+                    }
+                    if self.closing || self.latest.generation != generation {
+                        return false;
+                    }
+                    let written = self.terminal.writtenBytes();
+                    let answer = await self.scope.window.alert(title, message, "Cancel", approve, "");
+                    if self.closing || self.ended {
+                        return false;
+                    }
+                    // makeFirstResponder does not activate a different application.
+                    let focused = self.output.view.focus();
+                    let current = self.terminal.processSnapshot();
+                    let sameProcess = process.childPid == current.childPid
+                        && process.foregroundGroup == current.foregroundGroup;
+                    let echo = operation != policy.Operation.ClipboardRead() || current.echo;
+                    if self.terminal.writtenBytes() != written {
+                        throw error(1, "PTY write occurred while an input sheet was open");
+                    }
+                    return self.permissions.finish(
+                        ticket,
+                        self.latest.generation,
+                        self.inputEligible() && sameProcess && echo,
+                        answer == 2
+                    );
+                }
+                finally {
+                    let revoked = self.permissions.finish(ticket, self.latest.generation, false, false);
+                    if !self.closing && !self.ended {
+                        self.terminal.setWritesEnabled(true);
+                        let enabled = self.setInputEnabled(true);
+                        self.flush();
+                        self.publishNativeInput();
+                    }
+                }
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    async fn pasteText(self: Pane, text: String) throws(Error) -> Bool {
+        if !self.inputEligible()
+            || !self.inputOwner.acceptsInput()
+            || self.permissions.pending()
+            || self.hasInputStream()
+            || rinzu.bytes.length(self.streamTail) != 0 {
+            return false;
+        }
+        let mode = self.terminal.inputModes();
+        let proposal = protocols.Paste.create(text, mode.bracketedPaste, mode.generation);
+        if proposal.done() {
+            return true;
+        }
+        if proposal.risky {
+            let allowed = await self.confirmInput(
+                policy.Operation.Paste(),
+                mode.generation,
+                "Paste into Terminal?",
+                f"This paste contains {proposal.length} bytes and may include line breaks or control characters.",
+                "Paste"
+            );
+            if !allowed {
+                return false;
+            }
+        }
+        if !self.inputEligible() || self.latest.generation != mode.generation {
+            return false;
+        }
+        let current = self.terminal.inputModes();
+        self.inputStream = Option<protocols.Paste>.Some(
+            value: protocols.Paste.create(text, current.bracketedPaste, current.generation)
+        );
+        let binding = self.inputBinding();
+        self.streamEpoch = binding.epoch;
+        self.flush();
+        return true;
+    }
+
+    private fn requestPaste(self: Pane) throws(Error) {
+        if self.pasteScheduled || !self.inputEligible() || self.permissions.pending() {
+            return;
+        }
+        self.pasteScheduled = true;
+        var scheduled = false;
+        try {
+            let started = self.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        if !job.isStopping() && self.inputEligible() && self.inputOwner.acceptsInput() {
+                            let text = self.scope.session.clipboardText();
+                            let pasted = await self.pasteText(text);
+                        }
+                    }
+                    catch errors {
+                        if !job.isStopping() && !self.closing {
+                            self.message("Clipboard text could not be pasted.");
+                        }
+                    }
+                    finally {
+                        self.pasteScheduled = false;
+                    }
+                }
+            );
+            scheduled = true;
+        }
+        finally {
+            if !scheduled {
+                self.pasteScheduled = false;
+            }
+        }
+    }
+
+    fn copySelection(self: Pane) throws(Error) -> Bool {
+        if !self.inputEligible() || self.inputOwner.composing() {
+            return false;
+        }
+        switch self.renderer.selectionSnapshot() {
+            case Option.Some(selection): {
+                var text = self.nativeInput.copy(selection);
+                if text == Option<String>.None()
+                    && selection.generation == self.latest.generation
+                    && selection.revision == self.latest.revision {
+                    switch self.terminal.copyPresented(selection, 1048576) {
+                        case Option.Some(data): {
+                            text = Option<String>.Some(value: rinzu.string.decodeUtf8(data));
+                        }
+                        case Option.None: {}
+                    }
+                }
+                switch text {
+                    case Option.Some(value): {
+                        if rinzu.string.utf8ByteLength(value) > 1048576 {
+                            self.message("Selection exceeds the clipboard limit.");
+                            return false;
+                        }
+                        let copied = self.scope.session.setClipboardText(value);
+                        return true;
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        return false;
+    }
+
+    fn selectAll(self: Pane) throws(Error) -> Bool {
+        if !self.inputEligible() || self.inputOwner.composing() {
+            return false;
+        }
+        switch self.nativeInput.selectAll() {
+            case Option.Some(value): {
+                return self.publishSelection(
+                    self.selectionGeneration() + 1,
+                    Option<terminal.SelectionSnapshot>.Some(value: value)
+                );
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    private fn inputCommand(self: Pane, action: Int) throws(Error) {
+        if action == 5101 {
+            let copied = self.copySelection();
+        }
+        else if action == 5102 {
+            self.requestPaste();
+        }
+        else if action == 5103 {
+            let selected = self.selectAll();
+        }
+    }
+
+    private fn inputShortcut(self: Pane, packet: macos.InputPacket) throws(Error) -> Bool {
+        if packet.kind == 6 && packet.keyType == 0 {
+            if packet.command == "copy:" {
+                self.inputCommand(5101);
+                return true;
+            }
+            if packet.command == "paste:" {
+                self.inputCommand(5102);
+                return true;
+            }
+            if packet.command == "selectAll:" {
+                self.inputCommand(5103);
+                return true;
+            }
+        }
+        if packet.kind != 1 || rinzu.number.bitAnd(packet.modifiers, 0x100000) == 0 {
+            return false;
+        }
+        if packet.keyCode == 8 {
+            self.inputCommand(5101);
+            return true;
+        }
+        if packet.keyCode == 9 {
+            self.inputCommand(5102);
+            return true;
+        }
+        if packet.keyCode == 0 {
+            self.inputCommand(5103);
+            return true;
+        }
+        return false;
+    }
+
+    private fn clipboardReply(self: Pane, request: vt.ProtocolRequest, value: policy.Clipboard, text: String) throws(
+        Error
+    ) {
+        if request.generation != self.latest.generation {
+            return;
+        }
+        let bytes = policy.clipboardReply(value.selection, text, request.stringTerminator);
+        let queued = self.reports.offer(request.generation, bytes);
+    }
+
+    private async fn clipboardRequest(self: Pane, request: vt.ProtocolRequest, value: policy.Clipboard) throws(Error) {
+        var approved = false;
+        var eligible = false;
+        if request.generation == self.latest.generation && self.inputEligible() {
+            let processState = self.terminal.processSnapshot();
+            eligible = !value.query || processState.echo;
+        }
+        if eligible {
+            var operation = policy.Operation.ClipboardWrite();
+            var title = "Allow Clipboard Replacement?";
+            var message = "The terminal program wants to replace the system clipboard.";
+            if value.query {
+                operation = policy.Operation.ClipboardRead();
+                title = "Allow Clipboard Reading?";
+                message = "The terminal program wants to read the system clipboard.";
+            }
+            approved = await self.confirmInput(operation, request.generation, title, message, "Allow");
+        }
+        if request.generation != self.latest.generation || self.closing {
+            return;
+        }
+        if value.query {
+            var text = "";
+            if approved {
+                text = self.scope.session.clipboardText();
+                if rinzu.string.utf8ByteLength(text) > 49140 {
+                    text = "";
+                    self.message("Clipboard exceeds the terminal reply limit.");
+                }
+            }
+            self.clipboardReply(request, value, text);
+        }
+        else if approved {
+            let replaced = self.scope.session.setClipboardText(value.text);
+        }
+        self.flush();
+    }
+
+    private fn drainRequests(self: Pane) throws(Error) {
+        var pending = self.terminal.request();
+        while pending != Option<vt.ProtocolRequest>.None() {
+            switch pending {
+                case Option.Some(request): {
+                    self.terminal.acknowledgeRequest();
+                    if request.generation == self.latest.generation
+                        && request.family == vt.Family.Osc()
+                        && request.finalByte == 52 {
+                        try {
+                            let value = policy.clipboard(
+                                util.bytes(request.bytes, 5, rinzu.bytes.length(request.bytes))
+                            );
+                            if self.clipboardScheduled
+                                || self.permissions.pending()
+                                || !self.inputOwner.acceptsInput() {
+                                if value.query {
+                                    self.clipboardReply(request, value, "");
+                                }
+                            }
+                            else {
+                                self.clipboardScheduled = true;
+                                var scheduled = false;
+                                try {
+                                    let started = self.scope.start(
+                                        async fn (job: macos.UiJob) {
+                                            try {
+                                                if !job.isStopping() {
+                                                    await self.clipboardRequest(request, value);
+                                                }
+                                            }
+                                            catch errors {
+                                                if !job.isStopping() && !self.closing {
+                                                    if value.query {
+                                                        self.clipboardReply(request, value, "");
+                                                    }
+                                                    self.flush();
+                                                    self.message("Clipboard access could not be completed.");
+                                                }
+                                            }
+                                            finally {
+                                                self.clipboardScheduled = false;
+                                            }
+                                        }
+                                    );
+                                    scheduled = true;
+                                }
+                                finally {
+                                    if !scheduled {
+                                        self.clipboardScheduled = false;
+                                    }
+                                }
+                            }
+                        }
+                        catch errors {
+                            self.message("Invalid clipboard request was ignored.");
+                        }
+                    }
+                }
+                case Option.None: {}
+            }
+            pending = self.terminal.request();
+        }
+    }
+
     fn queuedBytes(self: Pane) -> Int {
         return self.pending.bytes();
     }
 
-    private fn flush(self: Pane) {
-        while self.ready && self.inputOwner.acceptsInput() && self.pending.count() != 0 {
-            switch self.terminal.submit(self.pending.first()) {
+    private fn flush(self: Pane) throws(Error) {
+        while self.ready && self.inputOwner.acceptsInput() && !self.closing {
+            var data = self.streamTail;
+            var source = 1;
+            if rinzu.bytes.length(data) == 0 && self.pending.count() != 0 {
+                data = self.pending.first();
+                source = 2;
+            }
+            if rinzu.bytes.length(data) == 0 {
+                switch self.inputStream {
+                    case Option.Some(stream): {
+                        let binding = self.inputBinding();
+                        if stream.generation != self.latest.generation || self.streamEpoch != binding.epoch {
+                            self.cancelInputStream();
+                            continue;
+                        }
+                        if stream.done() {
+                            self.inputStream = Option<protocols.Paste>.None();
+                            self.terminal.endInputStream();
+                            continue;
+                        }
+                        switch self.terminal.beginInputStream() {
+                            case pty.Admission.Accepted(id): {}
+                            case pty.Admission.Full: {
+                                return;
+                            }
+                            case pty.Admission.Unavailable: {
+                                return;
+                            }
+                            case pty.Admission.InvalidSize: {
+                                throw error(1, "invalid input stream admission");
+                            }
+                        }
+                        data = stream.first();
+                        source = 3;
+                    }
+                    case Option.None: {}
+                }
+            }
+            if rinzu.bytes.length(data) == 0 {
+                data = self.reports.first(self.latest.generation);
+                source = 4;
+            }
+            if rinzu.bytes.length(data) == 0 {
+                self.message("");
+                return;
+            }
+            switch self.terminal.submit(data) {
                 case pty.Admission.Accepted(sequence): {
-                    self.pending.accepted();
+                    if source == 1 {
+                        self.streamTail = rinzu.bytes.from(b"");
+                        self.terminal.endInputStream();
+                    }
+                    if source == 2 {
+                        self.pending.accepted();
+                    }
+                    if source == 3 {
+                        switch self.inputStream {
+                            case Option.Some(stream): {
+                                stream.accepted();
+                            }
+                            case Option.None: {
+                                throw error(1, "input stream lost its owner");
+                            }
+                        }
+                    }
+                    if source == 4 {
+                        self.reports.accepted();
+                    }
                 }
                 case pty.Admission.Full: {
                     return;
@@ -931,9 +1788,6 @@ class Pane {
                 }
             }
         }
-        if self.ready && self.pending.count() == 0 {
-            self.message("");
-        }
     }
 
     fn submit(self: Pane, data: ByteArray) {
@@ -941,6 +1795,7 @@ class Pane {
             || self.closing
             || !self.inputOwner.acceptsInput()
             || self.inputOwner.composing()
+            || self.hasInputStream()
             || rinzu.bytes.length(data) == 0 {
             return;
         }
@@ -976,6 +1831,7 @@ class Pane {
                     case pty.Event.Output(chunk): {
                         if !job.isStopping() {
                             self.render();
+                            self.drainRequests();
                             self.flush();
                             self.drainNativeInput();
                         }
@@ -1025,6 +1881,19 @@ class Pane {
     }
 
     fn stop(self: Pane) throws(Error) {
+        self.permissions.close();
+        self.reports.clear();
+        self.inputPointer.reset();
+        self.inputScroll.reset();
+        self.inputKeyboard.reset();
+        switch self.inputStream {
+            case Option.Some(stream): {
+                let tail = stream.cancel();
+            }
+            case Option.None: {}
+        }
+        self.inputStream = Option<protocols.Paste>.None();
+        self.streamTail = rinzu.bytes.from(b"");
         if !self.closing {
             self.closing = true;
             self.environment.close();
@@ -1048,6 +1917,9 @@ class Pane {
         }
         else if event.kind == macos.eventQuitRequested {
             self.stop();
+        }
+        else if event.kind == macos.eventAction && event.windowId == self.scope.windowId {
+            self.inputCommand(event.action);
         }
         else if event.windowId == self.scope.windowId {
             if event.kind == macos.eventCloseRequested {
@@ -1115,6 +1987,16 @@ class Pane {
         body: fn (Pane) -> Future<Unit>
     ) {
         let scope = app.primary;
+        let bar = scope.menu("Main");
+        let appMenu = scope.menu("Rinzu Terminal");
+        let quit = appMenu.addStandard("Quit Rinzu Terminal", macos.commandQuit, "q", macos.modifierCommand);
+        let editMenu = scope.menu("Edit");
+        let copy = editMenu.addAction("Copy", 5101, "c", macos.modifierCommand);
+        let paste = editMenu.addAction("Paste", 5102, "v", macos.modifierCommand);
+        let selectAll = editMenu.addAction("Select All", 5103, "a", macos.modifierCommand);
+        let appAdded = bar.addSubmenu(appMenu);
+        let editAdded = bar.addSubmenu(editMenu);
+        let installedMenu = scope.window.setMenu(bar);
         let observing = scope.session.observeEnvironment(true);
         let device = scope.session.device();
         let renderer = painting.Renderer.withConfiguration(scope.session, device, settings);
@@ -1131,6 +2013,7 @@ class Pane {
             );
             let minimum = scope.window.setMinimumContentSize(520.0, 300.0);
             let session = terminal.Session.create(spec);
+            session.captureInputRequests(true);
             var started = false;
             try {
                 let initialFrame = session.frame();
@@ -1143,8 +2026,28 @@ class Pane {
                     pending: keyboard.Queue.create(),
                     inputOwner: textInput.Authority.create(output.view.identity()),
                     nativeInput: nativeInput.NativeInput.create(output.view),
+                    inputKeyboard: protocols.Keyboard.create(),
+                    keyProposal: Option<protocols.Key>.None(),
+                    permissions: policy.Authority.create(
+                        output.view.identity(),
+                        session.sessionId(),
+                        initialFrame.generation
+                    ),
+                    reports: policy.Reports.create(),
+                    inputPointer: pointer.Pointer.create(),
+                    inputScroll: protocols.Scroll.create(),
+                    inputStream: Option<protocols.Paste>.None(),
+                    streamEpoch: 0,
+                    streamTail: rinzu.bytes.from(b""),
+                    clipboardScheduled: false,
+                    pasteScheduled: false,
+                    scrollScheduled: false,
+                    lastWheel: Option<macos.InputPacket>.None(),
+                    lastWheelScale: 1.0,
                     inputComposition: Option<textInput.Composition>.None(),
                     inputFocused: false,
+                    focusReported: false,
+                    permissionBarrier: 0,
                     inputSequence: 0,
                     inputFrameGeneration: initialFrame.generation,
                     contentId: content.identity(),
@@ -1242,14 +2145,28 @@ async fn title(session: macos.Session, developmentRoot: String) -> String {
     throw error(1, "invalid terminal title resource");
 }
 
+async fn shellForWindow(session: macos.Session, size: geometry.Size, inherited: Option<ByteArray>) throws(Error)
+    -> pty.LaunchSpec {
+    var root = rinzu.process.setting("RINZU_TERMINAL_RESOURCE_ROOT", rinzu.process.setting("PWD", "/"));
+    switch session.resourceRoot() {
+        case Option.Some(bundled): {
+            root = bundled;
+        }
+        case Option.None: {}
+    }
+    let planned = await shellIntegration.launch(root, inherited, size.rows, size.columns);
+    return planned.spec;
+}
+
 async fn showWindow(app: macos.UiApplication) {
     let heading = await title(app.session, rinzu.process.setting("RINZU_TERMINAL_RESOURCE_ROOT", "."));
     let changed = app.primary.window.setTitle(heading);
     let width = Float(windowWidth);
     let height = Float(windowHeight);
+    let spec = await shellForWindow(app.session, terminalSize(width, height), Option<ByteArray>.None());
     await withPaneConfigured(
         app,
-        loginShell(terminalSize(width, height)),
+        spec,
         width,
         height,
         configuration.environment(),
@@ -1270,7 +2187,7 @@ export terminal.SearchMatch;
 export terminal.SearchResult;
 export terminal.CellRange;
 export terminal.SelectionSnapshot;
-export loginShell;
+export shellForWindow;
 export title;
 export withPane;
 export withPaneConfigured;
@@ -1282,6 +2199,9 @@ export run;
 export keyboard.Queue;
 export nativeInput.NativeInput;
 export nativeInput.Ingress;
+export protocols.Keyboard;
+export protocols.Scroll;
+export protocols.Paste;
 export document.Document;
 export document.Cluster;
 export document.Builder;
@@ -1343,3 +2263,12 @@ export painting.ShapeEntry;
 export preferences.Preferences;
 export painting.preferencesScene;
 export admission.Scheduler;
+export policy.Authority;
+export policy.Ticket;
+export PermissionOperation;
+export policy.Reports;
+export policy.Report;
+export policy.Clipboard;
+export pointer.Pointer;
+export pointer.Point;
+export pointer.Hit;

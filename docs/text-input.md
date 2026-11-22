@@ -15,9 +15,10 @@ existing legacy SDK key stream. Native input carries the epoch captured by the
 SDK before dispatch and reaches the same authority.
 
 Keys explicitly belong to the terminal, text system or menu. Only terminal-owned
-legacy key-down events reach the encoder. Text-system keys and raw keys during
-composition cannot duplicate committed text. Command keys stay with the menu;
-key releases remain ignored until the mode-aware keyboard protocols are added.
+keys reach the mode-aware encoder. Text-system keys and raw keys during
+composition cannot duplicate committed text. Command keys stay with the menu.
+Releases require explicit opt-in and an admitted matching press; they are
+reported only when the foreground application requests Kitty event types.
 Repeat metadata survives raw-key delivery.
 
 Preedit and cancel affect only rendering. Commit is the only composition event
@@ -79,12 +80,110 @@ source hashes in `tests/macos-sdk.json`. No v0.3.0 push, tag or release has been
 made. The candidate archive hash is qualification metadata, not an available
 public download. Restore the public archive dependency only after publication.
 
+## Mode-aware input and permissions
+
+The VT core exposes an immutable `InputModes`. Rinzu encodes legacy cursor and
+keypad modes, F1–F20, modifyOtherKeys and progressive Kitty flags, including
+alternate keys, repeat/release types and associated text. Native physical-layout
+commits can supply associated text; IME, pending dead keys, Unicode Hex Input
+and non-key insertion remain text commits. A press ledger binds releases to the
+admitted epoch, source and press. Changing modes cannot manufacture an orphan
+release. Large associated-text commits are streamed in bounded frames.
+
+Pointer input shares the presented document and font grid. Wide continuation
+cells select whole graphemes. Source revisions and logical line anchors reject
+stale drags; dragging beyond a vertical edge scrolls history. Precision and
+momentum fractions survive only their gesture and are committed after input
+admission. Shift overrides application mouse capture. SGR pixel reports use
+the event's captured backing scale, floor interior points and clamp edges.
+The alternate screen can translate ordinary wheel input into cursor keys.
+
+Copy reads the presented UTF-16 document, including concealed spaces. History
+selections outside that projection use a bounded Rinzu VT copy that checks the
+source revision and logical anchors and preserves concealment. Paste
+uses at most 8 MiB, emits 16 KiB frames and keeps a single bracketed-paste pair.
+Large or control-bearing content requires confirmation. An exclusive stream
+holds newly generated VT replies until its closing delimiter has entered the
+same FIFO. Cancellation never emits an unmatched closing delimiter.
+
+OSC 52 accepts canonical base64/UTF-8 for supported clipboard selections. Each
+read or write needs its own foreground permission. ECHO-off rejects clipboard
+reads; explicitly approved writes also work in TUIs that disable ECHO. A changed
+process, focus loss, reset, close and expired ownership reject the answer. A cancelled
+read returns an empty reply without reading the clipboard. Replies retain
+their original reset generation and are bounded by 16 frames / 64 KiB.
+
+Before showing an input sheet, both user input and VT replies stop and already
+admitted writes settle. The application verifies that actual written bytes stay
+unchanged while the sheet is open. Generic SDK activation flags distinguish
+the application's own sheet from application deactivation. An event-sequence
+barrier prevents a pre-prompt notification from revoking a later ticket.
+
+OSC 8 links are resolved only from the current presented cell. An explicit
+Command-click can open bounded HTTP, HTTPS or mailto URLs. Terminal output
+alone cannot invoke an external URL.
+
+## Human acceptance
+
+Normal Japanese IME, physical US/JIS/dead-key/Option/Hex Input, VoiceOver and Full
+Keyboard Access remain unverified. The user will perform these checks later.
+The previous manual window expired without completing its input sequence; it
+does not count as a pass.
+
+After formatting and checking the repository, open one isolated signed window:
+
+```sh
+python3 -B tools/test_manual_input.py --rinzu /path/to/rinzu
+```
+
+Follow its changing title: type `ka` and Escape; wait; type `nihon`, Space and
+Return. Check that candidate windows track the caret and that confirming text
+does not also submit the terminal line. The fixture checks exact committed
+bytes and restores its selected input source on teardown.
+
+In the subsequent reading window, inspect `A日😀B` with VoiceOver and Full
+Keyboard Access: text/line navigation, whole-grapheme selection, focus return
+and operation of permission sheets. Also switch the OS input sources to check
+US/JIS punctuation, Option text, dead-key composition and Unicode Hex Input.
+Record the input source, key sequence, displayed result, candidate position
+and spoken output. Turn VoiceOver off, press Control-U, type `done` and Return
+to finish. Restore any OS accessibility settings changed during the check.
+Completion of the runner records delivery and cleanup; human observations
+must be recorded separately. All copied inputs, caches, reports and the bundle
+are removed on completion, timeout or interruption.
+
 The SDK's 49 native cases, ASan/UBSan, source core JIT/AOT, eight unchanged
 examples and local archive distribution probes passed. Human Japanese IME,
 hardware keyboard, VoiceOver and Full Keyboard Access acceptance remain
 separate from synthetic protocol proposals. Synthetic event injection also
 failed to start Kotoeri composition in a standard NSTextView on this machine;
 it cannot be used as evidence of normal IME acceptance.
+
+## Desktop integration checkpoint (2026-11-22)
+
+The extended JIT fixture reached all keyboard, SGR cell/pixel mouse, wide copy,
+OSC 8, ordinary/96 KiB bracketed paste, OSC 52 read/write/cancel, ECHO-off read
+denial, activation loss, reset, concealed offscreen copy, precision scroll,
+outside drag and focus-report checks. Exact bytes were checked through the
+real PTY; denied reads did not access the private OS pasteboard. Its final
+termination test exposed a fixture assumption: on this host, AppKit deferred
+`NSApp.terminate` while a sheet was attached, so no Quit event reached Rinzu.
+
+The fixture now explicitly injects the owned application's termination delegate
+proposal and waits for the real SDK event route to stop the Pane. A separate
+small fixture passed JIT and source/cache-removed relocated signed AOT: the
+pending paste returned false, the sheet settled, and native/PTY/runtime resources
+were zero. This delegate proposal is distinct from normal Quit UI acceptance;
+the existing nine-route desktop matrix exercises normal termination separately.
+The combined extended JIT/AOT run and final product matrix will be repeated
+after the requested scrolling performance work.
+
+```sh
+python3 -B tools/test_interactions.py --rinzu /path/to/rinzu \
+  --sdk /path/to/rinzu-macos
+python3 -B tools/test_interactions.py --rinzu /path/to/rinzu \
+  --sdk /path/to/rinzu-macos --close-sheet-only
+```
 
 ## Native checkpoint validation (2026-11-22)
 

@@ -5,6 +5,6 @@ language = "0.5"
 entry = "src/bridge.rinzu"
 
 [native.platform.macos]
-sources = ["native/desktop_test.m"]
+sources = ["native/desktop_test.m", "native/interactions.m"]
 headers = ["native/desktop_test.h"]
 frameworks = ["AppKit", "QuartzCore"]

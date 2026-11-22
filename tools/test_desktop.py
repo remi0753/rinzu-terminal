@@ -133,6 +133,7 @@ def product_smoke(bundle, work, env):
     report = work / "product.jsonl"
     settings = env | {
         "SHELL": "/bin/zsh",
+        "ZDOTDIR": str(home),
         "RINZU_RESOURCE_REPORT": str(report),
         "RINZU_TERMINAL_RESOURCE_ROOT": str(work / "absent-development-assets"),
         "RINZU_TERMINAL_FONT": json.dumps(
@@ -395,6 +396,11 @@ def main():
             resources(opened_report)
             print("phase3 open AOT " + expected[mode], flush=True)
         product_smoke(product, work, env)
+        run([cli, "bundle-verify", product], work, env)
+        print(
+            "phase5 product resource inventory and signature unchanged after startup",
+            flush=True,
+        )
         print("phase3 JIT/AOT desktop states, output and teardown match", flush=True)
 
 

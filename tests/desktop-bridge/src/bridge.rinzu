@@ -1,4 +1,34 @@
 native {
+    fn quitProposal() -> Int symbol "rinzu_terminal_test_quit_proposal";
+
+    fn transferFocus(pid: Int) -> Int symbol "rinzu_terminal_test_transfer_focus";
+
+    fn interaction(mode: Int) -> Int symbol "rinzu_terminal_test_interaction";
+
+    fn keyboard(
+        kind: Int,
+        code: Int,
+        modifiers: Int,
+        text: ByteArray,
+        length: CSize,
+        unmodified: ByteArray,
+        baseLength: CSize,
+        repeat: Int
+    ) -> Int symbol "rinzu_terminal_test_keyboard";
+
+    fn pointer(
+        kind: Int,
+        x: Float,
+        y: Float,
+        button: Int,
+        modifiers: Int,
+        dx: Float,
+        dy: Float,
+        phase: Int,
+        momentum: Int,
+        precise: Int
+    ) -> Int symbol "rinzu_terminal_test_pointer";
+
     fn postEnvironment(reason: Int) -> Int symbol "rinzu_terminal_test_environment";
 
     fn injectKey(code: Int, modifiers: Int, text: ByteArray, length: CSize, repeat: Int)
@@ -39,3 +69,8 @@ export inputText;
 export captureInput;
 export inputQueue;
 export accessibility;
+export interaction;
+export transferFocus;
+export keyboard;
+export pointer;
+export quitProposal;

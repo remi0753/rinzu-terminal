@@ -21,4 +21,16 @@ int64_t rinzu_terminal_test_input_capture(int64_t index);
 int64_t rinzu_terminal_test_input_queue(void);
 int64_t rinzu_terminal_test_accessibility(int64_t mode);
 
+int64_t rinzu_terminal_test_interaction(int64_t mode);
+int64_t rinzu_terminal_test_transfer_focus(int64_t pid);
+int64_t rinzu_terminal_test_quit_proposal(void);
+int64_t rinzu_terminal_test_keyboard(int64_t kind, int64_t code,
+                                     int64_t modifiers, const uint8_t *text,
+                                     size_t length, const uint8_t *unmodified,
+                                     size_t base_length, int64_t repeat);
+int64_t rinzu_terminal_test_pointer(int64_t kind, double x, double y,
+                                    int64_t button, int64_t modifiers,
+                                    double dx, double dy, int64_t phase,
+                                    int64_t momentum, int64_t precise);
+
 #endif
