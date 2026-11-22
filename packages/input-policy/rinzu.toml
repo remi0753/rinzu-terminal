@@ -1,0 +1,5 @@
+[package]
+name = "rinzu_terminal.input_policy"
+kind = "sdk"
+language = "0.5"
+entry = "src/policy.rinzu"
