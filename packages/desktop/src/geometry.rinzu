@@ -132,8 +132,8 @@ class Grid {
 class Edges {
     private const grid: Grid,
     private const scale: Float,
-    private const horizontal: List<Int>,
-    private const vertical: List<Int>,
+    const horizontal: List<Int>,
+    const vertical: List<Int>,
     private const columns: Int,
     private const rows: Int
 

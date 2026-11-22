@@ -1,10 +1,10 @@
-"""Measure owned native wheel input through the production Pane and real GPU.
+"""Measure native scroll and command response through the production Pane and GPU.
 
 Format/check all repository files before running. Two viewport sizes use four
-warmups, 20 single-row events and a burst of 120 events. An optional Git ref
-replaces production packages only, keeping the same fixture and SDK. Timing
-instrumentation is injected only into disposable copies. It measures GPU
-completion delivery, not optical presentation. Every temporary file is removed.
+warmups, 20 single-row events, a burst of 120 events, 20 echo/command pairs and
+a bulk PTY stream. An optional Git ref replaces production packages only,
+keeping the same fixture and SDK. Instrumentation is injected into disposable
+copies and observes GPU completion delivery. Every temporary file is removed.
 """
 
 import argparse
@@ -27,19 +27,23 @@ def instrument(project):
     text = (
         text.replace(
             "    frames: Int,",
-            "    profilePreparedRow: Int,\n    profilePresentedRow: Int,\n    frames: Int,",
+            "    profilePreparedRow: Int,\n    profilePresentedRow: Int,\n"
+            "    profilePreparedRevision: Int,\n    profilePresentedRevision: Int,\n    frames: Int,",
             1,
         )
         .replace(
             "                            frames: 0,",
             "                            profilePreparedRow: -1,\n"
             "                            profilePresentedRow: -1,\n"
+            "                            profilePreparedRevision: -1,\n"
+            "                            profilePresentedRevision: -1,\n"
             "                            frames: 0,",
             1,
         )
         .replace(
             "                self.frames = self.frames + 1;",
             "                self.profilePresentedRow = self.profilePreparedRow;\n"
+            "                self.profilePresentedRevision = self.profilePreparedRevision;\n"
             "                self.frames = self.frames + 1;",
             1,
         )
@@ -50,7 +54,10 @@ def instrument(project):
     text = source.read_text().replace(
         "                return self.drawRetained(info, batch, previous, target);",
         "                switch self.state.frame() {\n"
-        "                    case Option.Some(profileFrame): { output.profilePreparedRow = profileFrame.firstRow; }\n"
+        "                    case Option.Some(profileFrame): {\n"
+        "                        output.profilePreparedRow = profileFrame.firstRow;\n"
+        "                        output.profilePreparedRevision = profileFrame.revision;\n"
+        "                    }\n"
         "                    case Option.None: {}\n"
         "                }\n"
         "                return self.drawRetained(info, batch, previous, target);",
@@ -85,29 +92,96 @@ def instrument(project):
         1,
     )
     assert "SCROLL-STAGE:" in body
-    source.write_text(text[:start] + body + text[end:])
+    text = text[:start] + body + text[end:]
+    text = text.replace(
+        "    private latest: terminal.Frame,",
+        "    private latest: terminal.Frame,\n    profileOutputBytes: Int,",
+        1,
+    ).replace(
+        "                    latest: initialFrame,",
+        "                    latest: initialFrame,\n                    profileOutputBytes: 0,",
+        1,
+    )
+    text = text.replace(
+        "                    case pty.Event.Output(chunk): {",
+        "                    case pty.Event.Output(chunk): {\n"
+        "                        self.profileOutputBytes = self.profileOutputBytes + rinzu.bytes.length(chunk.data);\n"
+        "                        let profileStart = rinzu.io.monotonicMillis();",
+        1,
+    )
+    output = text.index("                    case pty.Event.Output(chunk): {")
+    end = text.index("                    case pty.Event.ReadEof(", output)
+    body = (
+        text[output:end]
+        .replace(
+            "                            self.render();",
+            "                            self.render();\n"
+            "                            let profileRender = rinzu.io.monotonicMillis();",
+            1,
+        )
+        .replace(
+            "                            self.drainNativeInput();",
+            "                            self.drainNativeInput();\n"
+            '                            rinzu.stdio.writeLine(f"PTY-CALLBACK:{profileRender - profileStart}:'
+            '{rinzu.io.monotonicMillis() - profileRender}");',
+            1,
+        )
+    )
+    assert "PTY-CALLBACK:" in body
+    source.write_text(text[:output] + body + text[end:])
+    source = project / "packages/terminal-session/src/session.rinzu"
+    text = "import rinzu.io;\nimport rinzu.stdio;\n" + source.read_text()
+    text = text.replace(
+        "                    self.core.feed(chunk.data);",
+        "                    let profileStart = rinzu.io.monotonicMillis();\n"
+        "                    self.core.feed(chunk.data);\n"
+        '                    rinzu.stdio.writeLine(f"VT-FEED:{rinzu.bytes.length(chunk.data)}:'
+        '{rinzu.io.monotonicMillis() - profileStart}");',
+        1,
+    )
+    assert "VT-FEED:" in text
+    source.write_text(text)
     source = project / "packages/desktop/src/native-input.rinzu"
     text = source.read_text()
     text = "import rinzu.io;\nimport rinzu.stdio;\n" + text
-    text = text.replace(
-        "        let projected = document.bounded(",
-        "        let profileStart = rinzu.io.monotonicMillis();\n"
-        "        let projected = document.bounded(",
-        1,
-    )
-    document = (
+    compact = "        var compact = Option<document.GridDocument>.None();"
+    original = (
         "        let projected = document.bounded(frame, plan, composition, selection);"
     )
-    assert document in text
+    before, after, publish = (
+        (
+            compact,
+            "        let deviceGrid =",
+            "        let snapshot: macos.InputSnapshot = {",
+        )
+        if compact in text
+        else (
+            original,
+            original + "\n",
+            "        let published = self.view.publishInput(",
+        )
+    )
+    assert before in text and after in text and publish in text
     text = text.replace(
-        document,
-        document + "\n        let profileDocument = rinzu.io.monotonicMillis();",
+        before,
+        "        let profileStart = rinzu.io.monotonicMillis();\n" + before,
         1,
     )
+    if before == original:
+        text = text.replace(
+            after,
+            after + "        let profileDocument = rinzu.io.monotonicMillis();\n",
+            1,
+        )
+    else:
+        text = text.replace(
+            after,
+            "        let profileDocument = rinzu.io.monotonicMillis();\n" + after,
+            1,
+        )
     text = text.replace(
-        "        let published = self.view.publishInput(",
-        "        let profileSpans = rinzu.io.monotonicMillis();\n"
-        "        let published = self.view.publishInput(",
+        publish,
+        "        let profileSpans = rinzu.io.monotonicMillis();\n" + publish,
         1,
     )
     text = text.replace(
@@ -121,8 +195,33 @@ def instrument(project):
     source.write_text(text)
 
 
+def numeric_lines(output, prefix):
+    return [
+        list(map(int, line[len(prefix) :].split(":")))
+        for line in output.splitlines()
+        if line.startswith(prefix)
+    ]
+
+
+def describe(label, values):
+    values = sorted(values)
+    rank = (95 * len(values) + 99) // 100
+    print(
+        f"{label}: n={len(values)} median={statistics.median(values)} "
+        f"p95={values[rank - 1]} max={values[-1]}"
+    )
+
+
+def stages(output, prefixes):
+    for prefix, fields in prefixes:
+        rows = numeric_lines(output, prefix)
+        assert rows, (prefix, output)
+        for field, values in zip(fields, zip(*rows, strict=True), strict=True):
+            describe(f"{prefix} {field}", values)
+
+
 def summarize(output):
-    assert "SCROLL:END" in output and "SCROLL:resources=0" in output, output
+    assert "BULK:END" in output and "SCROLL:resources=0" in output, output
     rows = [
         line.split(":")
         for line in output.splitlines()
@@ -136,32 +235,33 @@ def summarize(output):
     print(
         next(line for line in output.splitlines() if line.startswith("SCROLL:BEGIN:"))
     )
-    for label, column in (
-        ("model", 0),
-        ("GPU completion", 1),
-        ("last CPU paint", 2),
-        ("last GPU wait", 3),
-    ):
-        values = sorted(row[column] for row in singles)
-        print(
-            f"single-row {label} ms: median={statistics.median(values)} p95={values[18]} max={values[-1]}"
-        )
+    fields = ("model ms", "GPU completion ms", "last CPU paint ms", "last GPU wait ms")
+    for column, label in enumerate(fields):
+        describe(f"single-row {label}", [row[column] for row in singles])
     print("burst 120 [model,total,last paint,GPU,frames,from,to]:", burst[0])
     measured = output.split("SCROLL:BEGIN:", 1)[1].split("SCROLL:END", 1)[0]
-    for prefix in ("SCROLL-STAGE:", "SCROLL-INPUT:"):
-        stages = [
-            list(map(int, line[len(prefix) :].split(":")))
-            for line in measured.splitlines()
-            if line.startswith(prefix)
-        ]
-        assert stages, prefix
-        print(
-            prefix,
-            "count",
-            len(stages),
-            "median ms",
-            [statistics.median(column) for column in zip(*stages, strict=True)],
-        )
+    projection = ("SCROLL-INPUT:", ("document ms", "geometry ms", "SDK publish ms"))
+    stages(
+        measured,
+        (("SCROLL-STAGE:", ("snapshot ms", "reveal ms", "input ms")), projection),
+    )
+    command = output.split("COMMAND:BEGIN", 1)[1].split("COMMAND:END", 1)[0]
+    for name in ("KEY", "COMMAND"):
+        prefix = f"{name}:SAMPLE:single:"
+        assert len(numeric_lines(command, prefix)) == 20, command
+        stages(command, ((prefix, fields),))
+    phase = output.split("BULK:BEGIN", 1)[1].split("BULK:END", 1)[0]
+    bulk = numeric_lines(phase, "BULK:SAMPLE:")
+    assert len(bulk) == 1 and bulk[0][0] >= 65536, phase
+    print("bulk [bytes, key-to-PTY-write ms, command-to-GPU-completion ms]:", bulk[0])
+    stages(
+        phase,
+        (
+            ("VT-FEED:", ("bytes", "parse ms")),
+            ("PTY-CALLBACK:", ("snapshot/render update ms", "requests/input ms")),
+            projection,
+        ),
+    )
 
 
 def main():
@@ -200,6 +300,9 @@ def main():
         )
         for name in (
             "vt/src/frame.rinzu",
+            "vt/src/parser.rinzu",
+            "vt/src/screen.rinzu",
+            "terminal-session/src/session.rinzu",
             "desktop/src/desktop.rinzu",
             "desktop/src/native-input.rinzu",
             "desktop/src/geometry.rinzu",
@@ -230,7 +333,7 @@ def main():
             [args.rinzu, "bundle", fixture, "--output", bundle],
             project,
             env,
-            timeout=1200,
+            timeout=2400,
         )
         runner.run([args.rinzu, "bundle-verify", bundle], project, env)
         shutil.rmtree(project)

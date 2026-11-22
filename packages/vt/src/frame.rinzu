@@ -121,7 +121,7 @@ fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row) -> PaintRo
         }
         x = x + 1;
     }
-    return PaintRow(id: row.id, offset: row.offset, revision: row.revision, cells: cells);
+    return PaintRow(id: row.id, offset: row.offset, revision: row.contentRevision, cells: cells);
 }
 
 fn snapshot(state: model.State) -> Frame {
@@ -155,7 +155,7 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
                     && oldIndex >= 0
                     && oldIndex < rinzu.list.length(frame.rows) {
                     let old = util.get(frame.rows, oldIndex);
-                    if old.id == row.id && old.offset == row.offset && old.revision == row.revision {
+                    if old.id == row.id && old.offset == row.offset && old.revision == row.contentRevision {
                         ready = Option<PaintRow>.Some(value: old);
                     }
                 }

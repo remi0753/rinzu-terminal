@@ -194,6 +194,8 @@ class NativeInput {
     private edgeKey: String,
     private edges: Option<geometry.Edges>,
     private projected: Option<document.Document>,
+    private sourceFrame: Option<vt.Frame>,
+    private const gridCache: document.GridCache,
     private const projections: util.Ring<ProjectionMeta>,
     draining: Bool
 
@@ -209,6 +211,8 @@ class NativeInput {
             edgeKey: "",
             edges: Option<geometry.Edges>.None(),
             projected: Option<document.Document>.None(),
+            sourceFrame: Option<vt.Frame>.None(),
+            gridCache: document.GridCache.create(),
             projections: util.Ring<ProjectionMeta>.create(64),
             draining: false
         );
@@ -268,11 +272,13 @@ class NativeInput {
         self.bytes = 0;
         self.key = "";
         self.projected = Option<document.Document>.None();
+        self.sourceFrame = Option<vt.Frame>.None();
+        self.gridCache.clear();
         self.projections.clear();
     }
 
     fn ownsProjection(self: NativeInput, packet: macos.InputPacket) -> Bool {
-        return packet.revision == self.revision && self.projected != Option<document.Document>.None();
+        return packet.revision == self.revision && self.sourceFrame != Option<vt.Frame>.None();
     }
 
     fn ownsFrame(self: NativeInput, packet: macos.InputPacket, frame: vt.Frame, grid: geometry.Grid) -> Bool {
@@ -293,8 +299,26 @@ class NativeInput {
         return false;
     }
 
+    private fn ownedDocument(self: NativeInput) throws(Error) -> Option<document.Document> {
+        if self.projected == Option<document.Document>.None() {
+            switch self.sourceFrame {
+                case Option.Some(frame): {
+                    let value = document.bounded(
+                        frame,
+                        preedit.PreeditPlan.empty(),
+                        Option<editing.Composition>.None(),
+                        Option<vt.SelectionSnapshot>.None()
+                    );
+                    self.projected = Option<document.Document>.Some(value: value);
+                }
+                case Option.None: {}
+            }
+        }
+        return self.projected;
+    }
+
     fn copy(self: NativeInput, selection: vt.SelectionSnapshot) throws(Error) -> Option<String> {
-        switch self.projected {
+        switch self.ownedDocument() {
             case Option.Some(value): {
                 return document.selectionText(value, selection);
             }
@@ -305,7 +329,7 @@ class NativeInput {
     }
 
     fn selectAll(self: NativeInput) throws(Error) -> Option<vt.SelectionSnapshot> {
-        switch self.projected {
+        switch self.ownedDocument() {
             case Option.Some(value): {
                 if value.limited || value.markedStart >= 0 {
                     return Option<vt.SelectionSnapshot>.None();
@@ -335,7 +359,7 @@ class NativeInput {
         if packet.revision != self.revision {
             return Option<vt.SelectionSnapshot>.None();
         }
-        switch self.projected {
+        switch self.ownedDocument() {
             case Option.Some(value): {
                 if value.limited || value.markedStart >= 0 {
                     return Option<vt.SelectionSnapshot>.None();
@@ -405,102 +429,150 @@ class NativeInput {
             let acknowledged = self.view.acknowledgeInput(binding.epoch, self.acknowledged);
             return;
         }
-        let projected = document.bounded(frame, plan, composition, selection);
+        var compact = Option<document.GridDocument>.None();
+        if composition == Option<editing.Composition>.None() || plan.frame == Option<vt.Frame>.None() {
+            compact = self.gridCache.project(frame, selection);
+        }
+        var projected = Option<document.Document>.None();
+        if compact == Option<document.GridDocument>.None() {
+            projected = Option<document.Document>.Some(value: document.bounded(frame, plan, composition, selection));
+        }
         let deviceGrid = self.deviceEdges(frame, grid, scale);
         var caret = deviceGrid.cell(frame.cursor.row, frame.cursor.column, 1);
         caret = {
             ...caret,
             width = util.minimum(caret.width, util.maximum(1, geometry.pixel(scale)))
         };
-        var inputStart = projected.cursor;
+        var text = "";
+        var selectedStart = 0;
+        var selectedLength = 0;
+        var markedStart = -1;
+        var markedLength = 0;
+        var inputStart = 0;
         var inputLength = 0;
-        if projected.markedStart >= 0 {
-            inputStart = projected.selectedStart;
-            inputLength = projected.selectedLength;
-            caret = plan.caret(grid, scale);
-        }
-        let spans: List<macos.InputSpan> = rinzu.list.map(
-            projected.clusters,
-            fn (item: document.Cluster) -> macos.InputSpan {
-                let rect = deviceGrid.cell(item.row, item.column, item.columns);
-                return {
-                    start = item.start,
-                    length = item.length,
-                    x = Float(rect.x) / scale,
-                    y = Float(rect.y) / scale,
-                    width = Float(rect.width) / scale,
-                    height = Float(rect.height) / scale,
-                    line = item.row
-                };
+        switch compact {
+            case Option.Some(value): {
+                text = value.text;
+                selectedStart = value.selectedStart;
+                selectedLength = value.selectedLength;
+                inputStart = value.cursor;
             }
-        );
+            case Option.None: {}
+        }
+        var spans: List<macos.InputSpan> = [];
+        switch projected {
+            case Option.Some(value): {
+                text = value.text;
+                selectedStart = value.selectedStart;
+                selectedLength = value.selectedLength;
+                markedStart = value.markedStart;
+                markedLength = value.markedLength;
+                inputStart = value.cursor;
+                if markedStart >= 0 {
+                    inputStart = selectedStart;
+                    inputLength = selectedLength;
+                    caret = plan.caret(grid, scale);
+                }
+                spans = rinzu.list.map(
+                    value.clusters,
+                    fn (item: document.Cluster) -> macos.InputSpan {
+                        let rect = deviceGrid.cell(item.row, item.column, item.columns);
+                        return {
+                            start = item.start,
+                            length = item.length,
+                            x = Float(rect.x) / scale,
+                            y = Float(rect.y) / scale,
+                            width = Float(rect.width) / scale,
+                            height = Float(rect.height) / scale,
+                            line = item.row
+                        };
+                    }
+                );
+            }
+            case Option.None: {}
+        }
         if self.revision == 9223372036854775807 {
             throw error(1, "input snapshot revision exhausted");
         }
         let next = self.revision + 1;
-        let published = self.view.publishInput(
-            {
-                epoch = binding.epoch,
-                revision = next,
-                ack = self.acknowledged,
-                text = projected.text,
-                selectedStart = projected.selectedStart,
-                selectedLength = projected.selectedLength,
-                inputStart = inputStart,
-                inputLength = inputLength,
-                markedStart = projected.markedStart,
-                markedLength = projected.markedLength,
-                caretX = Float(caret.x) / scale,
-                caretY = Float(caret.y) / scale,
-                caretWidth = Float(caret.width) / scale,
-                caretHeight = Float(caret.height) / scale,
-                spans = spans,
-                enabled = enabled,
-                focused = focused,
-                raw = false,
-                rawModifiers = 0x140000,
-                rawCodes = [
-                    36,
-                    48,
-                    51,
-                    53,
-                    76,
-                    123,
-                    124,
-                    125,
-                    126,
-                    115,
-                    119,
-                    114,
-                    117,
-                    116,
-                    121,
-                    122,
-                    120,
-                    99,
-                    118,
-                    96,
-                    97,
-                    98,
-                    100,
-                    101,
-                    109,
-                    103,
-                    111,
-                    105,
-                    107,
-                    113,
-                    106,
-                    64,
-                    79,
-                    80,
-                    90
-                ]
+        let snapshot: macos.InputSnapshot = {
+            epoch = binding.epoch,
+            revision = next,
+            ack = self.acknowledged,
+            text = text,
+            selectedStart = selectedStart,
+            selectedLength = selectedLength,
+            inputStart = inputStart,
+            inputLength = inputLength,
+            markedStart = markedStart,
+            markedLength = markedLength,
+            caretX = Float(caret.x) / scale,
+            caretY = Float(caret.y) / scale,
+            caretWidth = Float(caret.width) / scale,
+            caretHeight = Float(caret.height) / scale,
+            spans = spans,
+            enabled = enabled,
+            focused = focused,
+            raw = false,
+            rawModifiers = 0x140000,
+            rawCodes = [
+                36,
+                48,
+                51,
+                53,
+                76,
+                123,
+                124,
+                125,
+                126,
+                115,
+                119,
+                114,
+                117,
+                116,
+                121,
+                122,
+                120,
+                99,
+                118,
+                96,
+                97,
+                98,
+                100,
+                101,
+                109,
+                103,
+                111,
+                105,
+                107,
+                113,
+                106,
+                64,
+                79,
+                80,
+                90
+            ]
+        };
+        switch compact {
+            case Option.Some(value): {
+                let published = self.view.publishGridInput(
+                    snapshot,
+                    {
+                        xEdges = deviceGrid.horizontal,
+                        yEdges = deviceGrid.vertical,
+                        scale = scale,
+                        lines = value.lines
+                    }
+                );
             }
-        );
+            case Option.None: {
+                let published = self.view.publishInput(snapshot);
+            }
+        }
         self.revision = next;
         self.key = key;
-        self.projected = Option<document.Document>.Some(value: projected);
+        self.projected = projected;
+        self.sourceFrame = Option<vt.Frame>.Some(value: frame);
         if self.projections.count == self.projections.capacity {
             self.projections.drop();
         }

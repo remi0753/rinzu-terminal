@@ -615,6 +615,56 @@ fn test_cached_frame_matches_fresh_scroll_mutation_color_resize_and_reset() {
     }
 }
 
+fn test_ascii_runs_match_bytewise_vt_state() throws(Error) {
+    for text in [
+        "\u{600}abcdefghijklmnopqrs\u{301}日😀\r\nmore printable ASCII",
+        "日😀日😀日\u{1b}[1;2Habcdefgh\u{1b}[2;1H日😀\u{1b}[2;1Habcdefghi",
+        "\u{1b}[?69h\u{1b}[2;8sabcdefghijklmnopqrstu\u{1b}[?7lmore text without wrap",
+        "\u{1b}[4h\u{1b}[31;44mabcdefghij\u{1b}[4l\u{1b}(0lqqqqqqqqqk\u{1b}(Babcdefghij",
+        "\u{1b}]133;A\u{7}\u{1b}[1\"qprotected text across rows\u{1b}]8;;https://example.com\u{7}hyperlink text"
+    ] {
+        let grouped = Terminal.create(3, 10);
+        let bytewise = Terminal.create(3, 10);
+        try {
+            let bytes = rinzu.string.encodeUtf8(text);
+            grouped.feed(bytes);
+            var index = 0;
+            while index < rinzu.bytes.length(bytes) {
+                bytewise.feed(rinzu.bytes.from([CUInt8(util.byte(bytes, index))]));
+                index = index + 1;
+            }
+            grouped.finish();
+            bytewise.finish();
+            rinzu.testing.assertEqual<ByteArray>(grouped.snapshot(), bytewise.snapshot(), text);
+        }
+        finally {
+            grouped.close();
+            bytewise.close();
+        }
+    }
+}
+
+fn test_full_width_scroll_preserves_paint_revision_and_marks_wire_damage() throws(Error) {
+    let state = model.State.create(settings.Config.standard(3, 12));
+    let parser = parsing.Parser.create(state);
+    parser.feed(rinzu.bytes.from(b"one\r\ntwo\r\nthree"));
+    let before = painting.snapshot(state);
+    let moved = util.get(before.rows, 1);
+    parser.feed(rinzu.bytes.from(b"\r\n"));
+    let after = painting.cachedSnapshot(state, Option<painting.Frame>.Some(value: before));
+    let first = util.get(after.rows, 0);
+    let screen = state.screen();
+    let firstStorage = screen.row(0);
+    rinzu.testing.assertTrue(
+        after.firstRow == before.firstRow + 1
+            && first.id == moved.id
+            && first.revision == moved.revision
+            && first.cells == moved.cells,
+        "moving a whole row preserves its paint content"
+    );
+    rinzu.testing.assertTrue(firstStorage.revision > before.revision, "wire damage includes the destination row");
+}
+
 export settings.Config;
 export InputModes;
 export settings.Stats;

@@ -1,4 +1,4 @@
-// AOT performance fixture for the real Pane, SDK ingress and Metal surface.
+// AOT performance fixture for the real Pane, SDK ingress, PTY and Metal surface.
 import rinzu.bytes;
 import rinzu.io;
 import rinzu.json;
@@ -18,16 +18,29 @@ fn expect(value: Bool, message: String) {
     }
 }
 
-fn ready(pane: desktop.Pane) -> Bool {
+fn containsText(pane: desktop.Pane, needle: String, cursorOnly: Bool) -> Bool {
     let frame = pane.frame();
-    for row in frame.rows {
-        var text = "";
-        for cell in row.cells {
-            text = f"{text}{cell.text}";
+    let end = rinzu.list.length(frame.rows);
+    var index = end - 1;
+    var first = end - 4;
+    if cursorOnly {
+        index = frame.cursor.row;
+        first = index;
+    }
+    while index >= 0 && index >= first {
+        switch rinzu.list.get(frame.rows, index) {
+            case Option.Some(row): {
+                var text = "";
+                for cell in row.cells {
+                    text = f"{text}{cell.text}";
+                }
+                if rinzu.string.find(text, needle, 0) != Option<Int>.None() {
+                    return true;
+                }
+            }
+            case Option.None: {}
         }
-        if rinzu.string.find(text, "SCROLL-READY", 0) != Option<Int>.None() {
-            return true;
-        }
+        index = index - 1;
     }
     return false;
 }
@@ -38,7 +51,10 @@ fn firstRow(pane: desktop.Pane) -> Int {
 }
 
 fn waiting(pane: desktop.Pane) -> Bool {
-    return pane.output.drawing || pane.output.profilePresentedRow != firstRow(pane);
+    let frame = pane.frame();
+    return pane.output.drawing
+        || pane.output.profilePresentedRow != frame.firstRow
+        || pane.output.profilePresentedRevision != frame.revision;
 }
 
 async fn idle(pane: desktop.Pane) throws(Error) {
@@ -80,10 +96,87 @@ async fn measure(pane: desktop.Pane, kind: String, count: Int) throws(Error) {
     );
 }
 
+fn press(code: Int, text: String) {
+    let data = rinzu.string.encodeUtf8(text);
+    let length = rinzu.bytes.byteLength(data);
+    expect(fixture.keyboard(0, code, 0, data, length, data, length, 0) == 0, "owned native key packet");
+}
+
+async fn waitText(pane: desktop.Pane, text: String, deadline: Int, after: Int) throws(Error) {
+    var checked = after;
+    while true {
+        let frame = pane.frame();
+        let revision = frame.revision;
+        if revision > checked {
+            if containsText(pane, text, after >= 0) {
+                return;
+            }
+            checked = revision;
+        }
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, f"output marker missing: {text}");
+        await rinzu.timer.sleep(1);
+    }
+}
+
+async fn command(pane: desktop.Pane, kind: String, sequence: Int) throws(Error) {
+    await idle(pane);
+    let beforeKey = pane.frame();
+    let keyStart = rinzu.io.monotonicMillis();
+    press(6, "z");
+    await waitText(pane, "RZ>z", keyStart + 30000, beforeKey.revision);
+    let echoModel = rinzu.io.monotonicMillis() - keyStart;
+    await idle(pane);
+    let echoTotal = rinzu.io.monotonicMillis() - keyStart;
+    rinzu.stdio.writeLine(
+        f"KEY:SAMPLE:{kind}:{echoModel}:{echoTotal}:{pane.output.paintMillis}:{pane.output.gpuMillis}"
+    );
+    let returnStart = rinzu.io.monotonicMillis();
+    press(36, "\r");
+    await waitText(pane, f"ACK-{sequence}:z", returnStart + 30000, -1);
+    let commandModel = rinzu.io.monotonicMillis() - returnStart;
+    await idle(pane);
+    let commandTotal = rinzu.io.monotonicMillis() - returnStart;
+    rinzu.stdio.writeLine(
+        f"COMMAND:SAMPLE:{kind}:{commandModel}:{commandTotal}:{pane.output.paintMillis}:{pane.output.gpuMillis}"
+    );
+}
+
+async fn bulk(pane: desktop.Pane) throws(Error) {
+    await idle(pane);
+    let beforeKey = pane.frame();
+    press(3, "f");
+    await waitText(pane, "RZ>f", rinzu.io.monotonicMillis() + 30000, beforeKey.revision);
+    let received = pane.profileOutputBytes;
+    let start = rinzu.io.monotonicMillis();
+    let deadline = start + 30000;
+    press(36, "\r");
+    while pane.profileOutputBytes < received + 4096 {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "bulk output did not start");
+        await rinzu.timer.sleep(1);
+    }
+    expect(!containsText(pane, "BULK-DONE", false), "bulk output ended before the input probe");
+    let written = pane.ptyWrittenBytes();
+    let inputStart = rinzu.io.monotonicMillis();
+    press(7, "x");
+    while pane.ptyWrittenBytes() <= written {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "key was not written during bulk output");
+        await rinzu.timer.sleep(1);
+    }
+    let writtenMillis = rinzu.io.monotonicMillis() - inputStart;
+    await waitText(pane, "BULK-DONE", deadline, -1);
+    await idle(pane);
+    rinzu.stdio.writeLine(
+        f"BULK:SAMPLE:{pane.profileOutputBytes - received}:{writtenMillis}:{rinzu.io.monotonicMillis() - start}"
+    );
+    press(36, "\r");
+    await waitText(pane, "BULK-INPUT:x", deadline, -1);
+    await idle(pane);
+}
+
 async fn drive(pane: desktop.Pane) throws(Error) {
     try {
         let deadline = rinzu.io.monotonicMillis() + 30000;
-        while !pane.ready || !ready(pane) || fixture.inputQueue() != 0 {
+        while !pane.ready || !containsText(pane, "SCROLL-READY", false) || fixture.inputQueue() != 0 {
             expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "scroll fixture did not start");
             await rinzu.timer.sleep(5);
         }
@@ -106,6 +199,31 @@ async fn drive(pane: desktop.Pane) throws(Error) {
         await measure(pane, "burst", 120);
         expect(fixture.inputQueue() == 0, "scroll ingress remained queued");
         rinzu.stdio.writeLine("SCROLL:END");
+        let bottom = pane.scrollHistory(-1024);
+        await idle(pane);
+        let focusDeadline = rinzu.io.monotonicMillis() + 10000;
+        var input = pane.output.view.inputState();
+        while !input.focused {
+            expect(rinzu.io.monotonicMillis() < focusDeadline, "keyboard fixture did not focus");
+            await rinzu.timer.sleep(1);
+            input = pane.output.view.inputState();
+        }
+        rinzu.stdio.writeLine("COMMAND:BEGIN");
+        warm = 0;
+        while warm < 4 {
+            warm = warm + 1;
+            await command(pane, "warm", warm);
+        }
+        sample = 0;
+        while sample < 20 {
+            sample = sample + 1;
+            await command(pane, "single", warm + sample);
+        }
+        rinzu.stdio.writeLine("COMMAND:END");
+        rinzu.stdio.writeLine("BULK:BEGIN");
+        await bulk(pane);
+        rinzu.stdio.writeLine("BULK:END");
+        expect(fixture.inputQueue() == 0, "keyboard ingress remained queued");
     }
     finally {
         pane.stop();
@@ -127,7 +245,7 @@ async fn main() {
             arguments: [
                 "-df",
                 "-c",
-                "printf '\\033[?25l'; for ((i=0;i<600;i++)); do printf 'ROW-%04d abcdefghijklmnopqrstuvwxyz 0123456789 日😀 ABCDEFGHIJKLMNOPQRSTUVWXYZ\\r\\n' $i; done; printf 'SCROLL-%s\\r\\n' READY; IFS= read -r value"
+                "printf '\\033[?25l'; for ((i=0;i<600;i++)); do printf 'ROW-%04d abcdefghijklmnopqrstuvwxyz 0123456789 日😀 ABCDEFGHIJKLMNOPQRSTUVWXYZ\\r\\n' $i; done; printf 'SCROLL-%s\\r\\nRZ>' READY; count=0; while IFS= read -r value; do if [[ $value == f ]]; then for ((i=0;i<900;i++)); do printf 'BULK-%04d abcdefghijklmnopqrstuvwxyz 0123456789 日😀 ABCDEFGHIJKLMNOPQRSTUVWXYZ\\r\\n' $i; done; printf 'BULK-%s\\r\\n' DONE; IFS= read -r pending; printf 'BULK-INPUT:%s\\r\\nRZ>' $pending; else ((++count)); printf 'ACK-%d:%s\\r\\nRZ>' $count $value; fi; done"
             ],
             environment: [
                 pty.EnvEntry(name: "HOME", value: home),

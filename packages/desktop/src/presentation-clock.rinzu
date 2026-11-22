@@ -26,8 +26,8 @@ fn first(a: Int, b: Int) -> Int {
 fn blinking(frame: terminal.Frame) -> Bool {
     for row in frame.rows {
         for cell in row.cells {
-            let ink = (cell.text != "" && cell.text != " ") || rinzu.number.bitAnd(cell.attrs, 1592) != 0;
-            if ink && rinzu.number.bitAnd(cell.attrs, 64) != 0 && rinzu.number.bitAnd(cell.attrs, 256) == 0 {
+            if rinzu.number.bitAnd(cell.attrs, 320) == 64
+                && ((cell.text != "" && cell.text != " ") || rinzu.number.bitAnd(cell.attrs, 1592) != 0) {
                 return true;
             }
         }

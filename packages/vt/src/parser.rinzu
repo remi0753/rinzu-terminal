@@ -49,6 +49,7 @@ class Parser {
     private const transitions: ByteArray,
     private const onEntry: ByteArray,
     private const onExit: ByteArray,
+    private const printableAscii: ByteArray,
     private const utf8: unicode.Decoder,
     private const header: model.Header,
     private dcs: model.Header,
@@ -74,6 +75,9 @@ class Parser {
             transitions: table.transitions(),
             onEntry: table.onEntry(),
             onExit: table.onExit(),
+            printableAscii: rinzu.bytes.from(
+                b" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+            ),
             utf8: unicode.Decoder.create(),
             header: model.Header.create(),
             dcs: model.Header.create(),
@@ -372,6 +376,31 @@ class Parser {
             let byte = util.byte(data, index);
             index = index + 1;
             if self.state == ground && self.utf8.pending == 0 && util.between(byte, 32, 126) {
+                if length - index >= 7 {
+                    let screen = self.sink.screen();
+                    if screen.acceptsAsciiRun() {
+                        var end = length;
+                        switch rinzu.bytes.findNotAny(data, self.printableAscii, index) {
+                            case Option.Some(stop): {
+                                end = stop;
+                            }
+                            case Option.None: {}
+                        }
+                        if end > index {
+                            screen.printAscii(
+                                self.sink.history,
+                                self.sink.clusters,
+                                data,
+                                index - 1,
+                                end,
+                                self.sink.hyperlink,
+                                self.sink.semantic.phase
+                            );
+                            index = end;
+                            continue;
+                        }
+                    }
+                }
                 self.sink.print(byte);
                 continue;
             }

@@ -51,6 +51,7 @@ class Pane {
     const output: painting.PackedCanvas,
     private const renderer: painting.Renderer,
     private const status: macos.Label,
+    private statusText: String,
     private const terminal: terminal.Session,
     private const pending: keyboard.Queue,
     private const inputOwner: textInput.Authority,
@@ -297,8 +298,11 @@ class Pane {
 
     private fn reconcileInput(self: Pane) throws(Error) {
         let changed = self.inputFrameGeneration != self.latest.generation;
-        let plan = self.renderer.preeditPlan();
-        let stale = self.inputOwner.composing() && plan.frame == Option<terminal.Frame>.None();
+        var stale = false;
+        if self.inputOwner.composing() {
+            let plan = self.renderer.preeditPlan();
+            stale = plan.frame == Option<terminal.Frame>.None();
+        }
         if !changed && stale {
             switch self.inputComposition {
                 case Option.Some(value): {
@@ -613,6 +617,13 @@ class Pane {
                             }
                         }
                     }
+                    if packet.kind >= 8 && packet.kind <= 11 {
+                        if !self.pointerPacket(packet, event.scale) {
+                            break;
+                        }
+                        self.nativeInput.consumed();
+                        continue;
+                    }
                     self.keyProposal = Option<protocols.Key>.Some(
                         value: {
                             code = packet.keyCode,
@@ -625,10 +636,7 @@ class Pane {
                         }
                     );
                     var editing = Option<textInput.Event>.None();
-                    if packet.kind >= 8 && packet.kind <= 11 {
-                        full = !self.pointerPacket(packet, event.scale);
-                    }
-                    else if !self.inputShortcut(packet) {
+                    if !self.inputShortcut(packet) {
                         editing = nativeInput.edit(packet, self.inputComposition, self.terminal.inputModes());
                     }
                     switch editing {
@@ -677,7 +685,7 @@ class Pane {
             let started = self.scope.start(
                 async fn (job: macos.UiJob) {
                     try {
-                        await rinzu.timer.sleep(8);
+                        await rinzu.timer.sleep(2);
                         if !job.isStopping() && !self.closing {
                             self.drainNativeInput();
                         }
@@ -1067,7 +1075,10 @@ class Pane {
     }
 
     private fn message(self: Pane, value: String) {
-        let changed = self.status.setText(value);
+        if value != self.statusText {
+            let changed = self.status.setText(value);
+            self.statusText = value;
+        }
     }
 
     private fn pointerFrame(self: Pane) throws(Error) -> vt.Frame {
@@ -1884,6 +1895,7 @@ class Pane {
             }
             self.terminal.start();
             var done = false;
+            var outputBytes = 0;
             while !done && !job.isStopping() {
                 let event = await self.terminal.nextEvent();
                 switch event {
@@ -1905,6 +1917,13 @@ class Pane {
                             self.drainRequests();
                             self.flush();
                             self.drainNativeInput();
+                            // Bound consecutive output work even when each
+                            // individual read is small and the next is ready.
+                            outputBytes = outputBytes + rinzu.bytes.length(chunk.data);
+                            if outputBytes >= 4096 {
+                                outputBytes = 0;
+                                await rinzu.timer.sleep(0);
+                            }
                         }
                     }
                     case pty.Event.ReadEof(natural): {
@@ -2093,6 +2112,7 @@ class Pane {
                     output: output,
                     renderer: renderer,
                     status: status,
+                    statusText: "Starting the shell…",
                     terminal: session,
                     pending: keyboard.Queue.create(),
                     inputOwner: textInput.Authority.create(output.view.identity()),
@@ -2276,6 +2296,8 @@ export protocols.Keyboard;
 export protocols.Scroll;
 export protocols.Paste;
 export document.Document;
+export document.GridCache;
+export document.GridDocument;
 export document.Cluster;
 export document.Builder;
 export document.RowDocument;

@@ -74,11 +74,11 @@ omitting canonical AX text and rejecting AX selection. It does not truncate a
 surrogate pair or terminate the terminal.
 
 SDK publication is **held by the user**. The seven consumers use the sibling
-checkout `../../rinzuModules/rinzu-macos` at local commit `f4af4b7`, verified by
-`tools/check_macos_sdk.py --require-installed` against the revision and nine
-source hashes in `tests/macos-sdk.json`. No v0.3.0 push, tag or release has been
-made. The candidate archive hash is qualification metadata, not an available
-public download. Restore the public archive dependency only after publication.
+checkout `../../rinzuModules/rinzu-macos` at the revision in `tests/macos-sdk.json`.
+`tools/check_macos_sdk.py --require-installed` verifies the revision and its
+nine source hashes. The ordinary viewport uses shared pixel edges and cached
+UTF-16 row cluster lengths. Active composition uses explicit per-cluster
+geometry so the text system can query the composing ranges and caret.
 
 ## Mode-aware input and permissions
 
