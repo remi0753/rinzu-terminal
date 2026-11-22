@@ -97,8 +97,11 @@ CJK/combining/emoji, backgrounds, synthetic masks, decorations and moving
 selection/search overlays. JIT and relocated source/cache-removed AOT pixels matched, including the existing
 434-mask, text/style, preedit, damage, retry and accessibility-preference corpus.
 Warm caches and zero native/runtime resources were verified. Extended input
-integration passed JIT; its relocated AOT and the final product matrix are still
-being verified.
+integration passed JIT and relocated signed AOT. The ordinary close/quit/cancel
+matrix passed all nine JIT/relocated-AOT/LaunchServices paths, with identical
+state/output and zero PTY/native/runtime resources. The separate source-free
+product bundle passed shell startup, signal teardown, test-code exclusion and
+post-startup resource-inventory/signature verification.
 
 ## Reproduction
 

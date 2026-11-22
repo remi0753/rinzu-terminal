@@ -161,22 +161,25 @@ it cannot be used as evidence of normal IME acceptance.
 
 ## Desktop integration checkpoint (2026-11-22)
 
-The extended JIT fixture reached all keyboard, SGR cell/pixel mouse, wide copy,
-OSC 8, ordinary/96 KiB bracketed paste, OSC 52 read/write/cancel, ECHO-off read
-denial, activation loss, reset, concealed offscreen copy, precision scroll,
-outside drag and focus-report checks. Exact bytes were checked through the
-real PTY; denied reads did not access the private OS pasteboard. Its final
-termination test exposed a fixture assumption: on this host, AppKit deferred
-`NSApp.terminate` while a sheet was attached, so no Quit event reached Rinzu.
+The extended fixture passed JIT and source/cache-removed relocated signed AOT.
+It covers keyboard/release/Kitty/modifyOtherKeys/Unicode, SGR cell/pixel mouse,
+wide copy, OSC 8, ordinary/96 KiB bracketed paste, OSC 52 read/write/cancel,
+ECHO-off read denial, activation loss, reset, concealed offscreen copy,
+precision scroll, outside drag and focus reports. Exact bytes were checked
+through the real PTY; denied reads did not access the private OS pasteboard.
+Native, PTY and runtime resources returned to zero.
 
-The fixture now explicitly injects the owned application's termination delegate
-proposal and waits for the real SDK event route to stop the Pane. A separate
-small fixture passed JIT and source/cache-removed relocated signed AOT: the
-pending paste returned false, the sheet settled, and native/PTY/runtime resources
-were zero. This delegate proposal is distinct from normal Quit UI acceptance;
-the existing nine-route desktop matrix exercises normal termination separately.
-The combined extended JIT/AOT run and final product matrix will be repeated
-after the requested scrolling performance work.
+The termination-while-sheet case injects the owned application's termination
+delegate proposal and waits for the real SDK event route to stop the Pane.
+The pending paste returns false and the sheet settles. This proposal differs
+from normal Quit UI acceptance: AppKit defers `NSApp.terminate` with an attached
+sheet on this host. The ordinary nine-route desktop matrix separately exercises
+normal termination. Its post-optimization JIT, source/cache-removed relocated
+signed AOT and LaunchServices runs passed close/quit/startup-cancel, including
+native text/AX callbacks, resize, fonts, device recovery, synchronized output
+and real Ctrl-C. Canonical state/output matched and PTY/native/runtime resources
+were zero. The independent product bundle passed source-free shell startup,
+signal teardown and unchanged resource-inventory/signature checks.
 
 ```sh
 python3 -B tools/test_interactions.py --rinzu /path/to/rinzu \

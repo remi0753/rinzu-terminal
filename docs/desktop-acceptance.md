@@ -8,17 +8,22 @@ It removes them and verifies removal on success and failure.
 Each isolated unit case checks and compiles its package again. With the local
 debug toolchain, a desktop case takes about two minutes. Each case has a
 five-minute compilation-inclusive limit; the package limit includes that budget
-per declared case plus preparation time, with a minimum of one hour.
+per declared case plus preparation time, with a minimum of one hour. Ordinary
+process invocations allow twenty minutes including checking/compilation. UI
+conditions keep the fixture’s individual bounded deadlines.
 
 ```sh
 rinzu modules sync
-python3 tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu
+python3 -B tools/check_macos_sdk.py --require-installed
+python3 -B tools/test_desktop.py --rinzu /path/to/toolchain/bin/rinzu
 ```
 
 The product, desktop SDK and fixture have separate portable module locks.
-The runner restores their installed sources offline and requires identical
-macOS SDK locator, archive digest and source inventory pins. It does not
-use a local SDK checkout unless `--sdk` is supplied.
+For archive dependencies, the runner restores installed sources offline and
+requires matching SDK pins. A manifest-declared local dependency is copied into
+the isolated workspace; `--sdk` explicitly selects a qualification candidate.
+The current user-held local SDK and nine-file inventory are recorded in
+[text input validation](text-input.md).
 
 To verify an SDK candidate before publishing it:
 
@@ -170,10 +175,36 @@ bundle passed signature/inventory, test-code exclusion, shell-startup and SIGTER
 checks. The unlocked SDK suite passed 71 cases without skips, including frame
 presentation and canvas geometry retry.
 
-The product, desktop SDK and both acceptance fixtures now pin the same public
-v0.1.5 archive and source inventory. Public verification passed all nine scenarios and the separate product bundle
+At that checkpoint, the product, desktop SDK and both acceptance fixtures pinned
+the same public v0.1.5 archive and source inventory. Public verification passed all nine scenarios and the separate product bundle
 using the commands above without `--sdk`. `tools/test_cell_render.py` also passed
 the seven text categories/four styles and 434 masks in JIT and source/cache-removed
 relocated AOT at 1x/2x. Readbacks and warm frames were byte-identical, with no extra
 shaping/rasterization and zero final resources. [Font shaping evidence](rendering.md#font-shaping-validation-2026-11-20)
 records the ownership, bounds and remaining phase 4 gates.
+
+## Input and scrolling checkpoint (2026-11-22)
+
+Local SDK `f4af4b7` remains unpublished at the user's request. After the Rinzu
+scrolling optimization (`dfd17c5`), all nine close/quit/startup-cancel routes
+passed in JIT, source/cache-removed relocated signed AOT and LaunchServices.
+Native text/AX callbacks, editing, 32×99 resize, selection/search/preedit,
+fonts/device recovery, synchronized output, presentation pause/resume, SS3 Up
+and Ctrl-C matched. All PTY/native/runtime resources were zero. The separate
+source-free product passed shell startup, SIGTERM teardown, test-code exclusion
+and post-startup resource-inventory/signature verification.
+
+The native Ctrl-C fixture now identifies physical C (keycode 8), and a raw
+ISIG-disabled PTY read verifies `03` before the flood-interruption test. Its
+previous keycode 0 identifies A and was inconsistent with its control text.
+Prompt failures include cursor, generation, input-binding and queue diagnostics.
+The runner separates JIT and AOT acceptance from preparation so already
+qualified unchanged inputs/results can continue without repeating successful
+checks. Product and fixture builds use independent workspaces when prepared
+concurrently; window executions remain sequential.
+
+The extended permission/keyboard/mouse/paste fixture passed both JIT and
+relocated signed AOT. The independent GPU corpus and 64 scroll states also
+passed JIT/AOT pixel comparison. [Scrolling measurements](scroll-performance.md)
+record timing and remaining CPU cost. These synthetic tests do not replace the
+pending physical-layout, normal IME, VoiceOver or Full Keyboard Access checks.
