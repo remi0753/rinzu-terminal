@@ -346,6 +346,10 @@ class Session {
         }
     }
 
+    fn sessionId(self: Session) -> Int {
+        return self.identity;
+    }
+
     /// Input, paste and VT replies use this one FIFO. An accepted ID has a settlement receipt.
     fn submit(self: Session, data: ByteArray) -> Admission {
         switch self.closed {

@@ -11,7 +11,11 @@ class Session {
     private rows: Int,
     private columns: Int,
     private ended: Bool,
-    private closing: Bool
+    private closing: Bool,
+    private writing: Bool,
+    private outstanding: Int,
+    private written: Int,
+    private streaming: Bool
 
     fn create(spec: pty.LaunchSpec) throws(Error) -> Session {
         let core = vt.Terminal.create(spec.rows, spec.columns);
@@ -25,7 +29,11 @@ class Session {
                 rows: spec.rows,
                 columns: spec.columns,
                 ended: false,
-                closing: false
+                closing: false,
+                writing: true,
+                outstanding: 0,
+                written: 0,
+                streaming: false
             );
         }
         finally {
@@ -40,9 +48,12 @@ class Session {
     }
 
     private fn flushReplies(self: Session) throws(Error) -> pty.Admission {
+        if !self.writing {
+            return pty.Admission.Full();
+        }
         var frame = self.core.reply();
         while rinzu.bytes.length(frame) != 0 {
-            let admission = self.transport.submit(frame);
+            let admission = self.admit(frame);
             switch admission {
                 case pty.Admission.Accepted(id): {
                     self.core.acknowledgeReply();
@@ -62,6 +73,63 @@ class Session {
         return pty.Admission.Accepted(sequence: 0);
     }
 
+    private fn admit(self: Session, data: ByteArray) throws(Error) -> pty.Admission {
+        let result = self.transport.submit(data);
+        switch result {
+            case pty.Admission.Accepted(id): {
+                self.outstanding = self.outstanding + 1;
+            }
+            case pty.Admission.Full: {}
+            case pty.Admission.Unavailable: {}
+            case pty.Admission.InvalidSize: {}
+        }
+        return result;
+    }
+
+    fn sessionId(self: Session) -> Int {
+        return self.transport.sessionId();
+    }
+
+    fn writesPending(self: Session) -> Int {
+        return self.outstanding;
+    }
+
+    fn writtenBytes(self: Session) -> Int {
+        return self.written;
+    }
+
+    /// A sheet is shown only after admitted writes settle. This gate also
+    /// stops parser replies, not just keyboard and paste delivery.
+    fn setWritesEnabled(self: Session, enabled: Bool) throws(Error) {
+        self.writing = enabled;
+        if enabled && !self.closing && !self.ended && !self.streaming {
+            let pending = self.flushReplies();
+        }
+    }
+
+    fn beginInputStream(self: Session) throws(Error) -> pty.Admission {
+        if self.streaming {
+            return pty.Admission.Accepted(sequence: 0);
+        }
+        let pending = self.flushReplies();
+        switch pending {
+            case pty.Admission.Accepted(id): {
+                self.streaming = true;
+            }
+            case pty.Admission.Full: {}
+            case pty.Admission.Unavailable: {}
+            case pty.Admission.InvalidSize: {}
+        }
+        return pending;
+    }
+
+    fn endInputStream(self: Session) throws(Error) {
+        self.streaming = false;
+        if self.writing && !self.closing && !self.ended {
+            let pending = self.flushReplies();
+        }
+    }
+
     /// Keyboard input, paste and generated reports use the PTY's same write FIFO.
     fn submit(self: Session, data: ByteArray) throws(Error) -> pty.Admission {
         if self.closing || self.ended {
@@ -71,10 +139,16 @@ class Session {
         if length == 0 || length > pty.maxBytes {
             return pty.Admission.InvalidSize();
         }
+        if !self.writing {
+            return pty.Admission.Full();
+        }
+        if self.streaming {
+            return self.admit(data);
+        }
         let pending = self.flushReplies();
         switch pending {
             case pty.Admission.Accepted(id): {
-                return self.transport.submit(data);
+                return self.admit(data);
             }
             case pty.Admission.Full: {
                 return pending;
@@ -100,12 +174,17 @@ class Session {
                         panic("PTY output acknowledgement failed");
                     }
                 }
-                if !self.closing {
+                if !self.closing && !self.streaming {
                     let pending = self.flushReplies();
                 }
             }
             case pty.Event.WriteSettled(receipt): {
-                if !self.ended && !self.closing {
+                if self.outstanding < 1 {
+                    throw error(1, "unowned PTY write settlement");
+                }
+                self.outstanding = self.outstanding - 1;
+                self.written = self.written + receipt.written;
+                if !self.ended && !self.closing && !self.streaming {
                     let pending = self.flushReplies();
                 }
             }
@@ -138,7 +217,7 @@ class Session {
         }
         self.rows = rows;
         self.columns = columns;
-        if !self.ended && !self.closing {
+        if !self.ended && !self.closing && !self.streaming {
             let pending = self.flushReplies();
         }
     }
@@ -159,8 +238,28 @@ class Session {
         return self.core.applicationCursor();
     }
 
+    fn inputModes(self: Session) -> vt.InputModes {
+        return self.core.inputModes();
+    }
+
+    fn captureInputRequests(self: Session, enabled: Bool) {
+        self.core.captureInputRequests(enabled);
+    }
+
+    fn processSnapshot(self: Session) -> pty.Snapshot {
+        return self.transport.snapshot();
+    }
+
+    fn hyperlink(self: Session, row: Int, column: Int, generation: Int, revision: Int) -> Option<String> {
+        return self.core.hyperlink(row, column, generation, revision);
+    }
+
     fn scrollViewport(self: Session, rowsBack: Int) -> Int {
         return self.core.scrollViewport(rowsBack);
+    }
+
+    fn viewportRows(self: Session) -> Int {
+        return self.core.viewportRows();
     }
 
     fn geometry(self: Session, width: Int, height: Int) {
@@ -177,6 +276,10 @@ class Session {
 
     fn copy(self: Session, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) -> ByteArray {
         return self.core.copy(startRow, startColumn, endRow, endColumn);
+    }
+
+    fn copyPresented(self: Session, selection: vt.SelectionSnapshot, maximum: Int) throws(Error) -> Option<ByteArray> {
+        return self.core.copyPresented(selection, maximum);
     }
 
     fn search(self: Session, query: ByteArray) -> vt.SearchResult {
@@ -209,6 +312,8 @@ class Session {
 }
 
 export Session;
+export vt.InputModes;
+export pty.Snapshot;
 export vt.Frame;
 export vt.PaintRow;
 export vt.SearchMatch;
