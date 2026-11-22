@@ -73,7 +73,7 @@ omitting canonical AX text and rejecting AX selection. It does not truncate a
 surrogate pair or terminate the terminal.
 
 SDK publication is **held by the user**. The seven consumers use the sibling
-checkout `../../rinzuModules/rinzu-macos` at local commit `a9de29b`, verified by
+checkout `../../rinzuModules/rinzu-macos` at local commit `17e37fa`, verified by
 `tools/check_macos_sdk.py --require-installed` against the revision and nine
 source hashes in `tests/macos-sdk.json`. No v0.3.0 push, tag or release has been
 made. The candidate archive hash is qualification metadata, not an available
@@ -88,7 +88,7 @@ it cannot be used as evidence of normal IME acceptance.
 
 ## Native checkpoint validation (2026-11-22)
 
-The qualified local SDK `a9de29b` passed all 49 native cases, sanitizers,
+The qualified local SDK `17e37fa` passed all 49 native cases, sanitizers,
 source JIT/AOT, eight unchanged examples and archive registration/offline/
 relocation/tamper checks. The application checkpoint passed the complete nine
 real-window cases: JIT, relocated signed AOT and LaunchServices, each with

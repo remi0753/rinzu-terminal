@@ -13,9 +13,11 @@ python3 -B tools/check_macos_sdk.py
 rinzu run .
 ```
 
-The module locks select the published generic macOS SDK v0.2.0 archive. The first
-sync downloads it; subsequent restores can use `rinzu modules sync --offline`.
-The command above verifies all consumer pins and any installed source inventory.
+SDK v0.3.0 publication is held at the user's request. The seven consumers
+currently use the qualified sibling checkout `../../rinzuModules/rinzu-macos`.
+Check out the exact local revision recorded in `tests/macos-sdk.json`; the
+command above verifies its revision and source inventory. The stable public
+release remains v0.2.0, which does not provide the new input interfaces.
 Rinzu checks and compiles the application before opening the window. To see
 compiler timings with the local debug toolchain, run this from the repository:
 
