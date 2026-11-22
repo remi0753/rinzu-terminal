@@ -224,6 +224,13 @@ class Terminal {
         return view.copy(engine.state, startRow, startColumn, endRow, endColumn);
     }
 
+    fn copyPresented(self: Terminal, selection: painting.SelectionSnapshot, maximum: Int) throws(Error) -> Option<
+        ByteArray
+    > {
+        let engine = self.projection();
+        return view.copyPresented(engine.state, selection, maximum);
+    }
+
     fn find(self: Terminal, query: ByteArray) throws(Error) -> ByteArray {
         let engine = self.projection();
         return view.find(engine.state, query);
@@ -634,6 +641,30 @@ fn test_invalid_progress_reset_does_not_enter_desktop_requests() {
                 rinzu.testing.assertTrue(false, "missing valid progress reset request");
             }
         }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn test_displayed_history_copy_preserves_concealment_budget_and_source() {
+    let terminal = Terminal.create(2, 8);
+    try {
+        terminal.feed(rinzu.bytes.from(b"\x1b[8m\xe6\x97\xa5\xf0\x9f\x98\x80\x1b[0mX\r\nsecond\r\nthird"));
+        let selection = terminal.selection(0, 0, 0, 4);
+        rinzu.testing.assertTrue(
+            terminal.copyPresented(selection, 5) == Option<ByteArray>.Some(value: rinzu.bytes.from(b"    X")),
+            "history copy exposes concealed wide cells as displayed spaces"
+        );
+        rinzu.testing.assertTrue(
+            terminal.copyPresented(selection, 4) == Option<ByteArray>.None(),
+            "copy is rejected before exceeding its byte budget"
+        );
+        terminal.feed(rinzu.bytes.from(b"!"));
+        rinzu.testing.assertTrue(
+            terminal.copyPresented(selection, 1024) == Option<ByteArray>.None(),
+            "old logical anchors cannot read a newer document"
+        );
     }
     finally {
         terminal.close();

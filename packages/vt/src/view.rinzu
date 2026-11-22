@@ -176,6 +176,77 @@ fn copy(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> ByteArray {
     return writer.finish();
 }
 
+/// UI copy may span history outside the visible AX document. Preserve the
+/// displayed concealment and stop before allocating beyond the copy budget.
+fn copyPresented(state: model.State, source: painting.SelectionSnapshot, maximum: Int) -> Option<ByteArray> {
+    if maximum < 1 || maximum > 1048576 {
+        throw error(1, "invalid displayed copy budget");
+    }
+    let screen = state.screen();
+    let range = source.range;
+    let rows = historyRows(state, screen) + screen.rows;
+    if source.generation != state.clock.generation
+        || source.revision != state.clock.revision
+        || source.columns != screen.columns
+        || range.startRow < 0
+        || range.startRow > range.endRow
+        || range.endRow >= rows
+        || range.startColumn < 0
+        || range.startColumn >= screen.columns
+        || range.endColumn < 0
+        || range.endColumn >= screen.columns {
+        return Option<ByteArray>.None();
+    }
+    if selectionRange(state, range.startRow, range.startColumn, range.endRow, range.endColumn) != range {
+        return Option<ByteArray>.None();
+    }
+    let writer = wire.Writer.create();
+    var length = 0;
+    var y = range.startRow;
+    while y <= range.endRow {
+        let row = documentRow(state, screen, y);
+        var x = 0;
+        var end = row.extent();
+        if y == range.startRow {
+            x = range.startColumn;
+        }
+        if y == range.endRow {
+            end = util.minimum(end, range.endColumn + 1);
+        }
+        while x < end {
+            let cell = row.cells.at(x);
+            let width = grid.width(cell);
+            if width != grid.continuation {
+                var data = rinzu.bytes.from(b" ");
+                if util.has(cell.style.attrs, 256) {
+                    if width == 2 {
+                        data = rinzu.bytes.from(b"  ");
+                    }
+                }
+                else {
+                    data = glyph(cell);
+                }
+                let amount = rinzu.bytes.length(data);
+                if amount > maximum - length {
+                    return Option<ByteArray>.None();
+                }
+                writer.raw(data);
+                length = length + amount;
+            }
+            x = x + 1;
+        }
+        if y < range.endRow && !joins(row, documentRow(state, screen, y + 1)) {
+            if length == maximum {
+                return Option<ByteArray>.None();
+            }
+            writer.text("\n");
+            length = length + 1;
+        }
+        y = y + 1;
+    }
+    return Option<ByteArray>.Some(value: writer.finish());
+}
+
 type Location = {
     row: Int,
     column: Int,
@@ -601,6 +672,7 @@ export visible;
 export viewport;
 export hyperlink;
 export copy;
+export copyPresented;
 export find;
 export searchResult;
 export selection;
