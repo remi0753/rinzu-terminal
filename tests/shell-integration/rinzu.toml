@@ -1,0 +1,10 @@
+[package]
+name = "rinzu_terminal_shell_acceptance"
+language = "0.5"
+
+[toolchain]
+version = "0.4.0"
+
+[dependencies]
+"rinzu_terminal.shell_integration" = { path = "../../packages/shell-integration" }
+"rinzu_terminal.pty" = { path = "../../packages/pty" }

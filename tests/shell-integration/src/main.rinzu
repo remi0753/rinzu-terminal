@@ -1,0 +1,60 @@
+import rinzu.bytes;
+import rinzu.json;
+import rinzu.list;
+import rinzu.map;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu_terminal.shell_integration as shell;
+import rinzu_terminal.pty as pty;
+
+async fn verify() {
+    let root = rinzu.process.setting("RINZU_TERMINAL_RESOURCE_ROOT", ".");
+    let mode = rinzu.process.setting("RINZU_SHELL_TEST_MODE", "launch");
+    var inherited = Option<ByteArray>.None();
+    switch rinzu.process.environment("RINZU_SHELL_TEST_CWD") {
+        case Option.Some(path): {
+            inherited = Option<ByteArray>.Some(value: rinzu.string.encodeUtf8(path));
+        }
+        case Option.None: {}
+    }
+    let planned = await shell.launch(root, inherited, 24, 80);
+    let spec = planned.spec;
+    var entries: Map<String, rinzu.json.Value> = {};
+    for entry in spec.environment {
+        entries = rinzu.map.insert(entries, entry.name, rinzu.json.text(entry.value));
+    }
+    var arguments: List<rinzu.json.Value> = [];
+    for argument in spec.arguments {
+        arguments = rinzu.list.append(arguments, rinzu.json.text(argument));
+    }
+    let live = pty.resources();
+    if live.sessions != 0 || live.descriptors != 0 || live.children != 0 || live.reactors != 0 || live.waits != 0 {
+        panic("shell startup utilities leaked PTY resources");
+    }
+    rinzu.stdio.writeLine(
+        rinzu.json.stringify(
+            rinzu.json.object(
+                {
+                    "executable": rinzu.json.text(spec.executable), "arguments": rinzu.json.array(
+                        arguments
+                    ), "environment": rinzu.json.object(entries), "cwd": rinzu.json.text(spec.cwd), "login":
+                        rinzu.json.boolean(spec.login), "integrated": rinzu.json.boolean(
+                            planned.integrated
+                        ), "resources": rinzu.json.intValue(
+                            live.sessions + live.descriptors + live.children + live.reactors + live.waits
+                        )
+                }
+            )
+        )
+    );
+}
+
+async fn main() {
+    try {
+        await verify();
+    }
+    catch problems {
+        panic(f"shell acceptance: {problems}");
+    }
+}

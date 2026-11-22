@@ -1,0 +1,2 @@
+__rinzu_terminal_startup_source .zlogin
+__rinzu_terminal_startup_finish

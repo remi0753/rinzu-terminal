@@ -1,0 +1,420 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.json;
+import rinzu.list;
+import rinzu.process;
+import rinzu.string;
+import rinzu.timer;
+import rinzu.testing;
+import rinzu_terminal.pty as pty;
+import "resources.rinzu" as resources;
+
+type Environment = List<pty.EnvEntry>;
+
+class Result {
+    const status: Int,
+    const output: String
+}
+
+class CommandState {
+    done: Bool,
+    timedOut: Bool
+}
+
+async fn deadline(session: pty.Session, state: CommandState) nothrow {
+    try {
+        let until = rinzu.io.monotonicMillis() + 5000;
+        while !state.done && rinzu.io.monotonicMillis() < until {
+            await rinzu.timer.sleep(10);
+        }
+        if !state.done {
+            state.timedOut = true;
+            session.requestClose(100);
+        }
+    }
+    catch problems {
+        state.timedOut = true;
+        try {
+            session.requestClose(100);
+        }
+        catch closeProblems {}
+    }
+}
+
+/// Run fixed OS utilities through the existing owned subprocess transport.
+/// Paths remain argv entries; no shell parses filenames or terminal output.
+async fn command(executable: String, arguments: List<String>, home: String) throws(Error) -> Result {
+    let session = pty.Session.create(
+        pty.LaunchSpec(
+            executable: executable,
+            arguments: arguments,
+            environment: [
+                pty.EnvEntry(name: "HOME", value: home),
+                pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin:/usr/sbin:/sbin"),
+                pty.EnvEntry(name: "LC_ALL", value: "C"),
+                pty.EnvEntry(name: "TERM", value: "dumb")
+            ],
+            cwd: "/",
+            login: false,
+            rows: 24,
+            columns: 80
+        )
+    );
+    let state = CommandState(done: false, timedOut: false);
+    let timer = deadline(session, state);
+    var parts: List<ByteArray> = [];
+    var length = 0;
+    var ended = false;
+    try {
+        session.start();
+        while !ended {
+            switch await session.nextEvent() {
+                case pty.Event.Output(chunk): {
+                    length = length + rinzu.bytes.length(chunk.data);
+                    if length <= 65536 {
+                        parts = rinzu.list.append(parts, chunk.data);
+                    }
+                    else {
+                        session.requestClose(100);
+                    }
+                    let acknowledged = session.acknowledge(chunk);
+                }
+                case pty.Event.End: {
+                    ended = true;
+                }
+                case pty.Event.Started(pid): {}
+                case pty.Event.WriteSettled(receipt): {}
+                case pty.Event.ReadEof(natural): {}
+                case pty.Event.Failure(issue): {}
+                case pty.Event.Exited(exit): {}
+            }
+        }
+        let report = await session.close(100);
+        if !state.timedOut && length <= 65536 {
+            switch report.exit.termination {
+                case pty.Termination.Exited(code): {
+                    return Result(status: code, output: rinzu.string.decodeUtf8(rinzu.bytes.concatAll(parts)));
+                }
+                case pty.Termination.Signaled(signal): {}
+                case pty.Termination.Cancelled: {}
+                case pty.Termination.StartFailed: {}
+                case pty.Termination.ChildLost: {}
+            }
+        }
+        return Result(status: -1, output: "");
+    }
+    finally {
+        state.done = true;
+        await timer;
+        let closed = await session.close(100);
+    }
+}
+
+fn value(environment: Environment, name: String, defaultValue: String) -> String {
+    for entry in environment {
+        if entry.name == name {
+            return entry.value;
+        }
+    }
+    return defaultValue;
+}
+
+fn has(environment: Environment, name: String) -> Bool {
+    for entry in environment {
+        if entry.name == name {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn put(environment: Environment, name: String, text: String) -> Environment {
+    var result: Environment = [];
+    for entry in environment {
+        if entry.name != name {
+            result = rinzu.list.append(result, entry);
+        }
+    }
+    return rinzu.list.append(result, pty.EnvEntry(name: name, value: text));
+}
+
+fn absolute(path: String) -> Bool {
+    if rinzu.string.get(path, 0) != Option<String>.Some(value: "/") || rinzu.string.utf8ByteLength(path) > 4096 {
+        return false;
+    }
+    let bytes = rinzu.string.encodeUtf8(path);
+    var index = 0;
+    while index < rinzu.bytes.length(bytes) {
+        switch rinzu.bytes.get(bytes, index) {
+            case Option.Some(octet): {
+                if Int(octet) < 32 || Int(octet) == 127 {
+                    return false;
+                }
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+async fn directory(path: String, home: String) throws(Error) -> Bool {
+    if !absolute(path) {
+        return false;
+    }
+    let exists = await command("/bin/test", ["-d", path], home);
+    if exists.status != 0 {
+        return false;
+    }
+    let searchable = await command("/bin/test", ["-x", path], home);
+    return searchable.status == 0;
+}
+
+/// Inherit only an OS process snapshot. OSC 7 is presentation metadata.
+async fn workingDirectory(home: String, inherited: Option<ByteArray>) throws(Error) -> String {
+    switch inherited {
+        case Option.Some(data): {
+            try {
+                let path = rinzu.string.decodeUtf8(data);
+                if await directory(path, home) {
+                    return path;
+                }
+            }
+            catch [rest: Error, ...others] {}
+        }
+        case Option.None: {}
+    }
+    if await directory(home, home) {
+        return home;
+    }
+    return "/";
+}
+
+fn inheritedEnvironment() -> Environment {
+    var entries: Environment = [];
+    for name in [
+        "HOME",
+        "SHELL",
+        "USER",
+        "LOGNAME",
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "SSH_AUTH_SOCK",
+        "ZDOTDIR",
+        "ENV",
+        "HISTFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_DATA_DIRS",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME"
+    ] {
+        switch rinzu.process.environment(name) {
+            case Option.Some(text): {
+                entries = put(entries, name, text);
+            }
+            case Option.None: {}
+        }
+    }
+    entries = put(entries, "HOME", value(entries, "HOME", "/"));
+    entries = put(entries, "SHELL", value(entries, "SHELL", "/bin/zsh"));
+    entries = put(entries, "PATH", value(entries, "PATH", "/usr/bin:/bin:/usr/sbin:/sbin"));
+    entries = put(entries, "LANG", value(entries, "LANG", "en_US.UTF-8"));
+    entries = put(entries, "TERM", "xterm-256color");
+    return put(entries, "COLORTERM", "truecolor");
+}
+
+class Plan {
+    const spec: pty.LaunchSpec,
+    const integrated: Bool
+}
+
+/// Pure shell-specific startup policy. Bootstrap variables are restored by
+/// the resources before any user startup file or child program runs.
+fn plan(environment: Environment, root: String, cwd: String, rows: Int, columns: Int, verified: Bool) -> Plan {
+    var entries = environment;
+    let executable = value(entries, "SHELL", "/bin/zsh");
+    let components = rinzu.string.split(executable, "/");
+    var basename = "";
+    for component in components {
+        basename = component;
+    }
+    var arguments: List<String> = ["-i"];
+    var integrated = false;
+    if verified && absolute(root) {
+        if basename == "zsh" {
+            if has(entries, "ZDOTDIR") {
+                entries = put(entries, "RINZU_TERMINAL_ZDOTDIR_SET", "1");
+                entries = put(entries, "RINZU_TERMINAL_ZDOTDIR", value(entries, "ZDOTDIR", ""));
+            }
+            entries = put(entries, "RINZU_TERMINAL_ZSH_DIR", f"{root}/zsh");
+            entries = put(entries, "ZDOTDIR", f"{root}/zsh");
+            integrated = true;
+        }
+        if basename == "bash" && executable != "/bin/bash" {
+            if has(entries, "ENV") {
+                entries = put(entries, "RINZU_TERMINAL_BASH_ENV_SET", "1");
+                entries = put(entries, "RINZU_TERMINAL_BASH_ENV", value(entries, "ENV", ""));
+            }
+            entries = put(entries, "ENV", f"{root}/bash/rinzu-terminal.bash");
+            entries = put(entries, "RINZU_TERMINAL_BASH_INJECT", "1");
+            arguments = ["--posix", "-i"];
+            integrated = true;
+        }
+        if basename == "fish" && rinzu.string.find(root, ":", 0) == Option<Int>.None() {
+            if has(entries, "XDG_DATA_DIRS") {
+                entries = put(entries, "RINZU_TERMINAL_XDG_DATA_DIRS_SET", "1");
+                entries = put(entries, "RINZU_TERMINAL_XDG_DATA_DIRS", value(entries, "XDG_DATA_DIRS", ""));
+            }
+            let previous = value(entries, "XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+            entries = put(entries, "RINZU_TERMINAL_SHELL_INTEGRATION_XDG_DIR", root);
+            entries = put(entries, "XDG_DATA_DIRS", f"{root}:{previous}");
+            integrated = true;
+        }
+        if basename == "nu" {
+            let source = rinzu.json.stringify(rinzu.json.text(f"{root}/nushell/rinzu-terminal.nu"));
+            arguments = ["-i", "--execute", f"source {source}; use rinzu_terminal *"];
+            integrated = true;
+        }
+    }
+    return Plan(
+        spec: pty.LaunchSpec(
+            executable: executable,
+            arguments: arguments,
+            environment: entries,
+            cwd: cwd,
+            login: true,
+            rows: rows,
+            columns: columns
+        ),
+        integrated: integrated
+    );
+}
+
+async fn verifiedResources(root: String, home: String) throws(Error) -> Bool {
+    if !absolute(root) {
+        return false;
+    }
+    var paths: List<String> = [];
+    for item in resources.inventory {
+        let path = f"{root}/{item.path}";
+        let bytes = await rinzu.io.readBytes(path, 32768);
+        if rinzu.bytes.length(bytes) != item.bytes {
+            return false;
+        }
+        paths = rinzu.list.append(paths, path);
+    }
+    let hashed = await command("/usr/bin/shasum", rinzu.list.concatAll([["-a", "256", "--"], paths]), home);
+    if hashed.status != 0 {
+        return false;
+    }
+    let lines = rinzu.string.split(hashed.output, "\n");
+    var position = 0;
+    for item in resources.inventory {
+        switch rinzu.list.get(lines, position) {
+            case Option.Some(line): {
+                if rinzu.string.find(line, f"{item.sha256}  ", 0) != Option<Int>.Some(value: 0) {
+                    return false;
+                }
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+        position = position + 1;
+    }
+    return true;
+}
+
+async fn installTerminfo(root: String, home: String) throws(Error) -> Option<String> {
+    if !absolute(home) || home == "/" {
+        return Option<String>.None();
+    }
+    let cache = f"{home}/Library/Caches/Rinzu Terminal/terminfo-v1";
+    let temporary = f"{cache}/compile-{rinzu.process.identifier()}-{rinzu.io.monotonicMillis()}";
+    let parent = await command("/bin/mkdir", ["-p", "-m", "700", f"{cache}/78"], home);
+    if parent.status != 0 {
+        return Option<String>.None();
+    }
+    let made = await command("/bin/mkdir", ["-m", "700", temporary], home);
+    if made.status != 0 {
+        return Option<String>.None();
+    }
+    try {
+        let compiled = await command(
+            "/usr/bin/tic",
+            ["-x", "-e", "xterm-256color", "-o", temporary, f"{root}/terminfo/rinzu-terminal.terminfo"],
+            home
+        );
+        if compiled.status != 0 {
+            return Option<String>.None();
+        }
+        var data = rinzu.bytes.from(b"");
+        try {
+            data = await rinzu.io.readBytes(f"{temporary}/78/xterm-256color", 32768);
+        }
+        catch [rest: Error, ...others] {
+            data = await rinzu.io.readBytes(f"{temporary}/x/xterm-256color", 32768);
+        }
+        // Both ncurses short and wide-number formats have a fixed magic.
+        let low = rinzu.bytes.get(data, 0);
+        let high = rinzu.bytes.get(data, 1);
+        let shortNumbers = low == Option<CUInt8>.Some(value: 0x1a) && high == Option<CUInt8>.Some(value: 1);
+        let wideNumbers = low == Option<CUInt8>.Some(value: 0x1e) && high == Option<CUInt8>.Some(value: 2);
+        if rinzu.bytes.length(data) < 32 || (!shortNumbers && !wideNumbers) {
+            return Option<String>.None();
+        }
+        let installed = await rinzu.io.replaceBytes(f"{cache}/78/xterm-256color", data);
+        return Option<String>.Some(value: cache);
+    }
+    finally {
+        for name in ["78", "x"] {
+            try {
+                let removed = await rinzu.io.remove(f"{temporary}/{name}/xterm-256color");
+            }
+            catch [rest: Error, ...others] {}
+            let directoryRemoved = await command("/bin/rmdir", [f"{temporary}/{name}"], home);
+        }
+        let temporaryRemoved = await command("/bin/rmdir", [temporary], home);
+    }
+}
+
+async fn launch(resourceRoot: String, inherited: Option<ByteArray>, rows: Int, columns: Int) throws(Error) -> Plan {
+    var entries = inheritedEnvironment();
+    let home = value(entries, "HOME", "/");
+    let cwd = await workingDirectory(home, inherited);
+    let root = f"{resourceRoot}/assets";
+    var verified = false;
+    try {
+        verified = await verifiedResources(root, home);
+    }
+    catch [rest: Error, ...others] {}
+    if verified {
+        try {
+            switch await installTerminfo(root, home) {
+                case Option.Some(database): {
+                    entries = put(entries, "TERMINFO", database);
+                }
+                case Option.None: {}
+            }
+        }
+        catch [rest: Error, ...others] {}
+    }
+    return plan(entries, f"{root}/shell-integration", cwd, rows, columns, verified);
+}
+
+export Environment;
+export Result;
+export Plan;
+export plan;
+export launch;
+export command;
+export workingDirectory;
+export verifiedResources;
+export inheritedEnvironment;
+export installTerminfo;
