@@ -74,7 +74,7 @@ omitting canonical AX text and rejecting AX selection. It does not truncate a
 surrogate pair or terminate the terminal.
 
 SDK publication is **held by the user**. The seven consumers use the sibling
-checkout `../../rinzuModules/rinzu-macos` at local commit `17e37fa`, verified by
+checkout `../../rinzuModules/rinzu-macos` at local commit `16e19cd`, verified by
 `tools/check_macos_sdk.py --require-installed` against the revision and nine
 source hashes in `tests/macos-sdk.json`. No v0.3.0 push, tag or release has been
 made. The candidate archive hash is qualification metadata, not an available
