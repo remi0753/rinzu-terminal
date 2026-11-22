@@ -81,6 +81,7 @@ enum Family {
 }
 
 class ProtocolRequest {
+    const generation: Int,
     const version: Int,
     const family: Family,
     const stringTerminator: Bool,
@@ -261,6 +262,7 @@ class State {
     primaryKeyboard: Keyboard,
     alternateKeyboard: Keyboard,
     modifyKeys: Int,
+    captureClipboard: Bool,
     width: Int,
     height: Int,
     bell: Int,
@@ -293,6 +295,7 @@ class State {
             primaryKeyboard: Keyboard.create(),
             alternateKeyboard: Keyboard.create(),
             modifyKeys: 0,
+            captureClipboard: false,
             width: 0,
             height: 0,
             bell: 0,
@@ -448,6 +451,7 @@ class State {
         );
         let added = self.requests.push(
             ProtocolRequest(
+                generation: self.clock.generation,
                 version: 1,
                 family: kind,
                 stringTerminator: st,

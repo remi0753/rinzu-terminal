@@ -11,6 +11,19 @@ import "state.rinzu" as model;
 import "support.rinzu" as util;
 import "view.rinzu" as view;
 
+type InputModes = {
+    generation: Int,
+    applicationCursor: Bool,
+    keypad: Bool,
+    kitty: Int,
+    modifyOtherKeys: Int,
+    focus: Bool,
+    mouse: Int,
+    mouseEncoding: Int,
+    bracketedPaste: Bool,
+    alternate: Bool
+};
+
 class Engine {
     const state: model.State,
     const parser: parsing.Parser
@@ -40,6 +53,13 @@ class Terminal {
                 throw rinzu.error.create(1, "VT terminal is closed");
             }
         }
+    }
+
+    private fn projection(self: Terminal) -> Engine {
+        let engine = self.engine();
+        engine.state.primary.refreshOffsets();
+        engine.state.alternate.refreshOffsets();
+        return engine;
     }
 
     fn feed(self: Terminal, data: ByteArray) throws(Error) {
@@ -98,7 +118,7 @@ class Terminal {
     }
 
     fn frame(self: Terminal) throws(Error) -> painting.Frame {
-        let engine = self.engine();
+        let engine = self.projection();
         return painting.snapshot(engine.state);
     }
 
@@ -107,13 +127,53 @@ class Terminal {
         return engine.state.mode(1);
     }
 
-    fn snapshot(self: Terminal) throws(Error) -> ByteArray {
+    fn inputModes(self: Terminal) throws(Error) -> InputModes {
         let engine = self.engine();
+        let state = engine.state;
+        let keyboard = state.keyboard();
+        let tracking = state.modeIndex(model.mouseTracking);
+        let encoding = state.modeIndex(model.mouseEncoding);
+        var mouse = 0;
+        var mouseEncoding = 0;
+        if tracking > 0 {
+            mouse = util.get(model.mouseTracking, tracking - 1);
+        }
+        if encoding > 0 {
+            mouseEncoding = util.get(model.mouseEncoding, encoding - 1);
+        }
+        return {
+            generation = state.clock.generation,
+            applicationCursor = state.mode(1),
+            keypad = state.keypad,
+            kitty = keyboard.flags,
+            modifyOtherKeys = state.modifyKeys,
+            focus = state.mode(1004),
+            mouse = mouse,
+            mouseEncoding = mouseEncoding,
+            bracketedPaste = state.mode(2004),
+            alternate = state.usingAlternate
+        };
+    }
+
+    /// Interactive consumers opt in to retaining bounded clipboard requests.
+    /// Headless parsers retain the existing denial and data-omission behavior.
+    fn captureInputRequests(self: Terminal, enabled: Bool) {
+        let engine = self.engine();
+        engine.state.captureClipboard = enabled;
+    }
+
+    fn hyperlink(self: Terminal, row: Int, column: Int, generation: Int, revision: Int) -> Option<String> {
+        let engine = self.engine();
+        return view.hyperlink(engine.state, row, column, generation, revision);
+    }
+
+    fn snapshot(self: Terminal) throws(Error) -> ByteArray {
+        let engine = self.projection();
         return view.snapshot(engine.state);
     }
 
     fn damage(self: Terminal, generation: Int, revision: Int) throws(Error) -> ByteArray {
-        let engine = self.engine();
+        let engine = self.projection();
         return view.damage(engine.state, generation, revision);
     }
 
@@ -154,24 +214,29 @@ class Terminal {
         return state.history.viewport;
     }
 
-    fn copy(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error) -> ByteArray {
+    fn viewportRows(self: Terminal) -> Int {
         let engine = self.engine();
+        return view.viewport(engine.state);
+    }
+
+    fn copy(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error) -> ByteArray {
+        let engine = self.projection();
         return view.copy(engine.state, startRow, startColumn, endRow, endColumn);
     }
 
     fn find(self: Terminal, query: ByteArray) throws(Error) -> ByteArray {
-        let engine = self.engine();
+        let engine = self.projection();
         return view.find(engine.state, query);
     }
 
     fn search(self: Terminal, query: ByteArray) throws(Error) -> painting.SearchResult {
-        let engine = self.engine();
+        let engine = self.projection();
         return view.searchResult(engine.state, query);
     }
 
     fn selection(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error)
         -> painting.SelectionSnapshot {
-        let engine = self.engine();
+        let engine = self.projection();
         return view.selection(engine.state, startRow, startColumn, endRow, endColumn);
     }
 
@@ -444,6 +509,7 @@ fn firstPaintText(frame: painting.Frame) -> String {
 }
 
 export settings.Config;
+export InputModes;
 export settings.Stats;
 export model.Family;
 export model.ProtocolRequest;
@@ -456,3 +522,92 @@ export painting.SearchResult;
 export painting.CellRange;
 export painting.SelectionSnapshot;
 export Terminal;
+
+fn test_input_modes_clipboard_opt_in_and_request_generations() {
+    let terminal = Terminal.create(2, 8);
+    try {
+        let initial = terminal.inputModes();
+        rinzu.testing.assertTrue(
+            initial.kitty == 0 && initial.mouse == 0 && !initial.bracketedPaste,
+            "input starts in legacy mode"
+        );
+        terminal.feed(
+            rinzu.bytes.from(b"\x1b[?1h\x1b=\x1b[>31u\x1b[>4;2m\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?2004h")
+        );
+        let mode = terminal.inputModes();
+        rinzu.testing.assertTrue(
+            mode.applicationCursor
+                && mode.keypad
+                && mode.kitty == 31
+                && mode.modifyOtherKeys == 2
+                && mode.mouse == 1003
+                && mode.mouseEncoding == 1006
+                && mode.focus
+                && mode.bracketedPaste,
+            "parser state drives every input protocol"
+        );
+        terminal.feed(rinzu.bytes.from(b"\x1b[?1049h"));
+        let alternate = terminal.inputModes();
+        rinzu.testing.assertTrue(
+            alternate.alternate && alternate.kitty == 0 && alternate.generation != mode.generation,
+            "alternate keyboard stack has its own flags"
+        );
+        terminal.feed(rinzu.bytes.from(b"\x1b[?1049l"));
+        terminal.captureInputRequests(true);
+        terminal.feed(rinzu.bytes.from(b"\x1b]52;c;SGk=\x07\x1b]52;c;?\x1b\\"));
+        rinzu.testing.assertTrue(
+            rinzu.bytes.length(terminal.reply()) == 0,
+            "interactive clipboard query waits for application permission"
+        );
+        let before = terminal.inputModes();
+        switch terminal.request() {
+            case Option.Some(request): {
+                rinzu.testing.assertTrue(
+                    request.generation == before.generation
+                        && request.bytes == rinzu.bytes.from(b"\x01\x01\x00\x00\x34c;SGk="),
+                    "owned bounded write data and captured reset generation"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "missing clipboard request");
+            }
+        }
+        terminal.feed(rinzu.bytes.from(b"\x1bc"));
+        let reset = terminal.inputModes();
+        switch terminal.request() {
+            case Option.Some(request): {
+                rinzu.testing.assertTrue(
+                    request.generation != reset.generation,
+                    "queued request never adopts the next reset generation"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "reset preserves already queued request identity");
+            }
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn test_logical_anchor_offsets_follow_erased_soft_wrapped_cells() throws(Error) {
+    let core = Terminal.create(2, 4);
+    try {
+        core.feed(rinzu.bytes.from(b"ABCDE"));
+        let before = core.frame();
+        let beforeRow = util.get(before.rows, 1);
+        rinzu.testing.assertEqual<Int>(beforeRow.offset, 4, "wrapped row begins after four cells");
+        core.feed(rinzu.bytes.from(b"\x1b[H\x1b[J"));
+        let cleared = core.frame();
+        let clearedRow = util.get(cleared.rows, 1);
+        rinzu.testing.assertEqual<Int>(clearedRow.offset, 1, "erased cells no longer extend the logical line");
+        core.feed(rinzu.bytes.from(b"\x1b[2;1H\n"));
+        let scrolled = core.frame();
+        let scrolledRow = util.get(scrolled.rows, 0);
+        rinzu.testing.assertEqual<Int>(scrolledRow.offset, 1, "history capture retains the logical offset at eviction");
+    }
+    finally {
+        core.close();
+    }
+}

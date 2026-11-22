@@ -16,6 +16,7 @@ type Range = {
 };
 
 fn boundary(screen: grid.Screen) -> Anchor {
+    screen.refreshOffsets();
     let cursor = screen.cursor;
     let row = screen.row(cursor.y);
     var offset = row.logicalOffset(cursor.x);

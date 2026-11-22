@@ -200,6 +200,7 @@ type Result = {
 };
 
 fn resize(source: grid.Screen, history: grid.History, rows: Int, columns: Int) -> Result {
+    source.refreshOffsets();
     let flow = Flow.create(source, history, columns);
     flow.pack();
     let start = util.minimum(util.maximum(0, flow.row - rows), flow.cursor.row);

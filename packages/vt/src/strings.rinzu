@@ -405,6 +405,10 @@ fn clipboard(state: model.State, data: ByteArray, end: String, st: Bool) -> Bool
         return false;
     }
     let read = util.bytes(data, separator + 1, size) == rinzu.bytes.from(b"?");
+    if state.captureClipboard {
+        state.request(model.oscFamily, 0, 52, data, st);
+        return true;
+    }
     // Clipboard access is denied by default. The envelope omits write data.
     if read {
         let name = rinzu.string.decodeUtf8(selection);

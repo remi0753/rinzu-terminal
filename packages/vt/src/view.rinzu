@@ -32,6 +32,29 @@ fn documentRow(state: model.State, screen: grid.Screen, y: Int) -> grid.Row {
     return screen.row(y - count);
 }
 
+/// A stale presented frame cannot open a link from newer, unreleased output.
+fn hyperlink(state: model.State, row: Int, column: Int, generation: Int, revision: Int) -> Option<String> {
+    let screen = state.screen();
+    if generation != state.clock.generation
+        || revision != state.clock.revision
+        || row < 0
+        || row >= screen.rows + historyRows(state, screen)
+        || column < 0
+        || column >= screen.columns {
+        return Option<String>.None();
+    }
+    let source = documentRow(state, screen, row);
+    var cell = source.cells.at(column);
+    if grid.width(cell) == grid.continuation && column > 0 {
+        cell = source.cells.at(column - 1);
+    }
+    if cell.link < 1 || cell.link > rinzu.list.length(state.links) {
+        return Option<String>.None();
+    }
+    let link = util.get(state.links, cell.link - 1);
+    return Option<String>.Some(value: link.uri);
+}
+
 fn joins(row: grid.Row, next: grid.Row) -> Bool {
     return util.has(row.flags, grid.soft) && row.id == next.id;
 }
@@ -575,6 +598,8 @@ fn damage(state: model.State, generation: Int, revision: Int) -> ByteArray {
 }
 
 export visible;
+export viewport;
+export hyperlink;
 export copy;
 export find;
 export searchResult;

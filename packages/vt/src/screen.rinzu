@@ -122,7 +122,10 @@ class Row {
     id: Int,
     offset: Int,
     revision: Int,
-    flags: Int
+    flags: Int,
+    private cachedRevision: Int,
+    private cachedEnd: Int,
+    private cachedCount: Int
 
     fn create(columns: Int, id: Int, background: Int) -> Row {
         let fill = blank(background);
@@ -132,7 +135,17 @@ class Row {
                 return fill;
             }
         );
-        return Row(cells: cells, columns: columns, id: id, offset: 0, revision: 0, flags: 0);
+        return Row(
+            cells: cells,
+            columns: columns,
+            id: id,
+            offset: 0,
+            revision: 0,
+            flags: 0,
+            cachedRevision: -1,
+            cachedEnd: -1,
+            cachedCount: 0
+        );
     }
 
     fn touch(self: Row, clock: Clock) {
@@ -169,15 +182,21 @@ class Row {
     }
 
     fn logicalOffset(self: Row, end: Int) -> Int {
-        var offset = self.offset;
+        if self.cachedRevision == self.revision && self.cachedEnd == end {
+            return self.offset + self.cachedCount;
+        }
+        var count = 0;
         var column = 0;
         while column < end {
             if width(self.cells.at(column)) != continuation {
-                offset = offset + 1;
+                count = count + 1;
             }
             column = column + 1;
         }
-        return offset;
+        self.cachedRevision = self.revision;
+        self.cachedEnd = end;
+        self.cachedCount = count;
+        return self.offset + count;
     }
 
     fn erase(self: Row, first: Int, end: Int, fill: Cell, selective: Bool) {
@@ -432,6 +451,30 @@ class Screen {
         self.lastRow = -1;
     }
 
+    /// Logical offsets follow the current retained soft-wrap chain. Erasing
+    /// earlier cells or moving a saved cursor changes the chain's extent.
+    /// Row zero retains the offset captured when preceding rows scrolled out.
+    fn refreshOffsets(self: Screen) {
+        var y = 1;
+        while y < self.rows {
+            let previous = self.row(y - 1);
+            let current = self.row(y);
+            var offset = 0;
+            if util.has(previous.flags, soft) && previous.id == current.id {
+                var extent = previous.extent();
+                if self.cursor.y == y - 1 {
+                    extent = util.maximum(extent, self.cursor.x + 1);
+                }
+                if self.saved.y == y - 1 {
+                    extent = util.maximum(extent, self.saved.x + 1);
+                }
+                offset = previous.logicalOffset(extent);
+            }
+            current.offset = offset;
+            y = y + 1;
+        }
+    }
+
     fn lower(self: Screen) -> Int {
         if self.horizontal && util.between(self.cursor.x, self.left, self.right) {
             return self.left;
@@ -567,6 +610,7 @@ class Screen {
     }
 
     private fn scrollRows(self: Screen, history: History, top: Int, bottom: Int, step: Int, count: Int, save: Bool) {
+        self.refreshOffsets();
         var first = top;
         var last = bottom;
         if step < 0 {
@@ -647,6 +691,7 @@ class Screen {
     }
 
     private fn nextWrap(self: Screen, history: History) {
+        self.refreshOffsets();
         let previous = self.row(self.cursor.y);
         var extent = util.maximum(previous.extent(), self.cursor.x + 1);
         if self.saved.y == self.cursor.y {
