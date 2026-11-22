@@ -1,0 +1,575 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import rinzu.testing;
+import rinzu_terminal.text_input as editing;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
+import "preedit.rinzu" as preedit;
+
+type Cluster = {
+    start: Int,
+    length: Int,
+    row: Int,
+    column: Int,
+    columns: Int
+};
+
+error ProjectionLimit {}
+
+fn offset(row: vt.PaintRow, column: Int) -> Int {
+    var result = row.offset;
+    for cell in row.cells {
+        if cell.column < column {
+            result = result + 1;
+        }
+    }
+    return result;
+}
+
+fn units(text: String) -> Int {
+    let bytes = rinzu.string.encodeUtf8(text);
+    var result = 0;
+    var index = 0;
+    while index < rinzu.bytes.length(bytes) {
+        let value = util.byte(bytes, index);
+        if value < 128 || value >= 192 {
+            result = result + 1;
+            if value >= 240 {
+                result = result + 1;
+            }
+        }
+        index = index + 1;
+    }
+    return result;
+}
+
+/// The visible document is owned by Rinzu. OS queries and input use the same
+/// UTF-16 cluster intervals; concealed cells expose spaces, never their text.
+class Document {
+    const text: String,
+    const clusters: List<Cluster>,
+    const cursor: Int,
+    const selectedStart: Int,
+    const selectedLength: Int,
+    const markedStart: Int,
+    const markedLength: Int,
+    const limited: Bool,
+    const frame: vt.Frame
+
+    fn cellRange(self: Document, start: Int, length: Int) -> Option<vt.CellRange> {
+        if start < 0 || length <= 0 || start + length > units(self.text) {
+            return Option<vt.CellRange>.None();
+        }
+        var first = Option<Cluster>.None();
+        var last = Option<Cluster>.None();
+        for item in self.clusters {
+            if item.columns > 0 && item.start < start + length && item.start + item.length > start {
+                if self.markedStart >= 0
+                    && item.start < self.markedStart + self.markedLength
+                    && item.start + item.length > self.markedStart {
+                    return Option<vt.CellRange>.None();
+                }
+                if first == Option<Cluster>.None() {
+                    first = Option<Cluster>.Some(value: item);
+                }
+                last = Option<Cluster>.Some(value: item);
+            }
+        }
+        switch first {
+            case Option.Some(a): {
+                switch last {
+                    case Option.Some(b): {
+                        let firstRow = util.get(self.frame.rows, a.row);
+                        let lastRow = util.get(self.frame.rows, b.row);
+                        return Option<vt.CellRange>.Some(
+                            value: {
+                                startRow = self.frame.firstRow + a.row,
+                                startColumn = a.column,
+                                endRow = self.frame.firstRow + b.row,
+                                endColumn = b.column + b.columns - 1,
+                                startId = firstRow.id,
+                                startOffset = offset(firstRow, a.column),
+                                endId = lastRow.id,
+                                endOffset = offset(lastRow, b.column)
+                            }
+                        );
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<vt.CellRange>.None();
+    }
+}
+
+type RowDocument = {
+    data: ByteArray,
+    clusters: List<Cluster>
+};
+
+class Builder {
+    length: Int,
+    bytes: Int,
+    cursor: Int,
+    selectedStart: Int,
+    selectedEnd: Int,
+    markedStart: Int,
+    markedLength: Int,
+    inserted: Bool
+
+    fn create() -> Builder {
+        return Builder(
+            length: 0,
+            bytes: 0,
+            cursor: 0,
+            selectedStart: -1,
+            selectedEnd: -1,
+            markedStart: -1,
+            markedLength: 0,
+            inserted: false
+        );
+    }
+
+    fn reserve(self: Builder, size: Int) throws(Error) {
+        if size > 1048576 - self.bytes {
+            throw ProjectionLimit(message: "visible text projection exceeds its byte bound");
+        }
+        self.bytes = self.bytes + size;
+    }
+
+    fn row(
+        self: Builder,
+        frame: vt.Frame,
+        line: vt.PaintRow,
+        row: Int,
+        plan: preedit.PreeditPlan,
+        mark: Option<editing.Composition>,
+        endRow: Int,
+        endColumn: Int,
+        selection: Option<vt.SelectionSnapshot>
+    ) throws(Error) -> RowDocument {
+        var parts: List<ByteArray> = [];
+        var clusters: List<Cluster> = [];
+        for cell in line.cells {
+            if row == frame.cursor.row
+                && cell.column <= frame.cursor.column
+                && cell.column + cell.columns > frame.cursor.column {
+                self.cursor = self.length;
+                switch mark {
+                    case Option.Some(value): {
+                        self.markedStart = self.length;
+                        self.markedLength = value.utf16Length;
+                        self.selectedStart = self.length + value.selectionLocation;
+                        self.selectedEnd = self.selectedStart + value.selectionLength;
+                        let compositionData = rinzu.string.encodeUtf8(value.text);
+                        self.reserve(rinzu.bytes.length(compositionData));
+                        parts = rinzu.list.append(parts, compositionData);
+                        for marked in plan.cells {
+                            if marked.end > marked.start {
+                                clusters = rinzu.list.append(
+                                    clusters,
+                                    {
+                                        start = self.length + marked.start,
+                                        length = marked.end - marked.start,
+                                        row = marked.row,
+                                        column = marked.cell.column,
+                                        columns = marked.cell.columns
+                                    }
+                                );
+                            }
+                        }
+                        self.length = self.length + value.utf16Length;
+                        self.inserted = true;
+                    }
+                    case Option.None: {}
+                }
+            }
+            let covered = self.inserted
+                && (row > frame.cursor.row || cell.column + cell.columns > frame.cursor.column)
+                && (row < endRow || (row == endRow && cell.column < endColumn));
+            if !covered {
+                var text = cell.text;
+                if text == "" || util.has(cell.attrs, 256) {
+                    text = " ";
+                    if cell.columns == 2 {
+                        text = "  ";
+                    }
+                }
+                let data = rinzu.string.encodeUtf8(text);
+                self.reserve(rinzu.bytes.length(data));
+                let length = units(text);
+                let start = self.length;
+                parts = rinzu.list.append(parts, data);
+                clusters = rinzu.list.append(
+                    clusters,
+                    {
+                        start = start,
+                        length = length,
+                        row = row,
+                        column = cell.column,
+                        columns = cell.columns
+                    }
+                );
+                self.length = self.length + length;
+                if !self.inserted && selected(selection, frame, row, cell.column, cell.columns) {
+                    if self.selectedStart < 0 {
+                        self.selectedStart = start;
+                    }
+                    self.selectedEnd = self.length;
+                }
+            }
+        }
+        if row + 1 < rinzu.list.length(frame.rows) && !(self.inserted && row < endRow) {
+            let next = util.get(frame.rows, row + 1);
+            if next.id != line.id || next.offset <= line.offset {
+                self.reserve(1);
+                parts = rinzu.list.append(parts, rinzu.bytes.from(b"\n"));
+                clusters = rinzu.list.append(
+                    clusters,
+                    {
+                        start = self.length,
+                        length = 1,
+                        row = row,
+                        column = frame.columns,
+                        columns = 0
+                    }
+                );
+                if !self.inserted
+                    && selected(selection, frame, row, frame.columns - 1, 1)
+                    && selected(selection, frame, row + 1, 0, 1) {
+                    if self.selectedStart < 0 {
+                        self.selectedStart = self.length;
+                    }
+                    self.selectedEnd = self.length + 1;
+                }
+                self.length = self.length + 1;
+            }
+        }
+        return {
+            data = rinzu.bytes.concatAll(parts),
+            clusters = clusters
+        };
+    }
+}
+
+fn selected(selection: Option<vt.SelectionSnapshot>, frame: vt.Frame, row: Int, column: Int, columns: Int) -> Bool {
+    switch selection {
+        case Option.Some(value): {
+            let range = value.range;
+            let absolute = frame.firstRow + row;
+            return value.generation == frame.generation
+                && value.revision == frame.revision
+                && value.columns == frame.columns
+                && absolute >= range.startRow
+                && absolute <= range.endRow
+                && (absolute != range.startRow || column + columns > range.startColumn)
+                && (absolute != range.endRow || column <= range.endColumn);
+        }
+        case Option.None: {
+            return false;
+        }
+    }
+}
+
+fn project(
+    frame: vt.Frame,
+    plan: preedit.PreeditPlan,
+    composition: Option<editing.Composition>,
+    selection: Option<vt.SelectionSnapshot>
+) throws(Error) -> Document {
+    let build = Builder.create();
+    var mark = Option<editing.Composition>.None();
+    var displayed = frame.rows;
+    var endRow = frame.cursor.row;
+    var endColumn = frame.cursor.column;
+    if plan.frame != Option<vt.Frame>.None() {
+        mark = composition;
+        if mark != Option<editing.Composition>.None() {
+            switch plan.frame {
+                case Option.Some(value): {
+                    displayed = value.rows;
+                }
+                case Option.None: {}
+            }
+        }
+        if plan.clipped {
+            endRow = rinzu.list.length(frame.rows) - 1;
+            endColumn = frame.columns;
+        }
+        else {
+            for cell in plan.cells {
+                endRow = cell.row;
+                endColumn = cell.cell.column + cell.cell.columns;
+            }
+        }
+    }
+    // Each row uses private local buffers; concatenate once instead of growing
+    // lists stored in mutable fields on every cell of a large viewport.
+    var parts: List<ByteArray> = [];
+    var rows: List<List<Cluster>> = [];
+    var row = 0;
+    for line in displayed {
+        let prepared = build.row(frame, line, row, plan, mark, endRow, endColumn, selection);
+        parts = rinzu.list.append(parts, prepared.data);
+        rows = rinzu.list.append(rows, prepared.clusters);
+        row = row + 1;
+    }
+    let clusters = rinzu.list.concatAll(rows);
+    if rinzu.list.length(clusters) > 32768 {
+        throw ProjectionLimit(message: "visible cluster projection bound");
+    }
+    if build.selectedStart < 0 {
+        build.selectedStart = build.cursor;
+        build.selectedEnd = build.cursor;
+    }
+    return Document(
+        text: rinzu.string.decodeUtf8(rinzu.bytes.concatAll(parts)),
+        clusters: clusters,
+        cursor: build.cursor,
+        selectedStart: build.selectedStart,
+        selectedLength: build.selectedEnd - build.selectedStart,
+        markedStart: build.markedStart,
+        markedLength: build.markedLength,
+        limited: false,
+        frame: frame
+    );
+}
+
+fn limited(frame: vt.Frame, plan: preedit.PreeditPlan, composition: Option<editing.Composition>) -> Document {
+    var text = "";
+    var selectedStart = 0;
+    var selectedLength = 0;
+    var markedStart = -1;
+    var markedLength = 0;
+    var clusters: List<Cluster> = [];
+    switch composition {
+        case Option.Some(value): {
+            if plan.frame != Option<vt.Frame>.None() {
+                text = value.text;
+                selectedStart = value.selectionLocation;
+                selectedLength = value.selectionLength;
+                markedStart = 0;
+                markedLength = value.utf16Length;
+                for cell in plan.cells {
+                    if cell.end > cell.start {
+                        clusters = rinzu.list.append(
+                            clusters,
+                            {
+                                start = cell.start,
+                                length = cell.end - cell.start,
+                                row = cell.row,
+                                column = cell.cell.column,
+                                columns = cell.cell.columns
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        case Option.None: {}
+    }
+    return Document(
+        text: text,
+        clusters: clusters,
+        cursor: 0,
+        selectedStart: selectedStart,
+        selectedLength: selectedLength,
+        markedStart: markedStart,
+        markedLength: markedLength,
+        limited: true,
+        frame: frame
+    );
+}
+
+fn bounded(
+    frame: vt.Frame,
+    plan: preedit.PreeditPlan,
+    composition: Option<editing.Composition>,
+    selection: Option<vt.SelectionSnapshot>
+) throws(Error) -> Document {
+    try {
+        return project(frame, plan, composition, selection);
+    }
+    catch [limit: ProjectionLimit, ...rest] {
+        return limited(frame, plan, composition);
+    }
+    catch problems {
+        rethrow problems;
+    }
+}
+
+fn test_visible_document_utf16_concealment_and_wide_selection() {
+    let terminal = vt.Terminal.create(2, 8);
+    try {
+        terminal.feed(rinzu.string.encodeUtf8("A日😀\u{1b}[8m秘密\u{1b}[0m"));
+        let frame = terminal.frame();
+        let selection = terminal.selection(0, 2, 0, 4);
+        let doc = project(
+            frame,
+            preedit.PreeditPlan.empty(),
+            Option<editing.Composition>.None(),
+            Option<vt.SelectionSnapshot>.Some(value: selection)
+        );
+        rinzu.testing.assertTrue(
+            rinzu.string.find(doc.text, "秘密", 0) == Option<Int>.None(),
+            "concealed text is not exposed"
+        );
+        rinzu.testing.assertTrue(
+            doc.selectedStart == 1 && doc.selectedLength == 3,
+            "CJK continuation and emoji use full UTF-16 clusters"
+        );
+        switch doc.cellRange(2, 2) {
+            case Option.Some(range): {
+                rinzu.testing.assertTrue(
+                    range.startColumn == 3 && range.endColumn == 4,
+                    "AX range maps emoji to both canonical cells"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "AX emoji range");
+            }
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn test_visible_document_wrap_gap_hidden_cursor_and_limit() {
+    let core = vt.Terminal.create(2, 4);
+    let overlay = preedit.PreeditOverlay.create();
+    try {
+        core.feed(rinzu.string.encodeUtf8("ABCD\r\nEFGH\u{1b}[1;4H\u{1b}[?25l"));
+        let frame = core.frame();
+        let value = editing.Composition.create("日😀", 1, 0);
+        let published = overlay.publish(
+            1,
+            Option<preedit.PreeditSnapshot>.Some(
+                value: preedit.PreeditSnapshot.create(frame, preedit.PreeditText.create(value.text, 1, 0))
+            )
+        );
+        let plan = overlay.plan(frame);
+        let doc = project(
+            frame,
+            plan,
+            Option<editing.Composition>.Some(value: value),
+            Option<vt.SelectionSnapshot>.None()
+        );
+        rinzu.testing.assertTrue(
+            !frame.cursor.visible && frame.cursor.onscreen && published,
+            "a TUI-hidden cursor still has an input insertion point"
+        );
+        rinzu.testing.assertTrue(
+            doc.text == "ABC日😀"
+                && doc.markedStart == 3
+                && doc.markedLength == 3
+                && doc.selectedStart == 4
+                && rinzu.list.length(doc.clusters) == 5,
+            "wrapped preedit has one UTF-16 range and no stray canonical gap character"
+        );
+        switch plan.frame {
+            case Option.Some(composed): {
+                let first = util.get(composed.rows, 0);
+                let gap = util.get(first.cells, 3);
+                rinzu.testing.assertTrue(gap.text == " " && gap.column == 3, "the drawn wrap gap is cleared too");
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "missing marked frame");
+            }
+        }
+        var repeated = "\u{301}";
+        var index = 0;
+        while index < 5 {
+            repeated = f"{repeated}{repeated}";
+            index = index + 1;
+        }
+        repeated = f"e{repeated}";
+        var cells: List<vt.PaintCell> = [];
+        var column = 0;
+        while column < 255 {
+            cells = rinzu.list.append(
+                cells,
+                {
+                    column = column,
+                    columns = 1,
+                    text = repeated,
+                    foreground = 0xffffff,
+                    background = 0,
+                    underline = 0,
+                    attrs = 0
+                }
+            );
+            column = column + 1;
+        }
+        var rows: List<vt.PaintRow> = [];
+        var count = 0;
+        // Maximum viewport geometry with legal combining clusters exceeds the
+        // projection byte budget without allocating native text or GPU data.
+        while count < 128 {
+            rows = rinzu.list.append(rows, vt.PaintRow(id: count + 1, offset: 0, revision: 1, cells: cells));
+            count = count + 1;
+        }
+        let large = vt.Frame(
+            generation: 1,
+            revision: 1,
+            columns: 255,
+            firstRow: 0,
+            rows: rows,
+            background: 0,
+            foreground: 0xffffff,
+            synchronized: false,
+            bell: 0,
+            cursor: {
+                ...frame.cursor,
+                row = 0,
+                column = 0
+            }
+        );
+        let limitedDoc = bounded(
+            large,
+            preedit.PreeditPlan.empty(),
+            Option<editing.Composition>.None(),
+            Option<vt.SelectionSnapshot>.None()
+        );
+        rinzu.testing.assertTrue(
+            limitedDoc.limited && limitedDoc.text == "" && limitedDoc.frame == large,
+            "oversized AX text leaves a bounded input-capable fallback"
+        );
+        core.feed(rinzu.string.encodeUtf8("\u{1b}c日AB\u{1b}[H"));
+        let narrowFrame = core.frame();
+        let narrowValue = editing.Composition.create("a", 1, 0);
+        let narrowPublished = overlay.publish(
+            2,
+            Option<preedit.PreeditSnapshot>.Some(
+                value: preedit.PreeditSnapshot.create(narrowFrame, preedit.PreeditText.create("a", 1, 0))
+            )
+        );
+        let narrowPlan = overlay.plan(narrowFrame);
+        let narrow = project(
+            narrowFrame,
+            narrowPlan,
+            Option<editing.Composition>.Some(value: narrowValue),
+            Option<vt.SelectionSnapshot>.None()
+        );
+        rinzu.testing.assertTrue(
+            narrowPublished && rinzu.string.find(narrow.text, "a AB", 0) == Option<Int>.Some(value: 0),
+            "the exposed remainder of an overwritten wide cell is a real blank in both projections"
+        );
+    }
+    finally {
+        overlay.close();
+        core.close();
+    }
+}
+
+export Document;
+export Cluster;
+export project;
+export units;
+export bounded;
+export limited;
+export Builder;
+export RowDocument;
+export ProjectionLimit;

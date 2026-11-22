@@ -18,29 +18,61 @@ fn expect(ok: Bool, message: String) {
     rinzu.testing.assertTrue(ok, message);
 }
 
-fn key(code: Int, text: String, modifiers: Int, repeat: Int) {
+async fn inputReady(pane: desktop.Pane) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    var nextShow = 0;
+    while true {
+        let flags = fixture.captureInput(-2);
+        if rinzu.number.bitAnd(flags, 7) == 7 {
+            let state = pane.output.view.inputState();
+            let binding = pane.inputBinding();
+            if state.epoch == binding.epoch {
+                return;
+            }
+        }
+        let now = rinzu.io.monotonicMillis();
+        expect(!pane.ended && now < deadline, f"input did not become ready: {flags}");
+        if now >= nextShow {
+            let shown = pane.scope.window.show();
+            let focused = pane.output.view.focus();
+            pane.redraw();
+            nextShow = now + 500;
+        }
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn key(pane: desktop.Pane, code: Int, text: String, modifiers: Int, repeat: Int) {
+    await inputReady(pane);
     let data = rinzu.string.encodeUtf8(text);
     expect(fixture.injectKey(code, modifiers, data, rinzu.bytes.byteLength(data), repeat) == 0, "native key injection");
 }
 
-fn typeText(text: String) {
+async fn typeText(pane: desktop.Pane, text: String) {
     var index = 0;
     while index < rinzu.string.length(text) {
         switch rinzu.string.get(text, index) {
             case Option.Some(scalar): {
-                key(0, scalar, 0, 0);
+                await key(pane, 0, scalar, 0, 0);
             }
             case Option.None: {
                 throw error(1, "missing fixture character");
             }
         }
         index = index + 1;
+        if index % 24 == 0 {
+            let deadline = rinzu.io.monotonicMillis() + 10000;
+            while fixture.inputQueue() > 0 {
+                expect(rinzu.io.monotonicMillis() < deadline, "native input queue did not drain");
+                await rinzu.timer.sleep(5);
+            }
+        }
     }
 }
 
-fn line(text: String) {
-    typeText(text);
-    key(36, "\r", 0, 0);
+async fn line(pane: desktop.Pane, text: String) {
+    await typeText(pane, text);
+    await key(pane, 36, "\r", 0, 0);
 }
 
 fn rowText(row: terminal.PaintRow) -> String {
@@ -88,6 +120,9 @@ async fn waitText(pane: desktop.Pane, text: String) {
             for row in frame.rows {
                 rinzu.stdio.writeLine(rowText(row));
             }
+            rinzu.stdio.writeLine(
+                f"INPUT-STATE:{fixture.captureInput(-2)};epoch={pane.inputBinding()};sequence={pane.inputLastSequence()};queue={fixture.inputQueue()}"
+            );
             expect(false, f"missing screen output: {text}");
         }
         await rinzu.timer.sleep(5);
@@ -155,7 +190,7 @@ async fn waitNewFrame(pane: desktop.Pane, before: Int, stage: String) {
 
 async fn searchOverlay(pane: desktop.Pane) {
     await waitPrompt(pane);
-    line("printf 'PH4:%s:%s\\n' SEARCH 'banana 日'; printf 'PH4:%s:%s\\n' SEARCH 'banana 日'");
+    await line(pane, "printf 'PH4:%s:%s\\n' SEARCH 'banana 日'; printf 'PH4:%s:%s\\n' SEARCH 'banana 日'");
     await waitText(pane, "PH4:SEARCH:banana 日");
     await waitPrompt(pane);
     await presented(pane);
@@ -202,7 +237,7 @@ async fn searchOverlay(pane: desktop.Pane) {
     expect(cleared && empty.cells == 0 && pane.selectedSearchMatch() == -1, "search clear retained marks");
     await presented(pane);
     let refreshed = pane.search("SEARCH:banana", 0);
-    line("printf 'PH4:%s\\n' SEARCHEDIT");
+    await line(pane, "printf 'PH4:%s\\n' SEARCHEDIT");
     await waitText(pane, "PH4:SEARCHEDIT");
     await waitPrompt(pane);
     let stale = pane.searchPlan();
@@ -225,7 +260,7 @@ fn firstSearchMatch(result: desktop.SearchResult) -> desktop.SearchMatch {
 
 async fn selectionOverlay(pane: desktop.Pane) {
     await waitPrompt(pane);
-    line("printf 'PH4:%s:%s\\n' SELECTION '日e\u{301}'");
+    await line(pane, "printf 'PH4:%s:%s\\n' SELECTION '日e\u{301}'");
     await waitText(pane, "PH4:SELECTION:日e\u{301}");
     await waitPrompt(pane);
     await presented(pane);
@@ -262,7 +297,7 @@ async fn selectionOverlay(pane: desktop.Pane) {
     expect(cleared && empty.cells == 0, "selection clear retained coverage");
     await presented(pane);
     let restored = pane.select(match.startRow, match.startColumn, match.endRow, match.endColumn);
-    line("printf 'PH4:%s\\n' SELECTIONEDIT");
+    await line(pane, "printf 'PH4:%s\\n' SELECTIONEDIT");
     await waitText(pane, "PH4:SELECTIONEDIT");
     await waitPrompt(pane);
     let stale = pane.selectionPlan();
@@ -325,7 +360,7 @@ async fn preeditOverlay(pane: desktop.Pane) {
     expect(clear && empty.frame == Option<terminal.Frame>.None(), "preedit clear retained a rendered frame");
     await presented(pane);
     let restored = pane.preedit(source.value.text, 2, 2);
-    line("printf 'PH4:%s\\n' PREEDITEDIT");
+    await line(pane, "printf 'PH4:%s\\n' PREEDITEDIT");
     await waitText(pane, "PH4:PREEDITEDIT");
     await waitPrompt(pane);
     let stale = pane.preeditPlan();
@@ -400,10 +435,10 @@ async fn fontConfiguration(pane: desktop.Pane) {
     );
     expect(pane.output.view.identity() == originalSurface, "font changes replaced the native drawing surface");
     await presented(pane);
-    line("printf 'PH4:FONTSIZE:%s\\n' \"$(stty size)\"");
+    await line(pane, "printf 'PH4:FONTSIZE:%s\\n' \"$(stty size)\"");
     await waitText(pane, f"PH4:FONTSIZE:{wanted.rows} {wanted.columns}");
     await waitPrompt(pane);
-    line("printf 'PH4:%s\\n' FONTKEEP");
+    await line(pane, "printf 'PH4:%s\\n' FONTKEEP");
     await waitText(pane, "PH4:FONTKEEP");
     var rejected = false;
     try {
@@ -475,7 +510,7 @@ async fn fontConfiguration(pane: desktop.Pane) {
         "OS reload superseded manual font settings"
     );
     await presented(pane);
-    line("printf 'PH4:FONTSTATE:%s:%s:%s\\n' \"$PHASE3_VALUE\" \"${PWD:t}\" \"$(stty size)\"");
+    await line(pane, "printf 'PH4:FONTSTATE:%s:%s:%s\\n' \"$PHASE3_VALUE\" \"${PWD:t}\" \"$(stty size)\"");
     await waitText(pane, f"PH4:FONTSTATE:kept:sub:{originalSize.rows} {originalSize.columns}");
     await waitPrompt(pane);
 }
@@ -511,13 +546,13 @@ async fn deviceRecovery(pane: desktop.Pane) {
 }
 
 async fn synchronizedOutput(pane: desktop.Pane) {
-    line("unsetopt zle; stty -echo; printf '\\033[2 qPH4:%s\\n' QUIET");
+    await line(pane, "unsetopt zle; stty -echo; printf '\\033[2 qPH4:%s\\n' QUIET");
     await waitText(pane, "PH4:QUIET");
     await waitPrompt(pane);
     await presented(pane);
     await rinzu.timer.sleep(100);
     let before = pane.output.frames;
-    line("printf '\\033[?2026hPH4:%s' HOLD; sleep 0.5; printf '%s\\033[?2026l\\n' RELEASE");
+    await line(pane, "printf '\\033[?2026hPH4:%s' HOLD; sleep 0.5; printf '%s\\033[?2026l\\n' RELEASE");
     await waitText(pane, "PH4:HOLD");
     await rinzu.timer.sleep(50);
     expect(pane.output.frames == before, "synchronized output presented an incomplete update");
@@ -526,17 +561,17 @@ async fn synchronizedOutput(pane: desktop.Pane) {
     await waitPrompt(pane);
     await rinzu.timer.sleep(100);
     let stalled = pane.output.frames;
-    line("printf '\\033[?2026hPH4:%s\\n' STALL");
+    await line(pane, "printf '\\033[?2026hPH4:%s\\n' STALL");
     await waitText(pane, "PH4:STALL");
     await waitNewFrame(pane, stalled, "synchronized timeout");
-    line("printf '\\033[?2026lPH4:%s\\n' RESUMED; stty echo; setopt zle");
+    await line(pane, "printf '\\033[?2026lPH4:%s\\n' RESUMED; stty echo; setopt zle");
     await waitText(pane, "PH4:RESUMED");
 }
 
 async fn presentationScheduling(pane: desktop.Pane) {
     let preferences = pane.presentationPreferences();
     let animated = !preferences.reduceMotion;
-    line("unsetopt zle; stty -echo; printf '\\033[1 q\\033[5mX\\033[25mPH4:%s\\n' BLINK");
+    await line(pane, "unsetopt zle; stty -echo; printf '\\033[1 q\\033[5mX\\033[25mPH4:%s\\n' BLINK");
     await waitText(pane, "PH4:BLINK");
     await waitPrompt(pane);
     await presented(pane);
@@ -613,7 +648,7 @@ async fn presentationScheduling(pane: desktop.Pane) {
     expect(!pane.visualBellActive(), "hidden bell replayed after resume");
     expect(pane.presentationPending() == animated, "resume did not apply current motion preferences");
     // Remove the blinking cell and cursor before the idle observation window.
-    line("printf '\\033[2J\\033[H\\033[2 qPH4:%s\\n' STEADY");
+    await line(pane, "printf '\\033[2J\\033[H\\033[2 qPH4:%s\\n' STEADY");
     await waitText(pane, "PH4:STEADY");
     await waitPrompt(pane);
     await presented(pane);
@@ -629,7 +664,7 @@ async fn presentationScheduling(pane: desktop.Pane) {
     let retained = pane.output.retainedUpdates();
     await presented(pane);
     expect(pane.output.retainedUpdates() == retained, "unchanged exposure rebuilt the retained image");
-    line("printf '\\007PH4:%s\\n' BELL");
+    await line(pane, "printf '\\007PH4:%s\\n' BELL");
     await waitText(pane, "PH4:BELL");
     expect(pane.visualBellActive() == animated, "BEL-only presentation did not apply motion preferences");
     if animated {
@@ -638,7 +673,7 @@ async fn presentationScheduling(pane: desktop.Pane) {
     }
     await rinzu.timer.sleep(150);
     expect(!pane.visualBellActive() && !pane.presentationPending(), "bell did not settle without more terminal output");
-    line("stty echo; setopt zle");
+    await line(pane, "stty echo; setopt zle");
     await waitPrompt(pane);
 }
 
@@ -723,7 +758,8 @@ class Result {
 }
 
 async fn inputOwnership(pane: desktop.Pane) {
-    line(
+    await line(
+        pane,
         "stty -icanon -echo min 1 time 0; printf 'PH5:%s\\n' INPUT; bytes=$(dd bs=1 count=8 2>/dev/null | od -An -tx1 | tr -d ' \\n'); printf 'PH5:BYTES:%s\\n' \"$bytes\"; stty sane"
     );
     await waitText(pane, "PH5:INPUT");
@@ -799,6 +835,241 @@ async fn inputOwnership(pane: desktop.Pane) {
     await waitPrompt(pane);
 }
 
+async fn waitComposition(pane: desktop.Pane, active: Bool) {
+    let deadline = rinzu.io.monotonicMillis() + 10000;
+    while pane.inputCompositionActive() != active {
+        expect(
+            !pane.ended && rinzu.io.monotonicMillis() < deadline,
+            f"native composition did not settle: wanted={active}, state={fixture.captureInput(-2)}, sequence={pane.inputLastSequence()}, queue={fixture.inputQueue()}"
+        );
+        await rinzu.timer.sleep(5);
+    }
+}
+
+fn nativeText(kind: Int, text: String, location: Int, length: Int, replacement: Int, replacedLength: Int) {
+    let data = rinzu.string.encodeUtf8(text);
+    expect(
+        fixture.inputText(kind, data, rinzu.bytes.byteLength(data), location, length, replacement, replacedLength) == 0,
+        "NSTextInputClient proposal injection"
+    );
+}
+
+async fn nativeTextClient(pane: desktop.Pane) {
+    await waitPrompt(pane);
+    await line(
+        pane,
+        "stty -icanon -echo min 1 time 0; printf 'PH5:%s\\n' NATIVE; (sleep 0.3; printf 'PH5:NATIVE-%s\\n' OUTPUT) & bytes=$(dd bs=1 count=8 2>/dev/null | od -An -tx1 | tr -d ' \\n'); printf 'PH5:NATIVE-BYTES:%s\\n' \"$bytes\"; stty sane"
+    );
+    await waitText(pane, "PH5:NATIVE");
+    nativeText(3, "", 0, 0, -1, 0);
+    nativeText(0, "取消", 0, 2, -1, 0);
+    await waitComposition(pane, true);
+    nativeText(2, "", 0, 0, -1, 0);
+    await waitComposition(pane, false);
+    nativeText(0, "かな😀", 2, 2, -1, 0);
+    await waitComposition(pane, true);
+    let binding = pane.inputBinding();
+    await waitText(pane, "PH5:NATIVE-OUTPUT");
+    expect(
+        pane.inputCompositionActive() && pane.inputBinding() == binding,
+        "ordinary output reanchors owned composition without revocation"
+    );
+    let serial = pane.inputLastSequence();
+    let markedState = pane.output.view.inputState();
+    nativeText(0, "日", 1, 0, markedState.markedStart, 2);
+    let deadline = rinzu.io.monotonicMillis() + 10000;
+    while pane.inputLastSequence() <= serial {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "native replacement did not settle");
+        await rinzu.timer.sleep(5);
+    }
+    expect(fixture.captureInput(-1) == 7, "native replacement preserves the unselected emoji and candidate geometry");
+    nativeText(1, "日😀", 0, 0, -1, 0);
+    await waitComposition(pane, false);
+    await key(pane, 6, "z", 0, 0);
+    await waitText(pane, "PH5:NATIVE-BYTES:e697a5f09f98807a");
+    await waitPrompt(pane);
+}
+
+async fn nativeIME(pane: desktop.Pane) {
+    await waitPrompt(pane);
+    await line(
+        pane,
+        "stty -echo; printf 'PH5:%s\\n' IME; IFS= read -r value; printf 'PH5:IME-BYTES:%s\\n' \"$(printf %s \"$value\" | od -An -tx1 | tr -d ' \\n')\"; stty sane"
+    );
+    await waitText(pane, "PH5:IME");
+    expect(fixture.inputSource(1) == 0, "Japanese Romaji input source is required");
+    await rinzu.timer.sleep(100);
+    await key(pane, 45, "n", 0, 0);
+    await key(pane, 34, "i", 0, 0);
+    await key(pane, 4, "h", 0, 0);
+    await key(pane, 31, "o", 0, 0);
+    await key(pane, 45, "n", 0, 0);
+    await waitComposition(pane, true);
+    await key(pane, 49, " ", 0, 0);
+    await rinzu.timer.sleep(300);
+    let count = fixture.captureInput(-1);
+    expect(count > 0 && count <= 64, "real IME marked text and screen candidate rectangle");
+    var expected = "";
+    let digits = "0123456789abcdef";
+    var index = 0;
+    while index < count {
+        let byte = fixture.captureInput(index);
+        switch rinzu.string.get(digits, byte / 16) {
+            case Option.Some(value): {
+                expected = f"{expected}{value}";
+            }
+            case Option.None: {
+                expect(false, "hex high digit");
+            }
+        }
+        switch rinzu.string.get(digits, byte % 16) {
+            case Option.Some(value): {
+                expected = f"{expected}{value}";
+            }
+            case Option.None: {
+                expect(false, "hex low digit");
+            }
+        }
+        index = index + 1;
+    }
+    await key(pane, 36, "\r", 0, 0);
+    await waitComposition(pane, false);
+    await rinzu.timer.sleep(50);
+    expect(!contains(pane.frame(), f"PH5:IME-BYTES:{expected}"), "IME Return must not also submit the terminal line");
+    expect(fixture.inputSource(0) == 0, "restore ASCII source for fixture commands");
+    await key(pane, 36, "\r", 0, 0);
+    await waitText(pane, f"PH5:IME-BYTES:{expected}");
+    await waitPrompt(pane);
+}
+
+async fn nativeAccessibility(pane: desktop.Pane) {
+    await line(pane, "printf 'PH5:AX:%s\\n' '日😀'");
+    await waitText(pane, "PH5:AX:日😀");
+    await waitPrompt(pane);
+    let frame = pane.frame();
+    let generation = pane.selectionGeneration();
+    expect(fixture.accessibility(0) == 0, "AX text, role, focus and selection proposal");
+    let deadline = rinzu.io.monotonicMillis() + 10000;
+    while pane.selectionGeneration() == generation {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "AX selection was not delivered");
+        await rinzu.timer.sleep(5);
+    }
+    var query = fixture.accessibility(1);
+    while query != 0 {
+        expect(rinzu.io.monotonicMillis() < deadline, f"AX selection query failed: {query}");
+        await rinzu.timer.sleep(5);
+        query = fixture.accessibility(1);
+    }
+    let plan = pane.selectionPlan();
+    expect(plan.cells == 4, "AX UTF-16 selection expands both wide cells");
+    let after = pane.frame();
+    expect(after.cursor == frame.cursor && after.revision == frame.revision, "AX selection does not alter PTY state");
+    expect(fixture.accessibility(2) == 0, "AX collapsed selection proposal");
+    while pane.selectionGeneration() <= generation + 1 {
+        expect(rinzu.io.monotonicMillis() < deadline, "AX collapsed selection did not clear");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn manualIME(pane: desktop.Pane) {
+    await line(
+        pane,
+        "stty -echo; printf 'PH5:%s\\n' MANUAL; IFS= read -r value; printf 'PH5:MANUAL-BYTES:%s\\n' \"$(printf %s \"$value\" | od -An -tx1 | tr -d ' \\n')\"; stty sane"
+    );
+    await waitText(pane, "PH5:MANUAL");
+    expect(fixture.inputSource(1) == 0, "Japanese Romaji input source is required");
+    await rinzu.timer.sleep(200);
+    let deadline = rinzu.io.monotonicMillis() + 1800000;
+    let cancelTitle = pane.scope.window.setTitle("IME取消確認：ka を入力して Escape");
+    rinzu.stdio.writeLine("PH5:IME-CANCEL-READY: type ka then Escape, and wait for the window title to change");
+    while !pane.inputCompositionActive() {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "normal IME cancellation did not begin");
+        await rinzu.timer.sleep(25);
+    }
+    while pane.inputCompositionActive() {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "normal IME cancellation did not settle");
+        await rinzu.timer.sleep(25);
+    }
+    rinzu.stdio.writeLine("PH5:IME-CANCEL-PASS");
+    let commitTitle = pane.scope.window.setTitle("IME確定確認：nihon → Space → Return");
+    rinzu.stdio.writeLine("PH5:IME-READY: type nihon, Space, then Return in this window");
+    while !pane.inputCompositionActive() {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "normal IME input did not begin");
+        await rinzu.timer.sleep(25);
+    }
+    var expected = "";
+    var last = "";
+    var count = 0;
+    let digits = "0123456789abcdef";
+    while pane.inputCompositionActive() {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "normal IME input did not commit");
+        let size = fixture.captureInput(-1);
+        if size > 0 && size <= 64 {
+            var parts: List<CUInt8> = [];
+            var index = 0;
+            while index < size {
+                let value = fixture.captureInput(index);
+                parts = rinzu.list.append(parts, CUInt8(value));
+                index = index + 1;
+            }
+            let text = rinzu.string.decodeUtf8(rinzu.bytes.from(parts));
+            if text != last {
+                rinzu.stdio.writeLine(f"PH5:IME-MARKED:{text}");
+                last = text;
+                count = size;
+                expected = "";
+                var digitIndex = 0;
+                while digitIndex < size {
+                    let byte = fixture.captureInput(digitIndex);
+                    switch rinzu.string.get(digits, byte / 16) {
+                        case Option.Some(high): {
+                            expected = f"{expected}{high}";
+                        }
+                        case Option.None: {
+                            expect(false, "high hex digit");
+                        }
+                    }
+                    switch rinzu.string.get(digits, byte % 16) {
+                        case Option.Some(low): {
+                            expected = f"{expected}{low}";
+                        }
+                        case Option.None: {
+                            expect(false, "low hex digit");
+                        }
+                    }
+                    digitIndex = digitIndex + 1;
+                }
+            }
+        }
+        await rinzu.timer.sleep(25);
+    }
+    expect(count >= 3 && expected != "", "normal IME must produce nonempty Japanese marked text");
+    await rinzu.timer.sleep(100);
+    expect(
+        !contains(pane.frame(), f"PH5:MANUAL-BYTES:{expected}"),
+        "IME confirmation must not also submit the terminal line"
+    );
+    expect(fixture.inputSource(0) == 0, "restore ASCII source after normal input");
+    await key(pane, 36, "\r", 0, 0);
+    await waitText(pane, f"PH5:MANUAL-BYTES:{expected}");
+    await waitPrompt(pane);
+    rinzu.stdio.writeLine(f"PH5:IME-PASS:{last}:{expected}");
+    await line(
+        pane,
+        "printf '\\nPH5:READ:%s\\nVoiceOver and Full Keyboard Access: inspect this window, then turn VoiceOver off, press Control-U, type done and Return.\\n' 'A日😀B'; while IFS= read -r value; do [ \"$value\" != done ] || break; done; printf 'PH5:MANUAL-AX-%s\\n' DONE"
+    );
+    let accessibilityTitle = pane.scope.window.setTitle("VoiceOver・Full Keyboard Access確認：終了後 done → Return");
+    rinzu.stdio.writeLine("PH5:AX-MANUAL-READY");
+    let accessibilityDeadline = rinzu.io.monotonicMillis() + 1800000;
+    while !contains(pane.frame(), "PH5:MANUAL-AX-DONE") {
+        expect(
+            !pane.ended && rinzu.io.monotonicMillis() < accessibilityDeadline,
+            "manual accessibility confirmation timed out"
+        );
+        await rinzu.timer.sleep(250);
+    }
+}
+
 async fn drive(pane: desktop.Pane, result: Result) {
     let startup = pane.frame();
     expect(startup.columns > 0 && rinzu.list.length(startup.rows) > 0, "startup owns a valid empty VT frame");
@@ -813,26 +1084,40 @@ async fn drive(pane: desktop.Pane, result: Result) {
         return;
     }
     await waitReady(pane);
+    expect(fixture.inputSource(0) == 0, "ASCII input source is required for fixture commands");
     let boot = "PS1='RZ> '; unset HISTFILE; bindkey '^[[3~' delete-char; printf 'PH3:%s\\n' READY";
-    line(boot);
+    await line(pane, boot);
     await waitText(pane, "PH3:READY");
+    if rinzu.process.setting("RINZU_PHASE5_REAL_IME", "0") == "manual" {
+        await manualIME(pane);
+        result.transcript = "native:normal-IME:marked:candidate:commit:single-delivery";
+        result.accepted = true;
+        pane.stop();
+        return;
+    }
     await inputOwnership(pane);
-    line("cd sub; export PHASE3_VALUE=kept; printf 'PH3:%s:%s\\n' \"$PHASE3_VALUE\" \"${PWD:t}\"");
+    await nativeTextClient(pane);
+    await nativeAccessibility(pane);
+    if rinzu.process.setting("RINZU_PHASE5_REAL_IME", "0") == "1" {
+        await nativeIME(pane);
+    }
+    await line(pane, "cd sub; export PHASE3_VALUE=kept; printf 'PH3:%s:%s\\n' \"$PHASE3_VALUE\" \"${PWD:t}\"");
     await waitText(pane, "PH3:kept:sub");
-    typeText("printf 'PH3:%s\\n' NAVX");
-    key(51, "\u{7f}", 0, 0);
-    key(123, "\u{f702}", 0, 0);
-    key(117, "\u{f728}", 0, 0);
-    key(0, "V", 0, 1);
-    key(36, "\r", 0, 0);
+    await typeText(pane, "printf 'PH3:%s\\n' NAVX");
+    await key(pane, 51, "\u{7f}", 0, 0);
+    await key(pane, 123, "\u{f702}", 0, 0);
+    await key(pane, 117, "\u{f728}", 0, 0);
+    await key(pane, 0, "V", 0, 1);
+    await key(pane, 36, "\r", 0, 0);
     await waitText(pane, "PH3:NAV");
-    line("printf '\\033[31mPH3:%s\\033[0m\\n' '日本語'");
+    await line(pane, "printf '\\033[31mPH3:%s\\033[0m\\n' '日本語'");
     await waitText(pane, "PH3:日本語");
     expect(unicodeAndColor(pane.frame()), "Unicode width and SGR color did not reach the renderer frame");
-    line("printf '\\033[32mPH4:%s\\033[0m\\n' 'CELLS:─█⣿\u{e0b0}\u{e0c0}'");
+    await line(pane, "printf '\\033[32mPH4:%s\\033[0m\\n' 'CELLS:─█⣿\u{e0b0}\u{e0c0}'");
     await waitText(pane, "PH4:CELLS:─█⣿\u{e0b0}\u{e0c0}");
     expect(cellGeometry(pane.frame()), "synthetic and fallback scalars changed canonical cells");
-    line(
+    await line(
+        pane,
         "printf '\\033[38;2;255;0;0;58;2;0;255;0;9;53;4:1mPH4:DECOR:S\\033[4:2mD\\033[4:3mC\\033[4:4mO\\033[4:5mH日\\033[0m\\n'"
     );
     await waitText(pane, "PH4:DECOR:SDCOH日");
@@ -856,7 +1141,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
         "VT geometry generation revokes captured input bindings"
     );
     expect(pane.width == 816.0 && pane.height == 548.0, "surface resize was mistaken for window resize");
-    line("printf 'PH3:SIZE:%s\\n' \"$(stty size)\"");
+    await line(pane, "printf 'PH3:SIZE:%s\\n' \"$(stty size)\"");
     await waitText(pane, f"PH3:SIZE:{wanted.rows} {wanted.columns}");
     await presented(pane);
     while pane.output.drawing {
@@ -887,25 +1172,25 @@ async fn drive(pane: desktop.Pane, result: Result) {
     await presentationScheduling(pane);
     let raw = "stty -icanon -echo min 1 time 0; printf '\\033[?1hPH3:%s\\n' RAW;";
     let read = "bytes=$(dd bs=1 count=3 2>/dev/null | od -An -tx1 | tr -d ' \\n');";
-    line(f"{raw} {read} printf '\\033[?1lPH3:KEY:%s\\n' \"$bytes\"; stty sane");
+    await line(pane, f"{raw} {read} printf '\\033[?1lPH3:KEY:%s\\n' \"$bytes\"; stty sane");
     await waitText(pane, "PH3:RAW");
-    key(126, "\u{f700}", 0, 0);
+    await key(pane, 126, "\u{f700}", 0, 0);
     await waitText(pane, "PH3:KEY:1b4f41");
-    line("printf 'PH3:%s\\n' DONE");
+    await line(pane, "printf 'PH3:%s\\n' DONE");
     await waitText(pane, "PH3:DONE");
     await presented(pane);
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;input:owned:commit:cancel:blocked:stale;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;preedit:marked:selection:caret:clear:stale;damage:retained:exposure:retire;font:live:latest:rollback:reload:automatic;device:rebind:content;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
-    line("while true; do printf 'PH3:%s\\n' LOAD; done");
+        f"READY;input:owned:commit:cancel:blocked:stale;native:marked:replacement:cancel:candidate:output;AX:wide:range:point:move:selection;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;preedit:marked:selection:caret:clear:stale;damage:retained:exposure:retire;font:live:latest:rollback:reload:automatic;device:rebind:content;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+    await line(pane, "while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
-    key(0, "\u{3}", 0x40000, 0);
+    await key(pane, 0, "\u{3}", 0x40000, 0);
     await waitPrompt(pane);
-    line("printf 'PH3:%s\\n' AFTERINT");
+    await line(pane, "printf 'PH3:%s\\n' AFTERINT");
     await waitText(pane, "PH3:AFTERINT");
     result.transcript = f"{result.transcript};Ctrl-C";
-    line("printf '\\033[?2026h'; while true; do printf 'PH3:%s\\n' CLOSELOAD; done");
+    await line(pane, "printf '\\033[?2026h'; while true; do printf 'PH3:%s\\n' CLOSELOAD; done");
     await waitText(pane, "PH3:CLOSELOAD");
     var quit = 0;
     if result.mode == "quit" {
@@ -970,7 +1255,12 @@ async fn main() {
             Float(desktop.windowWidth),
             Float(desktop.windowHeight),
             async fn (app: macos.UiApplication) {
-                await application(app, result);
+                try {
+                    await application(app, result);
+                }
+                finally {
+                    let restored = fixture.inputSource(3);
+                }
             }
         );
         expect(result.accepted, "desktop scenario did not finish");

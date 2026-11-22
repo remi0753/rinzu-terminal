@@ -830,6 +830,7 @@ fn sampleCursor(column: Int, visible: Bool) -> vt.PaintCursor {
         columns = 1,
         shape = 0,
         visible = visible,
+        onscreen = true,
         blink = true,
         color = 0xffffff
     };

@@ -26,6 +26,7 @@ type PaintCursor = {
     columns: Int,
     shape: Int,
     visible: Bool,
+    onscreen: Bool,
     blink: Bool,
     color: Int
 };
@@ -165,6 +166,7 @@ fn snapshot(state: model.State) -> Frame {
             columns = grid.width(active.cells.at(column)),
             shape = screen.shape,
             visible = screen.visible && viewport == 0,
+            onscreen = viewport == 0,
             blink = screen.blink,
             color = color(state, 0, 2)
         }

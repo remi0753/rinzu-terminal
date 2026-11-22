@@ -1,0 +1,356 @@
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.map;
+import rinzu.number;
+import rinzu.string;
+import rinzu_terminal.text_input as editing;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.vt.support as util;
+import "geometry.rinzu" as geometry;
+import "preedit.rinzu" as preedit;
+import "text-document.rinzu" as document;
+
+enum Ingress {
+    Accepted,
+    Stale,
+    Overflow
+}
+
+fn replacement(packet: macos.InputPacket, current: Option<editing.Composition>) -> String {
+    if packet.replacementStart < 0 {
+        return packet.text;
+    }
+    let location = packet.replacementStart - packet.rangeBase;
+    switch current {
+        case Option.Some(value): {
+            return editing.replaceComposition(value.text, location, packet.replacementLength, packet.text);
+        }
+        case Option.None: {
+            if location == 0 && packet.replacementLength == 0 {
+                return packet.text;
+            }
+            throw error(1, "replacement is outside owned composition");
+        }
+    }
+}
+
+fn edit(packet: macos.InputPacket, current: Option<editing.Composition>) -> Option<editing.Event> {
+    if packet.kind == 3 {
+        var location = packet.selectionStart;
+        if packet.replacementStart >= 0 {
+            location = location + packet.replacementStart - packet.rangeBase;
+        }
+        return Option<editing.Event>.Some(
+            value: editing.Event.Preedit(
+                value: editing.Composition.create(replacement(packet, current), location, packet.selectionLength)
+            )
+        );
+    }
+    if packet.kind == 4 {
+        return Option<editing.Event>.Some(value: editing.Event.Commit(text: replacement(packet, current)));
+    }
+    if packet.kind == 5 || ((packet.kind == 1 || packet.kind == 6) && packet.command == "cancelOperation:") {
+        return Option<editing.Event>.Some(value: editing.Event.Cancel());
+    }
+    if packet.kind == 7 {
+        return Option<editing.Event>.Some(value: editing.Event.Overflow());
+    }
+    var code = packet.keyCode;
+    if packet.kind == 6 {
+        let commands: Map<String, Int> = {
+            "insertNewline:":
+                36,
+            "insertTab:":
+                48,
+            "insertBacktab:":
+                48,
+            "deleteBackward:":
+                51,
+            "deleteForward:":
+                117,
+            "moveLeft:":
+                123,
+            "moveRight:":
+                124,
+            "moveUp:":
+                126,
+            "moveDown:":
+                125,
+            "moveToBeginningOfLine:":
+                115,
+            "moveToEndOfLine:":
+                119,
+            "cancelOperation:":
+                53
+        };
+        switch rinzu.map.get(commands, packet.command) {
+            case Option.Some(value): {
+                code = value;
+            }
+            case Option.None: {
+                return Option<editing.Event>.None();
+            }
+        }
+    }
+    if packet.kind == 1 || packet.kind == 2 || packet.kind == 6 {
+        var owner = editing.KeyOwner.Terminal();
+        if rinzu.number.bitAnd(packet.modifiers, 0x100000) != 0 {
+            owner = editing.KeyOwner.Menu();
+        }
+        else if rinzu.number.bitAnd(packet.flags, 2) != 0 {
+            owner = editing.KeyOwner.TextSystem();
+        }
+        var modifiers = packet.modifiers;
+        if packet.command == "insertBacktab:" {
+            modifiers = rinzu.number.bitOr(modifiers, 0x20000);
+        }
+        return Option<editing.Event>.Some(
+            value: editing.Event.Key(
+                value: {
+                    code = code,
+                    text = packet.text,
+                    modifiers = modifiers,
+                    repeated = rinzu.number.bitAnd(packet.flags, 1) != 0,
+                    released = packet.kind == 2,
+                    owner = owner
+                }
+            )
+        );
+    }
+    return Option<editing.Event>.None();
+}
+
+/// Owned native packets wait behind a full PTY FIFO without reordering commits.
+/// The SDK has no knowledge of VT, terminal keys, permissions or this queue.
+class NativeInput {
+    const view: macos.View,
+    private const pending: util.Ring<macos.UiEvent>,
+    private bytes: Int,
+    private seen: Int,
+    private acknowledged: Int,
+    private revision: Int,
+    private key: String,
+    private projected: Option<document.Document>,
+    draining: Bool
+
+    fn create(view: macos.View) throws(Error) -> NativeInput {
+        return NativeInput(
+            view: view,
+            pending: util.Ring<macos.UiEvent>.create(256),
+            bytes: 0,
+            seen: 0,
+            acknowledged: 0,
+            revision: 0,
+            key: "",
+            projected: Option<document.Document>.None(),
+            draining: false
+        );
+    }
+
+    fn offer(self: NativeInput, event: macos.UiEvent) throws(Error) -> Ingress {
+        if event.kind != macos.eventInput || event.viewId != self.view.identity() {
+            throw error(1, "foreign native input packet");
+        }
+        if event.sequence <= self.seen {
+            return Ingress.Stale();
+        }
+        let length = Int(rinzu.string.utf8ByteLength(event.text));
+        if length > 4194304 - self.bytes || !self.pending.push(event) {
+            return Ingress.Overflow();
+        }
+        self.bytes = self.bytes + length;
+        self.seen = event.sequence;
+        return Ingress.Accepted();
+    }
+
+    fn count(self: NativeInput) -> Int {
+        return self.pending.count;
+    }
+
+    fn focused(self: NativeInput) throws(Error) -> Bool {
+        if self.revision == 0 {
+            return false;
+        }
+        let state = self.view.inputState();
+        return state.focused;
+    }
+
+    fn close(self: NativeInput) throws(Error) {
+        self.revoke(0);
+        if self.revision != 0 {
+            let detached = self.view.detachInput();
+            self.revision = 0;
+        }
+    }
+
+    fn first(self: NativeInput) -> macos.UiEvent {
+        return self.pending.at(0);
+    }
+
+    fn consumed(self: NativeInput) throws(Error) {
+        let event = self.first();
+        self.bytes = self.bytes - Int(rinzu.string.utf8ByteLength(event.text));
+        self.acknowledged = event.sequence;
+        self.pending.drop();
+    }
+
+    fn revoke(self: NativeInput, sequence: Int) throws(Error) {
+        self.seen = util.maximum(self.seen, sequence);
+        self.acknowledged = self.seen;
+        self.pending.clear();
+        self.bytes = 0;
+        self.key = "";
+        self.projected = Option<document.Document>.None();
+    }
+
+    fn ownsProjection(self: NativeInput, packet: macos.InputPacket) -> Bool {
+        return packet.revision == self.revision && self.projected != Option<document.Document>.None();
+    }
+
+    fn selection(self: NativeInput, packet: macos.InputPacket) throws(Error) -> Option<vt.SelectionSnapshot> {
+        if packet.revision != self.revision {
+            return Option<vt.SelectionSnapshot>.None();
+        }
+        switch self.projected {
+            case Option.Some(value): {
+                if value.limited || value.markedStart >= 0 {
+                    return Option<vt.SelectionSnapshot>.None();
+                }
+                switch value.cellRange(packet.selectionStart, packet.selectionLength) {
+                    case Option.Some(range): {
+                        let frame = value.frame;
+                        return Option<vt.SelectionSnapshot>.Some(
+                            value: vt.SelectionSnapshot(
+                                generation: frame.generation,
+                                revision: frame.revision,
+                                columns: frame.columns,
+                                rows: frame.firstRow + rinzu.list.length(frame.rows),
+                                range: range
+                            )
+                        );
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<vt.SelectionSnapshot>.None();
+    }
+
+    fn publish(
+        self: NativeInput,
+        binding: editing.Binding,
+        frame: vt.Frame,
+        grid: geometry.Grid,
+        plan: preedit.PreeditPlan,
+        composition: Option<editing.Composition>,
+        enabled: Bool,
+        focused: Bool,
+        selection: Option<vt.SelectionSnapshot>,
+        selectionGeneration: Int,
+        fontGeneration: Int
+    ) throws(Error) {
+        let backing = self.view.convertRect(macos.Rect(x: 0.0, y: 0.0, width: 1.0, height: 1.0), 0);
+        let scale = backing.width;
+        if !(scale > 0.0 && scale <= 8.0) {
+            throw error(1, "invalid input backing scale");
+        }
+        let key =
+            f"{binding.epoch}:{enabled}:{focused}:{frame.generation}:{frame.revision}:{frame.firstRow}:{frame.cursor.row}:{frame.cursor.column}:{fontGeneration}:{scale}:{plan.key}:{selectionGeneration}";
+        if key == self.key {
+            let acknowledged = self.view.acknowledgeInput(binding.epoch, self.acknowledged);
+            return;
+        }
+        let projected = document.bounded(frame, plan, composition, selection);
+        var caret = grid.cell(frame.cursor.row, frame.cursor.column, 1, scale);
+        caret = {
+            ...caret,
+            width = util.minimum(caret.width, util.maximum(1, geometry.pixel(scale)))
+        };
+        var inputStart = projected.cursor;
+        var inputLength = 0;
+        if projected.markedStart >= 0 {
+            inputStart = projected.selectedStart;
+            inputLength = projected.selectedLength;
+            caret = plan.caret(grid, scale);
+        }
+        let spans = rinzu.list.map(
+            projected.clusters,
+            fn (item: document.Cluster) -> macos.InputSpan {
+                let rect = grid.cell(item.row, item.column, item.columns, scale);
+                return {
+                    start = item.start,
+                    length = item.length,
+                    x = Float(rect.x) / scale,
+                    y = Float(rect.y) / scale,
+                    width = Float(rect.width) / scale,
+                    height = Float(rect.height) / scale,
+                    line = item.row
+                };
+            }
+        );
+        if self.revision == 9223372036854775807 {
+            throw error(1, "input snapshot revision exhausted");
+        }
+        let next = self.revision + 1;
+        let published = self.view.publishInput(
+            {
+                epoch = binding.epoch,
+                revision = next,
+                ack = self.acknowledged,
+                text = projected.text,
+                selectedStart = projected.selectedStart,
+                selectedLength = projected.selectedLength,
+                inputStart = inputStart,
+                inputLength = inputLength,
+                markedStart = projected.markedStart,
+                markedLength = projected.markedLength,
+                caretX = Float(caret.x) / scale,
+                caretY = Float(caret.y) / scale,
+                caretWidth = Float(caret.width) / scale,
+                caretHeight = Float(caret.height) / scale,
+                spans = spans,
+                enabled = enabled,
+                focused = focused,
+                raw = false,
+                rawModifiers = 0x140000,
+                rawCodes = [
+                    36,
+                    48,
+                    51,
+                    53,
+                    76,
+                    123,
+                    124,
+                    125,
+                    126,
+                    115,
+                    119,
+                    114,
+                    117,
+                    116,
+                    121,
+                    122,
+                    120,
+                    99,
+                    118,
+                    96,
+                    97,
+                    98,
+                    100,
+                    101,
+                    109,
+                    103,
+                    111
+                ]
+            }
+        );
+        self.revision = next;
+        self.key = key;
+        self.projected = Option<document.Document>.Some(value: projected);
+    }
+}
+
+export Ingress;
+export NativeInput;
+export edit;

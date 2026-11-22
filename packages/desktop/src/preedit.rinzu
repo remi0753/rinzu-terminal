@@ -19,6 +19,8 @@ type PreeditCluster = {
 
 type PreeditCell = {
     row: Int,
+    start: Int,
+    end: Int,
     cell: vt.PaintCell,
     selected: Bool
 };
@@ -333,7 +335,7 @@ class PreeditOverlay {
                 let anchor = source.anchor;
                 if !self.retired
                     && source.value.text != ""
-                    && frame.cursor.visible
+                    && frame.cursor.onscreen
                     && anchor.generation == frame.generation
                     && anchor.revision == frame.revision
                     && anchor.columns == frame.columns
@@ -381,6 +383,26 @@ class PreeditOverlay {
         let selectedBackground = tint(frame.background);
         for cluster in value.clusters {
             if column + cluster.columns > frame.columns {
+                if row < height && column < frame.columns {
+                    cells = rinzu.list.append(
+                        cells,
+                        {
+                            row = row,
+                            start = cluster.start,
+                            end = cluster.start,
+                            selected = false,
+                            cell = {
+                                column = column,
+                                columns = frame.columns - column,
+                                text = " ",
+                                foreground = frame.foreground,
+                                background = frame.background,
+                                underline = frame.foreground,
+                                attrs = 0
+                            }
+                        }
+                    );
+                }
                 row = row + 1;
                 column = 0;
             }
@@ -403,6 +425,8 @@ class PreeditOverlay {
                     cells,
                     {
                         row = row,
+                        start = cluster.start,
+                        end = cluster.end,
                         selected = selected,
                         cell = {
                             column = column,

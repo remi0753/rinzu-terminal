@@ -24,6 +24,178 @@ static NSView *test_surface(NSView *view) {
   return nil;
 }
 
+static NSTextInputContext *saved_input_context;
+static NSString *saved_input_source;
+static NSData *captured_input;
+
+int64_t rinzu_terminal_test_accessibility(int64_t mode) {
+  @autoreleasepool {
+    NSView *view = test_surface(test_window().contentView);
+    NSString *text = view.accessibilityValue;
+    NSRange marker = [text rangeOfString:@"PH5:AX:日😀"
+                                 options:NSBackwardsSearch];
+    if (!view || marker.location == NSNotFound ||
+        ![view.accessibilityRole isEqualToString:NSAccessibilityTextAreaRole] ||
+        !view.isAccessibilityFocused)
+      return -1;
+    NSRange selected = NSMakeRange(marker.location + 7, 3);
+    if (mode == 0) {
+      view.accessibilitySelectedTextRange = selected;
+      return 0;
+    }
+    if (mode == 2) {
+      view.accessibilitySelectedTextRange = NSMakeRange(selected.location, 0);
+      return 0;
+    }
+    if (![view.accessibilitySelectedText isEqualToString:@"日😀"] ||
+        !NSEqualRanges(view.accessibilitySelectedTextRange, selected))
+      return -2;
+    NSRect rect = [view accessibilityFrameForRange:selected];
+    NSRange visible = view.accessibilityVisibleCharacterRange;
+    NSInteger line =
+        [view accessibilityLineForIndex:(NSInteger)selected.location];
+    NSRange lineRange = [view accessibilityRangeForLine:line];
+    NSRange emoji =
+        [view accessibilityRangeForIndex:(NSInteger)selected.location + 2];
+    if (rect.size.width <= 0 || rect.size.height <= 0 ||
+        !NSLocationInRange(selected.location, visible) ||
+        !NSLocationInRange(selected.location, lineRange) ||
+        !NSEqualRanges(emoji, NSMakeRange(selected.location + 1, 2)) ||
+        ![[view accessibilityStringForRange:selected] isEqualToString:@"日😀"])
+      return -3;
+    NSRange hit =
+        [view accessibilityRangeForPosition:NSMakePoint(NSMinX(rect) + 1,
+                                                        NSMidY(rect))];
+    if (!NSEqualRanges(hit, NSMakeRange(selected.location, 1)))
+      return -4;
+    NSPoint origin = view.window.frame.origin;
+    [view.window setFrameOrigin:NSMakePoint(origin.x + 17, origin.y + 11)];
+    NSRect moved = [view accessibilityFrameForRange:selected];
+    [view.window setFrameOrigin:origin];
+    if (fabs(moved.origin.x - rect.origin.x - 17) > 0.01 ||
+        fabs(moved.origin.y - rect.origin.y - 11) > 0.01)
+      return -5;
+    return 0;
+  }
+}
+
+int64_t rinzu_terminal_test_input_queue(void) {
+  @autoreleasepool {
+    NSView *view = test_surface(test_window().contentView);
+    id control = [view valueForKey:@"control"];
+    id owner = [control valueForKey:@"owner"];
+    return [[owner valueForKey:@"count"] longLongValue];
+  }
+}
+
+int64_t rinzu_terminal_test_input_source(int64_t mode) {
+  @autoreleasepool {
+    if (!NSThread.isMainThread)
+      return -1;
+    if (mode == 3) {
+      if (saved_input_source)
+        saved_input_context.selectedKeyboardInputSource = saved_input_source;
+      saved_input_context = nil;
+      saved_input_source = nil;
+      captured_input = nil;
+      return 0;
+    }
+    NSView *view = test_surface(test_window().contentView);
+    NSTextInputContext *context = view.inputContext;
+    if (!context)
+      return -2;
+    if (!saved_input_context) {
+      saved_input_context = context;
+      saved_input_source = context.selectedKeyboardInputSource;
+      fprintf(stderr, "INPUT-SOURCES:%s\n",
+              [context.keyboardInputSources.description UTF8String]);
+    }
+    for (NSString *source in context.keyboardInputSources) {
+      BOOL match = mode == 0 ? ([source isEqual:@"com.apple.keylayout.ABC"] ||
+                                [source isEqual:@"com.apple.keylayout.US"])
+                             : ([source containsString:@"Japanese"] &&
+                                [source containsString:@"Romaji"]);
+      if (match) {
+        context.selectedKeyboardInputSource = source;
+        fprintf(stderr, "INPUT-SOURCE:%s\n", source.UTF8String);
+        return [context.selectedKeyboardInputSource isEqual:source] ? 0 : -3;
+      }
+    }
+    return 77;
+  }
+}
+
+int64_t rinzu_terminal_test_input_text(int64_t kind, const uint8_t *bytes,
+                                       size_t length, int64_t location,
+                                       int64_t selected_length,
+                                       int64_t replacement,
+                                       int64_t replacement_length) {
+  @autoreleasepool {
+    NSView<NSTextInputClient> *view =
+        (id)test_surface(test_window().contentView);
+    if (!view || ![view conformsToProtocol:@protocol(NSTextInputClient)] ||
+        length > 65536 || location < 0 || selected_length < 0 ||
+        replacement < -1 || replacement_length < 0)
+      return -1;
+    NSString *text = [[NSString alloc] initWithBytes:bytes
+                                              length:length
+                                            encoding:NSUTF8StringEncoding];
+    if (!text)
+      return -2;
+    NSRange range =
+        NSMakeRange(replacement < 0 ? NSNotFound : (NSUInteger)replacement,
+                    (NSUInteger)replacement_length);
+    if (kind == 0)
+      [view setMarkedText:text
+             selectedRange:NSMakeRange((NSUInteger)location,
+                                       (NSUInteger)selected_length)
+          replacementRange:range];
+    else if (kind == 1)
+      [view insertText:text replacementRange:range];
+    else if (kind == 2)
+      [view unmarkText];
+    else if (kind == 3)
+      [view doCommandBySelector:@selector(cancelOperation:)];
+    else
+      return -3;
+    return 0;
+  }
+}
+
+int64_t rinzu_terminal_test_input_capture(int64_t index) {
+  @autoreleasepool {
+    if (index == -2) {
+      NSView<NSTextInputClient> *view =
+          (id)test_surface(test_window().contentView);
+      return ([[view valueForKey:@"inputActive"] boolValue] ? 1 : 0) |
+             ([[view valueForKey:@"inputEnabled"] boolValue] ? 2 : 0) |
+             ([view isAccessibilityFocused] ? 4 : 0) |
+             (view.hasMarkedText ? 8 : 0) |
+             ([[view valueForKey:@"inputPending"] boolValue] ? 16 : 0);
+    }
+    if (index == -1) {
+      NSView<NSTextInputClient> *view =
+          (id)test_surface(test_window().contentView);
+      if (!view.hasMarkedText)
+        return -1;
+      NSRange actual = NSMakeRange(NSNotFound, 0);
+      NSAttributedString *value =
+          [view attributedSubstringForProposedRange:view.markedRange
+                                        actualRange:&actual];
+      NSRect candidate = [view firstRectForCharacterRange:view.selectedRange
+                                              actualRange:NULL];
+      if (!value || !NSEqualRanges(actual, view.markedRange) ||
+          candidate.size.height <= 0 || candidate.size.width < 0)
+        return -2;
+      captured_input = [value.string dataUsingEncoding:NSUTF8StringEncoding];
+      return (int64_t)captured_input.length;
+    }
+    if (index < 0 || (uint64_t)index >= captured_input.length)
+      return -3;
+    return ((const uint8_t *)captured_input.bytes)[index];
+  }
+}
+
 int64_t rinzu_terminal_test_describe_surface(void) {
   @autoreleasepool {
     NSWindow *window = test_window();
@@ -72,16 +244,17 @@ int64_t rinzu_terminal_test_key(int64_t code, int64_t modifiers,
                                encoding:NSUTF8StringEncoding];
     if (!characters)
       return -2;
-    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
-                                      location:NSZeroPoint
-                                 modifierFlags:(NSEventModifierFlags)modifiers
-                                     timestamp:0
-                                  windowNumber:window.windowNumber
-                                       context:nil
-                                    characters:characters
-                   charactersIgnoringModifiers:characters
-                                     isARepeat:repeat != 0
-                                       keyCode:(unsigned short)code];
+    NSEvent *event =
+        [NSEvent keyEventWithType:NSEventTypeKeyDown
+                               location:NSZeroPoint
+                          modifierFlags:(NSEventModifierFlags)modifiers
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:window.windowNumber
+                                context:nil
+                             characters:characters
+            charactersIgnoringModifiers:characters
+                              isARepeat:repeat != 0
+                                keyCode:(unsigned short)code];
     [NSApp sendEvent:event];
     return 0;
   }

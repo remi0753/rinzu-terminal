@@ -16,6 +16,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 IGNORE = shutil.ignore_patterns(
@@ -178,10 +179,16 @@ def product_smoke(bundle, work, env):
 def installed_sdk():
     lock = json.loads((ROOT / "rinzu.modules.lock").read_text())
     pin = next(
-        item["source"]["archive"]
-        for item in lock["packages"]
-        if item["name"] == "rinzu.macos"
+        item["source"] for item in lock["packages"] if item["name"] == "rinzu.macos"
     )
+    if "path" in pin:
+        source = (ROOT / pin["path"]).resolve()
+        if not (source / "rinzu.toml").is_file():
+            raise ValueError(
+                "check out the qualified local SDK described in docs/text-input.md"
+            )
+        return source
+    pin = pin["archive"]
     source = ROOT / "modules/store/sha256" / pin["sha256"] / "package"
     if not (source / "rinzu.toml").is_file():
         raise ValueError(
@@ -191,6 +198,12 @@ def installed_sdk():
 
 
 def stage(work, sdk):
+    if sdk is None:
+        dependency = tomllib.loads((ROOT / "rinzu.toml").read_text())["dependencies"][
+            "rinzu.macos"
+        ]
+        if "path" in dependency:
+            sdk = (ROOT / dependency["path"]).resolve()
     project = work / "project"
     project.mkdir()
     for folder in ("packages", "src", "tests", "assets"):
@@ -228,7 +241,7 @@ def stage(work, sdk):
                         project / "modules", consumer / "modules", ignore=IGNORE
                     )
     fixture = project / "tests/desktop"
-    shutil.copytree(project / "assets", fixture / "assets")
+    shutil.copytree(project / "assets", fixture / "assets", dirs_exist_ok=True)
     return project, fixture
 
 

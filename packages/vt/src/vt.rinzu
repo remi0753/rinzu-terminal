@@ -412,12 +412,21 @@ fn test_frame_tracks_viewport_and_alternate_screen() {
         terminal.feed(rinzu.string.encodeUtf8("one\r\ntwo\r\ntri"));
         let back = terminal.scrollViewport(1);
         let frame = terminal.frame();
-        rinzu.testing.assertTrue(back == 1 && !frame.cursor.visible, "history viewport hides the live cursor");
+        rinzu.testing.assertTrue(
+            back == 1 && !frame.cursor.visible && !frame.cursor.onscreen,
+            "history viewport hides the live cursor"
+        );
         rinzu.testing.assertEqual<String>(firstPaintText(frame), "o", "history frame row");
         terminal.feed(rinzu.string.encodeUtf8("\u{1b}[?1049hQ"));
         let alternate = terminal.frame();
         rinzu.testing.assertTrue(alternate.cursor.visible, "alternate frame cursor is independent of history viewport");
         rinzu.testing.assertEqual<String>(firstPaintText(alternate), "Q", "alternate frame row");
+        terminal.feed(rinzu.bytes.from(b"\x1b[?25l"));
+        let hidden = terminal.frame();
+        rinzu.testing.assertTrue(
+            !hidden.cursor.visible && hidden.cursor.onscreen,
+            "TUI cursor visibility does not hide its input position"
+        );
         terminal.resize(3, 3);
         let resized = terminal.frame();
         rinzu.testing.assertEqual<Int>(resized.columns, 3, "resized frame columns");

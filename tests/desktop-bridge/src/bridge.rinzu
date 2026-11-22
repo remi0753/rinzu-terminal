@@ -9,6 +9,24 @@ native {
     fn closeWindow(quit: Int) -> Int symbol "rinzu_terminal_test_close";
 
     fn describeSurface() -> Int symbol "rinzu_terminal_test_describe_surface";
+
+    fn inputSource(mode: Int) -> Int symbol "rinzu_terminal_test_input_source";
+
+    fn inputText(
+        kind: Int,
+        text: ByteArray,
+        length: CSize,
+        location: Int,
+        selectedLength: Int,
+        replacement: Int,
+        replacementLength: Int
+    ) -> Int symbol "rinzu_terminal_test_input_text";
+
+    fn captureInput(index: Int) -> Int symbol "rinzu_terminal_test_input_capture";
+
+    fn inputQueue() -> Int symbol "rinzu_terminal_test_input_queue";
+
+    fn accessibility(mode: Int) -> Int symbol "rinzu_terminal_test_accessibility";
 }
 
 export injectKey;
@@ -16,3 +34,8 @@ export focused;
 export closeWindow;
 export describeSurface;
 export postEnvironment;
+export inputSource;
+export inputText;
+export captureInput;
+export inputQueue;
+export accessibility;

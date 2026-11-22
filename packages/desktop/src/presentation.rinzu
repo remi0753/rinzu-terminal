@@ -96,6 +96,13 @@ class Presentation {
         return self.publish(frame);
     }
 
+    /// Explicit viewport navigation ends the current hold, like its timeout.
+    fn reveal(self: Presentation, frame: terminal.Frame) -> Bool {
+        self.pending = Option<terminal.Frame>.None();
+        self.expired = frame.synchronized;
+        return self.publish(frame);
+    }
+
     fn flush(self: Presentation, now: Int) -> Bool {
         if now < self.deadline {
             return false;
@@ -157,6 +164,14 @@ fn test_presentation_damage_and_synchronized_timeout() {
             state.offer(core.frame(), 1103),
             "palette generation invalidates unchanged row revisions"
         );
+        core.feed(rinzu.bytes.from(b"\x1b[?2026hE"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 1200) && state.waiting(), "next output is held");
+        rinzu.testing.assertTrue(
+            state.reveal(core.frame()) && !state.waiting(),
+            "explicit navigation publishes the visible snapshot"
+        );
+        core.feed(rinzu.bytes.from(b"F"));
+        rinzu.testing.assertTrue(state.offer(core.frame(), 1201), "navigation releases the remainder of this hold");
         state.close();
         rinzu.testing.assertTrue(
             state.frame() == Option<terminal.Frame>.None() && !state.waiting(),

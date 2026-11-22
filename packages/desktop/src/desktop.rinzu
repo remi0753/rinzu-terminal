@@ -16,6 +16,8 @@ import "input.rinzu" as keyboard;
 import "renderer.rinzu" as painting;
 import "geometry.rinzu" as geometry;
 import "font-configuration.rinzu" as configuration;
+import "native-input.rinzu" as nativeInput;
+import "text-document.rinzu" as document;
 
 let windowWidth = 720;
 
@@ -67,6 +69,9 @@ class Pane {
     private const terminal: terminal.Session,
     private const pending: keyboard.Queue,
     private const inputOwner: textInput.Authority,
+    private const nativeInput: nativeInput.NativeInput,
+    private inputComposition: Option<textInput.Composition>,
+    private inputFocused: Bool,
     private inputSequence: Int,
     private inputFrameGeneration: Int,
     private const contentId: Int,
@@ -229,7 +234,7 @@ class Pane {
         return snapshot;
     }
 
-    fn publishPreedit(self: Pane, generation: Int, snapshot: Option<painting.PreeditSnapshot>) -> Bool {
+    fn publishPreedit(self: Pane, generation: Int, snapshot: Option<painting.PreeditSnapshot>) throws(Error) -> Bool {
         if self.closing {
             return false;
         }
@@ -240,7 +245,8 @@ class Pane {
         return changed;
     }
 
-    fn clearPreedit(self: Pane) -> Bool {
+    fn clearPreedit(self: Pane) throws(Error) -> Bool {
+        self.inputComposition = Option<textInput.Composition>.None();
         return self.publishPreedit(self.renderer.preeditGeneration() + 1, Option<painting.PreeditSnapshot>.None());
     }
 
@@ -270,20 +276,38 @@ class Pane {
     }
 
     /// Revocation does not retract PTY frames that have already been submitted.
-    fn setInputEnabled(self: Pane, enabled: Bool) -> Bool {
+    fn setInputEnabled(self: Pane, enabled: Bool) throws(Error) -> Bool {
         let changed = self.inputOwner.setEnabled(enabled);
         if changed {
             self.inputSequence = 0;
             self.pending.clear();
+            self.nativeInput.revoke(0);
             let cleared = self.clearPreedit();
+            self.publishNativeInput();
         }
         return changed;
     }
 
-    private fn reconcileInput(self: Pane) {
+    private fn reconcileInput(self: Pane) throws(Error) {
         let changed = self.inputFrameGeneration != self.latest.generation;
         let plan = self.renderer.preeditPlan();
         let stale = self.inputOwner.composing() && plan.frame == Option<terminal.Frame>.None();
+        if !changed && stale {
+            switch self.inputComposition {
+                case Option.Some(value): {
+                    switch self.renderer.visibleFrame() {
+                        case Option.Some(visible): {
+                            if visible.cursor.onscreen {
+                                let renewed = self.preedit(value.text, value.selectionLocation, value.selectionLength);
+                                return;
+                            }
+                        }
+                        case Option.None: {}
+                    }
+                }
+                case Option.None: {}
+            }
+        }
         if changed || stale {
             self.inputFrameGeneration = self.latest.generation;
             self.inputOwner.reset();
@@ -292,10 +316,20 @@ class Pane {
         }
     }
 
+    private fn restoreInputViewport(self: Pane) throws(Error) {
+        if self.latest.cursor.onscreen {
+            return;
+        }
+        let bottom = self.terminal.scrollViewport(0);
+        self.latest = self.terminal.frame();
+        let revealed = self.renderer.reveal(self.latest);
+        let requested = self.output.invalidate();
+    }
+
     /// The authority calls this synchronously. In particular, no PTY flush can
     /// throw or reenter after a frame has been admitted but before its serial is
     /// consumed. A full commit leaves both the composition and packet retryable.
-    private fn admitInput(self: Pane, event: textInput.Event) -> Bool {
+    private fn admitInput(self: Pane, event: textInput.Event) throws(Error) -> Bool {
         switch event {
             case textInput.Event.Key(key): {
                 let bytes = keyboard.encode(key.code, key.text, key.modifiers, self.terminal.applicationCursor());
@@ -303,6 +337,7 @@ class Pane {
             }
             case textInput.Event.Preedit(value): {
                 let snapshot = self.preedit(value.text, value.selectionLocation, value.selectionLength);
+                self.inputComposition = Option<textInput.Composition>.Some(value: value);
             }
             case textInput.Event.Commit(text): {
                 if self.preeditGeneration() == 9223372036854775807 {
@@ -318,19 +353,39 @@ class Pane {
                 let cleared = self.clearPreedit();
             }
             case textInput.Event.Overflow: {
+                self.pending.clear();
                 let cleared = self.clearPreedit();
             }
         }
         return true;
     }
 
-    fn routeInput(self: Pane, binding: textInput.Binding, sequence: Int, event: textInput.Event)
+    fn routeInput(self: Pane, binding: textInput.Binding, sequence: Int, event: textInput.Event) throws(Error)
         -> textInput.Disposition {
         if self.closing || self.ended {
             return textInput.Disposition.Closed();
         }
         if !self.ready {
             return textInput.Disposition.Blocked();
+        }
+        if binding == self.inputBinding() && sequence > self.inputOwner.sequence() && self.inputOwner.acceptsInput() {
+            var insertion = false;
+            switch event {
+                case textInput.Event.Key(key): {
+                    insertion = key.owner == textInput.KeyOwner.Terminal() && !key.released;
+                }
+                case textInput.Event.Preedit(value): {
+                    insertion = value.text != "";
+                }
+                case textInput.Event.Commit(text): {
+                    insertion = text != "";
+                }
+                case textInput.Event.Cancel: {}
+                case textInput.Event.Overflow: {}
+            }
+            if insertion {
+                self.restoreInputViewport();
+            }
         }
         self.reconcileInput();
         let result = self.inputOwner.route(
@@ -359,13 +414,152 @@ class Pane {
     /// Application-owned ingress and the legacy SDK adapter share one serial.
     /// A future native text-input producer must capture binding/serial at source
     /// and call routeInput, rather than stamping a queued event at dispatch time.
-    fn deliverInput(self: Pane, event: textInput.Event) -> textInput.Disposition {
+    fn deliverInput(self: Pane, event: textInput.Event) throws(Error) -> textInput.Disposition {
         self.reconcileInput();
         if self.inputSequence == 9223372036854775807 {
             throw error(1, "text-input sequence exhausted");
         }
         self.inputSequence = self.inputSequence + 1;
-        return self.routeInput(self.inputBinding(), self.inputSequence, event);
+        let result = self.routeInput(self.inputBinding(), self.inputSequence, event);
+        self.publishNativeInput();
+        return result;
+    }
+
+    private fn publishNativeInput(self: Pane) throws(Error) {
+        if self.closing || self.nativeInput.draining {
+            return;
+        }
+        let focused = self.nativeInput.focused();
+        if focused != self.inputFocused {
+            self.revokeInputFocus(focused, 0);
+        }
+        var composition = Option<textInput.Composition>.None();
+        if self.inputOwner.composing() {
+            composition = self.inputComposition;
+        }
+        var visible = self.frame();
+        switch self.renderer.visibleFrame() {
+            case Option.Some(value): {
+                visible = value;
+            }
+            case Option.None: {}
+        }
+        self.nativeInput.publish(
+            self.inputBinding(),
+            visible,
+            self.renderer.grid(),
+            self.preeditPlan(),
+            composition,
+            self.ready && self.inputOwner.acceptsInput() && !self.output.view.isHidden(),
+            focused,
+            self.renderer.selectionSnapshot(),
+            self.renderer.selectionGeneration(),
+            self.fontGeneration()
+        );
+    }
+
+    private fn revokeInputFocus(self: Pane, focused: Bool, sequence: Int) throws(Error) {
+        if focused {
+            self.inputFocused = true;
+            return;
+        }
+        self.inputFocused = focused;
+        self.inputOwner.reset();
+        self.inputSequence = 0;
+        self.pending.clear();
+        self.nativeInput.revoke(sequence);
+        let cleared = self.clearPreedit();
+    }
+
+    private fn rejectNativeInput(self: Pane, sequence: Int) throws(Error) {
+        self.inputOwner.reset();
+        self.inputSequence = 0;
+        self.pending.clear();
+        self.nativeInput.revoke(sequence);
+        let cleared = self.clearPreedit();
+        self.message("Text input could not be applied.");
+    }
+
+    private fn drainNativeInput(self: Pane) throws(Error) {
+        if self.nativeInput.draining || self.closing {
+            return;
+        }
+        self.nativeInput.draining = true;
+        try {
+            while self.nativeInput.count() != 0 && self.ready && !self.closing {
+                let event = self.nativeInput.first();
+                let binding = self.inputBinding();
+                if event.action != binding.epoch {
+                    self.nativeInput.consumed();
+                    continue;
+                }
+                var full = false;
+                try {
+                    let packet = self.output.view.inputPacket(event);
+                    if packet.kind == 12 {
+                        let entered = rinzu.number.bitAnd(packet.flags, 1) != 0;
+                        self.revokeInputFocus(entered, event.sequence);
+                        if entered {
+                            self.nativeInput.consumed();
+                            continue;
+                        }
+                        break;
+                    }
+                    if packet.kind == 13 && self.nativeInput.ownsProjection(packet) {
+                        if packet.selectionLength == 0 {
+                            let cleared = self.clearSelection();
+                        }
+                        else {
+                            switch self.nativeInput.selection(packet) {
+                                case Option.Some(selection): {
+                                    let changed = self.publishSelection(
+                                        self.selectionGeneration() + 1,
+                                        Option<terminal.SelectionSnapshot>.Some(value: selection)
+                                    );
+                                }
+                                case Option.None: {}
+                            }
+                        }
+                    }
+                    switch nativeInput.edit(packet, self.inputComposition) {
+                        case Option.Some(value): {
+                            if self.inputSequence == 9223372036854775807 {
+                                throw error(1, "input sequence exhausted");
+                            }
+                            let result = self.routeInput(binding, self.inputSequence + 1, value);
+                            full = result == textInput.Disposition.Full();
+                        }
+                        case Option.None: {}
+                    }
+                }
+                catch errors {
+                    self.rejectNativeInput(event.sequence);
+                    break;
+                }
+                if full {
+                    break;
+                }
+                self.nativeInput.consumed();
+            }
+        }
+        finally {
+            self.nativeInput.draining = false;
+        }
+        self.publishNativeInput();
+    }
+
+    private fn receiveNativeInput(self: Pane, event: macos.UiEvent) throws(Error) {
+        if self.closing {
+            return;
+        }
+        let offered = self.nativeInput.offer(event);
+        if offered == nativeInput.Ingress.Overflow() {
+            self.rejectNativeInput(event.sequence);
+        }
+        if !self.ready {
+            self.nativeInput.revoke(event.sequence);
+        }
+        self.drainNativeInput();
     }
 
     fn dimensions(self: Pane, width: Float, height: Float) -> geometry.Size {
@@ -674,6 +868,7 @@ class Pane {
             let requested = self.output.invalidate();
         }
         self.flushLater();
+        self.publishNativeInput();
     }
 
     fn presentationPending(self: Pane) -> Bool {
@@ -689,7 +884,7 @@ class Pane {
         return cache.pinnedCount();
     }
 
-    fn redraw(self: Pane) {
+    fn redraw(self: Pane) throws(Error) {
         if !self.closing {
             let changed = self.renderer.update(self.frame());
             self.reconcileInput();
@@ -698,7 +893,7 @@ class Pane {
         }
     }
 
-    private fn render(self: Pane) {
+    private fn render(self: Pane) throws(Error) {
         self.latest = self.terminal.frame();
         if self.renderer.update(self.frame()) {
             let requested = self.output.invalidate();
@@ -774,6 +969,7 @@ class Pane {
                                 continue;
                             }
                             let focused = self.output.view.focus();
+                            await self.refreshPresentation();
                             self.message("");
                         }
                     }
@@ -781,6 +977,7 @@ class Pane {
                         if !job.isStopping() {
                             self.render();
                             self.flush();
+                            self.drainNativeInput();
                         }
                     }
                     case pty.Event.ReadEof(natural): {
@@ -803,6 +1000,7 @@ class Pane {
                             }
                             else {
                                 self.flush();
+                                self.drainNativeInput();
                             }
                         }
                     }
@@ -817,6 +1015,7 @@ class Pane {
             self.ready = false;
             self.inputOwner.close();
             self.pending.close();
+            self.nativeInput.revoke(0);
             let report = await self.terminal.close(250);
             self.ended = true;
             if !job.isStopping() {
@@ -825,14 +1024,20 @@ class Pane {
         }
     }
 
-    fn stop(self: Pane) {
+    fn stop(self: Pane) throws(Error) {
         if !self.closing {
             self.closing = true;
             self.environment.close();
             self.ready = false;
             self.inputOwner.close();
             self.pending.close();
-            self.terminal.requestClose(250);
+            try {
+                self.nativeInput.close();
+            }
+            finally {
+                self.terminal.requestClose(250);
+                self.scope.requestStop();
+            }
         }
         self.scope.requestStop();
     }
@@ -854,6 +1059,13 @@ class Pane {
             }
             else if event.kind == macos.eventWindowState {
                 await self.refreshPresentation();
+            }
+            else if event.kind == macos.eventInput && event.viewId == self.surfaceId {
+                self.receiveNativeInput(event);
+            }
+            else if (event.kind == macos.eventDraw || event.kind == macos.eventResized)
+                && event.viewId == self.surfaceId {
+                self.publishNativeInput();
             }
             else if (event.kind == macos.eventKeyDown || event.kind == macos.eventKeyUp)
                 && event.viewId == self.surfaceId
@@ -930,6 +1142,9 @@ class Pane {
                     terminal: session,
                     pending: keyboard.Queue.create(),
                     inputOwner: textInput.Authority.create(output.view.identity()),
+                    nativeInput: nativeInput.NativeInput.create(output.view),
+                    inputComposition: Option<textInput.Composition>.None(),
+                    inputFocused: false,
                     inputSequence: 0,
                     inputFrameGeneration: initialFrame.generation,
                     contentId: content.identity(),
@@ -1065,6 +1280,13 @@ export windowWidth;
 export windowHeight;
 export run;
 export keyboard.Queue;
+export nativeInput.NativeInput;
+export nativeInput.Ingress;
+export document.Document;
+export document.Cluster;
+export document.Builder;
+export document.RowDocument;
+export document.ProjectionLimit;
 export textInput.Binding;
 export textInput.KeyOwner;
 export textInput.Key;

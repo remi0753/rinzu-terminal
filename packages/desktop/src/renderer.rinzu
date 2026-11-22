@@ -278,6 +278,19 @@ class Renderer {
         return self.resources.grid;
     }
 
+    fn visibleFrame(self: Renderer) -> Option<vt.Frame> {
+        return self.state.frame();
+    }
+
+    fn reveal(self: Renderer, frame: vt.Frame) throws(Error) -> Bool {
+        let changed = self.state.reveal(frame);
+        if changed {
+            self.synchronize(rinzu.io.monotonicMillis());
+        }
+        let overlays = self.refreshOverlays();
+        return changed || overlays;
+    }
+
     fn presentationPreferences(self: Renderer) -> preferences.Preferences {
         return self.preferences;
     }
@@ -3956,6 +3969,7 @@ async fn test_renderer_offscreen_and_cleanup() {
                             columns = 1,
                             shape = 0,
                             visible = true,
+                            onscreen = true,
                             blink = false,
                             color = 0x00ff00
                         }

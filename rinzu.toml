@@ -7,4 +7,4 @@ version = "0.4.0"
 
 [dependencies]
 "rinzu_terminal.desktop" = { path = "packages/desktop" }
-"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.2.0/rinzu-macos-0.2.0.tar.gz" }
+"rinzu.macos" = { path = "../../rinzuModules/rinzu-macos" }

@@ -159,6 +159,10 @@ class Session {
         return self.core.applicationCursor();
     }
 
+    fn scrollViewport(self: Session, rowsBack: Int) -> Int {
+        return self.core.scrollViewport(rowsBack);
+    }
+
     fn geometry(self: Session, width: Int, height: Int) {
         self.core.geometry(width, height);
     }

@@ -13,4 +13,4 @@ entry = "src/desktop.rinzu"
 "rinzu_terminal.pty" = { path = "../pty" }
 "rinzu_terminal.session" = { path = "../terminal-session" }
 "rinzu_terminal.vt" = { path = "../vt" }
-"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.2.0/rinzu-macos-0.2.0.tar.gz", integrity = "sha256:938ba4adea3770e7f9374f07cdc9a09f6ab2b168e207ac3b3aaf30dcb77c51e0" }
+"rinzu.macos" = { path = "../../../../rinzuModules/rinzu-macos" }

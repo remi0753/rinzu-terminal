@@ -2,16 +2,17 @@
 
 The phase 5 application controller lives in the pure Rinzu
 `rinzu_terminal.text_input` package. Each Pane owns one authority and its existing
-bounded input FIFO. The public macOS SDK remains pinned to v0.2.0; all terminal
-delivery and composition policy stays in the application.
+bounded input FIFO. Terminal delivery, composition, visible-document mapping
+and permission policy stay in the application. Generic AppKit protocol bridging
+lives in the external `rinzu.macos` SDK.
 
 An input producer captures `{owner, epoch}` and a positive monotonically
 increasing serial before queuing an event. `Pane.routeInput` rejects duplicate
 serials, foreign or unissued bindings, revoked epochs and closed owners.
 Permission changes, VT geometry/reset generations and queue overflow revoke the
 old epoch. `Pane.deliverInput` stamps application-owned events and adapts the
-existing legacy SDK key stream; a future native text-input producer must use its
-captured binding with `routeInput`.
+existing legacy SDK key stream. Native input carries the epoch captured by the
+SDK before dispatch and reaches the same authority.
 
 Keys explicitly belong to the terminal, text system or menu. Only terminal-owned
 legacy key-down events reach the encoder. Text-system keys and raw keys during
@@ -31,7 +32,7 @@ successful admission consumes the serial before flushing the PTY, so a later
 flush error cannot make the same packet insert again. Disabling input drops
 unsubmitted Pane FIFO frames and prevents `submit` from bypassing the authority;
 already submitted PTY frames are outside this controller's cancellation scope.
-Output that invalidates a composition's source frame also revokes its owner.
+Reset or geometry changes that invalidate a composition's source revoke its owner.
 
 After repository-wide formatting and format checks:
 
@@ -47,13 +48,62 @@ feeds owned events through Pane into an actual zsh PTY: it reads exactly the
 committed Japanese/emoji bytes and the following raw key, while marked, cancelled,
 suppressed, blocked, duplicate and stale events contribute no bytes.
 
-This checkpoint supplies application policy and automated application ingress.
-The SDK's drawing surface still lacks `NSTextInputClient` and AX text queries.
-Actual macOS IME callbacks, replacement ranges, candidate screen coordinates,
-visible-text/selection AX snapshots, pointer routing and manual IME/VoiceOver
-qualification remain phase 5 work.
+## Native input and accessibility
 
-## Validation (2026-11-22)
+`NativeInput` retains owned SDK ingress in a 256-packet, 4 MiB queue. Source
+sequence, captured epoch, projection revision and replacement base survive
+queuing and full-PTY retries. Commit acknowledges after admission; focus loss,
+disabling input, reset, close and overflow revoke unsubmitted work. The SDK
+publishes focus loss before deactivating its input context, so late IME
+callbacks cannot acquire a new owner. Key-up never reinterprets text.
+
+Rinzu builds one immutable UTF-16 document from the presented frame, including
+CJK/emoji clusters, hard lines, soft wraps, concealed spaces and owned preedit.
+Its geometry drives candidate rectangles, AX line/range/point queries and AX
+selection proposals. AX reading selection is independent of the terminal input
+caret. Selecting terminal output cannot synthesize deletion or PTY bytes.
+Marked replacement is restricted to owned composition storage. Ordinary output
+reanchors that composition; reset/geometry generations revoke it. A hidden TUI
+cursor still has an input position; a history viewport is restored before new
+input. Synchronized output exposes only its presented frame.
+
+Projection is capped at 1 MiB UTF-8 and 32,768 mapped spans. On overflow, a
+limited projection retains owned composition and its candidate geometry while
+omitting canonical AX text and rejecting AX selection. It does not truncate a
+surrogate pair or terminate the terminal.
+
+SDK publication is **held by the user**. The seven consumers use the sibling
+checkout `../../rinzuModules/rinzu-macos` at local commit `a9de29b`, verified by
+`tools/check_macos_sdk.py --require-installed` against the revision and nine
+source hashes in `tests/macos-sdk.json`. No v0.3.0 push, tag or release has been
+made. The candidate archive hash is qualification metadata, not an available
+public download. Restore the public archive dependency only after publication.
+
+The SDK's 49 native cases, ASan/UBSan, source core JIT/AOT, eight unchanged
+examples and local archive distribution probes passed. Human Japanese IME,
+hardware keyboard, VoiceOver and Full Keyboard Access acceptance remain
+separate from synthetic protocol proposals. Synthetic event injection also
+failed to start Kotoeri composition in a standard NSTextView on this machine;
+it cannot be used as evidence of normal IME acceptance.
+
+## Native checkpoint validation (2026-11-22)
+
+The qualified local SDK `a9de29b` passed all 49 native cases, sanitizers,
+source JIT/AOT, eight unchanged examples and archive registration/offline/
+relocation/tamper checks. The application checkpoint passed the complete nine
+real-window cases: JIT, relocated signed AOT and LaunchServices, each with
+close, quit and startup cancellation. Direct NSTextInputClient callbacks,
+owned replacement/cancellation, candidate coordinates, AX text/selection/
+line/range/point/focus and exact real-PTY UTF-8 delivery passed. Product bundle
+inventory/signature, startup and signal teardown passed. Final tracked
+PTY, native and runtime resources were zero.
+
+The dedicated human window reached its cancellation prompt and expired while
+waiting for input. Normal Japanese IME, physical keyboard layouts, VoiceOver
+and Full Keyboard Access therefore remain pending human acceptance; this
+run is not recorded as a manual pass. The user can perform that check later.
+
+## Initial ownership validation (2026-11-22)
 
 All five pure ownership units and the desktop FIFO unit passed. The 512-cycle
 fixture passed JIT and source/cache-removed relocated AOT, with exactly 512
@@ -73,9 +123,10 @@ rendering and teardown matched, and final PTY/native/runtime resources were zero
 Both signed bundles passed inventory/signature checks; configured product
 font/shell startup and SIGTERM teardown passed too.
 
-All seven dependency graphs include the application-owned Rinzu input package
-and pass offline restoration. The public macOS SDK archive/tree pins and all
-seven installed eight-file source inventories are unchanged. All 163 owned
+At the initial ownership checkpoint, all seven dependency graphs included the
+application-owned Rinzu input package and passed offline restoration. That
+checkpoint used the public v0.2.0 archive and eight-file inventory. The native
+input checkpoint above now uses the explicitly held local SDK. All 163 owned
 repository files passed formatting and format checks before tests and after
 this record was updated. All temporary inputs, outputs, binaries, bundles,
 caches, reports, tools and logs, including failed runs, are removed after

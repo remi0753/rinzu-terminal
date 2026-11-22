@@ -406,6 +406,7 @@ fn test_decoration_patterns_and_premultiplied_colors() throws(Error) {
         columns = 1,
         shape = 0,
         visible = false,
+        onscreen = true,
         blink = false,
         color = 0
     };
@@ -482,6 +483,7 @@ fn test_decoration_visibility_fractional_edges_and_bounds() throws(Error) {
         columns = 2,
         shape = 0,
         visible = true,
+        onscreen = true,
         blink = false,
         color = 0
     };
@@ -575,6 +577,7 @@ fn test_decoration_outline_composition_edges_and_bounds() throws(Error) {
         columns = 1,
         shape = 0,
         visible = false,
+        onscreen = true,
         blink = false,
         color = 0
     };

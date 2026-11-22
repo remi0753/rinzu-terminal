@@ -1,21 +1,21 @@
 {
   "repository": "https://github.com/remi0753/rinzu-macos",
-  "revision": "27a44664a04514058c31a4298e2a2b82444d7bbd",
-  "version": "0.2.0",
+  "revision": "a9de29b183c7ce2521f77022818eaa54a60e5271",
+  "version": "0.3.0-local",
   "package": "rinzu.macos",
   "archive": {
-    "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.2.0/rinzu-macos-0.2.0.tar.gz",
-    "sha256": "938ba4adea3770e7f9374f07cdc9a09f6ab2b168e207ac3b3aaf30dcb77c51e0",
-    "tree_sha256": "290936b1e77e5780280e3840c81fb1208f0a37ee8266ee6b2f5f7ff460c52867"
+    "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.3.0/rinzu-macos-0.3.0.tar.gz",
+    "sha256": "ed33895a236e3aeeb46174fb6a7fd045d2915a23e3bf4fb6a99f27fa0b2c6b0c"
   },
   "files": {
     "rinzu.toml": "808ba2481b9e2718fb592f7783b37766c97215d747896ed5a712813afbab9a18",
-    "native/include/rinzu_macos.h": "880880ecd368628576b886db5b4678150ee0831bdc807d9a2631e676392d2a73",
-    "native/src/macos.m": "dcb6601ebbcf8e34ffa8a53fc0a8bb0a94cec20fa22dfae66f126251dc4aeb8d",
+    "native/include/rinzu_macos.h": "0d59083dcb970bbe17ce44e1b54b53c894c45a54fbfc4b7578c9a508843cf068",
+    "native/src/macos.m": "559db1f619be6838df6c8d71f07dee663550be3470bbd1723d4030d649755f93",
     "src/document.rinzu": "a7e61d4a67ad81ba67fc540eecd5be1c7593470b321e9d83247b5e6db3c06ab3",
     "src/document_files.rinzu": "19e8fe667597fac73d22dff4166207056f6ee8ce848fc331b29faf0bea1bc805",
     "src/image_files.rinzu": "7ab30920d164332c5ed30f28e94ef5be451c88405e4adafa9d8d7e4fe63ba85f",
-    "src/macos.rinzu": "cb4e790d7e8cffed38338714f643e073b562ef483be9c11769cd60197dea765c",
+    "src/input.rinzu": "35b6d62836cc223ce172347544158c44d332b3c860cf1920e501ce5846a86d4b",
+    "src/macos.rinzu": "70c0a1360a8be4478fc3ba694af5ca34af2e8e0152210363f16208b2563e994a",
     "src/text.rinzu": "5cc82417a28e4504acf4c4e9640ba06b7c021dc9ee45e10f54382b5cf01ab1ac"
   },
   "consumers": [
@@ -26,5 +26,9 @@
     "tests/gpu-color",
     "tests/render-recovery",
     "tests/frame-admission"
-  ]
+  ],
+  "development": {
+    "path": "../../rinzuModules/rinzu-macos",
+    "publication": "held-by-user"
+  }
 }
