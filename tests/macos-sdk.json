@@ -2,7 +2,12 @@
   "repository": "https://github.com/remi0753/rinzu-macos",
   "revision": "27a44664a04514058c31a4298e2a2b82444d7bbd",
   "version": "0.2.0",
-  "sourceArchiveSha256": "938ba4adea3770e7f9374f07cdc9a09f6ab2b168e207ac3b3aaf30dcb77c51e0",
+  "package": "rinzu.macos",
+  "archive": {
+    "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.2.0/rinzu-macos-0.2.0.tar.gz",
+    "sha256": "938ba4adea3770e7f9374f07cdc9a09f6ab2b168e207ac3b3aaf30dcb77c51e0",
+    "tree_sha256": "290936b1e77e5780280e3840c81fb1208f0a37ee8266ee6b2f5f7ff460c52867"
+  },
   "files": {
     "rinzu.toml": "808ba2481b9e2718fb592f7783b37766c97215d747896ed5a712813afbab9a18",
     "native/include/rinzu_macos.h": "880880ecd368628576b886db5b4678150ee0831bdc807d9a2631e676392d2a73",
@@ -13,5 +18,13 @@
     "src/macos.rinzu": "cb4e790d7e8cffed38338714f643e073b562ef483be9c11769cd60197dea765c",
     "src/text.rinzu": "5cc82417a28e4504acf4c4e9640ba06b7c021dc9ee45e10f54382b5cf01ab1ac"
   },
-  "formattingSha256": "cd7b36b467e0e610cc0d2f953fc6aa56ba3a089a2b1be63c3c68abab98538c5b"
+  "consumers": [
+    "packages/desktop",
+    ".",
+    "tests/desktop",
+    "tests/cell-render",
+    "tests/gpu-color",
+    "tests/render-recovery",
+    "tests/frame-admission"
+  ]
 }

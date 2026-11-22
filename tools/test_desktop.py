@@ -175,10 +175,25 @@ def product_smoke(bundle, work, env):
     print("phase4 configured product font startup passed", flush=True)
 
 
+def installed_sdk():
+    lock = json.loads((ROOT / "rinzu.modules.lock").read_text())
+    pin = next(
+        item["source"]["archive"]
+        for item in lock["packages"]
+        if item["name"] == "rinzu.macos"
+    )
+    source = ROOT / "modules/store/sha256" / pin["sha256"] / "package"
+    if not (source / "rinzu.toml").is_file():
+        raise ValueError(
+            "run rinzu modules sync before testing the installed public SDK"
+        )
+    return source
+
+
 def stage(work, sdk):
     project = work / "project"
     project.mkdir()
-    for folder in ("packages", "src", "tests", "assets", "vendor"):
+    for folder in ("packages", "src", "tests", "assets"):
         shutil.copytree(ROOT / folder, project / folder, ignore=IGNORE)
     for name in ("rinzu.toml", "macos-app.json"):
         shutil.copy2(ROOT / name, project / name)
@@ -202,6 +217,16 @@ def stage(work, sdk):
         shutil.copy2(ROOT / "rinzu.modules.lock", project)
         if (ROOT / "modules").exists():
             shutil.copytree(ROOT / "modules", project / "modules", ignore=IGNORE)
+            consumers = [
+                lock.parent
+                for lock in project.rglob("rinzu.modules.lock")
+                if "modules" not in lock.relative_to(project).parts
+            ]
+            for consumer in consumers:
+                if consumer != project:
+                    shutil.copytree(
+                        project / "modules", consumer / "modules", ignore=IGNORE
+                    )
     fixture = project / "tests/desktop"
     shutil.copytree(project / "assets", fixture / "assets")
     return project, fixture
@@ -240,10 +265,6 @@ def main():
         }
         if not args.sdk:
             for package in (project, fixture, project / "packages/desktop"):
-                if package != project:
-                    shutil.copytree(
-                        project / "modules", package / "modules", ignore=IGNORE
-                    )
                 run([cli, "modules", "sync", "--offline"], package, env)
                 lock = json.loads((package / "rinzu.modules.lock").read_text())
                 sdk_pin = next(

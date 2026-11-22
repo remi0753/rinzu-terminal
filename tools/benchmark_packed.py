@@ -47,7 +47,6 @@ def main():
             flush=True,
         )
         fixture = project / "tests/cell-render"
-        shutil.copytree(project / "modules", fixture / "modules", ignore=runner.IGNORE)
         home = work / "home"
         home.mkdir()
         env = os.environ | {

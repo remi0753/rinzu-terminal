@@ -1463,15 +1463,16 @@ retained-damage corpus also passed in both modes. Ten affected unit declarations
 passed across disjoint batches, including real atlas upload, packing/leases,
 decoration, overlays, glyph cache and offscreen cleanup. Final resources were zero.
 
-The SDK's generic implementation is committed upstream locally at `27a4466` and
+The SDK's generic implementation was committed locally at `27a4466` and
 qualified as 0.2.0 through its native, Source JIT/AOT, GUI, sanitizer, cancellation
-and source-archive distribution suites. External publication awaits explicit
-approval. The app therefore selects the exact eight-file source snapshot under
+and source-archive distribution suites. At that checkpoint external publication
+awaited explicit approval, so the app
+selected the exact eight-file source snapshot under
 `vendor/rinzu-macos`, with portable relative dependencies and local module locks.
-No terminal policy is in that SDK. `tools/check_macos_sdk.py` checks every source
-byte against `source.json`; all eight files match the qualified source archive
+No terminal policy was added to that SDK. The source inventory checker then
+verified every byte against `source.json`; all eight files matched the qualified source archive
 SHA-256 `938ba4adea3770e7f9374f07cdc9a09f6ab2b168e207ac3b3aaf30dcb77c51e0`.
-No executable or generated cache is vendored.
+No executable or generated cache was vendored.
 
 ```sh
 python3 -B tools/check_macos_sdk.py
@@ -1586,8 +1587,62 @@ phase 7. Worker lifecycle, bounded admission/ACK, ordering and recovery belong
 there; no terminal parser policy belongs in the macOS SDK. The paint-only
 fairness fixture does not qualify bulk-parser GUI responsiveness.
 
-All 167 owned repository files passed their formatters and checks before final
-executable tests. SDK source bytes are verified against the fixed eight-file
-inventory; public SDK publication remains approval-dependent. Task cleanup removes
-all copied sources, executables, bundles, caches, reports, logs, tools and the SDK
-worktree. The ten pre-existing repository cache libraries are preserved unchanged.
+At that checkpoint, all 167 owned repository files passed their formatters and
+checks before final executable tests. SDK source bytes matched the fixed eight-file
+inventory. Task cleanup removed all copied sources, executables, bundles, caches,
+reports, logs, tools and the SDK worktree. The ten pre-existing repository cache
+libraries were preserved unchanged. Public SDK publication and migration are
+recorded below.
+
+## Published SDK 0.2.0 migration (2026-11-22)
+
+Following explicit publication approval, SDK commit `27a44664a04514058c31a4298e2a2b82444d7bbd`
+was pushed to upstream main with its existing annotated `v0.2.0` tag. The
+[public release](https://github.com/remi0753/rinzu-macos/releases/tag/v0.2.0)
+contains the exact previously qualified eight-file source archive. The asset was
+downloaded from its public URL and matches SHA-256
+`938ba4adea3770e7f9374f07cdc9a09f6ab2b168e207ac3b3aaf30dcb77c51e0`.
+Its source-tree digest is
+`290936b1e77e5780280e3840c81fb1208f0a37ee8266ee6b2f5f7ff460c52867`.
+
+All seven direct consumers now select that public URL and archive/tree pair:
+the product, desktop SDK and desktop/cell-render/GPU-color/render-recovery/
+frame-admission fixtures. The application-local SDK source snapshot was removed.
+`tests/macos-sdk.json` records the public pin and original per-file hashes;
+`tools/check_macos_sdk.py` verifies declarations, SDK integrity, locks and any
+installed source. General OS APIs remain upstream; application logic remains
+Rinzu. Rendering implementation and goldens are unchanged by this dependency
+migration. Test staging restores each fixture from the public pin, and controlled
+recovery injection operates only on an isolated copy of its installed source.
+
+Public distribution acceptance passed after publication: all eight examples were
+registered and checked, archive/offline restoration kept its lock unchanged,
+resource and Metal probes passed JIT and relocated signed AOT after source/cache
+removal, and a modified bundle asset was rejected. The seven application
+consumers also passed fresh online and subsequent offline restores in an empty
+isolated cache without changing their locks. The recovery runner's default source
+selection produced the same controlled-error provider as before, while leaving
+the installed public source byte exact.
+
+On the public dependency, the product and desktop fixture passed type checking.
+The 4,096-case P3/linear-light GPU corpus at both scales passed JIT and relocated
+AOT within one channel unit. The full 434-mask, shaping, style, font configuration,
+decoration, search/selection/preedit, retained-damage and accessibility corpus
+also passed at 1x/2x in both modes, including warm reuse and zero final resources.
+Outline contrast matched the reference Float sRGB computation for all 16,777,216
+RGB inputs. Existing goldens were unchanged.
+
+All nine public-SDK real-window cases passed: JIT, source/cache-removed relocated
+signed AOT and LaunchServices `open`, each with close, quit and startup cancel.
+Output, terminal state and teardown matched with zero final PTY/native/runtime
+resources. Product and fixture bundle signatures and inventories passed; the
+relocated product excluded test code and passed configured font/shell startup and
+SIGTERM teardown.
+
+All 157 owned application files passed formatting and format checks before the
+public-dependency suites and after this record was updated. Application module
+registration regenerated its local compiler cache; those generated files are
+removed along with every isolated input, executable, bundle, cache, report, tool
+and log from publication and validation. Installed immutable module sources remain
+available for offline restores. Product Rinzu/native/shader sources are unchanged
+by this migration.

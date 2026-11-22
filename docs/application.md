@@ -55,12 +55,12 @@ keybindings are later work.
 ## Build and package
 
 Use Apple Silicon macOS with Xcode and the published Rinzu v0.4.0
-toolchain. Portable relative module locks select the fixed generic rinzu.macos
-0.2.0 source under `vendor/rinzu-macos`. Its eight-file inventory matches the
-qualified upstream source; public release approval is pending.
+toolchain. Module locks select the [published rinzu.macos v0.2.0 SDK](https://github.com/remi0753/rinzu-macos/releases/tag/v0.2.0),
+including its archive digest and source-tree inventory. Its eight source files
+match the previously qualified SDK. No SDK source is vendored in the app.
 
 ```sh
-rinzu modules sync --offline
+rinzu modules sync
 python3 -B tools/check_macos_sdk.py
 rinzu check .
 rinzu bundle . --output "build/Rinzu Terminal.app"

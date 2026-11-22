@@ -50,8 +50,7 @@ After formatting/checking all repository files, run:
 
 ```sh
 python3 -B tools/test_cell_render.py --rinzu /path/to/rinzu
-python3 -B tools/test_render_recovery.py --rinzu /path/to/rinzu \
-  --sdk vendor/rinzu-macos
+python3 -B tools/test_render_recovery.py --rinzu /path/to/rinzu
 python3 -B tools/test_desktop.py --rinzu /path/to/rinzu --skip-unit
 python3 -B tools/test_frame_admission.py --rinzu /path/to/rinzu
 ```
@@ -70,5 +69,8 @@ workload or OS input-to-visible performance gate. Run timing measurements withou
 other task compilers or acceptance applications running.
 
 Every runner removes copied sources, binaries, caches, reports and logs on both
-success and failure. The fixed local SDK source allows offline tests; publishing
-the SDK is a separate approval-dependent operation.
+success and failure. The published SDK is selected by portable archive locks. Run `rinzu modules sync`
+once before testing; cached archives support subsequent offline restoration.
+Recovery tests copy the installed public source before injecting completion
+errors, so the installed archive inventory stays unchanged. `--sdk` remains an
+explicit override for testing an unpublished local candidate.

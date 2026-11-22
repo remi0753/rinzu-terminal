@@ -48,13 +48,17 @@ static _Bool rz_test_gpu_error(void) {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rinzu", type=Path, required=True)
-    parser.add_argument("--sdk", type=Path, required=True)
+    parser.add_argument(
+        "--sdk",
+        type=Path,
+        help="override the installed public SDK with a local candidate",
+    )
     args = parser.parse_args()
     cli = args.rinzu.resolve(strict=True)
     keeper = subprocess.Popen(["/usr/bin/caffeinate", "-di"])
     try:
         with runner.workspace() as work:
-            project, _ = runner.stage(work, args.sdk)
+            project, _ = runner.stage(work, args.sdk or runner.installed_sdk())
             inject(work / "sdk")
             home = work / "home"
             home.mkdir()

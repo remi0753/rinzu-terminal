@@ -8,13 +8,14 @@ persistent login shell and displays the active terminal grid in one window.
 Install Rinzu v0.4.0 for Apple Silicon and select Xcode for native builds.
 
 ```sh
-rinzu modules sync --offline
+rinzu modules sync
 python3 -B tools/check_macos_sdk.py
 rinzu run .
 ```
 
-The fixed generic macOS SDK source is included under `vendor/rinzu-macos`;
-its source inventory is verified by the command above. No SDK download is needed.
+The module locks select the published generic macOS SDK v0.2.0 archive. The first
+sync downloads it; subsequent restores can use `rinzu modules sync --offline`.
+The command above verifies all consumer pins and any installed source inventory.
 Rinzu checks and compiles the application before opening the window. To see
 compiler timings with the local debug toolchain, run this from the repository:
 
