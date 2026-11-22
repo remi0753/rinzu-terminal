@@ -5,6 +5,9 @@ language = "0.5"
 entry = "src/desktop.rinzu"
 
 [dependencies]
+"rinzu_terminal.shell_integration" = { path = "../shell-integration" }
+"rinzu_terminal.input_protocols" = { path = "../input-protocols" }
+"rinzu_terminal.input_policy" = { path = "../input-policy" }
 "rinzu_terminal.text_input" = { path = "../text-input" }
 "rinzu_terminal.frame_scheduler" = { path = "../frame-scheduler" }
 "rinzu_terminal.render_preferences" = { path = "../render-preferences" }

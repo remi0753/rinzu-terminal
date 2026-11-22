@@ -420,6 +420,11 @@ fn test_visible_document_utf16_concealment_and_wide_selection() {
             doc.selectedStart == 1 && doc.selectedLength == 3,
             "CJK continuation and emoji use full UTF-16 clusters"
         );
+        rinzu.testing.assertEqual<Option<String>>(
+            selectionText(doc, selection),
+            Option<String>.Some(value: "日😀"),
+            "copy uses the same wide selection as AX"
+        );
         switch doc.cellRange(2, 2) {
             case Option.Some(range): {
                 rinzu.testing.assertTrue(
@@ -573,3 +578,72 @@ export limited;
 export Builder;
 export RowDocument;
 export ProjectionLimit;
+
+fn utf16Byte(data: ByteArray, target: Int) -> Int {
+    var index = 0;
+    var offset = 0;
+    while index < rinzu.bytes.length(data) && offset < target {
+        let first = util.byte(data, index);
+        if first < 128 {
+            index = index + 1;
+        }
+        else if first < 224 {
+            index = index + 2;
+        }
+        else if first < 240 {
+            index = index + 3;
+        }
+        else {
+            index = index + 4;
+            offset = offset + 1;
+        }
+        offset = offset + 1;
+    }
+    if offset != target {
+        throw error(1, "selection splits a UTF-16 scalar");
+    }
+    return index;
+}
+
+fn selectionText(doc: Document, selection: vt.SelectionSnapshot) -> Option<String> {
+    let frame = doc.frame;
+    let range = selection.range;
+    if doc.limited
+        || doc.markedStart >= 0
+        || selection.generation != frame.generation
+        || selection.revision != frame.revision
+        || range.startRow < frame.firstRow
+        || range.endRow >= frame.firstRow + rinzu.list.length(frame.rows) {
+        return Option<String>.None();
+    }
+    var start = -1;
+    var end = 0;
+    for cluster in doc.clusters {
+        let row = frame.firstRow + cluster.row;
+        let newline = cluster.columns == 0 && row < range.endRow;
+        let covered = row >= range.startRow
+            && row <= range.endRow
+            && (row != range.startRow || cluster.column + cluster.columns > range.startColumn)
+            && (row != range.endRow || cluster.column <= range.endColumn);
+        if covered || (newline && row >= range.startRow) {
+            if start < 0 {
+                start = cluster.start;
+            }
+            end = cluster.start + cluster.length;
+        }
+    }
+    if start < 0 {
+        return Option<String>.None();
+    }
+    let data = rinzu.string.encodeUtf8(doc.text);
+    switch rinzu.bytes.slice(data, utf16Byte(data, start), utf16Byte(data, end)) {
+        case Option.Some(value): {
+            return Option<String>.Some(value: rinzu.string.decodeUtf8(value));
+        }
+        case Option.None: {
+            throw error(1, "selection byte range exceeds its document");
+        }
+    }
+}
+
+export selectionText;
