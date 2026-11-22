@@ -88,7 +88,49 @@ fn color(state: model.State, token: Int, defaultIndex: Int) -> Int {
     return token % 0x1000000;
 }
 
+fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row) -> PaintRow {
+    var cells: List<PaintCell> = [];
+    var x = 0;
+    while x < screen.columns {
+        let cell = row.cells.at(x);
+        let columns = grid.width(cell);
+        if columns != grid.continuation {
+            var foreground = color(state, cell.style.foreground, 0);
+            var background = color(state, cell.style.background, 1);
+            if screen.reverse != util.has(cell.style.attrs, 128) {
+                let previous = foreground;
+                foreground = background;
+                background = previous;
+            }
+            var underline = foreground;
+            if cell.style.underline != 0 {
+                underline = color(state, cell.style.underline, 0);
+            }
+            cells = rinzu.list.append(
+                cells,
+                {
+                    column = x,
+                    columns = columns,
+                    text = grid.cellText(cell),
+                    foreground = foreground,
+                    background = background,
+                    underline = underline,
+                    attrs = cell.style.attrs
+                }
+            );
+        }
+        x = x + 1;
+    }
+    return PaintRow(id: row.id, offset: row.offset, revision: row.revision, cells: cells);
+}
+
 fn snapshot(state: model.State) -> Frame {
+    return cachedSnapshot(state, Option<Frame>.None());
+}
+
+/// Only the previous viewport is retained. Reuse requires the same resolved
+/// color epoch, dimensions, logical row identity, offset and content revision.
+fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
     let screen = state.screen();
     var history = 0;
     var viewport = 0;
@@ -104,39 +146,30 @@ fn snapshot(state: model.State) -> Frame {
         if index < history {
             row = state.history.rows.at(index);
         }
-        var cells: List<PaintCell> = [];
-        var x = 0;
-        while x < screen.columns {
-            let cell = row.cells.at(x);
-            let columns = grid.width(cell);
-            if columns != grid.continuation {
-                var foreground = color(state, cell.style.foreground, 0);
-                var background = color(state, cell.style.background, 1);
-                if screen.reverse != util.has(cell.style.attrs, 128) {
-                    let previous = foreground;
-                    foreground = background;
-                    background = previous;
-                }
-                var underline = foreground;
-                if cell.style.underline != 0 {
-                    underline = color(state, cell.style.underline, 0);
-                }
-                cells = rinzu.list.append(
-                    cells,
-                    {
-                        column = x,
-                        columns = columns,
-                        text = grid.cellText(cell),
-                        foreground = foreground,
-                        background = background,
-                        underline = underline,
-                        attrs = cell.style.attrs
+        var ready = Option<PaintRow>.None();
+        switch previous {
+            case Option.Some(frame): {
+                let oldIndex = index - frame.firstRow;
+                if frame.generation == state.clock.generation
+                    && frame.columns == screen.columns
+                    && oldIndex >= 0
+                    && oldIndex < rinzu.list.length(frame.rows) {
+                    let old = util.get(frame.rows, oldIndex);
+                    if old.id == row.id && old.offset == row.offset && old.revision == row.revision {
+                        ready = Option<PaintRow>.Some(value: old);
                     }
-                );
+                }
             }
-            x = x + 1;
+            case Option.None: {}
         }
-        rows = rinzu.list.append(rows, PaintRow(id: row.id, offset: row.offset, revision: row.revision, cells: cells));
+        switch ready {
+            case Option.Some(value): {
+                rows = rinzu.list.append(rows, value);
+            }
+            case Option.None: {
+                rows = rinzu.list.append(rows, resolveRow(state, screen, row));
+            }
+        }
         y = y + 1;
     }
     let active = screen.row(screen.cursor.y);
@@ -182,3 +215,4 @@ export SearchResult;
 export CellRange;
 export SelectionSnapshot;
 export snapshot;
+export cachedSnapshot;

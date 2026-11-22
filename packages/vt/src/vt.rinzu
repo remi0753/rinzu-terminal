@@ -26,7 +26,9 @@ type InputModes = {
 
 class Engine {
     const state: model.State,
-    const parser: parsing.Parser
+    const parser: parsing.Parser,
+    cachedFrame: Option<painting.Frame>,
+    cachedAlternate: Bool
 }
 
 /// A terminal is a mutable Rinzu value owned by one Domain.
@@ -40,7 +42,12 @@ class Terminal {
     fn configured(config: settings.Config) throws(Error) -> Terminal {
         config.validate();
         let state = model.State.create(config);
-        let engine = Engine(state: state, parser: parsing.Parser.create(state));
+        let engine = Engine(
+            state: state,
+            parser: parsing.Parser.create(state),
+            cachedFrame: Option<painting.Frame>.None(),
+            cachedAlternate: false
+        );
         return Terminal(live: Option<Engine>.Some(value: engine));
     }
 
@@ -119,7 +126,13 @@ class Terminal {
 
     fn frame(self: Terminal) throws(Error) -> painting.Frame {
         let engine = self.projection();
-        return painting.snapshot(engine.state);
+        if engine.cachedAlternate != engine.state.usingAlternate {
+            engine.cachedFrame = Option<painting.Frame>.None();
+        }
+        let frame = painting.cachedSnapshot(engine.state, engine.cachedFrame);
+        engine.cachedFrame = Option<painting.Frame>.Some(value: frame);
+        engine.cachedAlternate = engine.state.usingAlternate;
+        return frame;
     }
 
     fn applicationCursor(self: Terminal) -> Bool {
@@ -513,6 +526,93 @@ fn firstPaintText(frame: painting.Frame) -> String {
     let row = util.get(frame.rows, 0);
     let cell = util.get(row.cells, 0);
     return cell.text;
+}
+
+fn assertFreshFrame(terminal: Terminal, state: model.State) {
+    let cached = terminal.frame();
+    state.primary.refreshOffsets();
+    state.alternate.refreshOffsets();
+    let fresh = painting.snapshot(state);
+    rinzu.testing.assertTrue(
+        cached.generation == fresh.generation
+            && cached.revision == fresh.revision
+            && cached.columns == fresh.columns
+            && cached.firstRow == fresh.firstRow
+            && cached.background == fresh.background
+            && cached.foreground == fresh.foreground
+            && cached.cursor == fresh.cursor
+            && cached.bell == fresh.bell
+            && cached.synchronized == fresh.synchronized,
+        "cached viewport metadata equals a fresh independent projection"
+    );
+    var index = 0;
+    for row in cached.rows {
+        let expected: painting.PaintRow = util.get(fresh.rows, index);
+        rinzu.testing.assertTrue(
+            row.id == expected.id
+                && row.offset == expected.offset
+                && row.revision == expected.revision
+                && row.cells == expected.cells,
+            "cached row colors, graphemes and logical coordinates equal a fresh projection"
+        );
+        index = index + 1;
+    }
+}
+
+fn test_cached_frame_matches_fresh_scroll_mutation_color_resize_and_reset() {
+    let terminal = Terminal.create(4, 9);
+    let state = model.State.create(settings.Config.standard(4, 9));
+    let parser = parsing.Parser.create(state);
+    try {
+        for text in ["one 日", "e\u{301}👩‍💻", "\u{1b}[31;44mred", "\u{1b}[0mlast", "wrap line longer than grid"] {
+            let data = rinzu.string.encodeUtf8(f"{text}\r\n");
+            terminal.feed(data);
+            parser.feed(data);
+            assertFreshFrame(terminal, state);
+        }
+        let original = terminal.frame();
+        let originalRow = util.get(original.rows, 0);
+        let originalCells = originalRow.cells;
+        for back in [1, 2, 1, 0, 3, 0] {
+            let moved = terminal.scrollViewport(back);
+            state.history.viewport = moved;
+            assertFreshFrame(terminal, state);
+        }
+        for command in [
+            "\u{1b}[2;2HX",
+            "\u{1b}]4;1;#20a0b0\u{7}",
+            "\u{1b}]10;#fedcba\u{7}",
+            "\u{1b}[?5h",
+            "\u{1b}[?5l",
+            "\u{1b}[?1049hALT",
+            "\u{1b}[?1049l",
+            "\u{1b}[?25l\u{1b}[?2026h\u{7}",
+            "\u{1b}[?2026l"
+        ] {
+            let data = rinzu.string.encodeUtf8(command);
+            terminal.feed(data);
+            parser.feed(data);
+            assertFreshFrame(terminal, state);
+        }
+        terminal.feed(rinzu.bytes.from(b"\x1bc"));
+        parser.feed(rinzu.bytes.from(b"\x1bc"));
+        assertFreshFrame(terminal, state);
+        terminal.resize(3, 7);
+        let resized = terminal.frame();
+        rinzu.testing.assertTrue(
+            resized.columns == 7 && rinzu.list.length(resized.rows) == 3,
+            "resized cache follows the current grid"
+        );
+        terminal.close();
+        rinzu.testing.assertEqual<List<painting.PaintCell>>(
+            originalRow.cells,
+            originalCells,
+            "cached frames remain immutable after close"
+        );
+    }
+    finally {
+        terminal.close();
+    }
 }
 
 export settings.Config;
