@@ -168,7 +168,15 @@ async fn waitPrompt(pane: desktop.Pane) {
             }
             case Option.None: {}
         }
-        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "shell prompt did not return");
+        if pane.ended || rinzu.io.monotonicMillis() >= deadline {
+            for visible in frame.rows {
+                rinzu.stdio.writeLine(rowText(visible));
+            }
+            rinzu.stdio.writeLine(
+                f"PROMPT-STATE:cursor={frame.cursor};firstRow={frame.firstRow};generation={frame.generation};revision={frame.revision};binding={pane.inputBinding()};sequence={pane.inputLastSequence()};queued={pane.queuedBytes()};native={fixture.captureInput(-2)};queue={fixture.inputQueue()}"
+            );
+            expect(false, "shell prompt did not return");
+        }
         await rinzu.timer.sleep(5);
     }
 }
@@ -1194,6 +1202,14 @@ async fn drive(pane: desktop.Pane, result: Result) {
     await waitText(pane, "PH3:RAW");
     await key(pane, 126, "\u{f700}", 0, 0);
     await waitText(pane, "PH3:KEY:1b4f41");
+    await line(
+        pane,
+        "stty -icanon -echo -isig min 1 time 0; printf 'PH3:%s\\n' CONTROL-READY; byte=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \\n'); printf 'PH3:CTRL-BYTE:%s\\n' \"$byte\"; stty sane"
+    );
+    await waitText(pane, "PH3:CONTROL-READY");
+    // A native control event must identify the actual C key, not keycode 0 (A).
+    await key(pane, 8, "\u{3}", 0x40000, 0);
+    await waitText(pane, "PH3:CTRL-BYTE:03");
     await line(pane, "printf 'PH3:%s\\n' DONE");
     await waitText(pane, "PH3:DONE");
     await presented(pane);
@@ -1201,9 +1217,10 @@ async fn drive(pane: desktop.Pane, result: Result) {
     result
         .transcript =
         f"READY;input:owned:commit:cancel:blocked:stale;native:marked:replacement:cancel:candidate:output;AX:wide:range:point:move:selection;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;preedit:marked:selection:caret:clear:stale;damage:retained:exposure:retire;font:live:latest:rollback:reload:automatic;device:rebind:content;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+    rinzu.stdio.writeLine("DESKTOP-STAGE:interrupt-flood");
     await line(pane, "while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
-    await key(pane, 0, "\u{3}", 0x40000, 0);
+    await key(pane, 8, "\u{3}", 0x40000, 0);
     await waitPrompt(pane);
     await line(pane, "printf 'PH3:%s\\n' AFTERINT");
     await waitText(pane, "PH3:AFTERINT");
