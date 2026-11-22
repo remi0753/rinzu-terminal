@@ -984,3 +984,122 @@ export mouse;
 export focus;
 export Scroll;
 export Paste;
+
+/// A key release belongs only to an admitted press in this input epoch, mode
+/// and layout. Preparing bytes has no effect until the shared FIFO accepts them.
+class Keyboard {
+    private stamp: String,
+    private pressed: Map<Int, Key>
+
+    fn create() -> Keyboard {
+        return Keyboard(stamp: "", pressed: {});
+    }
+
+    fn reset(self: Keyboard) {
+        self.stamp = "";
+        self.pressed = {};
+    }
+
+    private fn synchronize(self: Keyboard, mode: Modes, epoch: Int) {
+        let stamp =
+            f"{epoch}:{mode.generation}:{mode.applicationCursor}:{mode.keypad}:{mode.kitty}:{mode.modifyOtherKeys}:{mode.alternate}";
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.pressed = {};
+        }
+    }
+
+    fn prepare(self: Keyboard, key: Key, mode: Modes, epoch: Int) throws(Error) -> ByteArray {
+        self.synchronize(mode, epoch);
+        if key.released || (key.repeated && util.has(mode.kitty, 2)) {
+            switch rinzu.map.get(self.pressed, key.code) {
+                case Option.Some(original): {
+                    if original.source != key.source {
+                        return rinzu.bytes.from(b"");
+                    }
+                    return encode(
+                        {
+                            ...original,
+                            modifiers = key.modifiers,
+                            repeated = key.repeated,
+                            released = key.released
+                        },
+                        mode
+                    );
+                }
+                case Option.None: {
+                    return rinzu.bytes.from(b"");
+                }
+            }
+        }
+        return encode(key, mode);
+    }
+
+    fn accepted(self: Keyboard, key: Key, mode: Modes, epoch: Int) throws(Error) {
+        self.synchronize(mode, epoch);
+        if key.released {
+            self.pressed = rinzu.map.remove(self.pressed, key.code);
+        }
+        else if !key.repeated && util.has(mode.kitty, 2) {
+            if rinzu.map.length(self.pressed) >= 256 {
+                self.pressed = {};
+            }
+            self.pressed = rinzu.map.insert(self.pressed, key.code, key);
+        }
+    }
+}
+
+fn test_keyboard_admission_release_epoch_and_layout() {
+    let mode = { ...standard(), kitty = 11 };
+    let down: Key = {
+        code = 0,
+        text = "a",
+        unmodified = "a",
+        source = "com.apple.keylayout.ABC",
+        modifiers = 0,
+        repeated = false,
+        released = false
+    };
+    let up = {
+        ...down,
+        text = "",
+        released = true
+    };
+    let keyboard = Keyboard.create();
+    rinzu.testing.assertTrue(rinzu.bytes.length(keyboard.prepare(up, mode, 1)) == 0, "orphan release is suppressed");
+    let prepared = keyboard.prepare(down, mode, 1);
+    rinzu.testing.assertTrue(rinzu.bytes.length(prepared) > 0, "press has a protocol proposal");
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare(up, mode, 1)) == 0,
+        "unadmitted press cannot own release"
+    );
+    keyboard.accepted(down, mode, 1);
+    rinzu.testing.assertEqual<ByteArray>(
+        keyboard.prepare(up, mode, 1),
+        rinzu.bytes.from(b"\x1b[97;1:3u"),
+        "admitted release"
+    );
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare({ ...up, source = "JIS" }, mode, 1)) == 0,
+        "layout change cannot inherit the press"
+    );
+    keyboard.accepted(up, mode, 1);
+    rinzu.testing.assertTrue(rinzu.bytes.length(keyboard.prepare(up, mode, 1)) == 0, "release is consumed once");
+    keyboard.accepted(down, mode, 1);
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare(up, mode, 2)) == 0,
+        "focus or permission epoch revokes releases"
+    );
+    keyboard.accepted(down, mode, 2);
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare(up, { ...mode, kitty = 31 }, 2)) == 0,
+        "protocol changes revoke held keys"
+    );
+    keyboard.reset();
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare({ ...down, repeated = true }, mode, 2)) == 0,
+        "revoked repeat cannot acquire a new press"
+    );
+}
+
+export Keyboard;
