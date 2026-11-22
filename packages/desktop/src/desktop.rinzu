@@ -11,6 +11,7 @@ import rinzu.string;
 import rinzu.timer;
 import rinzu_terminal.pty as pty;
 import rinzu_terminal.session as terminal;
+import rinzu_terminal.text_input as textInput;
 import "input.rinzu" as keyboard;
 import "renderer.rinzu" as painting;
 import "geometry.rinzu" as geometry;
@@ -65,6 +66,9 @@ class Pane {
     private const status: macos.Label,
     private const terminal: terminal.Session,
     private const pending: keyboard.Queue,
+    private const inputOwner: textInput.Authority,
+    private inputSequence: Int,
+    private inputFrameGeneration: Int,
     private const contentId: Int,
     private const surfaceId: Int,
     private latest: terminal.Frame,
@@ -251,6 +255,117 @@ class Pane {
     fn preeditCaret(self: Pane, scale: Float) -> geometry.Pixels {
         let plan = self.renderer.preeditPlan();
         return plan.caret(self.renderer.grid(), scale);
+    }
+
+    fn inputBinding(self: Pane) -> textInput.Binding {
+        return self.inputOwner.binding();
+    }
+
+    fn inputCompositionActive(self: Pane) -> Bool {
+        return self.inputOwner.composing();
+    }
+
+    fn inputLastSequence(self: Pane) -> Int {
+        return self.inputOwner.sequence();
+    }
+
+    /// Revocation does not retract PTY frames that have already been submitted.
+    fn setInputEnabled(self: Pane, enabled: Bool) -> Bool {
+        let changed = self.inputOwner.setEnabled(enabled);
+        if changed {
+            self.inputSequence = 0;
+            self.pending.clear();
+            let cleared = self.clearPreedit();
+        }
+        return changed;
+    }
+
+    private fn reconcileInput(self: Pane) {
+        let changed = self.inputFrameGeneration != self.latest.generation;
+        let plan = self.renderer.preeditPlan();
+        let stale = self.inputOwner.composing() && plan.frame == Option<terminal.Frame>.None();
+        if changed || stale {
+            self.inputFrameGeneration = self.latest.generation;
+            self.inputOwner.reset();
+            self.inputSequence = 0;
+            let cleared = self.clearPreedit();
+        }
+    }
+
+    /// The authority calls this synchronously. In particular, no PTY flush can
+    /// throw or reenter after a frame has been admitted but before its serial is
+    /// consumed. A full commit leaves both the composition and packet retryable.
+    private fn admitInput(self: Pane, event: textInput.Event) -> Bool {
+        switch event {
+            case textInput.Event.Key(key): {
+                let bytes = keyboard.encode(key.code, key.text, key.modifiers, self.terminal.applicationCursor());
+                return rinzu.bytes.length(bytes) == 0 || self.pending.append(bytes);
+            }
+            case textInput.Event.Preedit(value): {
+                let snapshot = self.preedit(value.text, value.selectionLocation, value.selectionLength);
+            }
+            case textInput.Event.Commit(text): {
+                if self.preeditGeneration() == 9223372036854775807 {
+                    throw error(1, "text-input publication exhausted");
+                }
+                let bytes = rinzu.string.encodeUtf8(text);
+                if rinzu.bytes.length(bytes) != 0 && !self.pending.append(bytes) {
+                    return false;
+                }
+                let cleared = self.clearPreedit();
+            }
+            case textInput.Event.Cancel: {
+                let cleared = self.clearPreedit();
+            }
+            case textInput.Event.Overflow: {
+                let cleared = self.clearPreedit();
+            }
+        }
+        return true;
+    }
+
+    fn routeInput(self: Pane, binding: textInput.Binding, sequence: Int, event: textInput.Event)
+        -> textInput.Disposition {
+        if self.closing || self.ended {
+            return textInput.Disposition.Closed();
+        }
+        if !self.ready {
+            return textInput.Disposition.Blocked();
+        }
+        self.reconcileInput();
+        let result = self.inputOwner.route(
+            binding,
+            sequence,
+            event,
+            fn (value: textInput.Event) -> Bool {
+                return self.admitInput(value);
+            }
+        );
+        if binding == self.inputOwner.binding() && sequence > self.inputSequence {
+            self.inputSequence = sequence;
+        }
+        if result == textInput.Disposition.OverflowReset() {
+            self.inputSequence = 0;
+        }
+        if result == textInput.Disposition.Full() {
+            self.message("Input could not be queued. The shell is busy.");
+        }
+        if result == textInput.Disposition.RawKey() || result == textInput.Disposition.Committed() {
+            self.flush();
+        }
+        return result;
+    }
+
+    /// Application-owned ingress and the legacy SDK adapter share one serial.
+    /// A future native text-input producer must capture binding/serial at source
+    /// and call routeInput, rather than stamping a queued event at dispatch time.
+    fn deliverInput(self: Pane, event: textInput.Event) -> textInput.Disposition {
+        self.reconcileInput();
+        if self.inputSequence == 9223372036854775807 {
+            throw error(1, "text-input sequence exhausted");
+        }
+        self.inputSequence = self.inputSequence + 1;
+        return self.routeInput(self.inputBinding(), self.inputSequence, event);
     }
 
     fn dimensions(self: Pane, width: Float, height: Float) -> geometry.Size {
@@ -516,6 +631,7 @@ class Pane {
                     try {
                         while self.renderer.waiting() && !job.isStopping() && !self.closing {
                             if self.renderer.flush() {
+                                self.reconcileInput();
                                 let requested = self.output.invalidate();
                             }
                             if self.renderer.waiting() {
@@ -576,6 +692,7 @@ class Pane {
     fn redraw(self: Pane) {
         if !self.closing {
             let changed = self.renderer.update(self.frame());
+            self.reconcileInput();
             self.flushLater();
             let requested = self.output.invalidate();
         }
@@ -586,6 +703,7 @@ class Pane {
         if self.renderer.update(self.frame()) {
             let requested = self.output.invalidate();
         }
+        self.reconcileInput();
         self.flushLater();
     }
 
@@ -598,7 +716,7 @@ class Pane {
     }
 
     private fn flush(self: Pane) {
-        while self.ready && self.pending.count() != 0 {
+        while self.ready && self.inputOwner.acceptsInput() && self.pending.count() != 0 {
             switch self.terminal.submit(self.pending.first()) {
                 case pty.Admission.Accepted(sequence): {
                     self.pending.accepted();
@@ -611,6 +729,7 @@ class Pane {
                 }
                 case pty.Admission.Unavailable: {
                     self.ready = false;
+                    self.inputOwner.close();
                     self.pending.close();
                     self.message("The shell is closing.");
                     return;
@@ -623,7 +742,11 @@ class Pane {
     }
 
     fn submit(self: Pane, data: ByteArray) {
-        if !self.ready || self.closing || rinzu.bytes.length(data) == 0 {
+        if !self.ready
+            || self.closing
+            || !self.inputOwner.acceptsInput()
+            || self.inputOwner.composing()
+            || rinzu.bytes.length(data) == 0 {
             return;
         }
         if !self.pending.append(data) {
@@ -662,6 +785,7 @@ class Pane {
                     }
                     case pty.Event.ReadEof(natural): {
                         self.ready = false;
+                        self.inputOwner.close();
                         self.pending.close();
                         if !job.isStopping() {
                             self.render();
@@ -691,6 +815,7 @@ class Pane {
         }
         finally {
             self.ready = false;
+            self.inputOwner.close();
             self.pending.close();
             let report = await self.terminal.close(250);
             self.ended = true;
@@ -705,6 +830,7 @@ class Pane {
             self.closing = true;
             self.environment.close();
             self.ready = false;
+            self.inputOwner.close();
             self.pending.close();
             self.terminal.requestClose(250);
         }
@@ -729,9 +855,25 @@ class Pane {
             else if event.kind == macos.eventWindowState {
                 await self.refreshPresentation();
             }
-            else if event.kind == macos.eventKeyDown && event.viewId == self.surfaceId && self.ready && !self.closing {
-                self.submit(
-                    keyboard.encode(event.keyCode, event.text, event.modifiers, self.terminal.applicationCursor())
+            else if (event.kind == macos.eventKeyDown || event.kind == macos.eventKeyUp)
+                && event.viewId == self.surfaceId
+                && self.ready
+                && !self.closing {
+                var owner = textInput.KeyOwner.Terminal();
+                if rinzu.number.bitAnd(event.modifiers, 0x100000) != 0 {
+                    owner = textInput.KeyOwner.Menu();
+                }
+                let delivered = self.deliverInput(
+                    textInput.Event.Key(
+                        value: {
+                            code = event.keyCode,
+                            text = event.text,
+                            modifiers = event.modifiers,
+                            repeated = rinzu.number.bitAnd(event.flags, macos.keyRepeat) != 0,
+                            released = event.kind == macos.eventKeyUp,
+                            owner = owner
+                        }
+                    )
                 );
             }
         }
@@ -779,6 +921,7 @@ class Pane {
             let session = terminal.Session.create(spec);
             var started = false;
             try {
+                let initialFrame = session.frame();
                 let pane = Pane(
                     scope: scope,
                     output: output,
@@ -786,9 +929,12 @@ class Pane {
                     status: status,
                     terminal: session,
                     pending: keyboard.Queue.create(),
+                    inputOwner: textInput.Authority.create(output.view.identity()),
+                    inputSequence: 0,
+                    inputFrameGeneration: initialFrame.generation,
                     contentId: content.identity(),
                     surfaceId: output.view.identity(),
-                    latest: session.frame(),
+                    latest: initialFrame,
                     flushScheduled: false,
                     fontRequest: 0,
                     fontTransactions: 0,
@@ -919,6 +1065,12 @@ export windowWidth;
 export windowHeight;
 export run;
 export keyboard.Queue;
+export textInput.Binding;
+export textInput.KeyOwner;
+export textInput.Key;
+export textInput.Composition;
+export textInput.Event;
+export textInput.Disposition;
 export painting.Renderer;
 export painting.SearchPlan;
 export painting.SearchSpan;

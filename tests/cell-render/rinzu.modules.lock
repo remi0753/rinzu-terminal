@@ -40,7 +40,7 @@
       "source": {
         "path": "../../packages/desktop"
       },
-      "declarations_sha256": "c1953e4db1a41b5fee4b22766d4e8f784dac828fb59e357d28923f984554c28c",
+      "declarations_sha256": "b884ba2a63965d58e97a803b1f9ca90c66d9e10b236d46f5280c36d1f4edadec",
       "dependencies": {
         "rinzu.macos": 1,
         "rinzu_terminal.cell_mask": 2,
@@ -49,6 +49,7 @@
         "rinzu_terminal.render_color": 6,
         "rinzu_terminal.render_preferences": 7,
         "rinzu_terminal.session": 8,
+        "rinzu_terminal.text_input": 10,
         "rinzu_terminal.vt": 9
       }
     },
@@ -101,6 +102,14 @@
       "name": "rinzu_terminal.vt",
       "source": {
         "path": "../../packages/vt"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.text_input",
+      "source": {
+        "path": "../../packages/text-input"
       },
       "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
       "dependencies": {}

@@ -722,6 +722,83 @@ class Result {
     accepted: Bool
 }
 
+async fn inputOwnership(pane: desktop.Pane) {
+    line(
+        "stty -icanon -echo min 1 time 0; printf 'PH5:%s\\n' INPUT; bytes=$(dd bs=1 count=8 2>/dev/null | od -An -tx1 | tr -d ' \\n'); printf 'PH5:BYTES:%s\\n' \"$bytes\"; stty sane"
+    );
+    await waitText(pane, "PH5:INPUT");
+    await presented(pane);
+    let beforeDisable = pane.inputBinding();
+    let disabled = pane.setInputEnabled(false);
+    pane.submit(rinzu.bytes.from(b"denied"));
+    let blocked = pane.deliverInput(desktop.Event.Commit(text: "blocked"));
+    expect(
+        blocked == desktop.Disposition.Blocked() && pane.queuedBytes() == 0,
+        "disabled input cannot enter either input FIFO"
+    );
+    let enabled = pane.setInputEnabled(true);
+    let old = pane.routeInput(beforeDisable, 1, desktop.Event.Commit(text: "late"));
+    expect(old == desktop.Disposition.Stale(), "old permission binding cannot write after re-enable");
+    let cancelled = pane.deliverInput(desktop.Event.Preedit(value: desktop.Composition.create("取消", 0, 2)));
+    let cleared = pane.deliverInput(desktop.Event.Cancel());
+    expect(!pane.inputCompositionActive(), "cancel leaves no insertion or active composition");
+    let interpreted = pane.deliverInput(
+        desktop.Event.Key(
+            value: {
+                code = 0,
+                text = "duplicate",
+                modifiers = 0,
+                repeated = false,
+                released = false,
+                owner = desktop.KeyOwner.TextSystem()
+            }
+        )
+    );
+    expect(interpreted == desktop.Disposition.Suppressed(), "text-system-owned raw key cannot duplicate its commit");
+    let marked = pane.deliverInput(desktop.Event.Preedit(value: desktop.Composition.create("かな😀", 2, 2)));
+    expect(
+        marked == desktop.Disposition.Preedit() && pane.inputCompositionActive(),
+        "owned preedit reaches the existing renderer"
+    );
+    let suppressed = pane.deliverInput(
+        desktop.Event.Key(
+            value: {
+                code = 0,
+                text = "unwanted",
+                modifiers = 0,
+                repeated = true,
+                released = false,
+                owner = desktop.KeyOwner.Terminal()
+            }
+        )
+    );
+    expect(suppressed == desktop.Disposition.Suppressed(), "raw repeat during composition cannot reach the PTY");
+    let binding = pane.inputBinding();
+    let serial = pane.inputLastSequence() + 1;
+    let commit = pane.routeInput(binding, serial, desktop.Event.Commit(text: "日😀"));
+    let replay = pane.routeInput(binding, serial, desktop.Event.Commit(text: "日😀"));
+    expect(
+        commit == desktop.Disposition.Committed()
+            && replay == desktop.Disposition.Stale()
+            && !pane.inputCompositionActive(),
+        "owned commit inserts once and clears preedit"
+    );
+    let raw = pane.deliverInput(
+        desktop.Event.Key(
+            value: {
+                code = 0,
+                text = "z",
+                modifiers = 0,
+                repeated = false,
+                released = false,
+                owner = desktop.KeyOwner.Terminal()
+            }
+        )
+    );
+    await waitText(pane, "PH5:BYTES:e697a5f09f98807a");
+    await waitPrompt(pane);
+}
+
 async fn drive(pane: desktop.Pane, result: Result) {
     let startup = pane.frame();
     expect(startup.columns > 0 && rinzu.list.length(startup.rows) > 0, "startup owns a valid empty VT frame");
@@ -729,12 +806,17 @@ async fn drive(pane: desktop.Pane, result: Result) {
     if result.mode == "cancel" {
         result.accepted = true;
         pane.stop();
+        expect(
+            pane.routeInput(pane.inputBinding(), 1, desktop.Event.Commit(text: "late")) == desktop.Disposition.Closed(),
+            "startup close rejects late insertion"
+        );
         return;
     }
     await waitReady(pane);
     let boot = "PS1='RZ> '; unset HISTFILE; bindkey '^[[3~' delete-char; printf 'PH3:%s\\n' READY";
     line(boot);
     await waitText(pane, "PH3:READY");
+    await inputOwnership(pane);
     line("cd sub; export PHASE3_VALUE=kept; printf 'PH3:%s:%s\\n' \"$PHASE3_VALUE\" \"${PWD:t}\"");
     await waitText(pane, "PH3:kept:sub");
     typeText("printf 'PH3:%s\\n' NAVX");
@@ -759,6 +841,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     while pane.output.drawing {
         await rinzu.timer.sleep(1);
     }
+    let beforeResizeInput = pane.inputBinding();
     let changed = pane.scope.window.setContentSize(816.0, 548.0);
     let wanted = pane.dimensions(816.0, 548.0);
     let deadline = rinzu.io.monotonicMillis() + 15000;
@@ -767,6 +850,11 @@ async fn drive(pane: desktop.Pane, result: Result) {
         await rinzu.timer.sleep(5);
     }
     await rinzu.timer.sleep(30);
+    expect(
+        pane.routeInput(beforeResizeInput, 1, desktop.Event.Commit(text: "old geometry"))
+            == desktop.Disposition.Stale(),
+        "VT geometry generation revokes captured input bindings"
+    );
     expect(pane.width == 816.0 && pane.height == 548.0, "surface resize was mistaken for window resize");
     line("printf 'PH3:SIZE:%s\\n' \"$(stty size)\"");
     await waitText(pane, f"PH3:SIZE:{wanted.rows} {wanted.columns}");
@@ -809,7 +897,7 @@ async fn drive(pane: desktop.Pane, result: Result) {
     expect(pane.queuedBytes() == 0, "accepted keyboard frames remained queued");
     result
         .transcript =
-        f"READY;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;preedit:marked:selection:caret:clear:stale;damage:retained:exposure:retire;font:live:latest:rollback:reload:automatic;device:rebind:content;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
+        f"READY;input:owned:commit:cancel:blocked:stale;kept:sub;NAV;日本語:red:wide;cells:box:block:braille:powerline:fallback;decor:single:double:curly:dotted:dashed:strike:overline;search:normal:selected:outline:clear:stale;selection:wide:overlap:clear:stale;preedit:marked:selection:caret:clear:stale;damage:retained:exposure:retire;font:live:latest:rollback:reload:automatic;device:rebind:content;{wanted.rows}x{wanted.columns};sync:release:timeout;blink:bell:hidden:occluded:resume:idle;SS3-A;DONE";
     line("while true; do printf 'PH3:%s\\n' LOAD; done");
     await waitText(pane, "PH3:LOAD");
     key(0, "\u{3}", 0x40000, 0);

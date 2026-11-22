@@ -152,6 +152,10 @@ class Queue {
 
     fn close(self: Queue) {
         self.stopped = true;
+        self.clear();
+    }
+
+    fn clear(self: Queue) {
         self.frames.clear();
         self.used = 0;
     }
@@ -204,6 +208,11 @@ fn test_input_queue_preserves_unaccepted_frames_and_bounds() {
     rinzu.testing.assertEqual<ByteArray>(queue.first(), b, "FIFO after refill");
     queue.accepted();
     rinzu.testing.assertEqual<ByteArray>(queue.first(), a, "wrapped queue remains ordered");
+    queue.clear();
+    rinzu.testing.assertTrue(
+        queue.count() == 0 && queue.bytes() == 0 && queue.append(b),
+        "authority revocation releases unsubmitted data without closing the queue"
+    );
     queue.close();
     rinzu.testing.assertTrue(
         queue.count() == 0 && queue.bytes() == 0 && !queue.append(b),

@@ -151,6 +151,12 @@ terminal view. Old cursor/content/viewport generations retire the composition.
 The buffer never changes terminal cells or sends PTY input; native IME
 commit/cancel and candidate screen-coordinate conversion remain phase 5 work.
 
+The phase 5 [text input controller](text-input.md) now exposes `Pane.inputBinding`,
+`routeInput`, `deliverInput` and `setInputEnabled`. It owns raw/menu/text-system
+routing, preedit/commit/cancel, duplicate and stale rejection, permission epochs
+and bounded FIFO admission in Rinzu. OS IME/AX callback integration remains a
+separate checkpoint; the public SDK stays at v0.2.0.
+
 The title resource is resolved through the bundle in AOT. For JIT, run
 from the repository directory or set `RINZU_TERMINAL_RESOURCE_ROOT` to its
 absolute path. [Desktop acceptance](desktop-acceptance.md) describes the

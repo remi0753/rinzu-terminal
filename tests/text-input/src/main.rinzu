@@ -1,0 +1,179 @@
+import rinzu.bytes;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing;
+import rinzu_terminal.text_input as input;
+
+class Counts {
+    commits: Int,
+    bytes: Int,
+    keys: Int,
+    clears: Int
+}
+
+fn contracts() {
+    let authority = input.Authority.create(2);
+    let binding = authority.binding();
+    let value = input.Event.Preedit(value: input.Composition.create("😀", 0, 2));
+    let marked = authority.route(
+        binding,
+        1,
+        value,
+        fn (event: input.Event) -> Bool {
+            return true;
+        }
+    );
+    let full = authority.route(
+        binding,
+        2,
+        input.Event.Commit(text: "日"),
+        fn (event: input.Event) -> Bool {
+            return false;
+        }
+    );
+    rinzu.testing.assertTrue(
+        full == input.Disposition.Full() && authority.composing() && authority.sequence() == 1,
+        "full commit preserves both owner and serial in either backend"
+    );
+    let committed = authority.route(
+        binding,
+        2,
+        input.Event.Commit(text: "日"),
+        fn (event: input.Event) -> Bool {
+            return true;
+        }
+    );
+    rinzu.testing.assertTrue(
+        committed == input.Disposition.Committed() && !authority.composing(),
+        "one accepted retry"
+    );
+    var split = false;
+    try {
+        let invalidSelection = input.Composition.create("😀", 1, 0);
+    }
+    catch errors {
+        split = true;
+    }
+    rinzu.testing.assertTrue(split, "UTF-16 surrogate boundary is rejected in either backend");
+    var text = "a";
+    var index = 0;
+    while index < 16 {
+        text = f"{text}{text}";
+        index = index + 1;
+    }
+    var oversized = false;
+    try {
+        let invalidCommit = authority.route(
+            binding,
+            3,
+            input.Event.Commit(text: f"{text}a"),
+            fn (event: input.Event) -> Bool {
+                return true;
+            }
+        );
+    }
+    catch errors {
+        oversized = true;
+    }
+    rinzu.testing.assertTrue(
+        oversized && authority.sequence() == 2,
+        "UTF-8 byte bound rejects before delivery in either backend"
+    );
+    authority.close();
+}
+
+fn scenario() {
+    contracts();
+    let authority = input.Authority.create(1);
+    let counts = Counts(commits: 0, bytes: 0, keys: 0, clears: 0);
+    let receive = fn (event: input.Event) -> Bool {
+        switch event {
+            case input.Event.Key(key): {
+                counts.keys = counts.keys + 1;
+            }
+            case input.Event.Preedit(value): {
+                rinzu.testing.assertTrue(
+                    value.utf16Length == 4 && value.selectionLocation == 2,
+                    "owned UTF-16 preedit"
+                );
+            }
+            case input.Event.Commit(text): {
+                rinzu.testing.assertEqual<String>(text, "日😀", "one exact owned commit");
+                counts.commits = counts.commits + 1;
+                counts.bytes = counts.bytes + rinzu.bytes.length(rinzu.string.encodeUtf8(text));
+            }
+            case input.Event.Cancel: {
+                counts.clears = counts.clears + 1;
+            }
+            case input.Event.Overflow: {
+                counts.clears = counts.clears + 1;
+            }
+        }
+        return true;
+    };
+    var cycle = 0;
+    while cycle < 512 {
+        let binding = authority.binding();
+        let marked = authority.route(
+            binding,
+            1,
+            input.Event.Preedit(value: input.Composition.create("かな😀", 2, 2)),
+            receive
+        );
+        let raw = authority.route(
+            binding,
+            2,
+            input.Event.Key(
+                value: {
+                    code = 0,
+                    text = "duplicate",
+                    modifiers = 0,
+                    repeated = true,
+                    released = false,
+                    owner = input.KeyOwner.Terminal()
+                }
+            ),
+            receive
+        );
+        let commit = authority.route(binding, 3, input.Event.Commit(text: "日😀"), receive);
+        let replay = authority.route(binding, 3, input.Event.Commit(text: "日😀"), receive);
+        let cancel = authority.route(binding, 4, input.Event.Cancel(), receive);
+        let overflow = authority.route(binding, 5, input.Event.Overflow(), receive);
+        let stale = authority.route(binding, 6, input.Event.Commit(text: "日😀"), receive);
+        let disabled = authority.setEnabled(false);
+        let blocked = authority.route(authority.binding(), 1, input.Event.Commit(text: "日😀"), receive);
+        let enabled = authority.setEnabled(true);
+        rinzu.testing.assertTrue(
+            marked == input.Disposition.Preedit()
+                && raw == input.Disposition.Suppressed()
+                && commit == input.Disposition.Committed(),
+            "composition has one insertion owner"
+        );
+        rinzu.testing.assertTrue(
+            replay == input.Disposition.Stale()
+                && stale == input.Disposition.Stale()
+                && blocked == input.Disposition.Blocked(),
+            "replays and revoked permissions have no delivery effects"
+        );
+        cycle = cycle + 1;
+    }
+    authority.close();
+    rinzu.testing.assertTrue(
+        counts.commits == 512
+            && counts.bytes == 3584
+            && counts.keys == 0
+            && counts.clears == 1024
+            && !authority.composing(),
+        "bounded stream totals"
+    );
+    rinzu.stdio.writeLine(f"TEXT-INPUT:{cycle}:commits={counts.commits}:bytes={counts.bytes}:keys={counts.keys}");
+}
+
+fn main() {
+    try {
+        scenario();
+    }
+    catch [problem: Error, ...rest] {
+        panic(f"Text input acceptance: {problem.message}");
+    }
+}

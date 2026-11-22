@@ -5,6 +5,7 @@ language = "0.5"
 entry = "src/desktop.rinzu"
 
 [dependencies]
+"rinzu_terminal.text_input" = { path = "../text-input" }
 "rinzu_terminal.frame_scheduler" = { path = "../frame-scheduler" }
 "rinzu_terminal.render_preferences" = { path = "../render-preferences" }
 "rinzu_terminal.render_color" = { path = "../render-color" }
