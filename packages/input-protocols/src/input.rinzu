@@ -4,21 +4,11 @@ import rinzu.map;
 import rinzu.number;
 import rinzu.string;
 import rinzu.testing;
+import rinzu_terminal.vt as vt;
 import rinzu_terminal.vt.unicode as unicode;
 import rinzu_terminal.vt.support as util;
 
-type Modes = {
-    generation: Int,
-    applicationCursor: Bool,
-    keypad: Bool,
-    kitty: Int,
-    modifyOtherKeys: Int,
-    focus: Bool,
-    mouse: Int,
-    mouseEncoding: Int,
-    bracketedPaste: Bool,
-    alternate: Bool
-};
+type Modes = vt.InputModes;
 
 type Key = {
     code: Int,
@@ -168,7 +158,50 @@ let letterKeys: Map<Int, String> = {
 };
 
 let tildeKeys: Map<Int, Int> = {
-    114: 2, 117: 3, 116: 5, 121: 6, 96: 15, 97: 17, 98: 18, 100: 19, 101: 20, 109: 21, 103: 23, 111: 24
+    114:
+        2,
+    117:
+        3,
+    116:
+        5,
+    121:
+        6,
+    96:
+        15,
+    97:
+        17,
+    98:
+        18,
+    100:
+        19,
+    101:
+        20,
+    109:
+        21,
+    103:
+        23,
+    111:
+        24,
+    105:
+        25,
+    107:
+        26,
+    113:
+        28,
+    106:
+        29,
+    64:
+        31,
+    79:
+        32,
+    80:
+        33,
+    90:
+        34
+};
+
+let additionalFunctions: Map<Int, Int> = {
+    105: 57376, 107: 57377, 113: 57378, 106: 57379, 64: 57380, 79: 57381, 80: 57382, 90: 57383
 };
 
 let keypadCodes: Map<Int, Int> = {
@@ -434,6 +467,16 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
         case Option.None: {}
     }
     let basic = key.code == 36 || key.code == 48 || key.code == 51;
+    if enhanced {
+        switch rinzu.map.get(additionalFunctions, key.code) {
+            case Option.Some(extra): {
+                number = extra;
+                final = "u";
+                functional = true;
+            }
+            case Option.None: {}
+        }
+    }
     let protected = basic && !all;
     let shortcut = util.has(key.modifiers, 0x40000)
         || util.has(key.modifiers, 0x80000)
@@ -478,7 +521,7 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
         }
         return rinzu.string.encodeUtf8(f"\u{1b}[{code};{parameter}{associated}{final}");
     }
-    if mode.kitty == 0
+    if !enhanced
         && (!functional || basic || key.code == 53)
         && number >= 0
         && (
@@ -553,6 +596,18 @@ fn test_keyboard_progressive_flags_and_legacy_controls() {
         encode(key, { ...mode, modifyOtherKeys = 2 }),
         rinzu.bytes.from(b"\x1b[27;6;97~"),
         "modifyOtherKeys level 2"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        encode(
+            key,
+            {
+                ...mode,
+                kitty = 4,
+                modifyOtherKeys = 2
+            }
+        ),
+        rinzu.bytes.from(b"\x1b[27;6;97~"),
+        "an alternate-key enhancement alone does not enable the Kitty protocol"
     );
     let enter: Key = {
         ...key,
@@ -730,6 +785,9 @@ fn mouse(event: Pointer, mode: Modes) -> ByteArray {
             [rinzu.bytes.from(b"\x1b[M"), unicode.encode(button + 32), unicode.encode(x + 32), unicode.encode(y + 32)]
         );
     }
+    if button + 32 > 255 {
+        return rinzu.bytes.from(b"");
+    }
     let bytes: List<CUInt8> = [CUInt8(button + 32), CUInt8(x + 32), CUInt8(y + 32)];
     return rinzu.bytes.concat(rinzu.bytes.from(b"\x1b[M"), rinzu.bytes.from(bytes));
 }
@@ -752,6 +810,10 @@ class Scroll {
 
     fn create() -> Scroll {
         return Scroll(x: 0.0, y: 0.0);
+    }
+
+    fn copied(self: Scroll) -> Scroll {
+        return Scroll(x: self.x, y: self.y);
     }
 
     fn reset(self: Scroll) {
@@ -866,8 +928,38 @@ class Paste {
         );
     }
 
+    fn encoded(data: ByteArray, generation: Int) throws(Error) -> Paste {
+        let size = rinzu.bytes.length(data);
+        if generation < 1 || size > 8388608 {
+            throw error(1, "input stream exceeds its bound");
+        }
+        var stage = 1;
+        if size == 0 {
+            stage = 3;
+        }
+        return Paste(
+            generation: generation,
+            risky: false,
+            length: size,
+            data: data,
+            bracketed: false,
+            offset: 0,
+            stage: stage
+        );
+    }
+
     fn done(self: Paste) -> Bool {
         return self.stage == 3;
+    }
+
+    /// No payload survives revocation. Only an admitted bracket needs closing.
+    fn cancel(self: Paste) -> ByteArray {
+        var result = rinzu.bytes.from(b"");
+        if self.bracketed && (self.stage == 1 || self.stage == 2) {
+            result = rinzu.bytes.from(b"\x1b[201~");
+        }
+        self.stage = 3;
+        return result;
     }
 
     fn first(self: Paste) throws(Error) -> ByteArray {
@@ -1103,3 +1195,60 @@ fn test_keyboard_admission_release_epoch_and_layout() {
 }
 
 export Keyboard;
+
+/// Associated text from an IME has no physical key identity. Keep controls out
+/// of the associated-text field; explicit control commits retain byte semantics.
+fn committed(text: String, mode: Modes) -> ByteArray {
+    let data = rinzu.string.encodeUtf8(text);
+    if rinzu.bytes.length(data) > 65536 {
+        throw error(1, "committed text exceeds its bound");
+    }
+    if !util.has(mode.kitty, 8) || !util.has(mode.kitty, 16) {
+        return data;
+    }
+    let values = scalars(text);
+    for value in values {
+        if value < 32 || util.between(value, 127, 159) {
+            return data;
+        }
+    }
+    var parts: List<ByteArray> = [];
+    var associated = "";
+    var count = 0;
+    for scalar in values {
+        if count != 0 {
+            associated = f"{associated}:";
+        }
+        associated = f"{associated}{scalar}";
+        count = count + 1;
+        if count == 64 {
+            parts = rinzu.list.append(parts, rinzu.string.encodeUtf8(f"\u{1b}[0;1;{associated}u"));
+            associated = "";
+            count = 0;
+        }
+    }
+    if count != 0 {
+        parts = rinzu.list.append(parts, rinzu.string.encodeUtf8(f"\u{1b}[0;1;{associated}u"));
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+fn test_ime_associated_text_has_no_physical_key_or_release() {
+    rinzu.testing.assertEqual<ByteArray>(
+        committed("日😀", { ...standard(), kitty = 31 }),
+        rinzu.bytes.from(b"\x1b[0;1;26085:128512u"),
+        "pure text has key zero and owned Unicode scalars"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        committed("日😀", { ...standard(), kitty = 3 }),
+        rinzu.string.encodeUtf8("日😀"),
+        "legacy text survives disambiguation-only mode"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        committed("\u{3}", { ...standard(), kitty = 31 }),
+        rinzu.bytes.from(b"\x03"),
+        "control text never enters the associated field"
+    );
+}
+
+export committed;

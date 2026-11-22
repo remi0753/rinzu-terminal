@@ -395,3 +395,87 @@ export clipboardReply;
 export allowedURL;
 export base64;
 export unbase64;
+
+class Report {
+    const generation: Int,
+    const data: ByteArray
+}
+
+/// Delayed permission replies keep their original reset generation. They are
+/// independent of text-input focus, but still pass through the PTY modal gate.
+class Reports {
+    private frames: List<Report>,
+    private bytes: Int
+
+    fn create() -> Reports {
+        return Reports(frames: [], bytes: 0);
+    }
+
+    fn clear(self: Reports) {
+        self.frames = [];
+        self.bytes = 0;
+    }
+
+    fn offer(self: Reports, generation: Int, data: ByteArray) -> Bool {
+        let size = rinzu.bytes.length(data);
+        if generation < 1 || size < 1 || size > 65536 - self.bytes || rinzu.list.length(self.frames) >= 16 {
+            return false;
+        }
+        self.frames = rinzu.list.append(self.frames, Report(generation: generation, data: data));
+        self.bytes = self.bytes + size;
+        return true;
+    }
+
+    fn accepted(self: Reports) {
+        switch rinzu.list.get(self.frames, 0) {
+            case Option.Some(first): {
+                self.bytes = self.bytes - rinzu.bytes.length(first.data);
+            }
+            case Option.None: {
+                throw error(1, "permission report queue is empty");
+            }
+        }
+        switch rinzu.list.remove(self.frames, 0) {
+            case Option.Some(tail): {
+                self.frames = tail;
+            }
+            case Option.None: {
+                throw error(1, "permission report queue is invalid");
+            }
+        }
+    }
+
+    fn first(self: Reports, generation: Int) -> ByteArray {
+        while rinzu.list.length(self.frames) != 0 {
+            switch rinzu.list.get(self.frames, 0) {
+                case Option.Some(first): {
+                    if first.generation == generation {
+                        return first.data;
+                    }
+                    self.accepted();
+                }
+                case Option.None: {
+                    throw error(1, "permission report queue is invalid");
+                }
+            }
+        }
+        return rinzu.bytes.from(b"");
+    }
+}
+
+fn test_delayed_permission_reports_cannot_cross_reset() {
+    let reports = Reports.create();
+    let old = reports.offer(1, clipboardReply("c", "private", false));
+    let current = reports.offer(2, clipboardReply("c", "", false));
+    rinzu.testing.assertTrue(old && current, "bounded delayed reports are retained");
+    rinzu.testing.assertEqual<ByteArray>(
+        reports.first(2),
+        rinzu.bytes.from(b"\x1b]52;c;\x07"),
+        "stale clipboard data is discarded before submission"
+    );
+    reports.accepted();
+    rinzu.testing.assertTrue(rinzu.bytes.length(reports.first(2)) == 0, "report is submitted once");
+}
+
+export Report;
+export Reports;
