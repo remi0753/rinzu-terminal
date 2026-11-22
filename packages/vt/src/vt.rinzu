@@ -611,3 +611,31 @@ fn test_logical_anchor_offsets_follow_erased_soft_wrapped_cells() throws(Error) 
         core.close();
     }
 }
+
+fn test_invalid_progress_reset_does_not_enter_desktop_requests() {
+    let terminal = Terminal.create(2, 8);
+    try {
+        terminal.feed(rinzu.bytes.from(b"\x1b]9;4;0;0\x1b\\"));
+        let invalid = terminal.stats();
+        rinzu.testing.assertTrue(
+            invalid.unsupportedSequences == 1 && terminal.request() == Option<model.ProtocolRequest>.None(),
+            "Neovim progress reset with a forbidden percent is counted and has no request"
+        );
+        terminal.feed(rinzu.bytes.from(b"\x1b]9;4;0\x1b\\"));
+        let valid = terminal.stats();
+        switch terminal.request() {
+            case Option.Some(request): {
+                rinzu.testing.assertTrue(
+                    valid.unsupportedSequences == 1,
+                    "valid reset remains a bounded deferred signal"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "missing valid progress reset request");
+            }
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}

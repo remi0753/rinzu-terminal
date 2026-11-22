@@ -418,6 +418,29 @@ fn clipboard(state: model.State, data: ByteArray, end: String, st: Bool) -> Bool
     return true;
 }
 
+// Keep malformed ConEmu progress out of the deferred desktop signal queue.
+// Progress presentation remains an application responsibility in phase 7.
+fn validProgress(data: ByteArray) -> Bool {
+    let size = rinzu.bytes.length(data);
+    if size < 2 || util.byte(data, 0) != 52 || util.byte(data, 1) != 59 {
+        return true;
+    }
+    let state = util.byte(data, 2) - 48;
+    if size < 3 || !util.between(state, 0, 4) {
+        return false;
+    }
+    if size == 3 {
+        return true;
+    }
+    if util.byte(data, 3) != 59 {
+        return false;
+    }
+    if size == 4 {
+        return true;
+    }
+    return state != 0 && state != 3 && size <= 7 && decimal(util.bytes(data, 4, size), 999) >= 0;
+}
+
 fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
     let size = rinzu.bytes.length(data);
     let separator = find(data, rinzu.bytes.from(b";"), 0);
@@ -443,6 +466,9 @@ fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
     }
     if command == 9 || command == 99 {
         if !hasPayload || rinzu.bytes.length(payload) == 0 || !safe(payload, false) {
+            return false;
+        }
+        if command == 9 && !validProgress(payload) {
             return false;
         }
         state.request(model.oscFamily, 0, command, payload, st);
