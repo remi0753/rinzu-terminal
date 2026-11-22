@@ -184,7 +184,8 @@ class Authority {
     private composition: Bool,
     private enabled: Bool,
     private closed: Bool,
-    private delivering: Bool
+    private delivering: Bool,
+    private reportReleases: Bool
 
     fn create(owner: Int) -> Authority {
         if owner < 1 {
@@ -197,7 +198,8 @@ class Authority {
             composition: false,
             enabled: true,
             closed: false,
-            delivering: false
+            delivering: false,
+            reportReleases: false
         );
     }
 
@@ -218,6 +220,11 @@ class Authority {
 
     fn acceptsInput(self: Authority) -> Bool {
         return self.enabled && !self.closed;
+    }
+
+    fn releaseReports(self: Authority, enabled: Bool) {
+        self.requireIdle();
+        self.reportReleases = enabled;
     }
 
     private fn requireIdle(self: Authority) {
@@ -290,7 +297,7 @@ class Authority {
                     self.last = sequence;
                     return Disposition.Suppressed();
                 }
-                if key.released {
+                if key.released && !self.reportReleases {
                     self.last = sequence;
                     return Disposition.KeyUp();
                 }
@@ -700,3 +707,41 @@ export replaceComposition;
 export Event;
 export Disposition;
 export Authority;
+
+fn test_key_release_reports_are_explicit_and_still_owned() {
+    let owner = Authority.create(1);
+    let log = Probe.create();
+    let key: Key = {
+        code = 0,
+        text = "a",
+        modifiers = 0,
+        repeated = false,
+        released = true,
+        owner = KeyOwner.Terminal()
+    };
+    let receive = fn (value: Event) -> Bool {
+        log.effects = log.effects + 1;
+        return true;
+    };
+    let ignored = owner.route(owner.binding(), 1, Event.Key(value: key), receive);
+    owner.releaseReports(true);
+    let reported = owner.route(owner.binding(), 2, Event.Key(value: key), receive);
+    let suppressed = owner.route(
+        owner.binding(),
+        3,
+        Event.Key(
+            value: {
+                ...key,
+                owner = KeyOwner.TextSystem()
+            }
+        ),
+        receive
+    );
+    rinzu.testing.assertTrue(
+        ignored == Disposition.KeyUp()
+            && reported == Disposition.RawKey()
+            && suppressed == Disposition.Suppressed()
+            && log.effects == 1,
+        "release opt-in preserves ownership gates"
+    );
+}
