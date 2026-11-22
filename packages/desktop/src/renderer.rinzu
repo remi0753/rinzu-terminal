@@ -1086,14 +1086,13 @@ class Renderer {
                     let entry = self.resources.shapes.get(span.text, cell.attrs);
                     try {
                         for cluster in shaping.clusters(span, entry.value) {
-                            let key = entry.rasterKey(cluster.start, cluster.end);
-                            let flags = shaping.synthesis(entry.value, cluster.start, cluster.end, cell.attrs);
+                            let fragment = entry.fragment(cluster.start, cluster.end, cell.attrs);
                             let raster = self.resources.cache.styledFragment(
-                                key,
+                                fragment.key,
                                 entry.layout,
                                 cluster.start,
                                 cluster.end,
-                                flags
+                                fragment.synthesis
                             );
                             self.paintRaster(batch, raster, cluster.cell, cursor, cursorDrawn, y, scale);
                         }
@@ -1134,14 +1133,17 @@ class Renderer {
         if raster.colored {
             foreground = 0xffffff;
         }
-        var originX = geometry.pixel(Float(self.resources.grid.x(cell.column, scale)) + metrics.left * scale);
-        originX = originX + metrics.offsetX;
-        var originY = geometry.pixel(
-            Float(self.resources.grid.textBaseline(row, scale)) + (metrics.top - metrics.baseline) * scale
-        );
+        let x = self.resources.grid.x(cell.column, scale);
+        var originX = x;
+        var originY = 0;
         if raster.gridAligned {
-            originX = self.resources.grid.x(cell.column, scale);
             originY = self.resources.grid.y(row, scale);
+        }
+        else {
+            originX = geometry.pixel(Float(x) + metrics.left * scale) + metrics.offsetX;
+            originY = geometry.pixel(
+                Float(self.resources.grid.textBaseline(row, scale)) + (metrics.top - metrics.baseline) * scale
+            );
         }
         batch.raster(
             raster,

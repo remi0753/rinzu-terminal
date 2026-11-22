@@ -156,13 +156,19 @@ async fn bulk(pane: desktop.Pane) throws(Error) {
     }
     expect(!containsText(pane, "BULK-DONE", false), "bulk output ended before the input probe");
     let written = pane.ptyWrittenBytes();
+    pane.profileKeySequence = 0;
     let inputStart = rinzu.io.monotonicMillis();
     press(7, "x");
-    while pane.ptyWrittenBytes() <= written {
+    while pane.profileKeySettled == 0 {
         expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "key was not written during bulk output");
         await rinzu.timer.sleep(1);
     }
-    let writtenMillis = rinzu.io.monotonicMillis() - inputStart;
+    expect(pane.ptyWrittenBytes() > written, "PTY settled the tracked write without advancing its byte count");
+    let observed = rinzu.io.monotonicMillis();
+    let writtenMillis = observed - inputStart;
+    rinzu.stdio.writeLine(
+        f"BULK:KEY:{pane.profileKeyDelivered - inputStart}:{pane.profileKeyAdmitted - pane.profileKeyDelivered}:{pane.profileKeySettled - pane.profileKeyAdmitted}:{observed - pane.profileKeySettled}"
+    );
     await waitText(pane, "BULK-DONE", deadline, -1);
     await idle(pane);
     rinzu.stdio.writeLine(
@@ -196,6 +202,7 @@ async fn drive(pane: desktop.Pane) throws(Error) {
             await measure(pane, "single", 1);
             sample = sample + 1;
         }
+        rinzu.stdio.writeLine("SCROLL:BURST");
         await measure(pane, "burst", 120);
         expect(fixture.inputQueue() == 0, "scroll ingress remained queued");
         rinzu.stdio.writeLine("SCROLL:END");

@@ -19,34 +19,34 @@ type Size = {
     height: Int
 };
 
-/// Bounded conversions keep NaN, infinity and excessive geometry out of native calls.
-fn ceiling(value: Float) -> Int {
+/// At 2^52, adjacent binary64 values are one integer apart. Adding the
+/// offset rounds to one of the adjacent integers, and subtracting it is exact.
+fn integralExtent(value: Float) -> Float {
     if !(value >= 0.0 && value <= 65535.0) {
         throw error(1, "invalid terminal pixel extent");
     }
-    var lower = 0;
-    var upper = 65535;
-    while lower < upper {
-        let middle = (lower + upper) / 2;
-        if Float(middle) < value {
-            lower = middle + 1;
-        }
-        else {
-            upper = middle;
-        }
+    let offset = 4503599627370496.0;
+    return (value + offset) - offset;
+}
+
+fn ceiling(value: Float) -> Int {
+    let rounded = integralExtent(value);
+    if rounded < value {
+        return Int(rounded) + 1;
     }
-    return lower;
+    return Int(rounded);
 }
 
 fn pixel(value: Float) -> Int {
     if value < 0.0 {
         return -pixel(-value);
     }
-    let rounded = ceiling(value + 0.5);
-    if Float(rounded) == value + 0.5 {
-        return rounded;
+    let biased = value + 0.5;
+    let rounded = integralExtent(biased);
+    if rounded > biased {
+        return Int(rounded) - 1;
     }
-    return rounded - 1;
+    return Int(rounded);
 }
 
 fn fitting(extent: Float, unit: Float, limit: Int) -> Int {
@@ -194,6 +194,23 @@ fn edge(values: List<Int>, index: Int) -> Int {
             throw error(1, "missing cached grid edge");
         }
     }
+}
+
+fn test_pixel_rounding_at_integer_half_and_extent_boundaries() {
+    var whole = 0;
+    while whole < 65535 {
+        let value = Float(whole);
+        rinzu.testing.assertEqual<Int>(ceiling(value), whole, "integral extent");
+        rinzu.testing.assertEqual<Int>(ceiling(value + 0.00000000001), whole + 1, "extent just above an integer");
+        rinzu.testing.assertEqual<Int>(ceiling(value + 0.99999999999), whole + 1, "extent just below an integer");
+        rinzu.testing.assertEqual<Int>(pixel(value + 0.49999999999), whole, "pixel just below a half");
+        rinzu.testing.assertEqual<Int>(pixel(value + 0.5), whole + 1, "positive half pixel");
+        rinzu.testing.assertEqual<Int>(pixel(-value - 0.5), -whole - 1, "negative half pixel");
+        rinzu.testing.assertEqual<Int>(pixel(value + 0.50000000001), whole + 1, "pixel just above a half");
+        whole = whole + 127;
+    }
+    rinzu.testing.assertEqual<Int>(ceiling(65535.0), 65535, "maximum extent");
+    rinzu.testing.assertEqual<Int>(pixel(-65534.5), -65535, "signed pixel at the extent bound");
 }
 
 fn test_cached_grid_edges_preserve_fractional_wide_and_newline_rectangles() {

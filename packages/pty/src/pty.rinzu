@@ -108,7 +108,9 @@ enum Admission {
 class ReadChunk {
     const session: Int,
     const sequence: Int,
-    const data: ByteArray
+    const data: ByteArray,
+    // A successor was already queued when this read was delivered.
+    const moreOutput: Bool
 }
 
 class WriteReceipt {
@@ -406,7 +408,14 @@ class Session {
         if event.kind == 2 {
             self.pendingRead = true;
             let data = rawReadBytes(self.handle);
-            return Event.Output(chunk: ReadChunk(session: self.identity, sequence: event.sequence, data: data));
+            return Event.Output(
+                chunk: ReadChunk(
+                    session: self.identity,
+                    sequence: event.sequence,
+                    data: data,
+                    moreOutput: event.detail != 0
+                )
+            );
         }
         if event.kind == 3 {
             return Event.WriteSettled(

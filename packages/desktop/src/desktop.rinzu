@@ -1066,12 +1066,18 @@ class Pane {
     }
 
     private fn render(self: Pane) throws(Error) {
+        let pending = self.updateFrame(true, false);
+    }
+
+    private fn updateFrame(self: Pane, publish: Bool, pending: Bool) throws(Error) -> Bool {
         self.latest = self.terminal.frame();
-        if self.renderer.update(self.frame()) {
+        let changed = self.renderer.update(self.frame()) || pending;
+        if changed && publish {
             let requested = self.output.invalidate();
         }
         self.reconcileInput();
         self.flushLater();
+        return changed && !publish;
     }
 
     private fn message(self: Pane, value: String) {
@@ -1896,7 +1902,15 @@ class Pane {
             self.terminal.start();
             var done = false;
             var outputBytes = 0;
+            var outputDeadline = 0;
+            var paintBytes = 0;
+            var paintDeadline = 0;
+            var pendingPaint = false;
+            var outputBurst = false;
             while !done && !job.isStopping() {
+                if outputBytes == 0 {
+                    outputDeadline = rinzu.io.monotonicMillis() + 5;
+                }
                 let event = await self.terminal.nextEvent();
                 switch event {
                     case pty.Event.Started(pid): {
@@ -1913,14 +1927,30 @@ class Pane {
                     }
                     case pty.Event.Output(chunk): {
                         if !job.isStopping() {
-                            self.render();
+                            let bytes = rinzu.bytes.length(chunk.data);
+                            let now = rinzu.io.monotonicMillis();
+                            if paintBytes == 0 {
+                                paintDeadline = now + 64;
+                            }
+                            paintBytes = paintBytes + bytes;
+                            // Present both ends of a burst promptly. Between them
+                            // a queued successor can publish the latest frame.
+                            let publish = !outputBurst
+                                || !chunk.moreOutput
+                                || paintBytes >= 8192
+                                || now >= paintDeadline;
+                            pendingPaint = self.updateFrame(publish, pendingPaint);
+                            outputBurst = chunk.moreOutput;
+                            if publish {
+                                paintBytes = 0;
+                            }
                             self.drainRequests();
                             self.flush();
                             self.drainNativeInput();
-                            // Bound consecutive output work even when each
-                            // individual read is small and the next is ready.
-                            outputBytes = outputBytes + rinzu.bytes.length(chunk.data);
-                            if outputBytes >= 4096 {
+                            // Give AppKit a turn after a complete read when
+                            // parsing and publishing are expensive for its size.
+                            outputBytes = outputBytes + bytes;
+                            if outputBytes >= 4096 || rinzu.io.monotonicMillis() >= outputDeadline {
                                 outputBytes = 0;
                                 await rinzu.timer.sleep(0);
                             }
@@ -1931,7 +1961,7 @@ class Pane {
                         self.inputOwner.close();
                         self.pending.close();
                         if !job.isStopping() {
-                            self.render();
+                            pendingPaint = self.updateFrame(true, pendingPaint);
                         }
                     }
                     case pty.Event.Failure(fault): {

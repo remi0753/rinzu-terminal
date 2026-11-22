@@ -64,6 +64,22 @@ def instrument(project):
         1,
     )
     assert "profilePreparedRow" in text
+    text = text.replace(
+        "                self.prepareRetained(info, previous, target, source, frame, preedit);\n"
+        "                return self.encodeRetained(info, batch, previous, target, frame, preedit);",
+        "                let profileStart = rinzu.io.monotonicMillis();\n"
+        "                let profilePrepared = self.prepared;\n"
+        "                let profileReused = self.reused;\n"
+        "                self.prepareRetained(info, previous, target, source, frame, preedit);\n"
+        "                let profileEncode = rinzu.io.monotonicMillis();\n"
+        "                let changed = self.encodeRetained(info, batch, previous, target, frame, preedit);\n"
+        '                rinzu.stdio.writeLine(f"PAINT-STAGE:{profileEncode - profileStart}:'
+        "{rinzu.io.monotonicMillis() - profileEncode}:{self.prepared - profilePrepared}:"
+        '{self.reused - profileReused}:{batch.count}");\n'
+        "                return changed;",
+        1,
+    )
+    assert "PAINT-STAGE:" in text
     source.write_text(text)
     source = project / "packages/desktop/src/desktop.rinzu"
     text = source.read_text()
@@ -93,15 +109,52 @@ def instrument(project):
     )
     assert "SCROLL-STAGE:" in body
     text = text[:start] + body + text[end:]
+    key_fields = {
+        "profileKeySequence": -1,
+        "profileKeyDelivered": 0,
+        "profileKeyAdmitted": 0,
+        "profileKeySettled": 0,
+    }
     text = text.replace(
         "    private latest: terminal.Frame,",
-        "    private latest: terminal.Frame,\n    profileOutputBytes: Int,",
+        "    private latest: terminal.Frame,\n    profileOutputBytes: Int,"
+        + "".join(f"\n    {field}: Int," for field in key_fields),
         1,
     ).replace(
         "                    latest: initialFrame,",
-        "                    latest: initialFrame,\n                    profileOutputBytes: 0,",
+        "                    latest: initialFrame,\n                    profileOutputBytes: 0,"
+        + "".join(
+            f"\n                    {field}: {value},"
+            for field, value in key_fields.items()
+        ),
         1,
     )
+    for before, added in (
+        (
+            "    private fn receiveNativeInput(self: Pane, event: macos.UiEvent) throws(Error) {",
+            "        if self.profileKeySequence == 0 && self.profileKeyDelivered == 0\n"
+            "            && (event.flags == 1 || event.flags == 4) {\n"
+            "            self.profileKeyDelivered = rinzu.io.monotonicMillis();\n"
+            "        }",
+        ),
+        (
+            "            switch self.terminal.submit(data) {\n"
+            "                case pty.Admission.Accepted(sequence): {",
+            "                    if self.profileKeySequence == 0 && rinzu.bytes.length(data) == 1\n"
+            "                        && util.byte(data, 0) == 120 {\n"
+            "                        self.profileKeySequence = sequence;\n"
+            "                        self.profileKeyAdmitted = rinzu.io.monotonicMillis();\n"
+            "                    }",
+        ),
+        (
+            "                    case pty.Event.WriteSettled(receipt): {",
+            "                        if receipt.sequence == self.profileKeySequence {\n"
+            "                            self.profileKeySettled = rinzu.io.monotonicMillis();\n"
+            "                        }",
+        ),
+    ):
+        assert text.count(before) == 1, before
+        text = text.replace(before, before + "\n" + added, 1)
     text = text.replace(
         "                    case pty.Event.Output(chunk): {",
         "                    case pty.Event.Output(chunk): {\n"
@@ -111,23 +164,23 @@ def instrument(project):
     )
     output = text.index("                    case pty.Event.Output(chunk): {")
     end = text.index("                    case pty.Event.ReadEof(", output)
-    body = (
-        text[output:end]
-        .replace(
-            "                            self.render();",
-            "                            self.render();\n"
-            "                            let profileRender = rinzu.io.monotonicMillis();",
-            1,
-        )
-        .replace(
-            "                            self.drainNativeInput();",
-            "                            self.drainNativeInput();\n"
-            '                            rinzu.stdio.writeLine(f"PTY-CALLBACK:{profileRender - profileStart}:'
-            '{rinzu.io.monotonicMillis() - profileRender}");',
-            1,
-        )
+    body = text[output:end]
+    refresh = "                            pendingPaint = self.updateFrame(publish, pendingPaint);"
+    if refresh not in body:
+        refresh = "                            self.render();"
+    body = body.replace(
+        refresh,
+        refresh
+        + "\n                            let profileRender = rinzu.io.monotonicMillis();",
+        1,
+    ).replace(
+        "                            self.drainNativeInput();",
+        "                            self.drainNativeInput();\n"
+        '                            rinzu.stdio.writeLine(f"PTY-CALLBACK:{profileRender - profileStart}:'
+        '{rinzu.io.monotonicMillis() - profileRender}");',
+        1,
     )
-    assert "PTY-CALLBACK:" in body
+    assert "let profileRender =" in body and "PTY-CALLBACK:" in body
     source.write_text(text[:output] + body + text[end:])
     source = project / "packages/terminal-session/src/session.rinzu"
     text = "import rinzu.io;\nimport rinzu.stdio;\n" + source.read_text()
@@ -241,9 +294,20 @@ def summarize(output):
     print("burst 120 [model,total,last paint,GPU,frames,from,to]:", burst[0])
     measured = output.split("SCROLL:BEGIN:", 1)[1].split("SCROLL:END", 1)[0]
     projection = ("SCROLL-INPUT:", ("document ms", "geometry ms", "SDK publish ms"))
+    paint = (
+        "PAINT-STAGE:",
+        ("prepare rows ms", "pack quads ms", "new rows", "reused rows", "quads"),
+    )
     stages(
         measured,
         (("SCROLL-STAGE:", ("snapshot ms", "reveal ms", "input ms")), projection),
+    )
+    scroll_frames = numeric_lines(measured, paint[0])
+    assert scroll_frames, measured
+    stages(measured.rsplit("SCROLL:BURST", 1)[0], (paint,))
+    print(
+        "burst final [prepare ms, pack ms, new rows, reused rows, quads]:",
+        scroll_frames[-1],
     )
     command = output.split("COMMAND:BEGIN", 1)[1].split("COMMAND:END", 1)[0]
     for name in ("KEY", "COMMAND"):
@@ -254,12 +318,19 @@ def summarize(output):
     bulk = numeric_lines(phase, "BULK:SAMPLE:")
     assert len(bulk) == 1 and bulk[0][0] >= 65536, phase
     print("bulk [bytes, key-to-PTY-write ms, command-to-GPU-completion ms]:", bulk[0])
+    key = numeric_lines(phase, "BULK:KEY:")
+    assert len(key) == 1 and min(key[0]) >= 0 and sum(key[0]) == bulk[0][1], phase
+    print(
+        "bulk key [injection-to-ingress, admission, settlement, observation ms]:",
+        key[0],
+    )
     stages(
         phase,
         (
             ("VT-FEED:", ("bytes", "parse ms")),
             ("PTY-CALLBACK:", ("snapshot/render update ms", "requests/input ms")),
             projection,
+            paint,
         ),
     )
 
@@ -271,7 +342,12 @@ def main():
     parser.add_argument(
         "--ref", help="Git ref for production packages; fixture stays current"
     )
+    parser.add_argument(
+        "--repetitions", type=int, default=1, help="fresh app launches per viewport"
+    )
     args = parser.parse_args()
+    if args.repetitions < 1:
+        parser.error("--repetitions must be positive")
     with runner.workspace() as work:
         project, fixture = runner.stage(work, args.sdk or runner.installed_sdk())
         if args.ref:
@@ -302,6 +378,8 @@ def main():
             "vt/src/frame.rinzu",
             "vt/src/parser.rinzu",
             "vt/src/screen.rinzu",
+            "pty/native/pty.c",
+            "pty/src/pty.rinzu",
             "terminal-session/src/session.rinzu",
             "desktop/src/desktop.rinzu",
             "desktop/src/native-input.rinzu",
@@ -309,6 +387,7 @@ def main():
             "desktop/src/packed-canvas.rinzu",
             "desktop/src/text-document.rinzu",
             "desktop/src/renderer.rinzu",
+            "desktop/src/shaping.rinzu",
         ):
             source = project / "packages" / name
             print(name, hashlib.sha256(source.read_bytes()).hexdigest(), flush=True)
@@ -347,14 +426,18 @@ def main():
                 "RINZU_SCROLL_HEIGHT": str(height),
                 "RINZU_RESOURCE_REPORT": str(report),
             }
-            output, _ = runner.run(
-                [bundle / "Contents/MacOS/rinzu_terminal_desktop_acceptance"],
-                work,
-                settings,
-                timeout=300,
-            )
-            runner.resources(report)
-            summarize(output)
+            for repetition in range(1, args.repetitions + 1):
+                print(
+                    f"{width}x{height} run {repetition}/{args.repetitions}", flush=True
+                )
+                output, _ = runner.run(
+                    [bundle / "Contents/MacOS/rinzu_terminal_desktop_acceptance"],
+                    work,
+                    settings,
+                    timeout=300,
+                )
+                runner.resources(report)
+                summarize(output)
 
 
 if __name__ == "__main__":

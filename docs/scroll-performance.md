@@ -1,5 +1,123 @@
 # Scroll response measurements
 
+## Follow-up at `b31e76a`
+
+The 1280×800 fixture still spent 17 ms in median CPU paint during one-row
+scrolling and 143 ms on the last frame of a 120-row jump. During the 900-line
+command, the key's PTY receipt arrived 157 ms after injection. Split those
+intervals before deciding whether the SDK or runtime needs a change.
+
+| Order | Path | Cost to verify |
+| ----- | ---- | -------------- |
+| 1 | Font grid and glyph placement | Pixel conversion searches a range of 65,536 integers on each call. Replace the search with a bounded integral conversion and compare signed positions, half pixels, the input limits and fractional-scale GPU output. |
+| 2 | PTY read, input and write settlement | The 4 KiB yield covers data volume. Measure native delivery, PTY admission and settlement separately and bound the time between yields even when consecutive reads are small. |
+| 3 | Row preparation and packed paint | Raster-key construction visits every glyph in the shaped span once per cluster. Check whether indexing the native order can restrict each visit to the requested range. Split CPU paint into retained row preparation and quad construction. Compare fresh viewports and steady scrolling with the full-paint pixel oracle. |
+
+Any reuse of shifted pixels must account for independently rounded cell edges
+and glyph baselines, ink that crosses row boundaries, and cursor, selection
+and composition overlays. CoreText reports a line height of 15.1328125 points
+for the default 13-point Menlo-Regular. At 2×, one-row movement spans both 30
+and 31 device pixels. In a 49-row grid, 26 of 48 overlapping rows differ in
+edge and baseline movement or in cell height. A uniform translation would
+change those pixels, so whole-target repaint remains the fallback on a
+viewport shift.
+
+### Changes
+
+- Pixel conversion rounds to an adjacent integer using binary64 spacing at
+  2⁵², then compares with the original input to select the required integer.
+  Nearest-pixel rounding retains the existing signed half-pixel and extent
+  rules. Grid-aligned rasters use the grid directly.
+- The PTY pump yields after a completed read when it reaches 4 KiB or the
+  5 ms deadline. VT feed, replies, and native input maintain their existing
+  order. A single read can run beyond the deadline before it yields.
+- Each cached shape records the order and contiguity of the UTF-16 positions
+  in its native runs. Contiguous runs provide direct offsets, ordered runs
+  use binary search, and nonmonotonic runs scan in native order. The key and
+  synthetic style flags share the selected glyphs, including fallback faces.
+
+### Output yield trial
+
+Three alternating signed runs at each size showed a cost to the 5 ms yield
+when every read still asks for a frame. The bulk key's receipt (including
+fixture observation) dropped from 62 to 12 ms at 720×468 and from 178 to
+131 ms at 1280×800. The same command's final frame took 1,365 → 1,561 ms
+and 2,974 → 3,727 ms. The larger viewport prepared and packed more frames
+with the extra opportunities to paint.
+
+Use the PTY's existing event record to report whether another read is
+already queued. An initial 4 KiB or 32 ms draw batch reduced the larger
+viewport's bulk key observation from 137 to 12 ms in an alternating run.
+It still ran 21 paint preparations during the bulk workload versus 15 on
+the baseline, and the final frame took 2,510 → 3,010 ms. The final version
+uses an 8 KiB or 64 ms draw budget and requests the first frame of each burst
+immediately. Every VT feed, native input snapshot, and write receipt stays in
+order. A read with no known successor requests its frame immediately, and EOF
+flushes any pending presentation.
+
+### Signed AOT comparison on 2026-11-23
+
+The baseline and final builds each ran three times per viewport in alternating
+order, using SDK `4aff720` and the same local toolchain as the previous
+comparison. Each launch used the same zsh fixture with 20 single-row events, 20
+key/command pairs, a 120-event scroll burst, and 900 output lines after warmup.
+The table reports the median across launches of each run's median or p95.
+
+| Measurement | 720×468 baseline → final | 1280×800 baseline → final |
+| ----------- | -----------------------: | ------------------------: |
+| Single-row scroll to GPU completion, median / p95 (ms) | 17 / 34 → 17 / 35 | 34 / 61 → 34 / 63 |
+| Key echo to GPU completion, median / p95 (ms) | 15 / 15 → 15 / 16 | 13 / 26 → 12.5 / 24 |
+| Enter to command response GPU completion, median / p95 (ms) | 18 / 22 → 18.5 / 22 | 23 / 49 → 22.5 / 52 |
+| 120-event scroll to GPU completion (ms) | 80 → 68 | 149 → 134 |
+| Last CPU paint in the 120-event burst (ms) | 63 → 45 | 117 → 101 |
+| Key injection to observed PTY write receipt during bulk output (ms) | 14 → 5 | 29 → 19 |
+| 900-line command to final GPU completion (ms) | 1,073 → 1,082 | 2,236 → 2,448 |
+| Paint preparations during the 900-line command | 12 → 14 | 14 → 19 |
+
+At 1280×800, the bulk key probe ranged from 27–103 ms on the baseline and
+18–19 ms on the final version. The median time from injection to application
+input ingress fell from 19 to 9 ms. The final version ran more paint
+preparations during bulk output, with median preparation time per bulk frame
+falling from 80 to 63 ms. The final frame still arrived 212 ms later. The
+large scroll jump cut preparation of 49 fresh rows from 108 to 63 ms, with
+about 100 ms remaining in the last CPU paint at this size. The visible-change
+endpoint in the fixture is software observation of GPU completion.
+
+The benchmark records the wall time from native key injection to AppKit event
+delivery, PTY admission, and delivery of the exact write receipt. It reports
+how much later its polling loop observed that receipt. CPU draw timing
+separates retained row preparation from construction of packed quads.
+
+### Correctness checks and isolated timings
+
+All 24 Metal corpus outputs matched `b31e76a` byte for byte. The corpus covers
+434 cell masks at 1× and 2×, and 64 scroll states spanning 1×, 1.25×, 2×, and
+2.25×. It includes selection, search, composition, and fallback fonts. JIT and
+relocated AOT produced the same pixels and released all resources. The final
+build passed the JIT native input fixture for keyboard protocols, IME, mouse,
+selection, paste, clipboard, and focus. A relocated signed AOT run passed
+these cases with the 4 KiB draw batch. Native PTY tests with ASan and UBSan
+verified the queued-read flag, FIFO order, acknowledgement, shutdown, and
+zero live PTY resources. The signed scroll fixture exercised the final policy
+at both sizes.
+
+The standalone geometry probe compared both implementations through the full
+65,535-interval range with integer and half-pixel boundaries, fractional
+samples, both pixel signs, rejected values and the maximum extent. JIT and AOT
+agreed with the old results. In three samples of 600,000 conversions, JIT
+median time went from 1,726 to 411 ms and AOT from 746 to 168 ms.
+
+The AOT shaping probe checked raster keys at every UTF-16 offset of the same
+CoreText layouts. For 120 passes, median key construction went from 166 to
+33 ms on 145 ASCII code units and from 119 to 72 ms on a 109-unit mixed line
+with fallback, RTL, combining marks, and emoji.
+
+```sh
+python3 -B tools/benchmark_scroll.py --rinzu /path/to/rinzu \
+  --ref b31e76a --repetitions 3
+python3 -B tools/benchmark_scroll.py --rinzu /path/to/rinzu --repetitions 3
+```
+
 ## Follow-up at `fdc6807`
 
 The prior scroll fixture isolates viewport movement after the shell has finished

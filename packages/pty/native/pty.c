@@ -629,6 +629,7 @@ int32_t rinzu_pty_take(void *opaque, struct RzPtyEvent *event) {
     event->kind = RZ_PTY_OUTPUT;
     event->sequence = s->reads[s->read_head].id;
     event->value = (int64_t)s->reads[s->read_head].bytes.length;
+    event->detail = s->read_count > 1;
   } else if (s->result.stage && !s->fault_taken) {
     s->fault_taken = true;
     event->kind = RZ_PTY_FAULT;

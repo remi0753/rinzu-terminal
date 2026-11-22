@@ -506,42 +506,147 @@ fn faceKey(value: macos.FontInfo) throws(Error) -> String {
 
 /// Actual face, glyph and relative geometry identify a raster independently of surrounding text.
 fn rasterKey(shape: macos.TextShape, start: Int, end: Int) throws(Error) -> String {
-    return preparedRasterKey(shape, runKeys(shape), start, end);
+    let fragment = preparedFragment(shape, indexRuns(shape), start, end, 0);
+    return fragment.key;
 }
 
-fn runKeys(shape: macos.TextShape) throws(Error) -> List<String> {
-    var keys: List<String> = [];
+type RunIndex = {
+    key: String,
+    sorted: Bool,
+    contiguous: Bool
+};
+
+fn indexRuns(shape: macos.TextShape) throws(Error) -> List<RunIndex> {
+    var indices: List<RunIndex> = [];
     for run in shape.runs {
-        keys = rinzu.list.append(keys, f"{faceKey(run.font)}:{matrixKey(run.matrix)}");
+        var step = 1;
+        var expected = run.start;
+        if run.rtl {
+            step = -1;
+            expected = run.end - 1;
+        }
+        var previous = expected;
+        var sorted = true;
+        var contiguous = rinzu.list.length(run.glyphs) == run.end - run.start;
+        for glyph in run.glyphs {
+            if (glyph.start - previous) * step < 0 {
+                sorted = false;
+                contiguous = false;
+                break;
+            }
+            contiguous = contiguous && glyph.start == expected;
+            previous = glyph.start;
+            expected = expected + step;
+        }
+        indices = rinzu.list.append(
+            indices,
+            {
+                key = f"{faceKey(run.font)}:{matrixKey(run.matrix)}",
+                sorted = sorted,
+                contiguous = contiguous
+            }
+        );
     }
-    return keys;
+    return indices;
 }
 
-fn preparedRasterKey(shape: macos.TextShape, keys: List<String>, start: Int, end: Int) throws(Error) -> String {
+fn glyphBoundary(run: macos.TextRun, offset: Int) -> Int {
+    var low = 0;
+    var high = rinzu.list.length(run.glyphs);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let glyph = util.get(run.glyphs, middle);
+        if (glyph.start < offset) != run.rtl {
+            low = middle + 1;
+        }
+        else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+type GlyphRange = { first: Int, past: Int };
+
+fn glyphRange(run: macos.TextRun, index: RunIndex, start: Int, end: Int) -> GlyphRange {
+    let count = rinzu.list.length(run.glyphs);
+    if index.contiguous {
+        if run.rtl {
+            return {
+                first = util.clamp(run.end - end, 0, count),
+                past = util.clamp(run.end - start, 0, count)
+            };
+        }
+        return {
+            first = util.clamp(start - run.start, 0, count),
+            past = util.clamp(end - run.start, 0, count)
+        };
+    }
+    if index.sorted {
+        if run.rtl {
+            return {
+                first = glyphBoundary(run, end),
+                past = glyphBoundary(run, start)
+            };
+        }
+        return {
+            first = glyphBoundary(run, start),
+            past = glyphBoundary(run, end)
+        };
+    }
+    return { first = 0, past = count };
+}
+
+type Fragment = { key: String, synthesis: Int };
+
+/// Visit native runs and glyphs in the original order. A nonmonotonic run
+/// retains the full scan. Contiguous runs can locate ASCII cells directly.
+fn preparedFragment(shape: macos.TextShape, indices: List<RunIndex>, start: Int, end: Int, attrs: Int) throws(Error)
+    -> Fragment {
     var key = "shape:";
     var found = false;
     var anchor = 0.0;
+    var missing = style(attrs);
     var index = 0;
     for run in shape.runs {
+        let metadata = util.get(indices, index);
+        index = index + 1;
+        if run.start >= end || run.end <= start {
+            continue;
+        }
+        let range = glyphRange(run, metadata, start, end);
         var runKey = "";
-        for glyph in run.glyphs {
-            if glyph.start >= start && glyph.start < end {
+        var position = range.first;
+        while position < range.past {
+            let glyph = util.get(run.glyphs, position);
+            if metadata.sorted || (glyph.start >= start && glyph.start < end) {
                 if !found {
                     found = true;
                     anchor = glyph.x;
                 }
                 if runKey == "" {
-                    runKey = util.get(keys, index);
+                    runKey = metadata.key;
                 }
                 runKey = f"{runKey}/{glyph.identity}:{exact(glyph.x - anchor)},{exact(glyph.y)}";
             }
+            position = position + 1;
         }
         if runKey != "" {
             key = f"{key}{rinzu.string.utf8ByteLength(runKey)}:{runKey};";
+            if missing != 0 {
+                if rinzu.number.bitAnd(run.font.traits, 8) != 0 {
+                    missing = 0;
+                }
+                else {
+                    missing = missing - rinzu.number.bitAnd(missing, run.font.traits);
+                }
+            }
         }
-        index = index + 1;
     }
-    return key;
+    if !found {
+        missing = 0;
+    }
+    return { key = key, synthesis = missing };
 }
 
 /// A cluster is atomic: only traits absent from every selected run are synthesized.
@@ -577,13 +682,34 @@ fn synthesis(shape: macos.TextShape, start: Int, end: Int, attrs: Int) throws(Er
 class ShapeEntry {
     const layout: macos.TextLayout,
     const value: macos.TextShape,
-    const runKeys: List<String>,
+    private const indices: List<RunIndex>,
     const bytes: Int,
     const ephemeral: Bool,
     used: Int
 
-    fn rasterKey(self: ShapeEntry, start: Int, end: Int) throws(Error) -> String {
-        return preparedRasterKey(self.value, self.runKeys, start, end);
+    fn create(layout: macos.TextLayout, text: String, budget: Int, tick: Int) throws(Error) -> ShapeEntry {
+        let value = layout.shaping();
+        let indices = indexRuns(value);
+        // Logical UTF-8 and record budget; this is not a runtime RSS estimate.
+        var bytes = Int(rinzu.string.utf8ByteLength(text)) * 4 + 256;
+        var runIndex = 0;
+        for run in value.runs {
+            let index = util.get(indices, runIndex);
+            bytes = bytes + 512 + Int(rinzu.string.utf8ByteLength(index.key)) * 4 + rinzu.list.length(run.glyphs) * 256;
+            runIndex = runIndex + 1;
+        }
+        return ShapeEntry(
+            layout: layout,
+            value: value,
+            indices: indices,
+            bytes: bytes,
+            ephemeral: bytes > budget,
+            used: tick
+        );
+    }
+
+    fn fragment(self: ShapeEntry, start: Int, end: Int, attrs: Int) throws(Error) -> { key: String, synthesis: Int } {
+        return preparedFragment(self.value, self.indices, start, end, attrs);
     }
 
     fn release(self: ShapeEntry) throws(Error) {
@@ -666,33 +792,13 @@ class ShapeCache {
         let layout = font.shape(text, self.book.ligatures);
         var adopted = false;
         try {
-            let value = layout.shaping();
-            let keys = runKeys(value);
-            // Logical UTF-8 and record budget; this is not a runtime RSS estimate.
-            var bytes = Int(rinzu.string.utf8ByteLength(text)) * 4 + 256;
-            var runIndex = 0;
-            for run in value.runs {
-                bytes = bytes + 512 + Int(rinzu.string.utf8ByteLength(util.get(keys, runIndex)))
-                    * 4 + rinzu.list.length(run.glyphs) * 256;
-                runIndex = runIndex + 1;
-            }
-            let ephemeral = bytes > self.budget;
-            if !ephemeral {
-                while rinzu.map.length(self.entries) >= self.capacity || self.bytes + bytes > self.budget {
+            let entry = ShapeEntry.create(layout, text, self.budget, self.tick);
+            if !entry.ephemeral {
+                while rinzu.map.length(self.entries) >= self.capacity || self.bytes + entry.bytes > self.budget {
                     self.evict();
                 }
-            }
-            let entry = ShapeEntry(
-                layout: layout,
-                value: value,
-                runKeys: keys,
-                bytes: bytes,
-                ephemeral: ephemeral,
-                used: self.tick
-            );
-            if !ephemeral {
                 self.entries = rinzu.map.insert(self.entries, key, entry);
-                self.bytes = self.bytes + bytes;
+                self.bytes = self.bytes + entry.bytes;
             }
             self.shaped = self.shaped + 1;
             adopted = true;
@@ -790,6 +896,103 @@ fn test_font_style_selection_uses_actual_runs_and_preserves_clusters() throws(Er
     let color = { ...regular, runs = [styleRun(8)] };
     rinzu.testing.assertEqual<Int>(synthesis(color, 0, 1, 5), 0, "native color glyphs preserve their intrinsic pixels");
     rinzu.testing.assertEqual<Int>(synthesis(regular, 1, 1, 5), 0, "empty ranges do not request a transform");
+}
+
+fn test_indexed_raster_fragments_preserve_native_glyph_order_and_styles() throws(Error) {
+    let regular = styleRun(4);
+    let bold = styleRun(5);
+    let color = styleRun(8);
+    let first = util.get(regular.glyphs, 0);
+    let second = {
+        ...first,
+        identity = 2,
+        start = 1,
+        end = 2,
+        x = 10.0
+    };
+    let third = {
+        ...first,
+        identity = 3,
+        start = 2,
+        end = 3,
+        x = 20.0
+    };
+    let mark = {
+        ...second,
+        identity = 4,
+        x = 12.5,
+        y = 1.5
+    };
+    let shape: macos.TextShape = {
+        version = 1,
+        utf16Length = 3,
+        advance = 30.0,
+        runs = [
+            {
+                ...regular,
+                end = 3,
+                glyphs = [first, second, third]
+            },
+            {
+                ...bold,
+                end = 3,
+                rtl = true,
+                glyphs = [third, second, first]
+            },
+            {
+                ...regular,
+                end = 3,
+                glyphs = [first, second, mark, third]
+            },
+            {
+                ...regular,
+                end = 3,
+                rtl = true,
+                glyphs = [third, second, mark, first]
+            },
+            {
+                ...color,
+                start = 1,
+                end = 3,
+                glyphs = [mark, third, second]
+            }
+        ]
+    };
+    let indices = indexRuns(shape);
+    let forward = util.get(indices, 0);
+    let reverse = util.get(indices, 1);
+    let forwardMarks = util.get(indices, 2);
+    let reverseMarks = util.get(indices, 3);
+    let unordered = util.get(indices, 4);
+    rinzu.testing.assertTrue(
+        forward.contiguous
+            && reverse.contiguous
+            && forwardMarks.sorted
+            && !forwardMarks.contiguous
+            && reverseMarks.sorted
+            && !reverseMarks.contiguous
+            && !unordered.sorted,
+        "indices cover contiguous, repeated and nonmonotonic UTF-16 starts in native order"
+    );
+    var scan: List<RunIndex> = [];
+    for entry in indices {
+        scan = rinzu.list.append(
+            scan,
+            {
+                ...entry,
+                sorted = false,
+                contiguous = false
+            }
+        );
+    }
+    for start in [0, 1, 2, 3] {
+        for end in [0, 1, 2, 3] {
+            let actual = preparedFragment(shape, indices, start, end, 5);
+            let expected = preparedFragment(shape, scan, start, end, 5);
+            rinzu.testing.assertEqual<String>(actual.key, expected.key, "indexed key matches the full native scan");
+            rinzu.testing.assertEqual<Int>(actual.synthesis, synthesis(shape, start, end, 5), "same style synthesis");
+        }
+    }
 }
 
 async fn test_font_style_missing_faces_fallback_and_retire_once() throws(Error) {
