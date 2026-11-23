@@ -115,13 +115,20 @@ class Grid {
     }
 
     fn fit(self: Grid, width: Float, height: Float) -> Size {
+        return self.fitAtScale(width, height, 1.0);
+    }
+
+    fn fitAtScale(self: Grid, width: Float, height: Float, scale: Float) -> Size {
+        if !(scale > 0.0 && scale <= 8.0) {
+            throw error(1, "invalid terminal backing scale");
+        }
         let columns = fitting(width - 24.0 - 2.0 * self.inset, self.width, maximumColumns);
         let rows = fitting(height - 40.0 - 2.0 * self.inset, self.height, maximumRows);
         return {
             rows = rows,
             columns = columns,
-            width = pixel(Float(columns) * self.width),
-            height = pixel(Float(rows) * self.height)
+            width = self.x(columns, scale) - self.x(0, scale),
+            height = self.y(rows, scale) - self.y(0, scale)
         };
     }
 }

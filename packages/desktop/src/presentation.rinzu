@@ -96,6 +96,22 @@ class Presentation {
         return self.publish(frame);
     }
 
+    fn offerWithBase(self: Presentation, frame: terminal.Frame, base: Option<terminal.Frame>, now: Int) -> Bool {
+        if frame.synchronized {
+            switch base {
+                case Option.Some(completed): {
+                    self.pending = Option<terminal.Frame>.None();
+                    self.expired = false;
+                    let completedChanged = self.publish(completed);
+                    let changed = self.offer(frame, now);
+                    return changed || completedChanged;
+                }
+                case Option.None: {}
+            }
+        }
+        return self.offer(frame, now);
+    }
+
     /// Explicit viewport navigation ends the current hold, like its timeout.
     fn reveal(self: Presentation, frame: terminal.Frame) -> Bool {
         self.pending = Option<terminal.Frame>.None();
@@ -177,6 +193,34 @@ fn test_presentation_damage_and_synchronized_timeout() {
             state.frame() == Option<terminal.Frame>.None() && !state.waiting(),
             "closing releases retained frames"
         );
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn test_synchronized_restart_in_one_read_publishes_the_completed_frame() {
+    let core = vt.Terminal.create(2, 8);
+    try {
+        let state = Presentation.create();
+        let initial = state.offer(core.frame(), 10);
+        core.feed(rinzu.bytes.from(b"\x1b[?2026hA"));
+        let held = state.offerWithBase(core.frame(), core.takeSynchronizedBase(), 20);
+        let expired = state.flush(1020);
+        core.feed(rinzu.bytes.from(b"B"));
+        let finished = core.frame();
+        core.feed(rinzu.bytes.from(b"\x1b[?2026l\x1b[?2026hC"));
+        let changed = state.offerWithBase(core.frame(), core.takeSynchronizedBase(), 1030);
+        rinzu.testing.assertTrue(initial && !held && expired && changed && state.waiting(), "a new hold starts");
+        switch state.frame() {
+            case Option.Some(frame): {
+                rinzu.testing.assertTrue(same(frame, finished), "the intervening frame is displayed during the hold");
+            }
+            case Option.None: {
+                panic("completed frame is missing");
+            }
+        }
+        rinzu.testing.assertEqual<Int>(state.nextDeadline(), 2030, "a new hold receives its own deadline");
     }
     finally {
         core.close();

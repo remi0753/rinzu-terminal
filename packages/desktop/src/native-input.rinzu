@@ -26,7 +26,8 @@ type ProjectionMeta = {
     firstRow: Int,
     width: Float,
     height: Float,
-    inset: Float
+    inset: Float,
+    scale: Float
 };
 
 fn replacement(packet: macos.InputPacket, current: Option<editing.Composition>) -> String {
@@ -360,7 +361,8 @@ class NativeInput {
         return packet.revision == self.revision && self.sourceFrame != Option<vt.Frame>.None();
     }
 
-    fn ownsFrame(self: NativeInput, packet: macos.InputPacket, frame: vt.Frame, grid: geometry.Grid) -> Bool {
+    fn ownsFrame(self: NativeInput, packet: macos.InputPacket, frame: vt.Frame, grid: geometry.Grid, scale: Float)
+        -> Bool {
         var index = 0;
         while index < self.projections.count {
             let source = self.projections.at(index);
@@ -371,7 +373,8 @@ class NativeInput {
                     && source.firstRow == frame.firstRow
                     && source.width == grid.width
                     && source.height == grid.height
-                    && source.inset == grid.inset;
+                    && source.inset == grid.inset
+                    && source.scale == scale;
             }
             index = index + 1;
         }
@@ -664,7 +667,8 @@ class NativeInput {
                 firstRow = frame.firstRow,
                 width = grid.width,
                 height = grid.height,
-                inset = grid.inset
+                inset = grid.inset,
+                scale = scale
             }
         );
     }

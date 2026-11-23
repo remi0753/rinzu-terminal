@@ -50,6 +50,12 @@ fn requireSize(rows: Int, columns: Int) {
     }
 }
 
+fn requirePixels(width: Int, height: Int) {
+    if !bounds.between(width, 0, 65535) || !bounds.between(height, 0, 65535) {
+        throw rinzu.error.create(1, "invalid VT pixel geometry");
+    }
+}
+
 class Stats {
     const unsupportedControls: Int,
     const unsupportedSequences: Int,
@@ -106,3 +112,4 @@ export Config;
 export Stats;
 export Counters;
 export requireSize;
+export requirePixels;

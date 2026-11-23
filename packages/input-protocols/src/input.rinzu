@@ -896,11 +896,20 @@ class Paste {
     private stage: Int
 
     fn create(text: String, bracketed: Bool, generation: Int) throws(Error) -> Paste {
-        let data = rinzu.string.encodeUtf8(text);
-        let length = rinzu.bytes.length(data);
+        let length = Int(rinzu.string.utf8ByteLength(text));
         if generation < 1 || length > 8388608 {
             throw error(1, "paste exceeds its owned bound");
         }
+        // The framing belongs to the terminal. Clipboard text cannot introduce
+        // a control sequence inside a bracketed paste, even after confirmation.
+        if bracketed
+            && (
+                rinzu.string.find(text, "\u{1b}", 0) != Option<Int>.None()
+                    || rinzu.string.find(text, "\u{9b}", 0) != Option<Int>.None()
+            ) {
+            throw error(1, "bracketed paste contains a terminal escape character");
+        }
+        let data = rinzu.string.encodeUtf8(text);
         var risky = length > 8192;
         var index = 0;
         while !risky && index < length {
@@ -1003,6 +1012,29 @@ class Paste {
             throw error(1, "paste already finished");
         }
     }
+}
+
+fn test_bracketed_paste_reserves_control_sequence_introducers() {
+    for text in ["text\u{1b}", "text\u{9b}"] {
+        var rejected = false;
+        try {
+            let paste = Paste.create(text, true, 1);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "control sequence introducers are reserved for paste framing");
+        let plain = Paste.create(text, false, 1);
+        rinzu.testing.assertTrue(plain.risky, "unbracketed controls still require confirmation");
+    }
+    let text = "日本語\n\t😀";
+    let paste = Paste.create(text, true, 1);
+    paste.accepted();
+    rinzu.testing.assertEqual<ByteArray>(
+        paste.first(),
+        rinzu.string.encodeUtf8(text),
+        "text and whitespace are preserved"
+    );
 }
 
 fn test_pointer_encodings_precision_carry_and_large_paste() {

@@ -3,6 +3,12 @@ import rinzu.error;
 import rinzu.list;
 import rinzu.number;
 
+fn printableAscii() -> ByteArray {
+    return rinzu.bytes.from(
+        b" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    );
+}
+
 fn between(value: Int, low: Int, high: Int) -> Bool {
     return low <= value && value <= high;
 }
@@ -162,6 +168,7 @@ class Ring<T> {
 }
 
 export between;
+export printableAscii;
 export minimum;
 export maximum;
 export clamp;

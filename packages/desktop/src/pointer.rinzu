@@ -25,12 +25,12 @@ type Point = {
     revision: Int
 };
 
-fn coordinate(position: Float, unit: Float, count: Int) -> Int {
+fn coordinate(position: Float, inset: Float, unit: Float, count: Int, scale: Float) -> Int {
     var lower = 0;
     var upper = count;
     while upper - lower > 1 {
         let middle = (upper + lower) / 2;
-        if position >= Float(middle) * unit {
+        if position >= Float(geometry.pixel((inset + Float(middle) * unit) * scale)) {
             lower = middle;
         }
         else {
@@ -40,56 +40,47 @@ fn coordinate(position: Float, unit: Float, count: Int) -> Int {
     return lower;
 }
 
-fn physicalPixel(point: Float, extent: Float, scale: Float) -> Int {
-    if !(scale >= 0.25 && scale <= 16.0) {
-        throw error(1, "invalid pointer backing scale");
+fn physicalPixel(point: Float, first: Int, last: Int) -> Int {
+    if point <= Float(first) {
+        return 1;
     }
-    var value = 1;
-    if point >= extent {
-        let edge = extent * scale;
-        if edge > 65535.0 {
-            return 0;
-        }
-        value = geometry.ceiling(edge);
+    if point >= Float(last) {
+        return last - first;
     }
-    else if point > 0.0 {
-        let device = point * scale;
-        if device >= 65535.0 {
-            return 0;
-        }
-        let upper = geometry.ceiling(device);
-        value = upper;
-        if Float(upper) == device {
-            value = upper + 1;
-        }
-    }
-    return value;
+    let offset = point - Float(first);
+    let upper = geometry.ceiling(offset);
+    return upper + util.bit(Float(upper) == offset);
 }
 
 fn hit(frame: vt.Frame, grid: geometry.Grid, x: Float, y: Float, scale: Float) -> Hit {
     if !(x >= -1000000.0 && x <= 1000000.0 && y >= -1000000.0 && y <= 1000000.0) {
         throw error(1, "invalid terminal pointer coordinates");
     }
-    let localX = x - grid.inset;
-    let localY = y - grid.inset;
+    if !(scale >= 0.25 && scale <= 8.0) {
+        throw error(1, "invalid pointer backing scale");
+    }
+    let deviceX = x * scale;
+    let deviceY = y * scale;
     let rows = rinzu.list.length(frame.rows);
-    let width = Float(frame.columns) * grid.width;
-    let height = Float(rows) * grid.height;
+    let left = grid.x(0, scale);
+    let right = grid.x(frame.columns, scale);
+    let top = grid.y(0, scale);
+    let bottom = grid.y(rows, scale);
     var direction = 0;
-    if localY < 0.0 {
+    if deviceY < Float(top) {
         direction = 1;
     }
-    if localY >= height {
+    if deviceY >= Float(bottom) {
         direction = -1;
     }
-    let column = coordinate(localX, grid.width, frame.columns);
-    let row = coordinate(localY, grid.height, rows);
+    let column = coordinate(deviceX, grid.inset, grid.width, frame.columns, scale);
+    let row = coordinate(deviceY, grid.inset, grid.height, rows, scale);
     return {
         row = row,
         column = column,
-        pixelX = physicalPixel(localX, width, scale),
-        pixelY = physicalPixel(localY, height, scale),
-        inside = localX >= 0.0 && localX < width && localY >= 0.0 && localY < height,
+        pixelX = physicalPixel(deviceX, left, right),
+        pixelY = physicalPixel(deviceY, top, bottom),
+        inside = deviceX >= Float(left) && deviceX < Float(right) && deviceY >= Float(top) && deviceY < Float(bottom),
         direction = direction
     };
 }
@@ -143,6 +134,7 @@ class Pointer {
     private anchor: Option<Point>,
     private x: Float,
     private y: Float,
+    private scale: Float,
     private direction: Int,
     private cursor: Int,
     private moved: Bool,
@@ -153,6 +145,7 @@ class Pointer {
             anchor: Option<Point>.None(),
             x: 0.0,
             y: 0.0,
+            scale: 1.0,
             direction: 0,
             cursor: -1,
             moved: false,
@@ -166,8 +159,15 @@ class Pointer {
         self.moved = false;
     }
 
+    fn setScale(self: Pointer, scale: Float) {
+        if self.scale != scale {
+            self.reset();
+            self.scale = scale;
+        }
+    }
+
     fn begin(self: Pointer, frame: vt.Frame, grid: geometry.Grid, x: Float, y: Float) -> Bool {
-        let location = hit(frame, grid, x, y, 1.0);
+        let location = hit(frame, grid, x, y, self.scale);
         self.reset();
         if !location.inside {
             return false;
@@ -201,7 +201,7 @@ class Pointer {
                     self.reset();
                     return Option<vt.SelectionSnapshot>.None();
                 }
-                let location = hit(frame, grid, x, y, 1.0);
+                let location = hit(frame, grid, x, y, self.scale);
                 self.moved = true;
                 self.x = x;
                 self.y = y;
@@ -311,15 +311,21 @@ fn test_pointer_wide_selection_padding_and_stale_drag() {
 }
 
 fn test_pointer_physical_pixels_floor_scale_and_boundaries() {
-    rinzu.testing.assertTrue(
-        physicalPixel(7.25, 100.0, 2.0) == 15
-            && physicalPixel(7.75, 100.0, 2.0) == 16
-            && physicalPixel(-3.0, 100.0, 2.0) == 1
-            && physicalPixel(100.0, 100.25, 1.5) == 151
-            && physicalPixel(101.0, 100.25, 1.5) == 151
-            && physicalPixel(65535.0, 65536.0, 1.0) == 0,
-        "mouse pixels use captured backing scale, floor interior, ceil edge and protocol bounds"
-    );
+    let grid = geometry.Grid.create(7.25, 15.5, 12.25, 6.25);
+    let size = grid.fitAtScale(816.0, 548.0, 2.0);
+    let core = vt.Terminal.create(size.rows, size.columns);
+    try {
+        let frame = core.frame();
+        let first = hit(frame, grid, Float(grid.x(0, 2.0)) / 2.0, Float(grid.y(0, 2.0)) / 2.0, 2.0);
+        let edge = hit(frame, grid, Float(grid.x(1, 2.0)) / 2.0, Float(grid.y(0, 2.0)) / 2.0, 2.0);
+        let last = hit(frame, grid, Float(grid.x(size.columns, 2.0) - 1) / 2.0, 10.0, 2.0);
+        rinzu.testing.assertTrue(first.inside && first.pixelX == 1 && first.pixelY == 1, "first rendered pixel");
+        rinzu.testing.assertEqual<Int>(edge.column, 1, "the mouse crosses cells at the drawn edge");
+        rinzu.testing.assertTrue(last.inside && last.pixelX == size.width, "last pixel matches the reported width");
+    }
+    finally {
+        core.close();
+    }
 }
 
 export Hit;

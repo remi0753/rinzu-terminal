@@ -124,6 +124,7 @@ class Row {
     revision: Int,
     contentRevision: Int,
     flags: Int,
+    historyCharge: Int,
     private cachedRevision: Int,
     private cachedEnd: Int,
     private cachedCount: Int
@@ -144,6 +145,7 @@ class Row {
             revision: 0,
             contentRevision: 0,
             flags: 0,
+            historyCharge: 0,
             cachedRevision: -1,
             cachedEnd: -1,
             cachedCount: 0
@@ -261,24 +263,48 @@ fn rowBytes(columns: Int) -> Int {
 class History {
     const rows: util.Ring<Row>,
     const budget: Int,
+    const clusters: unicode.Clusters,
     private used: Int,
     viewport: Int
 
-    fn create(capacity: Int, budget: Int) -> History {
-        return History(rows: util.Ring<Row>.create(capacity), budget: budget, used: 0, viewport: 0);
+    fn create(capacity: Int, budget: Int, clusters: unicode.Clusters) -> History {
+        return History(rows: util.Ring<Row>.create(capacity), budget: budget, clusters: clusters, used: 0, viewport: 0);
     }
 
     fn add(self: History, row: Row) {
-        let amount = rowBytes(row.columns);
-        if self.rows.capacity == 0 || amount > self.budget {
+        if self.rows.capacity == 0 {
+            return;
+        }
+        var amount = rowBytes(row.columns);
+        // Once the intern table fills, also charge the text and scalar storage
+        // retained only by cells. A wide cell is charged at its leading column.
+        if self.clusters.spilled {
+            var column = 0;
+            while column < row.columns {
+                let cell = row.cells.at(column);
+                switch cell.cluster {
+                    case Option.Some(cluster): {
+                        if !cluster.cached {
+                            amount = amount + Int(rinzu.string.utf8ByteLength(cluster.text)) + 8 * rinzu.list.length(
+                                cluster.scalars
+                            );
+                        }
+                    }
+                    case Option.None: {}
+                }
+                column = column + util.maximum(1, width(cell));
+            }
+        }
+        if amount > self.budget {
             return;
         }
         while self.rows.count != 0 && (self.rows.count == self.rows.capacity || amount > self.budget - self.used) {
             let oldest = self.rows.at(0);
-            self.used = self.used - rowBytes(oldest.columns);
+            self.used = self.used - oldest.historyCharge;
             self.rows.drop();
         }
         if self.rows.push(row) {
+            row.historyCharge = amount;
             self.used = self.used + amount;
         }
         if self.viewport != 0 {

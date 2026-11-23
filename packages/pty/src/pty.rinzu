@@ -49,6 +49,9 @@ native {
 
     fn rawSubmit(handle: Handle, data: ByteArray, length: CSize) -> Int symbol "rinzu_pty_submit";
 
+    fn rawSubmitForForeground(handle: Handle, data: ByteArray, length: CSize, foreground: Int)
+        -> Int symbol "rinzu_pty_submit_for_foreground";
+
     fn rawBeginWait(handle: Handle) -> Completion symbol "rinzu_pty_begin_wait";
 
     fn rawTake(handle: Handle, out: NativeEvent) -> CInt symbol "rinzu_pty_take";
@@ -60,6 +63,9 @@ native {
     fn rawAck(handle: Handle, session: Int, sequence: Int) -> CBool symbol "rinzu_pty_ack";
 
     fn rawResize(handle: Handle, rows: Int, columns: Int) -> CInt symbol "rinzu_pty_resize";
+
+    fn rawResizeViewport(handle: Handle, rows: Int, columns: Int, width: Int, height: Int)
+        -> CInt symbol "rinzu_pty_resize_viewport";
 
     fn rawSignal(handle: Handle, kind: Int) -> CInt symbol "rinzu_pty_signal";
 
@@ -354,13 +360,26 @@ class Session {
 
     /// Input, paste and VT replies use this one FIFO. An accepted ID has a settlement receipt.
     fn submit(self: Session, data: ByteArray) -> Admission {
+        return self.submitForForeground(data, Option<Int>.None());
+    }
+
+    fn submitForForeground(self: Session, data: ByteArray, foreground: Option<Int>) -> Admission {
         switch self.closed {
             case Option.Some(report): {
                 return Admission.Unavailable();
             }
             case Option.None: {}
         }
-        let id = rawSubmit(self.handle, data, rinzu.bytes.byteLength(data));
+        let size = rinzu.bytes.byteLength(data);
+        var id = 0;
+        switch foreground {
+            case Option.Some(group): {
+                id = rawSubmitForForeground(self.handle, data, size, group);
+            }
+            case Option.None: {
+                id = rawSubmit(self.handle, data, size);
+            }
+        }
         if id == -2 {
             return Admission.InvalidSize();
         }
@@ -463,6 +482,20 @@ class Session {
     fn resize(self: Session, rows: Int, columns: Int) {
         self.requireLiveHandle();
         let status = bridge.checkStatus(Int(rawResize(self.handle, rows, columns)), "pty.resize");
+    }
+
+    /// A naturally closing child may stop accepting size changes while the
+    /// owner is still draining its last output.
+    fn resizeViewport(self: Session, rows: Int, columns: Int, width: Int, height: Int) -> Bool {
+        if self.closed != Option<CloseReport>.None() {
+            return false;
+        }
+        let status = Int(rawResizeViewport(self.handle, rows, columns, width, height));
+        if status == 1 {
+            return false;
+        }
+        let checked = bridge.checkStatus(status, "pty.resize");
+        return true;
     }
 
     fn signalForeground(self: Session, signal: JobSignal) {

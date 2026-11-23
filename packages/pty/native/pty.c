@@ -42,6 +42,7 @@ struct WriteSlot {
   int64_t id;
   size_t length, offset;
   int error;
+  pid_t foreground;
   uint8_t data[RZ_PTY_BYTES];
 };
 
@@ -347,6 +348,15 @@ static void write_ready(struct Pty *s) {
     return;
   struct WriteSlot *slot =
       &s->writes[(s->write_head + s->write_done) % RZ_PTY_SLOTS];
+  if (slot->foreground > 1) {
+    struct termios settings;
+    if (foreground_group(s) != slot->foreground ||
+        tcgetattr(s->child.master, &settings) || !(settings.c_lflag & ECHO)) {
+      slot->error = ECANCELED;
+      ++s->write_done;
+      return;
+    }
+  }
   size_t remaining = slot->length - slot->offset;
   ssize_t sent =
       pty_write(s->child.master, slot->data + slot->offset, remaining);
@@ -549,8 +559,8 @@ int32_t rinzu_pty_start(void *opaque) {
   return -error;
 }
 
-int64_t rinzu_pty_submit(void *opaque, const uint8_t *bytes, size_t length) {
-  struct Pty *s = opaque;
+static int64_t submit(struct Pty *s, const uint8_t *bytes, size_t length,
+                      pid_t foreground) {
   if (!bytes || !length || length > RZ_PTY_BYTES)
     return -2;
   pthread_mutex_lock(&s->lock);
@@ -565,6 +575,7 @@ int64_t rinzu_pty_submit(void *opaque, const uint8_t *bytes, size_t length) {
       slot->length = length;
       slot->offset = 0;
       slot->error = 0;
+      slot->foreground = foreground;
       memcpy(slot->data, bytes, length);
       ++s->write_count;
       wake_locked(s);
@@ -572,6 +583,17 @@ int64_t rinzu_pty_submit(void *opaque, const uint8_t *bytes, size_t length) {
   }
   pthread_mutex_unlock(&s->lock);
   return id;
+}
+
+int64_t rinzu_pty_submit(void *opaque, const uint8_t *bytes, size_t length) {
+  return submit(opaque, bytes, length, 0);
+}
+
+int64_t rinzu_pty_submit_for_foreground(void *opaque, const uint8_t *bytes,
+                                        size_t length, int64_t foreground) {
+  if (foreground <= 1 || foreground > INT_MAX)
+    return -2;
+  return submit(opaque, bytes, length, (pid_t)foreground);
 }
 
 void *rinzu_pty_begin_wait(void *opaque) {
@@ -675,18 +697,27 @@ static bool live_terminal(const struct Pty *s) {
          !s->eof && s->child.master >= 0;
 }
 
-int32_t rinzu_pty_resize(void *opaque, int64_t rows, int64_t columns) {
+int32_t rinzu_pty_resize_viewport(void *opaque, int64_t rows, int64_t columns,
+                                  int64_t width, int64_t height) {
   struct Pty *s = opaque;
-  if (rows < 1 || rows > USHRT_MAX || columns < 1 || columns > USHRT_MAX)
+  if (rows < 1 || rows > USHRT_MAX || columns < 1 || columns > USHRT_MAX ||
+      width < 0 || width > USHRT_MAX || height < 0 || height > USHRT_MAX)
     return -EINVAL;
   struct winsize size = {.ws_row = (unsigned short)rows,
-                         .ws_col = (unsigned short)columns};
+                         .ws_col = (unsigned short)columns,
+                         .ws_xpixel = (unsigned short)width,
+                         .ws_ypixel = (unsigned short)height};
   pthread_mutex_lock(&s->lock);
-  int error = !live_terminal(s)                           ? EPIPE
-              : ioctl(s->child.master, TIOCSWINSZ, &size) ? errno
-                                                          : 0;
+  int status = !live_terminal(s)                           ? 1
+               : ioctl(s->child.master, TIOCSWINSZ, &size) ? -errno
+                                                           : 0;
   pthread_mutex_unlock(&s->lock);
-  return -error;
+  return status;
+}
+
+int32_t rinzu_pty_resize(void *opaque, int64_t rows, int64_t columns) {
+  int32_t status = rinzu_pty_resize_viewport(opaque, rows, columns, 0, 0);
+  return status == 1 ? -EPIPE : status;
 }
 
 int32_t rinzu_pty_signal(void *opaque, int64_t kind) {

@@ -398,7 +398,8 @@ export unbase64;
 
 class Report {
     const generation: Int,
-    const data: ByteArray
+    const data: ByteArray,
+    const foreground: Option<Int>
 }
 
 /// Delayed permission replies keep their original reset generation. They are
@@ -417,11 +418,18 @@ class Reports {
     }
 
     fn offer(self: Reports, generation: Int, data: ByteArray) -> Bool {
+        return self.offerForForeground(generation, data, Option<Int>.None());
+    }
+
+    fn offerForForeground(self: Reports, generation: Int, data: ByteArray, foreground: Option<Int>) -> Bool {
         let size = rinzu.bytes.length(data);
         if generation < 1 || size < 1 || size > 65536 - self.bytes || rinzu.list.length(self.frames) >= 16 {
             return false;
         }
-        self.frames = rinzu.list.append(self.frames, Report(generation: generation, data: data));
+        self.frames = rinzu.list.append(
+            self.frames,
+            Report(generation: generation, data: data, foreground: foreground)
+        );
         self.bytes = self.bytes + size;
         return true;
     }
@@ -446,11 +454,22 @@ class Reports {
     }
 
     fn first(self: Reports, generation: Int) -> ByteArray {
+        switch self.head(generation) {
+            case Option.Some(report): {
+                return report.data;
+            }
+            case Option.None: {
+                return rinzu.bytes.from(b"");
+            }
+        }
+    }
+
+    fn head(self: Reports, generation: Int) -> Option<Report> {
         while rinzu.list.length(self.frames) != 0 {
             switch rinzu.list.get(self.frames, 0) {
                 case Option.Some(first): {
                     if first.generation == generation {
-                        return first.data;
+                        return Option<Report>.Some(value: first);
                     }
                     self.accepted();
                 }
@@ -459,7 +478,7 @@ class Reports {
                 }
             }
         }
-        return rinzu.bytes.from(b"");
+        return Option<Report>.None();
     }
 }
 

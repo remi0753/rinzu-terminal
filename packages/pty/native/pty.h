@@ -73,6 +73,9 @@ int32_t rinzu_pty_start(void *session);
 /* Positive is a receipt ID, zero is full, -1 is closed, -2 is invalid length.
  */
 int64_t rinzu_pty_submit(void *session, const uint8_t *bytes, size_t length);
+/* Guard each write attempt with the owned foreground process group and ECHO. */
+int64_t rinzu_pty_submit_for_foreground(void *session, const uint8_t *bytes,
+                                        size_t length, int64_t foreground);
 void *rinzu_pty_begin_wait(void *session);
 int32_t rinzu_pty_take(void *session, struct RzPtyEvent *event);
 void rinzu_pty_end_wait(void *session);
@@ -81,6 +84,9 @@ const rinzu_native_byte_array_t *rinzu_pty_read_bytes(void *session);
 bool rinzu_pty_ack(void *session, int64_t identity, int64_t sequence);
 
 int32_t rinzu_pty_resize(void *session, int64_t rows, int64_t columns);
+/* One means the child has stopped accepting updates. Negative is -errno. */
+int32_t rinzu_pty_resize_viewport(void *session, int64_t rows, int64_t columns,
+                                  int64_t width, int64_t height);
 int32_t rinzu_pty_signal(void *session, int64_t kind);
 int32_t rinzu_pty_snapshot(void *session, struct RzPtySnapshot *out);
 const rinzu_native_byte_array_t *rinzu_pty_cwd_bytes(void *session);

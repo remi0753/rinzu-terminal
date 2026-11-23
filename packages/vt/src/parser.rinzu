@@ -2,6 +2,7 @@ import rinzu.bytes;
 import rinzu.error;
 import rinzu.list;
 import "commands.rinzu" as commands;
+import "frame.rinzu" as painting;
 import "state.rinzu" as model;
 import "strings.rinzu" as strings;
 import "support.rinzu" as util;
@@ -67,7 +68,8 @@ class Parser {
     private stringEscape: Bool,
     private stringUtf8: Int,
     private utfMin: Int,
-    private utfMax: Int
+    private utfMax: Int,
+    private synchronizedBase: Option<painting.Frame>
 
     fn create(sink: model.State) -> Parser {
         return Parser(
@@ -75,9 +77,7 @@ class Parser {
             transitions: table.transitions(),
             onEntry: table.onEntry(),
             onExit: table.onExit(),
-            printableAscii: rinzu.bytes.from(
-                b" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
-            ),
+            printableAscii: util.printableAscii(),
             utf8: unicode.Decoder.create(),
             header: model.Header.create(),
             dcs: model.Header.create(),
@@ -95,8 +95,20 @@ class Parser {
             stringEscape: false,
             stringUtf8: 0,
             utfMin: 0x80,
-            utfMax: 0xbf
+            utfMax: 0xbf,
+            synchronizedBase: Option<painting.Frame>.None()
         );
+    }
+
+    fn takeSynchronizedBase(self: Parser) -> Option<painting.Frame> {
+        let base = self.synchronizedBase;
+        self.synchronizedBase = Option<painting.Frame>.None();
+        return base;
+    }
+
+    fn endSynchronizedOutput(self: Parser) {
+        self.sink.storeMode(2026, false);
+        self.synchronizedBase = Option<painting.Frame>.None();
     }
 
     private fn resetHeader(self: Parser) {
@@ -296,7 +308,15 @@ class Parser {
         }
         else if action == csiAction && !self.rejected {
             self.header.finalByte = byte;
+            let mayBeginHold = byte == 104 && self.header.marker == 63 && !self.sink.mode(2026);
             commands.csi(self.sink, self.header);
+            // Capture the last complete content at the beginning of each hold.
+            // The previous hold may have ended earlier in this same read.
+            if mayBeginHold && self.sink.mode(2026) {
+                let screen = self.sink.screen();
+                screen.refreshOffsets();
+                self.synchronizedBase = Option<painting.Frame>.Some(value: painting.snapshot(self.sink));
+            }
         }
         else if action == dcsPut || action == oscPut || action == stringPut {
             self.put(byte);
@@ -455,6 +475,7 @@ class Parser {
         self.state = ground;
         self.discard();
         self.endSequence(0);
+        self.endSynchronizedOutput();
     }
 }
 

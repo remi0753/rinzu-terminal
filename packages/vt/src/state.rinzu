@@ -259,6 +259,7 @@ fn printableAscii() -> List<String> {
 
 class State {
     const limits: settings.Config,
+    identity: String,
     const counters: settings.Counters,
     const clock: grid.Clock,
     const clusters: unicode.Clusters,
@@ -291,15 +292,17 @@ class State {
 
     fn create(config: settings.Config) -> State {
         let clock = grid.Clock(generation: 1, revision: 0);
+        let clusters = unicode.Clusters.create();
         return State(
             limits: config,
+            identity: "Rinzu Terminal",
             counters: settings.Counters.create(),
             clock: clock,
-            clusters: unicode.Clusters.create(),
+            clusters: clusters,
             ascii: printableAscii(),
             primary: grid.Screen.initial(clock, true, config.rows, config.columns),
             alternate: grid.Screen.initial(clock, false, config.rows, config.columns),
-            history: grid.History.create(config.historyLines, config.historyBytes),
+            history: grid.History.create(config.historyLines, config.historyBytes, clusters),
             usingAlternate: false,
             mode1049: false,
             keypad: false,

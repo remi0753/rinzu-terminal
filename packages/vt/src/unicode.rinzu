@@ -279,7 +279,8 @@ class Breaker {
 class Cluster {
     const scalars: List<Int>,
     const text: String,
-    const width: Int
+    const width: Int,
+    const cached: Bool
 }
 
 /// Uncached measurement shared by terminal storage and bounded presentation text.
@@ -301,19 +302,24 @@ fn clusterColumns(tables: Tables, scalars: List<Int>) -> Int {
 
 fn measure(tables: Tables, scalars: List<Int>) -> Cluster {
     let text = rinzu.string.decodeUtf8(rinzu.bytes.concatAll(rinzu.list.map(scalars, encode)));
-    return Cluster(scalars: scalars, text: text, width: clusterColumns(tables, scalars));
+    return Cluster(scalars: scalars, text: text, width: clusterColumns(tables, scalars), cached: false);
 }
 
 class Clusters {
     const tables: Tables,
     private entries: Map<String, Cluster>,
-    private scalarCount: Int
+    private scalarCount: Int,
+    spilled: Bool
 
     fn create() -> Clusters {
-        return Clusters(tables: Tables.create(), entries: {}, scalarCount: 0);
+        return Clusters(tables: Tables.create(), entries: {}, scalarCount: 0, spilled: false);
     }
 
     fn intern(self: Clusters, scalars: List<Int>) -> Option<Cluster> {
+        let count = rinzu.list.length(scalars);
+        if count > 64 {
+            return Option<Cluster>.None();
+        }
         let parts = rinzu.list.map(scalars, encode);
         let text = rinzu.string.decodeUtf8(rinzu.bytes.concatAll(parts));
         switch rinzu.map.get(self.entries, text) {
@@ -322,13 +328,20 @@ class Clusters {
             }
             case Option.None: {}
         }
-        let count = rinzu.list.length(scalars);
-        if rinzu.map.length(self.entries) >= 4096 || count > 64 || self.scalarCount + count > 65536 {
-            return Option<Cluster>.None();
+        let cached = rinzu.map.length(self.entries) < 4096 && self.scalarCount + count <= 65536;
+        let cluster = Cluster(
+            scalars: scalars,
+            text: text,
+            width: clusterColumns(self.tables, scalars),
+            cached: cached
+        );
+        if cached {
+            self.entries = rinzu.map.insert(self.entries, text, cluster);
+            self.scalarCount = self.scalarCount + count;
         }
-        let cluster = Cluster(scalars: scalars, text: text, width: clusterColumns(self.tables, scalars));
-        self.entries = rinzu.map.insert(self.entries, text, cluster);
-        self.scalarCount = self.scalarCount + count;
+        else {
+            self.spilled = true;
+        }
         return Option<Cluster>.Some(value: cluster);
     }
 }

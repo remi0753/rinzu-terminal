@@ -6,6 +6,7 @@
   "build": "1",
   "minimumSystemVersion": "14.0",
   "resources": [
+    "macos-app.json",
     "assets/title.txt",
     "assets/shell-integration",
     "assets/terminfo"

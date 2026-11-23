@@ -422,8 +422,7 @@ fn query(state: model.State, screen: grid.Screen, header: model.Header, value: I
         }
     }
     if code == 113 && marker == 62 && count <= 1 && value == 0 {
-        // Preserve the Phase 0 compatibility reply on this selector.
-        state.emit("\u{1b}P>|DartTerminal(1)\u{1b}\\");
+        state.emit(f"\u{1b}P>|{state.identity}\u{1b}\\");
         return true;
     }
     if code == 116 && marker == 0 {

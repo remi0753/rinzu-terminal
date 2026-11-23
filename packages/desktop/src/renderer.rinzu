@@ -142,6 +142,12 @@ class FontResources {
     }
 }
 
+type DrawnFrame = {
+    frame: vt.Frame,
+    grid: geometry.Grid,
+    scale: Float
+};
+
 /// The canvas and presentation survive replacement of a complete font generation.
 class Renderer {
     private const session: macos.Session,
@@ -154,6 +160,9 @@ class Renderer {
     private surface: Option<canvas.PackedCanvas>,
     private resources: FontResources,
     private const state: presentation.Presentation,
+    private drawingFrame: Option<DrawnFrame>,
+    private presentedFrame: Option<DrawnFrame>,
+    private presentedThrough: Int,
     private preferences: preferences.Preferences,
     private const searchState: searching.SearchOverlay,
     private searchKey: String,
@@ -221,6 +230,9 @@ class Renderer {
                         surface: Option<canvas.PackedCanvas>.None(),
                         resources: resources,
                         state: presentation.Presentation.create(),
+                        drawingFrame: Option<DrawnFrame>.None(),
+                        presentedFrame: Option<DrawnFrame>.None(),
+                        presentedThrough: 0,
                         preferences: preferences.standard(),
                         searchState: searching.SearchOverlay.create(),
                         searchKey: "clear",
@@ -282,6 +294,37 @@ class Renderer {
 
     fn visibleFrame(self: Renderer) -> Option<vt.Frame> {
         return self.state.frame();
+    }
+
+    /// Reject events already queued when the pixels changed. Their native
+    /// projection can be newer than the pixels that the user actually clicked.
+    fn presentedFor(self: Renderer, sequence: Int) -> Option<DrawnFrame> {
+        if sequence <= self.presentedThrough {
+            return Option<DrawnFrame>.None();
+        }
+        return self.presentedFrame;
+    }
+
+    private fn didPresent(self: Renderer) {
+        switch self.drawingFrame {
+            case Option.Some(next): {
+                switch self.presentedFrame {
+                    case Option.Some(previous): {
+                        if next.frame.generation == previous.frame.generation
+                            && next.frame.revision == previous.frame.revision
+                            && next.frame.firstRow == previous.frame.firstRow
+                            && next.grid == previous.grid
+                            && next.scale == previous.scale {
+                            return;
+                        }
+                    }
+                    case Option.None: {}
+                }
+                self.presentedThrough = self.session.eventSequence();
+            }
+            case Option.None: {}
+        }
+        self.presentedFrame = self.drawingFrame;
     }
 
     fn reveal(self: Renderer, frame: vt.Frame) throws(Error) -> Bool {
@@ -530,8 +573,12 @@ class Renderer {
     }
 
     fn update(self: Renderer, frame: terminal.Frame) throws(Error) -> Bool {
+        return self.updateWithBase(frame, Option<terminal.Frame>.None());
+    }
+
+    fn updateWithBase(self: Renderer, frame: terminal.Frame, base: Option<terminal.Frame>) throws(Error) -> Bool {
         let now = rinzu.io.monotonicMillis();
-        let changed = self.state.offer(frame, now);
+        let changed = self.state.offerWithBase(frame, base, now);
         if changed {
             self.synchronize(now);
         }
@@ -816,7 +863,23 @@ class Renderer {
             job,
             async fn (info: macos.FrameInfo, batch: packing.PackedBatch, previous: Option<macos.Texture>, target: Int)
                 -> Bool {
+                self.drawingFrame = Option<DrawnFrame>.None();
+                switch self.state.frame() {
+                    case Option.Some(frame): {
+                        self.drawingFrame = Option<DrawnFrame>.Some(
+                            value: {
+                                frame = frame,
+                                grid = self.resources.grid,
+                                scale = info.scale
+                            }
+                        );
+                    }
+                    case Option.None: {}
+                }
                 return self.drawRetained(info, batch, previous, target);
+            },
+            fn () {
+                self.didPresent();
             },
             fn () {
                 self.suspendDevice();
@@ -887,6 +950,8 @@ class Renderer {
 
     fn releaseHiddenFrame(self: Renderer) throws(Error) {
         if !self.presentationClock.isVisible() {
+            self.drawingFrame = Option<DrawnFrame>.None();
+            self.presentedFrame = Option<DrawnFrame>.None();
             self.resources.cache.releaseFrame();
             self.preparedRows = [];
             self.buildingRows = [];
@@ -1592,6 +1657,8 @@ class Renderer {
         self.closed = true;
         self.presentationClock.close();
         self.state.close();
+        self.drawingFrame = Option<DrawnFrame>.None();
+        self.presentedFrame = Option<DrawnFrame>.None();
         self.searchState.close();
         self.selectionState.close();
         self.preeditState.close();
@@ -4259,6 +4326,7 @@ export cellHeight;
 export inset;
 export maximumRows;
 export maximumColumns;
+export DrawnFrame;
 export Renderer;
 export searching.SearchPlan;
 export searching.SearchSpan;

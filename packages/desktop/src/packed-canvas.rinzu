@@ -322,8 +322,13 @@ class PackedCanvas {
         return 0;
     }
 
-    private async fn renderFrame(self: PackedCanvas, job: macos.UiJob, info: macos.FrameInfo, draw: Draw) throws(Error)
-        -> Int {
+    private async fn renderFrame(
+        self: PackedCanvas,
+        job: macos.UiJob,
+        info: macos.FrameInfo,
+        draw: Draw,
+        didPresent: fn () -> Unit
+    ) throws(Error) -> Int {
         self.drawing = true;
         try {
             await self.compose(info, draw);
@@ -339,6 +344,7 @@ class PackedCanvas {
                 self.lastDelta = info.delta;
                 self.frames = self.frames + 1;
                 self.consecutiveFailures = 0;
+                didPresent();
             }
             return 0;
         }
@@ -379,6 +385,7 @@ class PackedCanvas {
         self: PackedCanvas,
         job: macos.UiJob,
         draw: fn (macos.FrameInfo, packing.PackedBatch, Option<macos.Texture>, Int) -> Future<Bool>,
+        didPresent: fn () -> Unit,
         unavailable: fn () -> Unit,
         rebuild: fn () -> Future<Unit>
     ) throws(Error) {
@@ -410,7 +417,7 @@ class PackedCanvas {
                         }
                         var result = 0;
                         try {
-                            result = await self.renderFrame(job, info, draw);
+                            result = await self.renderFrame(job, info, draw, didPresent);
                         }
                         finally {
                             self.scheduler.release(self.ticket);

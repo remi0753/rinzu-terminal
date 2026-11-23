@@ -139,10 +139,15 @@ class Flow {
                         opened = true;
                     }
                     if x == cursor {
+                        var insertion = column;
+                        let after = column + width;
+                        if self.source.wrap {
+                            insertion = util.minimum(after, self.columns - 1);
+                        }
                         self.cursor = {
                             row = self.row,
-                            column = column,
-                            edge = column + width == self.columns
+                            column = insertion,
+                            edge = after == self.columns
                         };
                     }
                     if x == saved {
@@ -247,7 +252,7 @@ fn resize(source: grid.Screen, history: grid.History, rows: Int, columns: Int) -
         result.tabs.put(x, source.tabs.at(x));
         x = x + 1;
     }
-    let kept = grid.History.create(history.rows.capacity, history.budget);
+    let kept = grid.History.create(history.rows.capacity, history.budget, history.clusters);
     if source.primary {
         var i = 0;
         while i < start - flow.first {
