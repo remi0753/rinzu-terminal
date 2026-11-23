@@ -1,5 +1,168 @@
 # Scroll response measurements
 
+## Follow-up at `c184486`
+
+The 1280×800 bulk fixture gained five intermediate paints while its final
+frame took 212 ms longer. The key receipt arrived sooner. The 120-row scroll
+jump still spent 101 ms on its final CPU draw, including 63 ms of row
+preparation.
+
+| Order | Path | Cost to verify |
+| ----- | ---- | -------------- |
+| 1 | Bulk PTY reads and presentation | Sum VT feed, frame publication, input projection, and CPU drawing over the entire command. Compare paint counts and verify the same injected key's write receipt and the child's final output. |
+| 2 | Cold scroll frame | Separate span construction, font shaping and UTF-16 decoding, glyph playback preparation, and the remaining row and quad costs. Preserve native shaping context and compare the same 120-row jump. |
+| 3 | Input publication | The compact grid avoids shipping per-cell rectangles, but the SDK still allocates an array of boxed values for every validated cluster. Evaluate compact native storage with the same input and accessibility queries. |
+
+Compare signed AOT builds with the same fixture, matching display geometry,
+and alternating launch order. Use `c184486` to check key response and compare
+the final bulk frame with `b31e76a` as well. Keep the pixel and native input
+checks, including fractional scales and mixed writing systems.
+
+### Changes
+
+- Resolve the default foreground and background once per VT viewport
+  snapshot. Cells with explicit palette or RGB values still resolve their
+  own colors, including reverse video and explicit underline color.
+- Scan each row's shaping boundaries once, keep the nonblank extent of each
+  span, and assemble its UTF-8 in one concatenation. During retained row
+  preparation, collect SGR flags while examining the backgrounds and skip
+  decoration planning for rows without decoration attributes.
+- SDK `35f5a43` stores validated input geometry as contiguous native spans.
+  Range queries use the ordered UTF-16 offsets, and grid publication avoids
+  allocating arrays and numbers for each cell. CoreText snapshots omit
+  object-key sorting while retaining glyph and run order, UTF-16 ranges, and
+  numeric values.
+
+The PTY pump still yields after a completed read at 4 KiB or 5 ms. It requests
+the first and last frame of an output burst promptly and uses the 8 KiB or
+64 ms paint budget for intermediate frames. The benchmark distinguishes the
+exact PTY write receipt from the fixture's observation of that receipt. It
+also measures the final frame containing `BULK-DONE` and verifies that the
+key queued during the stream reaches the child as `x`. The scroll fixture
+verifies the full 120-row movement and the completed Metal frame for the new
+viewport.
+
+An isolated SDK probe used a 158-column by 49-row grid and mixed text from
+the bulk fixture. Sixty validated grid conversions took a median 216 ms
+with boxed spans and 2.7 ms with contiguous geometry. The median for 245
+single-line shape snapshots fell from 156 to 79 ms.
+
+### Bulk regression
+
+`c184486` gave AppKit more opportunities to run during PTY output. Those turns
+also let the display clock start more paints before the same stream finished.
+Each such paint can prepare a fresh viewport and pack thousands of quads. In
+the original trial at 1280×800, a bulk paint's median row preparation fell
+from 80 to 63 ms. The count grew from 14 to 19 and the last frame took
+2,236 → 2,448 ms.
+
+The stage tracer reproduced this mechanism in five alternating launches per
+revision while the separate AOT pixel suite was compiling. From `b31e76a` to
+`c184486`, the count rose from 14 to 21 and the median of each launch's sum
+of row preparation and quad construction rose from 1,721 to 2,012 ms. The
+1280×800 fixture finished in 2,687 → 3,044 ms. The follow-up brought those
+numbers to 19 paint attempts, 1,266 ms of combined paint work, and 2,085 ms to
+the final frame in the same trial. The extra paints accounted for most of the
+regression in that comparison. The independent input projection optimization
+also reduces work on every accompanying PTY publication.
+
+### Signed AOT comparison on 2026-11-23
+
+After compilation had finished, each signed version ran seven times at each
+size in rotating order on the same arm64 Mac. Both historical builds used
+SDK `4aff720`, and the follow-up used `35f5a43`. Each launch exercised 20
+single-row scrolls, 20 key and command pairs, a 120-event scroll jump and the
+900-line zsh stream. Times are medians across launches in version order
+`b31e76a` → `c184486` → follow-up. GPU completion means software observation
+of the completed frame.
+
+| Measurement | 720×468 | 1280×800 |
+| ----------- | ------: | -------: |
+| 900-line command to final GPU completion (ms) | 1,068 → 1,063 → 789 | 2,212 → 2,417 → 1,580 |
+| Bulk key injection to observed PTY write receipt (ms) | 14 → 9 → 7 | 146 → 19 → 6 |
+| Paint preparations during the 900-line command | 12 → 13 → 11 | 14 → 19 → 15 |
+| 120-row jump to GPU completion (ms) | 68 → 71 → 44 | 148 → 133 → 110 |
+| Last CPU paint for the 120-row jump (ms) | 45 → 53 → 29 | 116 → 101 → 84 |
+| Single-row scroll to GPU completion (ms) | 18 → 17 → 17 | 34 → 34 → 34 |
+| Key echo to GPU completion (ms) | 15 → 15 → 15 | 13 → 13 → 11.5 |
+
+All seven follow-up launches at 1280×800 finished the 900 lines in
+1,336–1,612 ms, compared with 2,095–2,529 ms for `c184486`. The larger
+viewport's observed key receipt range fell from 18–82 to 5–7 ms. At 720×468
+the median fell from 9 to 7 ms, and the range widened from 5–30 to 4–38 ms.
+The 38 ms sample spent 34 ms reaching input ingress. A separate 36 ms sample
+spent 32 ms between receipt delivery and the fixture observing it.
+
+At 1280×800, the median of each launch's combined row preparation and quad
+construction over the 900 lines was 1,343 → 1,497 → 978 ms. Median cumulative
+SDK input publication time fell from 242 to 28 ms versus `c184486`. The
+measured PTY feed stayed close at 164 → 174 ms. These are wall intervals
+inside the Main callbacks. The input stage includes SDK publication when it
+runs inside the same callback.
+
+### Cold scroll frame
+
+A 120-row jump replaces every visible row. At 1280×800 the benchmark
+prepares 49 rows, reuses zero row records, and writes 3,725 quads for the
+new viewport. Row preparation includes building spans, looking up or shaping
+their text, reconstructing terminal clusters, and resolving and recording
+glyph rasters. The quad stage then encodes those records for Metal. Timings
+use 1 ms monotonic intervals around whole spans and clusters. They include
+time descheduled on Main. Each stage and the complete paint have independent
+medians across launches.
+
+| Final CPU paint stage at 1280×800 | `c184486` (ms) | Follow-up (ms) |
+| -------------------------------- | -------------: | -------------: |
+| Whole paint | 101 | 84 |
+| Row preparation | 92 | 48 |
+| Within preparation, span construction | 38 | 4 |
+| Within preparation, shape lookup and CoreText snapshot | 27 | 20 |
+| Within preparation, cluster mapping | 2 | 2 |
+| Within preparation, raster preparation and recording | 19 | 23 |
+| Packed quad construction | 9 | 9 |
+
+The remaining steady costs are shaping and raster preparation for new rows.
+The last CPU paint ranged from 55 to 86 ms in the follow-up. In individual
+launches, the higher elapsed time appeared either in row preparation or in
+quad construction. The median software GPU wait was 4 ms. Two separate
+one-second `sample` captures around the jump included neighboring frames and
+found 77 and 71 samples in the Rinzu collector under the packed quad encoder.
+The first capture also showed collection while pinning retained glyphs.
+The `encode` function in `packed.rinzu` still constructs a managed byte list
+and byte array per quad. Reducing those allocations could shorten the longer
+Main-thread draws.
+
+### Correctness checks
+
+The JIT and AOT differential probe matched the baseline on 256 mixed
+shaping sequences and the 8 KiB span boundary. It also matched resolved VT
+colors and cursor geometry through palette changes, reverse video,
+scrolling, and the alternate screen. The 12 VT unit tests and all 49 native
+SDK cases passed, including ASan/UBSan coverage for SDK input, shaping, and
+Metal. Desktop unit discovery and execution exceeded the outer 500 s limit
+for `test_shaping_boundaries_and_utf16_mapping`. The same assertions and
+production span functions passed in an isolated JIT and AOT package.
+
+All 24 Metal corpus outputs matched `c184486` byte for byte in JIT and
+relocated AOT, including fractional backing scales, mixed scripts, cursor and
+text decorations, preedit, selection, search, and fallback fonts. Both modes
+released their resources. The desktop JIT interaction fixture passed the
+keyboard, IME, mouse, copy, paste, clipboard, and focus checks. All seven local
+SDK dependency inventories matched the pinned revision.
+
+To build the same fixture at each revision, use the installed, hash-checked
+SDK for the current version and a checkout of SDK `4aff720` for the earlier
+versions. Run the app measurements with access to the macOS desktop and
+avoid concurrent builds when comparing latencies.
+
+```sh
+python3 -B tools/benchmark_scroll.py --rinzu /path/to/rinzu \
+  --ref b31e76a --sdk /path/to/rinzu-macos-at-4aff720 --repetitions 7
+python3 -B tools/benchmark_scroll.py --rinzu /path/to/rinzu \
+  --ref c184486 --sdk /path/to/rinzu-macos-at-4aff720 --repetitions 7
+python3 -B tools/benchmark_scroll.py --rinzu /path/to/rinzu --repetitions 7
+```
+
 ## Follow-up at `b31e76a`
 
 The 1280×800 fixture still spent 17 ms in median CPU paint during one-row

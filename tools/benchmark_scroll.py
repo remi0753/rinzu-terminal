@@ -20,6 +20,47 @@ import tarfile
 
 import test_desktop as runner
 
+ROW_FIELDS = ("spans", "shaping", "clusters", "raster")
+
+
+def instrument_rows(text):
+    for field in ROW_FIELDS:
+        text = text.replace(
+            "    prepared: Int,", f"    profile_{field}: Int,\n    prepared: Int,", 1
+        ).replace(
+            "                        prepared: 0,",
+            f"                        profile_{field}: 0,\n                        prepared: 0,",
+            1,
+        )
+    reset = "".join(
+        f"                self.profile_{field} = 0;\n" for field in ROW_FIELDS
+    )
+    values = ":".join(f"{{self.profile_{field}}}" for field in ROW_FIELDS)
+    anchors = {
+        "                self.prepareRetained(info, previous, target, source, frame, preedit);": reset
+        + "                self.prepareRetained(info, previous, target, source, frame, preedit);\n"
+        + f'                rinzu.stdio.writeLine(f"ROW-STAGE:{values}");',
+        "        for span in shaping.spans(row.cells, cursor, y) {": "        let profileSpans = rinzu.io.monotonicMillis();\n"
+        "        let spans = shaping.spans(row.cells, cursor, y);\n"
+        "        self.profile_spans = self.profile_spans + rinzu.io.monotonicMillis() - profileSpans;\n"
+        "        for span in spans {",
+        "                    let entry = self.resources.shapes.get(span.text, cell.attrs);": "                    let profileShape = rinzu.io.monotonicMillis();\n"
+        "                    let entry = self.resources.shapes.get(span.text, cell.attrs);\n"
+        "                    self.profile_shaping = self.profile_shaping + rinzu.io.monotonicMillis() - profileShape;",
+        "                        for cluster in shaping.clusters(span, entry.value) {": "                        let profileClusters = rinzu.io.monotonicMillis();\n"
+        "                        let clusters = shaping.clusters(span, entry.value);\n"
+        "                        let profileRaster = rinzu.io.monotonicMillis();\n"
+        "                        self.profile_clusters = self.profile_clusters + profileRaster - profileClusters;\n"
+        "                        for cluster in clusters {",
+        "                            self.paintRaster(batch, raster, cluster.cell, cursor, cursorDrawn, y, scale);\n                        }": "                            self.paintRaster(batch, raster, cluster.cell, cursor, cursorDrawn, y, scale);\n"
+        "                        }\n"
+        "                        self.profile_raster = self.profile_raster + rinzu.io.monotonicMillis() - profileRaster;",
+    }
+    for anchor, replacement in anchors.items():
+        assert text.count(anchor) == 1, anchor
+        text = text.replace(anchor, replacement, 1)
+    return text
+
 
 def instrument(project):
     source = project / "packages/desktop/src/packed-canvas.rinzu"
@@ -80,7 +121,7 @@ def instrument(project):
         1,
     )
     assert "PAINT-STAGE:" in text
-    source.write_text(text)
+    source.write_text(instrument_rows(text))
     source = project / "packages/desktop/src/desktop.rinzu"
     text = source.read_text()
     if "import rinzu.stdio;" not in text:
@@ -309,6 +350,10 @@ def summarize(output):
         "burst final [prepare ms, pack ms, new rows, reused rows, quads]:",
         scroll_frames[-1],
     )
+    print(
+        "burst row work " + "/".join(ROW_FIELDS) + " ms:",
+        numeric_lines(measured, "ROW-STAGE:")[-1],
+    )
     command = output.split("COMMAND:BEGIN", 1)[1].split("COMMAND:END", 1)[0]
     for name in ("KEY", "COMMAND"):
         prefix = f"{name}:SAMPLE:single:"
@@ -323,6 +368,20 @@ def summarize(output):
     print(
         "bulk key [injection-to-ingress, admission, settlement, observation ms]:",
         key[0],
+    )
+    print(
+        "bulk summed work [feed, snapshot/render update, requests/input, SDK publish, prepare rows, pack quads] ms:",
+        [
+            sum(row[index] for row in numeric_lines(phase, prefix))
+            for prefix, index in (
+                ("VT-FEED:", 1),
+                ("PTY-CALLBACK:", 0),
+                ("PTY-CALLBACK:", 1),
+                ("SCROLL-INPUT:", 2),
+                ("PAINT-STAGE:", 0),
+                ("PAINT-STAGE:", 1),
+            )
+        ],
     )
     stages(
         phase,
@@ -391,11 +450,13 @@ def main():
         ):
             source = project / "packages" / name
             print(name, hashlib.sha256(source.read_bytes()).hexdigest(), flush=True)
-        print(
-            "SDK input SHA-256:",
-            hashlib.sha256((work / "sdk/src/input.rinzu").read_bytes()).hexdigest(),
-            flush=True,
-        )
+        for path in ("src/input.rinzu", "native/src/macos.m"):
+            print(
+                "SDK",
+                path,
+                hashlib.sha256((work / "sdk" / path).read_bytes()).hexdigest(),
+                flush=True,
+            )
         instrument(project)
         home = work / "home"
         home.mkdir()

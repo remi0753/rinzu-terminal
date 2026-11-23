@@ -78,33 +78,37 @@ class SearchResult {
     const limitReached: Bool
 }
 
-fn color(state: model.State, token: Int, defaultIndex: Int) -> Int {
-    if token == 0 {
-        return state.colors.at(defaultIndex) % 0x1000000;
-    }
+fn color(state: model.State, token: Int) -> Int {
     if token <= 256 {
         return state.palette.at(token - 1) % 0x1000000;
     }
     return token % 0x1000000;
 }
 
-fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row) -> PaintRow {
+fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row, ink: Int, paper: Int) -> PaintRow {
     var cells: List<PaintCell> = [];
     var x = 0;
     while x < screen.columns {
         let cell = row.cells.at(x);
         let columns = grid.width(cell);
         if columns != grid.continuation {
-            var foreground = color(state, cell.style.foreground, 0);
-            var background = color(state, cell.style.background, 1);
-            if screen.reverse != util.has(cell.style.attrs, 128) {
+            let style = cell.style;
+            var foreground = ink;
+            var background = paper;
+            if style.foreground != 0 {
+                foreground = color(state, style.foreground);
+            }
+            if style.background != 0 {
+                background = color(state, style.background);
+            }
+            if screen.reverse != (style.attrs != 0 && util.has(style.attrs, 128)) {
                 let previous = foreground;
                 foreground = background;
                 background = previous;
             }
             var underline = foreground;
-            if cell.style.underline != 0 {
-                underline = color(state, cell.style.underline, 0);
+            if style.underline != 0 {
+                underline = color(state, style.underline);
             }
             cells = rinzu.list.append(
                 cells,
@@ -115,7 +119,7 @@ fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row) -> PaintRo
                     foreground = foreground,
                     background = background,
                     underline = underline,
-                    attrs = cell.style.attrs
+                    attrs = style.attrs
                 }
             );
         }
@@ -132,6 +136,8 @@ fn snapshot(state: model.State) -> Frame {
 /// color epoch, dimensions, logical row identity, offset and content revision.
 fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
     let screen = state.screen();
+    let ink = state.colors.at(0) % 0x1000000;
+    let paper = state.colors.at(1) % 0x1000000;
     var history = 0;
     var viewport = 0;
     if screen.primary {
@@ -167,7 +173,7 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
                 rows = rinzu.list.append(rows, value);
             }
             case Option.None: {
-                rows = rinzu.list.append(rows, resolveRow(state, screen, row));
+                rows = rinzu.list.append(rows, resolveRow(state, screen, row, ink, paper));
             }
         }
         y = y + 1;
@@ -177,11 +183,11 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
     if column > 0 && grid.width(active.cells.at(column)) == grid.continuation {
         column = column - 1;
     }
-    var clear = color(state, 0, 1);
-    var defaultForeground = color(state, 0, 0);
+    var clear = paper;
+    var defaultForeground = ink;
     if screen.reverse {
-        clear = color(state, 0, 0);
-        defaultForeground = color(state, 0, 1);
+        clear = ink;
+        defaultForeground = paper;
     }
     return Frame(
         generation: state.clock.generation,
@@ -201,7 +207,7 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
             visible = screen.visible && viewport == 0,
             onscreen = viewport == 0,
             blink = screen.blink,
-            color = color(state, 0, 2)
+            color = state.colors.at(2) % 0x1000000
         }
     );
 }

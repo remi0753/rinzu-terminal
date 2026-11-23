@@ -51,15 +51,6 @@ class Damage {
     }
 }
 
-fn blinking(row: vt.PaintRow) -> Bool {
-    for cell in row.cells {
-        if rinzu.number.bitAnd(cell.attrs, 64) != 0 {
-            return true;
-        }
-    }
-    return false;
-}
-
 /// At most 128 immutable row snapshots. Atlas references are checked and pinned
 /// again after begin; an evicted or frame-local raster makes its row rebuild.
 class RowPaint {
@@ -266,4 +257,3 @@ fn test_prepared_paint_blocks_filter_half_open_ink_bounds() throws(Error) {
 
 export Damage;
 export RowPaint;
-export blinking;

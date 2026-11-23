@@ -1180,11 +1180,15 @@ class Renderer {
         let decorations = painting.Record.create();
         let backgroundPaint = painting.Paint.recording(backgrounds);
         let markedPaint = painting.Paint.recording(markedBackgrounds);
+        var attributes = 0;
         for cell in row.cells {
-            if rinzu.number.bitAnd(cell.attrs, preediting.marked) != 0 {
-                let markedArea = self.resources.grid.cell(y, cell.column, cell.columns, scale);
-                markedPaint.fill(markedArea, cell.background, 1.0);
-                continue;
+            if cell.attrs != 0 {
+                attributes = rinzu.number.bitOr(attributes, cell.attrs);
+                if rinzu.number.bitAnd(cell.attrs, preediting.marked) != 0 {
+                    let markedArea = self.resources.grid.cell(y, cell.column, cell.columns, scale);
+                    markedPaint.fill(markedArea, cell.background, 1.0);
+                    continue;
+                }
             }
             var background = cell.background;
             if selection.cells != 0 {
@@ -1202,21 +1206,21 @@ class Renderer {
         if preedit.frame != Option<vt.Frame>.None() {
             self.paintRow(painting.Paint.recording(markedGlyphs), row, frame.cursor, cursorDrawn, y, scale, true);
         }
-        let decorated = decoration.plan(
-            self.resources.grid,
-            y,
-            frame.columns,
-            scale,
-            self.resources.underlinePosition,
-            self.resources.lineThickness,
-            row.cells,
-            self.presentationClock.textDrawn(),
-            frame.cursor,
-            cursorDrawn
-        );
-        var outlineColor = 0;
-        if search.selectedCells != 0 {
-            outlineColor = outlining.contrast(frame.background);
+        var decorated = Option<decoration.Layer>.None();
+        // Underline style, strike and overline are the only SGR decorations.
+        if rinzu.number.bitAnd(attributes, 0x638) != 0 {
+            decorated = decoration.plan(
+                self.resources.grid,
+                y,
+                frame.columns,
+                scale,
+                self.resources.underlinePosition,
+                self.resources.lineThickness,
+                row.cells,
+                self.presentationClock.textDrawn(),
+                frame.cursor,
+                cursorDrawn
+            );
         }
         switch self.rowLayer(search, selection, frame, y, scale, decorated) {
             case Option.Some(layer): {
@@ -1245,7 +1249,7 @@ class Renderer {
             preedit: preeditKey,
             cursor: cursorKey,
             textOn: self.presentationClock.textDrawn(),
-            hasBlink: damage.blinking(row),
+            hasBlink: rinzu.number.bitAnd(attributes, 64) != 0,
             area: self.resources.grid.cell(y, 0, frame.columns, scale),
             backgrounds: backgrounds,
             glyphs: glyphs,

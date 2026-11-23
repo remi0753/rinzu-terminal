@@ -21,11 +21,14 @@ fn style(attrs: Int) -> Int {
     return result;
 }
 
-fn utf16Length(text: String) -> Int {
+fn utf16Units(data: ByteArray) -> Int {
+    let size = rinzu.bytes.length(data);
+    if size <= 1 {
+        return size;
+    }
     var result = 0;
-    let data = rinzu.string.encodeUtf8(text);
     var i = 0;
-    while i < rinzu.bytes.length(data) {
+    while i < size {
         let byte = util.byte(data, i);
         if byte < 128 || byte >= 192 {
             result = result + 1;
@@ -36,6 +39,10 @@ fn utf16Length(text: String) -> Int {
         i = i + 1;
     }
     return result;
+}
+
+fn utf16Length(text: String) -> Int {
+    return utf16Units(rinzu.string.encodeUtf8(text));
 }
 
 fn scalarCell(cell: vt.PaintCell) -> Bool {
@@ -323,17 +330,6 @@ type Cluster = {
     columns: Int
 };
 
-fn isolated(cell: vt.PaintCell, cursor: vt.PaintCursor, row: Int) -> Bool {
-    return scalarCell(cell)
-        || (
-            cursor.visible
-                && cursor.shape == 0
-                && cursor.row == row
-                && cursor.column >= cell.column
-                && cursor.column < cell.column + cell.columns
-        );
-}
-
 fn compatible(a: vt.PaintCell, b: vt.PaintCell) -> Bool {
     return a.column + a.columns == b.column
         && a.attrs == b.attrs
@@ -346,23 +342,17 @@ fn blank(cell: vt.PaintCell) -> Bool {
     return cell.text == "" || cell.text == " ";
 }
 
-fn appendSpan(result: List<Span>, cells: List<vt.PaintCell>) throws(Error) -> List<Span> {
-    var low = 0;
-    var high = rinzu.list.length(cells);
-    while low < high && blank(util.get(cells, low)) {
-        low = low + 1;
-    }
-    while high > low && blank(util.get(cells, high - 1)) {
-        high = high - 1;
-    }
-    if low == high {
+fn appendSpan(result: List<Span>, cells: List<vt.PaintCell>, first: Int, past: Int, synthetic: Bool) throws(Error)
+    -> List<Span> {
+    if first == past {
         return result;
     }
     var mapped: List<MappedCell> = [];
-    var text = "";
+    var text: List<ByteArray> = [];
     var offset = 0;
-    while low < high {
-        let cell = util.get(cells, low);
+    var index = first;
+    while index < past {
+        let cell = util.get(cells, index);
         var source = cell.text;
         if source == "" {
             var column = 0;
@@ -371,7 +361,8 @@ fn appendSpan(result: List<Span>, cells: List<vt.PaintCell>) throws(Error) -> Li
                 column = column + 1;
             }
         }
-        let length = utf16Length(source);
+        let data = rinzu.string.encodeUtf8(source);
+        let length = utf16Units(data);
         mapped = rinzu.list.append(
             mapped,
             {
@@ -380,16 +371,16 @@ fn appendSpan(result: List<Span>, cells: List<vt.PaintCell>) throws(Error) -> Li
                 end = offset + length
             }
         );
-        text = f"{text}{source}";
+        text = rinzu.list.append(text, data);
         offset = offset + length;
-        low = low + 1;
+        index = index + 1;
     }
     return rinzu.list.append(
         result,
         {
-            text = text,
+            text = rinzu.string.decodeUtf8(rinzu.bytes.concatAll(text)),
             cells = mapped,
-            synthetic = scalarCell(util.get(cells, high - 1))
+            synthetic = synthetic
         }
     );
 }
@@ -397,33 +388,47 @@ fn appendSpan(result: List<Span>, cells: List<vt.PaintCell>) throws(Error) -> Li
 /// Attribute changes, gaps, synthetic cells, cursor and row edges are shaping boundaries.
 /// Cursor boundaries remain stable throughout its blink cycle. UTF-16 never replaces cell widths.
 fn spans(cells: List<vt.PaintCell>, cursor: vt.PaintCursor, row: Int) throws(Error) -> List<Span> {
+    if rinzu.list.length(cells) == 0 {
+        return [];
+    }
     var result: List<Span> = [];
-    var pending: List<vt.PaintCell> = [];
+    let block = cursor.visible && cursor.shape == 0 && cursor.row == row;
+    var previous = util.get(cells, 0);
+    var previousBoundary = false;
+    var synthetic = false;
+    var first = 0;
+    var past = 0;
+    var index = 0;
     var length = 0;
     for cell in cells {
-        let count = rinzu.list.length(pending);
         var bytes = Int(rinzu.string.utf8ByteLength(cell.text));
+        let mask = bytes == 3 && scalarCell(cell);
+        let boundary = mask || (block && cursor.column >= cell.column && cursor.column < cell.column + cell.columns);
         if cell.text == "" {
             bytes = cell.columns;
         }
-        if count != 0
-            && (
-                isolated(cell, cursor, row)
-                    || isolated(util.get(pending, count - 1), cursor, row)
-                    || !compatible(util.get(pending, count - 1), cell)
-                    || length + bytes > 8192
-            ) {
-            result = appendSpan(result, pending);
-            pending = [];
+        if length != 0 && (boundary || previousBoundary || !compatible(previous, cell) || length + bytes > 8192) {
+            result = appendSpan(result, cells, first, past, synthetic);
+            first = index;
+            past = index;
             length = 0;
         }
         if bytes > 8192 {
             throw error(1, "terminal grapheme exceeds shaping limit");
         }
-        pending = rinzu.list.append(pending, cell);
+        if !blank(cell) {
+            if first == past {
+                first = index;
+            }
+            past = index + 1;
+            synthetic = mask;
+        }
+        previous = cell;
+        previousBoundary = boundary;
         length = length + bytes;
+        index = index + 1;
     }
-    return appendSpan(result, pending);
+    return appendSpan(result, cells, first, past, synthetic);
 }
 
 /// Merge cell boundaries crossed by a native cluster, retaining logical terminal order for RTL.
