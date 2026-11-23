@@ -20,9 +20,9 @@ separate permission for each request.
 
 The application connects the normal macOS text system and accessibility text
 queries. Kitty keyboard, modifyOtherKeys, focus and mouse reports follow the
-foreground application's requested modes. Human Japanese IME, hardware layout,
-VoiceOver and Full Keyboard Access acceptance remains pending.
-[Input behavior and verification](text-input.md) records the limits.
+foreground application's requested modes.
+[Input behavior and verification](text-input.md) records the physical-input
+results and the remaining accessibility checks.
 
 Verified zsh, GNU bash, fish and Nushell resources provide prompt, command,
 status and cwd metadata while preserving user startup files and hooks.
@@ -67,18 +67,35 @@ keybindings are later work.
 
 ## Build and package
 
-Use Apple Silicon macOS with Xcode and the published Rinzu v0.4.0
-toolchain. Module locks select the [published rinzu.macos v0.2.0 SDK](https://github.com/remi0753/rinzu-macos/releases/tag/v0.2.0),
-including its archive digest and source-tree inventory. Its eight source files
-match the previously qualified SDK. No SDK source is vendored in the app.
+Use Apple Silicon macOS with Xcode and a Rinzu 0.4.0 toolchain that includes
+`rinzu.bytes.packInt64LE`. The manifests select the qualified local
+rinzu.macos SDK revision listed in `tests/macos-sdk.json`.
 
 ```sh
 rinzu modules sync
 python3 -B tools/check_macos_sdk.py
-rinzu check .
 rinzu bundle . --output "build/Rinzu Terminal.app"
 open "build/Rinzu Terminal.app"
 ```
+
+`rinzu bundle` checks the program and signs the app. Use a fresh output path
+for each build. To reopen the same build, launch its bundle directly.
+Set `RINZU_COMPILE_TIMINGS=1` to report compiler phase timings on stderr.
+
+Rinzu source commit `bfe2b2aa` shares validated frontend results across
+`rinzu check`, `run`, `build`, and `bundle`. When the generated C translation
+unit and its compiler inputs match, AOT builds reuse its object file. Each
+bundle still verifies current inputs, links, and signs the new app.
+
+On an Apple M1, the previous toolchain built the signed product in 499.4 s
+with an empty cache. The updated toolchain took 500.3 s when it had to check
+the frontend and compile the generated C. Rebuilding the same sources to
+fresh output paths took 28.3 s and 27.4 s. Both rebuilds reused the checked
+frontend and runtime object and passed bundle verification.
+
+After editing one string in the application entry, `rinzu check` took 77.2 s
+and reused the frontend results for 13 dependencies. The signed product also
+passed relocation, shell startup, signal shutdown, and resource checks.
 
 ## Application structure
 
