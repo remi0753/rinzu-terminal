@@ -1,0 +1,272 @@
+import rinzu.list;
+import rinzu.map;
+import rinzu.macos as macos;
+import rinzu.string;
+
+let copy = 5101;
+
+let paste = 5102;
+
+let selectAll = 5103;
+
+let newWindow = 5201;
+
+let newTab = 5202;
+
+let splitRight = 5203;
+
+let splitDown = 5204;
+
+let closePane = 5205;
+
+let closeTab = 5206;
+
+let closeWindow = 5207;
+
+let quit = 5208;
+
+let focusLeft = 5209;
+
+let focusRight = 5210;
+
+let focusUp = 5211;
+
+let focusDown = 5212;
+
+let equalize = 5213;
+
+let zoom = 5214;
+
+let nextTab = 5215;
+
+let previousTab = 5216;
+
+let detachTab = 5217;
+
+let tabDetails = 5218;
+
+let fullscreen = 5219;
+
+let palette = 5220;
+
+let settings = 5221;
+
+let reload = 5222;
+
+let saveWorkspace = 5223;
+
+type Shortcut = { key: String, modifiers: Int };
+
+type Action = {
+    id: Int,
+    name: String,
+    title: String,
+    menu: String,
+    shortcut: Shortcut
+};
+
+type Binding = {
+    action: String,
+    key: String,
+    modifiers: List<String>
+};
+
+fn action(id: Int, name: String, title: String, menu: String, key: String, modifiers: Int) -> Action {
+    return {
+        id = id,
+        name = name,
+        title = title,
+        menu = menu,
+        shortcut = { key = key, modifiers = modifiers }
+    };
+}
+
+fn defaults() -> List<Action> {
+    let command = macos.modifierCommand;
+    let shift = command + macos.modifierShift;
+    let option = command + macos.modifierOption;
+    return [
+        action(settings, "settings", "Settings…", "Rinzu Terminal", ",", command),
+        action(reload, "reload-settings", "Reload Settings", "Rinzu Terminal", "", 0),
+        action(quit, "quit", "Quit Rinzu Terminal", "Rinzu Terminal", "q", command),
+        action(newWindow, "new-window", "New Window", "File", "n", command),
+        action(newTab, "new-tab", "New Tab", "File", "t", command),
+        action(closePane, "close-pane", "Close Pane", "File", "w", command),
+        action(closeTab, "close-tab", "Close Tab", "File", "w", option),
+        action(closeWindow, "close-window", "Close Window", "File", "w", shift),
+        action(saveWorkspace, "save-workspace", "Save Workspace", "File", "", 0),
+        action(copy, "copy", "Copy", "Edit", "c", command),
+        action(paste, "paste", "Paste", "Edit", "v", command),
+        action(selectAll, "select-all", "Select All", "Edit", "a", command),
+        action(palette, "command-palette", "Command Palette…", "View", "p", shift),
+        action(fullscreen, "fullscreen", "Toggle Full Screen", "View", "f", command + macos.modifierControl),
+        action(splitRight, "split-right", "Split Right", "Pane", "d", command),
+        action(splitDown, "split-down", "Split Down", "Pane", "d", shift),
+        action(focusLeft, "focus-left", "Focus Left", "Pane", "\u{f702}", option),
+        action(focusRight, "focus-right", "Focus Right", "Pane", "\u{f703}", option),
+        action(focusUp, "focus-up", "Focus Up", "Pane", "\u{f700}", option),
+        action(focusDown, "focus-down", "Focus Down", "Pane", "\u{f701}", option),
+        action(equalize, "equalize", "Equalize Splits", "Pane", "=", option),
+        action(zoom, "zoom-pane", "Toggle Pane Zoom", "Pane", "\r", shift),
+        action(nextTab, "next-tab", "Next Tab", "Tab", "]", shift),
+        action(previousTab, "previous-tab", "Previous Tab", "Tab", "[", shift),
+        action(detachTab, "detach-tab", "Move Tab to New Window", "Tab", "", 0),
+        action(tabDetails, "tab-details", "Edit Tab Title and Color…", "Tab", "", 0)
+    ];
+}
+
+fn menuKey(value: String) -> String {
+    let names: Map<String, String> = {
+        "left": "\u{f702}", "right": "\u{f703}", "up": "\u{f700}", "down": "\u{f701}", "return": "\r"
+    };
+    switch rinzu.map.get(names, value) {
+        case Option.Some(key): {
+            return key;
+        }
+        case Option.None: {}
+    }
+    if value == ""
+        || (
+            rinzu.string.length(value) == 1
+                && rinzu.string.find("abcdefghijklmnopqrstuvwxyz0123456789-=[];,.+/", value, 0) != Option<Int>.None()
+        ) {
+        return value;
+    }
+    throw error(1, "invalid shortcut key");
+}
+
+fn shortcut(binding: Binding) -> Shortcut {
+    let key = menuKey(binding.key);
+    var modifiers = 0;
+    var seen: List<String> = [];
+    for name in binding.modifiers {
+        for item in seen {
+            if item == name {
+                throw error(1, f"duplicate shortcut modifier for {binding.action}");
+            }
+        }
+        seen = rinzu.list.append(seen, name);
+        let flags: Map<String, Int> = {
+            "command":
+                macos
+                .modifierCommand,
+            "control":
+                macos
+                .modifierControl,
+            "option":
+                macos
+                .modifierOption,
+            "shift":
+                macos
+                .modifierShift
+        };
+        switch rinzu.map.get(flags, name) {
+            case Option.Some(flag): {
+                modifiers = modifiers + flag;
+            }
+            case Option.None: {
+                throw error(1, f"invalid shortcut modifier for {binding.action}");
+            }
+        }
+    }
+    if (key == "" && modifiers != 0) || (key != "" && modifiers < macos.modifierCommand) {
+        throw error(1, f"invalid modifiers for {binding.action}");
+    }
+    return { key = key, modifiers = modifiers };
+}
+
+fn configured(bindings: List<Binding>) -> List<Action> {
+    let base = defaults();
+    var overrides: Map<String, Shortcut> = {};
+    for binding in bindings {
+        var known = false;
+        for item in base {
+            if item.name == binding.action {
+                known = true;
+                break;
+            }
+        }
+        if !known || rinzu.map.get(overrides, binding.action) != Option<Shortcut>.None() {
+            throw error(1, f"unknown or duplicate action {binding.action}");
+        }
+        overrides = rinzu.map.insert(overrides, binding.action, shortcut(binding));
+    }
+    var result: List<Action> = [];
+    for item in base {
+        var key = item.shortcut;
+        switch rinzu.map.get(overrides, item.name) {
+            case Option.Some(changed): {
+                key = changed;
+            }
+            case Option.None: {}
+        }
+        if key.key != "" {
+            for previous in result {
+                if previous.shortcut == key {
+                    throw error(1, f"shortcut conflict between {previous.name} and {item.name}");
+                }
+            }
+        }
+        result = rinzu.list.append(result, { ...item, shortcut = key });
+    }
+    return result;
+}
+
+fn install(scope: macos.UiScope, registry: List<Action>) -> macos.Menu {
+    let bar = scope.menu("Main");
+    try {
+        for title in ["Rinzu Terminal", "File", "Edit", "View", "Pane", "Tab"] {
+            let menu = scope.menu(title);
+            try {
+                for item in registry {
+                    if item.menu == title {
+                        let added = menu.addAction(item.title, item.id, item.shortcut.key, item.shortcut.modifiers);
+                    }
+                }
+                let attached = bar.addSubmenu(menu);
+            }
+            catch errors {
+                let removed = menu.destroy();
+                rethrow errors;
+            }
+        }
+        let installed = scope.session.setMenu(bar);
+        return bar;
+    }
+    catch errors {
+        let removed = bar.destroy();
+        rethrow errors;
+    }
+}
+
+export Action;
+export Shortcut;
+export Binding;
+export configured;
+export install;
+export copy;
+export paste;
+export selectAll;
+export newWindow;
+export newTab;
+export splitRight;
+export splitDown;
+export closePane;
+export closeTab;
+export closeWindow;
+export quit;
+export focusLeft;
+export focusRight;
+export focusUp;
+export focusDown;
+export equalize;
+export zoom;
+export nextTab;
+export previousTab;
+export detachTab;
+export tabDetails;
+export fullscreen;
+export palette;
+export settings;
+export reload;
+export saveWorkspace;

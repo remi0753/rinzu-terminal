@@ -1,5 +1,6 @@
 import rinzu.bytes;
 import rinzu.error;
+import rinzu.timer;
 import rinzu_terminal.pty as pty;
 import rinzu_terminal.vt as vt;
 import rinzu_terminal.vt.config as dimensions;
@@ -21,7 +22,14 @@ class Session {
     private streaming: Bool
 
     fn create(spec: pty.LaunchSpec) throws(Error) -> Session {
-        let core = vt.Terminal.create(spec.rows, spec.columns);
+        return Session.configured(spec, vt.Config.standard(spec.rows, spec.columns));
+    }
+
+    fn configured(spec: pty.LaunchSpec, config: vt.Config) throws(Error) -> Session {
+        if spec.rows != config.rows || spec.columns != config.columns {
+            throw error(1, "PTY and terminal geometry must agree");
+        }
+        let core = vt.Terminal.configured(config);
         var adopted = false;
         try {
             let transport = pty.Session.create(spec);
@@ -50,6 +58,14 @@ class Session {
 
     fn start(self: Session) {
         self.transport.start();
+    }
+
+    fn configureColors(self: Session, scheme: vt.ColorScheme) -> Bool {
+        return self.core.configureColors(scheme);
+    }
+
+    fn windowTitle(self: Session) -> Option<String> {
+        return self.core.windowTitle();
     }
 
     fn identify(self: Session, identity: String) {
@@ -176,11 +192,41 @@ class Session {
     }
 
     async fn nextEvent(self: Session) -> pty.Event {
+        return await self.nextEventWithBudget(0);
+    }
+
+    /// Yield between slices of an output lease while preserving the parser and
+    /// acknowledgement order. Zero consumes the lease in one turn.
+    async fn nextEventWithBudget(self: Session, budget: Int) -> pty.Event {
         let event = await self.transport.nextEvent();
         switch event {
             case pty.Event.Output(chunk): {
                 try {
-                    self.core.feed(chunk.data);
+                    let length = rinzu.bytes.length(chunk.data);
+                    if budget <= 0 || length <= budget {
+                        self.core.feed(chunk.data);
+                    }
+                    else {
+                        var start = 0;
+                        while start < length {
+                            var end = start + budget;
+                            if end > length {
+                                end = length;
+                            }
+                            switch rinzu.bytes.slice(chunk.data, start, end) {
+                                case Option.Some(data): {
+                                    self.core.feed(data);
+                                }
+                                case Option.None: {
+                                    panic("Invalid PTY output slice");
+                                }
+                            }
+                            start = end;
+                            if start < length {
+                                await rinzu.timer.sleep(0);
+                            }
+                        }
+                    }
                 }
                 finally {
                     if !self.transport.acknowledge(chunk) {

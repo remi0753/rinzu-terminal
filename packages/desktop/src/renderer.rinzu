@@ -205,6 +205,17 @@ class Renderer {
         );
     }
 
+    fn measureFont(session: macos.Session, device: macos.Device, settings: configuration.FontConfiguration)
+        -> geometry.Grid {
+        let resources = FontResources.create(session, device, settings);
+        try {
+            return resources.grid;
+        }
+        finally {
+            resources.close();
+        }
+    }
+
     fn withConfiguration(
         session: macos.Session,
         device: macos.Device,
@@ -294,6 +305,10 @@ class Renderer {
 
     fn visibleFrame(self: Renderer) -> Option<vt.Frame> {
         return self.state.frame();
+    }
+
+    fn lastPresented(self: Renderer) -> Option<DrawnFrame> {
+        return self.presentedFrame;
     }
 
     /// Reject events already queued when the pixels changed. Their native

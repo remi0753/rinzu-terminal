@@ -214,6 +214,33 @@ fn paletteColor(index: Int) -> Int {
     return rgb(util.get(levels, cube / 36) * 65536 + util.get(levels, cube / 6 % 6) * 256 + util.get(levels, cube % 6));
 }
 
+type ColorScheme = {
+    foreground: Int,
+    background: Int,
+    cursor: Int,
+    ansi: List<Int>
+};
+
+fn defaultScheme() -> ColorScheme {
+    return {
+        foreground = 0xe5e5e5,
+        background = 0,
+        cursor = 0xe5e5e5,
+        ansi = ansi
+    };
+}
+
+fn schemePalette(scheme: ColorScheme, index: Int) -> Int {
+    if index < 16 {
+        return rgb(util.get(scheme.ansi, index));
+    }
+    return paletteColor(index);
+}
+
+fn schemeColor(scheme: ColorScheme, index: Int) -> Int {
+    return rgb(util.get([scheme.foreground, scheme.background, scheme.cursor], index));
+}
+
 let decModes: List<Int> = [
     1,
     5,
@@ -278,6 +305,9 @@ class State {
     width: Int,
     height: Int,
     bell: Int,
+    scheme: ColorScheme,
+    const paletteOverrides: util.Slots<Bool>,
+    const colorOverrides: util.Slots<Bool>,
     const colors: util.Slots<Int>,
     const palette: util.Slots<Int>,
     iconTitle: Titles,
@@ -314,6 +344,19 @@ class State {
             width: 0,
             height: 0,
             bell: 0,
+            scheme: defaultScheme(),
+            paletteOverrides: util.Slots<Bool>.create(
+                256,
+                fn (index: Int) -> Bool {
+                    return false;
+                }
+            ),
+            colorOverrides: util.Slots<Bool>.create(
+                3,
+                fn (index: Int) -> Bool {
+                    return false;
+                }
+            ),
             colors: util.Slots<Int>.create(
                 3,
                 fn (index: Int) -> Int {
@@ -331,6 +374,49 @@ class State {
             replies: util.Ring<ByteArray>.create(128),
             requests: util.Ring<ProtocolRequest>.create(16)
         );
+    }
+
+    fn configureColors(self: State, scheme: ColorScheme) -> Bool {
+        if self.scheme == scheme {
+            return false;
+        }
+        self.scheme = scheme;
+        var index = 0;
+        while index < 16 {
+            if !self.paletteOverrides.at(index) {
+                self.palette.put(index, schemePalette(scheme, index));
+            }
+            index = index + 1;
+        }
+        index = 0;
+        while index < 3 {
+            if !self.colorOverrides.at(index) {
+                self.colors.put(index, schemeColor(scheme, index));
+            }
+            index = index + 1;
+        }
+        self.clock.generation = self.clock.generation + 1;
+        return true;
+    }
+
+    fn setPaletteColor(self: State, index: Int, color: Int) {
+        self.paletteOverrides.put(index, color >= 0);
+        if color < 0 {
+            self.palette.put(index, schemePalette(self.scheme, index));
+        }
+        else {
+            self.palette.put(index, rgb(color));
+        }
+    }
+
+    fn setDynamicColor(self: State, index: Int, color: Int) {
+        self.colorOverrides.put(index, color >= 0);
+        if color < 0 {
+            self.colors.put(index, schemeColor(self.scheme, index));
+        }
+        else {
+            self.colors.put(index, rgb(color));
+        }
     }
 
     fn screen(self: State) -> grid.Screen {
@@ -507,7 +593,8 @@ export Titles;
 export Link;
 export Keyboard;
 export rgb;
-export defaultColor;
+export ColorScheme;
+export defaultScheme;
 export paletteColor;
 export decModes;
 export mouseTracking;

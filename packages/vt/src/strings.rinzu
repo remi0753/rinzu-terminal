@@ -145,7 +145,7 @@ fn palette(state: model.State, data: ByteArray, end: String, reset: Bool) -> Boo
         }
         var slot = 0;
         while slot < 256 {
-            state.palette.put(slot, model.paletteColor(slot));
+            state.setPaletteColor(slot, -1);
             slot = slot + 1;
         }
         state.clock.generation = state.clock.generation + 1;
@@ -185,11 +185,11 @@ fn palette(state: model.State, data: ByteArray, end: String, reset: Bool) -> Boo
     var changed = false;
     for entry in entries {
         if reset {
-            state.palette.put(entry.index, model.paletteColor(entry.index));
+            state.setPaletteColor(entry.index, -1);
             changed = true;
         }
         else if entry.color >= 0 {
-            state.palette.put(entry.index, model.rgb(entry.color));
+            state.setPaletteColor(entry.index, entry.color);
             changed = true;
         }
     }
@@ -483,7 +483,7 @@ fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
         if color < 0 {
             return false;
         }
-        state.colors.put(command - 10, model.rgb(color));
+        state.setDynamicColor(command - 10, color);
         state.clock.generation = state.clock.generation + 1;
         return true;
     }
@@ -494,7 +494,7 @@ fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
         return palette(state, payload, end, true);
     }
     if util.between(command, 110, 112) && rinzu.bytes.length(payload) == 0 {
-        state.colors.put(command - 110, model.defaultColor(command - 100));
+        state.setDynamicColor(command - 110, -1);
         state.clock.generation = state.clock.generation + 1;
         return true;
     }

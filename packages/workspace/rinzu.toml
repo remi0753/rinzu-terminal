@@ -1,0 +1,16 @@
+[package]
+name = "rinzu_terminal.workspace"
+kind = "sdk"
+language = "0.5"
+entry = "src/workspace.rinzu"
+
+[dependencies]
+"rinzu.macos" = { path = "../../../../rinzuModules/rinzu-macos" }
+"rinzu_terminal.desktop" = { path = "../desktop" }
+"rinzu_terminal.frame_scheduler" = { path = "../frame-scheduler" }
+"rinzu_terminal.pty" = { path = "../pty" }
+"rinzu_terminal.shell_integration" = { path = "../shell-integration" }
+"rinzu_terminal.vt" = { path = "../vt" }
+
+[exports]
+modules = ["workspace", "actions", "layout", "settings", "state", "tab", "tools"]

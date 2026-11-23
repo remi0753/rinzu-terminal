@@ -1,9 +1,9 @@
 import rinzu.error;
-import rinzu_terminal.desktop as desktop;
+import rinzu_terminal.workspace as workspace;
 
 async fn main() {
     try {
-        await desktop.run();
+        await workspace.run();
     }
     catch [problem: Error, ...rest] {
         let context = rinzu.error.context(problem);

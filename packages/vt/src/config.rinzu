@@ -28,6 +28,21 @@ class Config {
         );
     }
 
+    fn withHistoryLines(self: Config, lines: Int) -> Config {
+        return Config(
+            rows: self.rows,
+            columns: self.columns,
+            historyLines: lines,
+            historyBytes: self.historyBytes,
+            sequenceBytes: self.sequenceBytes,
+            stringBytes: self.stringBytes,
+            apcBytes: self.apcBytes,
+            parameters: self.parameters,
+            intermediates: self.intermediates,
+            numericValue: self.numericValue
+        );
+    }
+
     fn validate(self: Config) {
         requireSize(self.rows, self.columns);
         if !bounds.between(self.historyLines, 0, 10000)

@@ -1,0 +1,349 @@
+import rinzu.io;
+import rinzu.json;
+import rinzu.list;
+import rinzu.macos as macos;
+import "layout.rinzu" as layout;
+import "settings.rinzu" as settings;
+
+let windowLimit = 16;
+
+let tabLimit = 32;
+
+let paneLimit = 64;
+
+let bytesLimit = 393216;
+
+type Screen = { id: Int, visible: layout.Box };
+
+type Placement = {
+    frame: layout.Box,
+    screen: Screen,
+    fullscreen: Bool
+};
+
+type SavedNode = {
+    kind: String,
+    ratio: Float,
+    cwd: String
+};
+
+type Tab = {
+    title: String,
+    color: Int,
+    focused: Int,
+    zoomed: Bool,
+    tree: List<SavedNode>
+};
+
+type Window = {
+    placement: Placement,
+    selected: Int,
+    tabs: List<Tab>
+};
+
+type Snapshot = { version: Int, windows: List<Window> };
+
+type TreeSize = { next: Int, panes: Int };
+
+fn validRect(rect: layout.Box) -> Bool {
+    return rect.x >= -131072.0
+        && rect.x <= 131072.0
+        && rect.y >= -131072.0
+        && rect.y <= 131072.0
+        && rect.width >= 64.0
+        && rect.width <= 16384.0
+        && rect.height >= 64.0
+        && rect.height <= 16384.0;
+}
+
+fn nativeRect(rect: layout.Box) -> macos.Rect {
+    return macos.Rect(x: rect.x, y: rect.y, width: rect.width, height: rect.height);
+}
+
+fn box(rect: macos.Rect) -> layout.Box {
+    return {
+        x = rect.x,
+        y = rect.y,
+        width = rect.width,
+        height = rect.height
+    };
+}
+
+fn screens(session: macos.Session) -> List<Screen> {
+    var result: List<Screen> = [];
+    for display in session.displays() {
+        let rect: layout.Box = {
+            x = display.x,
+            y = display.y,
+            width = display.width,
+            height = display.height
+        };
+        if validRect(rect) && display.identifier >= 0 {
+            result = rinzu.list.append(
+                result,
+                {
+                    id = display.identifier,
+                    visible = rect
+                }
+            );
+        }
+    }
+    return result;
+}
+
+fn screen(displays: List<Screen>, id: Int) -> Option<Screen> {
+    for candidate in displays {
+        if candidate.id == id {
+            return Option<Screen>.Some(value: candidate);
+        }
+    }
+    return Option<Screen>.None();
+}
+
+fn fallbackScreen(rect: layout.Box) -> Screen {
+    return { id = 0, visible = rect };
+}
+
+fn place(saved: Placement, displays: List<Screen>) -> Placement {
+    var destination = screen(displays, saved.screen.id);
+    if destination == Option<Screen>.None() {
+        destination = rinzu.list.get(displays, 0);
+    }
+    switch destination {
+        case Option.Some(target): {
+            let source = saved.screen.visible;
+            let visible = target.visible;
+            let frame = saved.frame;
+            let width = layout.minimum(frame.width, visible.width);
+            let height = layout.minimum(frame.height, visible.height);
+            var x = frame.x;
+            var y = frame.y;
+            if source != visible {
+                let horizontal = layout.maximum(1.0, source.width - frame.width);
+                let vertical = layout.maximum(1.0, source.height - frame.height);
+                x = visible.x + (visible.width - width) * layout.clamp((frame.x - source.x) / horizontal, 0.0, 1.0);
+                y = visible.y + (visible.height - height) * layout.clamp((frame.y - source.y) / vertical, 0.0, 1.0);
+            }
+            return {
+                frame = {
+                    x = layout.clamp(x, visible.x, visible.x + visible.width - width),
+                    y = layout.clamp(y, visible.y, visible.y + visible.height - height),
+                    width = width,
+                    height = height
+                },
+                screen = target,
+                fullscreen = saved.fullscreen
+            };
+        }
+        case Option.None: {
+            return saved;
+        }
+    }
+}
+
+fn nodeAt(nodes: List<SavedNode>, index: Int) -> SavedNode {
+    switch rinzu.list.get(nodes, index) {
+        case Option.Some(node): {
+            return node;
+        }
+        case Option.None: {
+            throw error(1, "incomplete restored split tree");
+        }
+    }
+}
+
+fn inspect(nodes: List<SavedNode>, index: Int, depth: Int) throws(Error) -> TreeSize {
+    if depth > layout.depthLimit {
+        throw error(1, "restored split tree exceeds depth limit");
+    }
+    let node = nodeAt(nodes, index);
+    if node.kind == "pane" {
+        if node.ratio != 0.0 || (node.cwd != "" && !settings.absolute(node.cwd)) {
+            throw error(1, "invalid restored pane");
+        }
+        return { next = index + 1, panes = 1 };
+    }
+    if (node.kind != "columns" && node.kind != "rows")
+        || !(node.ratio >= 0.05 && node.ratio <= 0.95)
+        || node.cwd != "" {
+        throw error(1, "invalid restored split");
+    }
+    let first = inspect(nodes, index + 1, depth + 1);
+    let second = inspect(nodes, first.next, depth + 1);
+    return {
+        next = second.next,
+        panes = first.panes + second.panes
+    };
+}
+
+fn validate(snapshot: Snapshot) throws(Error) {
+    let windows = rinzu.list.length(snapshot.windows);
+    if snapshot.version != 1 || windows < 1 || windows > windowLimit {
+        throw error(1, "unsupported workspace version or window count");
+    }
+    var tabs = 0;
+    var panes = 0;
+    for window in snapshot.windows {
+        let placement = window.placement;
+        let count = rinzu.list.length(window.tabs);
+        tabs = tabs + count;
+        if !validRect(placement.frame)
+            || !validRect(placement.screen.visible)
+            || placement.screen.id < 0
+            || placement.screen.id > 4294967295
+            || window.selected < 0
+            || window.selected >= count
+            || tabs > tabLimit {
+            throw error(1, "invalid restored window");
+        }
+        for tab in window.tabs {
+            let size = rinzu.list.length(tab.tree);
+            if size < 1
+                || size >= 2 * layout.paneLimit
+                || !settings.plain(tab.title, 128)
+                || tab.color < -1
+                || tab.color > 0xffffff {
+                throw error(1, "invalid restored tab");
+            }
+            let shape = inspect(tab.tree, 0, 0);
+            panes = panes + shape.panes;
+            if shape.next != size
+                || shape.panes > layout.paneLimit
+                || tab.focused < 0
+                || tab.focused >= shape.panes
+                || panes > paneLimit {
+                throw error(1, "invalid restored tab focus or pane count");
+            }
+        }
+    }
+}
+
+fn decode(text: String) throws(Error) -> Snapshot {
+    let snapshot = rinzu.json.parseStringWithTyAndLimits<Snapshot>(
+        text,
+        {
+            maxInputBytes = bytesLimit,
+            maxDepth = 12,
+            maxNodes = 4096
+        }
+    );
+    validate(snapshot);
+    return snapshot;
+}
+
+fn encodeBox(value: layout.Box) throws(Error) -> rinzu.json.Value {
+    return rinzu.json.object(
+        {
+            "x": rinzu.json.floatValue(value.x), "y": rinzu.json.floatValue(value.y), "width": rinzu.json.floatValue(
+                value.width
+            ), "height": rinzu.json.floatValue(value.height)
+        }
+    );
+}
+
+fn encodeNode(node: SavedNode) throws(Error) -> rinzu.json.Value {
+    return rinzu.json.object(
+        {
+            "kind": rinzu.json.text(node.kind), "ratio": rinzu.json.floatValue(node.ratio), "cwd": rinzu.json.text(
+                node.cwd
+            )
+        }
+    );
+}
+
+fn encodeTab(tab: Tab) throws(Error) -> rinzu.json.Value {
+    var children: List<rinzu.json.Value> = [];
+    for item in tab.tree {
+        children = rinzu.list.append(children, encodeNode(item));
+    }
+    return rinzu.json.object(
+        {
+            "title": rinzu.json.text(tab.title), "color": rinzu.json.intValue(tab.color), "focused":
+                rinzu.json.intValue(tab.focused), "zoomed": rinzu.json.boolean(tab.zoomed), "tree": rinzu.json.array(
+                    children
+                )
+        }
+    );
+}
+
+fn encodeWindow(window: Window) throws(Error) -> rinzu.json.Value {
+    var children: List<rinzu.json.Value> = [];
+    for item in window.tabs {
+        children = rinzu.list.append(children, encodeTab(item));
+    }
+    let placement = window.placement;
+    return rinzu.json.object(
+        {
+            "placement": rinzu.json.object(
+                {
+                    "frame": encodeBox(placement.frame), "fullscreen": rinzu.json.boolean(
+                        placement.fullscreen
+                    ), "screen": rinzu.json.object(
+                        {
+                            "id": rinzu.json.intValue(placement.screen.id), "visible": encodeBox(
+                                placement.screen.visible
+                            )
+                        }
+                    )
+                }
+            ), "selected": rinzu.json.intValue(window.selected), "tabs": rinzu.json.array(children)
+        }
+    );
+}
+
+fn encode(snapshot: Snapshot) throws(Error) -> String {
+    var children: List<rinzu.json.Value> = [];
+    for item in snapshot.windows {
+        children = rinzu.list.append(children, encodeWindow(item));
+    }
+    validate(snapshot);
+    return rinzu.json.stringifyWithLimits(
+        rinzu.json.object(
+            {
+                "version": rinzu.json.intValue(snapshot.version), "windows": rinzu.json.array(children)
+            }
+        ),
+        {
+            maxOutputBytes = bytesLimit,
+            maxDepth = 12,
+            maxNodes = 4096
+        }
+    );
+}
+
+async fn read(path: String) throws(Error) -> Option<Snapshot> {
+    try {
+        return Option<Snapshot>.Some(value: decode(await rinzu.io.readText(path, bytesLimit)));
+    }
+    catch [problem: rinzu.io.FileOperationFailed, ...rest] {
+        if problem.payload.phase == rinzu.io.FilePhase.OpenFile()
+            && problem.payload.status == Option<Int>.Some(value: 2) {
+            return Option<Snapshot>.None();
+        }
+        rethrow [problem, ...rest];
+    }
+    catch errors {
+        rethrow errors;
+    }
+}
+
+export Screen;
+export Placement;
+export SavedNode;
+export Tab;
+export Window;
+export Snapshot;
+export windowLimit;
+export tabLimit;
+export paneLimit;
+export validRect;
+export nativeRect;
+export box;
+export screens;
+export screen;
+export fallbackScreen;
+export place;
+export nodeAt;
+export decode;
+export encode;
+export read;

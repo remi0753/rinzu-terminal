@@ -188,6 +188,24 @@ class Terminal {
         engine.state.captureClipboard = enabled;
     }
 
+    fn configureColors(self: Terminal, scheme: model.ColorScheme) -> Bool {
+        if rinzu.list.length(scheme.ansi) != 16 {
+            throw rinzu.error.create(1, "a terminal color scheme requires 16 ANSI colors");
+        }
+        for color in rinzu.list.concatAll([[scheme.foreground, scheme.background, scheme.cursor], scheme.ansi]) {
+            if color < 0 || color > 0xffffff {
+                throw rinzu.error.create(1, "terminal color is outside the RGB range");
+            }
+        }
+        let engine = self.engine();
+        return engine.state.configureColors(scheme);
+    }
+
+    fn windowTitle(self: Terminal) -> Option<String> {
+        let engine = self.engine();
+        return engine.state.windowTitle.value;
+    }
+
     fn identify(self: Terminal, identity: String) {
         let data = rinzu.string.encodeUtf8(identity);
         let length = rinzu.bytes.length(data);
@@ -762,6 +780,8 @@ fn test_full_width_scroll_preserves_paint_revision_and_marks_wire_damage() throw
 }
 
 export settings.Config;
+export model.ColorScheme;
+export model.defaultScheme;
 export InputModes;
 export settings.Stats;
 export model.Family;

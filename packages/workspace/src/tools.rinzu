@@ -1,0 +1,242 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.string;
+import "actions.rinzu" as actions;
+
+let commandFirst = 6100;
+
+let runCommand = 6200;
+
+let applySettings = 6201;
+
+let applyTab = 6202;
+
+enum Controls {
+    Commands(query: macos.TextField, buttons: List<macos.Button>),
+    Settings(editor: macos.TextView),
+    TabTitle(title: macos.TextField, color: macos.TextField)
+}
+
+class Tool {
+    const owner: macos.OwnedWindow,
+    const target: Int,
+    const controls: Controls,
+    const status: macos.Label,
+    matches: List<actions.Action>,
+    const registry: List<actions.Action>
+
+    fn filter(self: Tool, query: String) {
+        switch self.controls {
+            case Controls.Commands(field, buttons): {
+                let needle = lower(query);
+                self.matches = [];
+                for item in self.registry {
+                    if item.id != actions.palette
+                        && (
+                            needle == ""
+                                || rinzu.string.find(lower(item.title), needle, 0) != Option<Int>.None()
+                                || rinzu.string.find(item.name, needle, 0) != Option<Int>.None()
+                        ) {
+                        self.matches = rinzu.list.append(self.matches, item);
+                    }
+                }
+                var index = 0;
+                for button in buttons {
+                    switch rinzu.list.get(self.matches, index) {
+                        case Option.Some(item): {
+                            let title = button.setText(item.title);
+                            let visible = button.view.setHidden(false);
+                        }
+                        case Option.None: {
+                            let hidden = button.view.setHidden(true);
+                        }
+                    }
+                    index = index + 1;
+                }
+                var label = "";
+                if rinzu.list.length(self.matches) == 0 {
+                    label = "No matching commands.";
+                }
+                else if rinzu.list.length(self.matches) > index {
+                    label = "Type to narrow the results.";
+                }
+                self.message(label);
+            }
+            case Controls.Settings(editor): {}
+            case Controls.TabTitle(title, color): {}
+        }
+    }
+
+    fn command(self: Tool, slot: Int) -> Option<actions.Action> {
+        return rinzu.list.get(self.matches, slot);
+    }
+
+    fn message(self: Tool, message: String) {
+        let changed = self.status.setText(message);
+    }
+}
+
+fn lower(value: String) -> String {
+    return rinzu.string.decodeUtf8(rinzu.bytes.lowerAscii(rinzu.string.encodeUtf8(value)));
+}
+
+fn rect(x: Float, y: Float, width: Float, height: Float) -> macos.Rect {
+    return macos.Rect(x: x, y: y, width: width, height: height);
+}
+
+fn open(session: macos.Session, title: String, width: Float, height: Float, theme: Int) throws(Error)
+    -> macos.OwnedWindow {
+    let options = macos.WindowOptions.create(width, height);
+    options.visible = false;
+    options.style = macos.windowStyleTitled + macos.windowStyleClosable;
+    let owner = macos.OwnedWindow.open(session, title, options);
+    let group = owner.scope.window.setTabbingGroup(0);
+    let style = owner.scope.window.setTheme(theme);
+    return owner;
+}
+
+fn addLabel(scope: macos.UiScope, text: String, frame: macos.Rect) -> macos.Label {
+    let label = scope.label(text, frame);
+    let parent = scope.window.contentView();
+    let attached = parent.addSubview(label.view);
+    return label;
+}
+
+fn addButton(scope: macos.UiScope, text: String, frame: macos.Rect, action: Int) -> macos.Button {
+    let button = scope.button(text, frame, action);
+    let parent = scope.window.contentView();
+    let attached = parent.addSubview(button.view);
+    return button;
+}
+
+async fn commands(session: macos.Session, theme: Int, target: Int, registry: List<actions.Action>) throws(Error)
+    -> Tool {
+    let owner = open(session, "Command Palette", 440.0, 365.0, theme);
+    var adopted = false;
+    try {
+        let scope = owner.scope;
+        let query = scope.textField("", rect(18.0, 323.0, 404.0, 25.0), runCommand);
+        let hint = query.view.setAccessibility(
+            "Search commands",
+            "Press Return to run the first result",
+            "command-search"
+        );
+        let parent = scope.window.contentView();
+        let attached = parent.addSubview(query.view);
+        var buttons: List<macos.Button> = [];
+        var index = 0;
+        while index < 9 {
+            let button = addButton(
+                scope,
+                "",
+                rect(18.0, 285.0 - Float(index) * 30.0, 404.0, 26.0),
+                commandFirst + index
+            );
+            buttons = rinzu.list.append(buttons, button);
+            index = index + 1;
+        }
+        let status = addLabel(scope, "", rect(18.0, 8.0, 404.0, 18.0));
+        let tool = Tool(
+            owner: owner,
+            target: target,
+            controls: Controls.Commands(query: query, buttons: buttons),
+            status: status,
+            matches: [],
+            registry: registry
+        );
+        tool.filter("");
+        let shown = scope.window.show();
+        let focused = query.view.focus();
+        adopted = true;
+        return tool;
+    }
+    finally {
+        if !adopted {
+            let closed = await owner.close();
+        }
+    }
+}
+
+async fn editor(session: macos.Session, theme: Int, target: Int, source: String) throws(Error) -> Tool {
+    let owner = open(session, "Rinzu Terminal Settings", 680.0, 460.0, theme);
+    var adopted = false;
+    try {
+        let scope = owner.scope;
+        let scroll = scope.scrollView(rect(18.0, 63.0, 644.0, 354.0));
+        let options = macos.TextViewOptions.create();
+        options.allowsUndo = true;
+        let input = scope.textViewWithOptions(source, rect(0.0, 0.0, 644.0, 354.0), options);
+        let named = input.view.setAccessibility("Settings JSON", "", "settings-json");
+        let parent = scope.window.contentView();
+        let attached = parent.addSubview(scroll.view);
+        let document = scroll.setContent(input.view);
+        let label = addLabel(scope, "Settings JSON", rect(18.0, 426.0, 644.0, 20.0));
+        let reload = addButton(scope, "Reload from Disk", rect(18.0, 25.0, 142.0, 30.0), actions.reload);
+        let save = addButton(scope, "Save and Apply", rect(515.0, 25.0, 147.0, 30.0), applySettings);
+        let status = addLabel(scope, "", rect(18.0, 4.0, 644.0, 18.0));
+        let result = Tool(
+            owner: owner,
+            target: target,
+            controls: Controls.Settings(editor: input),
+            status: status,
+            matches: [],
+            registry: []
+        );
+        let shown = scope.window.show();
+        let focused = input.view.focus();
+        adopted = true;
+        return result;
+    }
+    finally {
+        if !adopted {
+            let closed = await owner.close();
+        }
+    }
+}
+
+async fn details(session: macos.Session, theme: Int, target: Int, name: String, rgb: String) throws(Error) -> Tool {
+    let owner = open(session, "Tab Title and Color", 390.0, 180.0, theme);
+    var adopted = false;
+    try {
+        let scope = owner.scope;
+        let parent = scope.window.contentView();
+        let titleLabel = addLabel(scope, "Title", rect(18.0, 146.0, 350.0, 19.0));
+        let title = scope.textField(name, rect(18.0, 120.0, 354.0, 23.0), applyTab);
+        let titleName = title.view.setAccessibility("Tab title", "Leave empty to follow the shell title", "tab-title");
+        let titleAttached = parent.addSubview(title.view);
+        let colorLabel = addLabel(scope, "Color (#rrggbb)", rect(18.0, 92.0, 350.0, 19.0));
+        let color = scope.textField(rgb, rect(18.0, 66.0, 354.0, 23.0), applyTab);
+        let colorName = color.view.setAccessibility("Tab color", "Leave empty to clear the color", "tab-color");
+        let colorAttached = parent.addSubview(color.view);
+        let apply = addButton(scope, "Apply", rect(274.0, 27.0, 98.0, 29.0), applyTab);
+        let status = addLabel(scope, "", rect(18.0, 5.0, 354.0, 18.0));
+        let tool = Tool(
+            owner: owner,
+            target: target,
+            controls: Controls.TabTitle(title: title, color: color),
+            status: status,
+            matches: [],
+            registry: []
+        );
+        let shown = scope.window.show();
+        let focused = title.view.focus();
+        adopted = true;
+        return tool;
+    }
+    finally {
+        if !adopted {
+            let closed = await owner.close();
+        }
+    }
+}
+
+export Controls;
+export Tool;
+export commands;
+export editor;
+export details;
+export commandFirst;
+export runCommand;
+export applySettings;
+export applyTab;

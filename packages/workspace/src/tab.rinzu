@@ -1,0 +1,392 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.map;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.string;
+import rinzu_terminal.vt as vt;
+import rinzu_terminal.desktop as terminal;
+import "layout.rinzu" as layout;
+import "settings.rinzu" as settings;
+import "state.rinzu" as state;
+
+fn minimumCells(grid: terminal.Grid) -> layout.Extent {
+    return {
+        width = layout.maximum(132.0, 24.0 + 2.0 * grid.inset + 12.0 * grid.width),
+        height = layout.maximum(112.0, 40.0 + 2.0 * grid.inset + 4.0 * grid.height)
+    };
+}
+
+class Tab {
+    const owner: macos.OwnedWindow,
+    const id: Int,
+    const window: macos.Window,
+    const content: macos.View,
+    const contentId: Int,
+    const tree: layout.Tree,
+    panes: Map<Int, terminal.Pane>,
+    private dividers: Map<Int, macos.View>,
+    private positions: List<layout.Placement>,
+    group: Int,
+    focused: Int,
+    zoomed: Bool,
+    selected: Bool,
+    closing: Bool,
+    title: String,
+    color: Int,
+    private projectedTitle: String
+
+    fn create(owner: macos.OwnedWindow, group: Int) -> Tab {
+        let scope = owner.scope;
+        let content = scope.window.contentView();
+        return Tab(
+            owner: owner,
+            id: scope.windowId,
+            window: scope.window,
+            content: content,
+            contentId: content.identity(),
+            tree: layout.Tree.create(),
+            panes: {},
+            dividers: {},
+            positions: [],
+            group: group,
+            focused: 0,
+            zoomed: false,
+            selected: false,
+            closing: false,
+            title: "",
+            color: -1,
+            projectedTitle: ""
+        );
+    }
+
+    fn pane(self: Tab, id: Int) -> Option<terminal.Pane> {
+        return rinzu.map.get(self.panes, id);
+    }
+
+    fn terminal(self: Tab, id: Int) -> terminal.Pane {
+        switch self.pane(id) {
+            case Option.Some(pane): {
+                return pane;
+            }
+            case Option.None: {
+                throw error(1, "the target pane has closed");
+            }
+        }
+    }
+
+    fn current(self: Tab) -> terminal.Pane {
+        return self.terminal(self.focused);
+    }
+
+    fn adopt(self: Tab, pane: terminal.Pane) {
+        let id = pane.viewId;
+        self.panes = rinzu.map.insert(self.panes, id, pane);
+        self.tree.leaf(id, minimumCells(pane.grid()));
+    }
+
+    fn addDivider(self: Tab, columns: Bool) -> Int {
+        let view = self.window.divider(columns);
+        var adopted = false;
+        try {
+            let attached = self.content.addSubview(view);
+            let id = view.identity();
+            self.dividers = rinzu.map.insert(self.dividers, id, view);
+            adopted = true;
+            return id;
+        }
+        finally {
+            if !adopted {
+                let removed = view.destroy();
+            }
+        }
+    }
+
+    fn divider(self: Tab, id: Int) -> macos.View {
+        switch rinzu.map.get(self.dividers, id) {
+            case Option.Some(view): {
+                return view;
+            }
+            case Option.None: {
+                throw error(1, "unknown split divider");
+            }
+        }
+    }
+
+    fn remove(self: Tab, id: Int) {
+        let divider = self.tree.remove(id);
+        let view = self.divider(divider);
+        let removed = view.destroy();
+        self.dividers = rinzu.map.remove(self.dividers, divider);
+        self.panes = rinzu.map.remove(self.panes, id);
+        if self.focused == id {
+            let leaves = self.tree.leaves();
+            switch rinzu.list.get(leaves, 0) {
+                case Option.Some(next): {
+                    self.focused = next.id;
+                }
+                case Option.None: {
+                    throw error(1, "split tree lost its final pane");
+                }
+            }
+        }
+    }
+
+    fn bounds(self: Tab) -> layout.Box {
+        let frame = self.content.frame();
+        return {
+            x = 0.0,
+            y = 0.0,
+            width = frame.width,
+            height = frame.height
+        };
+    }
+
+    fn paneBounds(self: Tab, id: Int) -> layout.Box {
+        for item in self.positions {
+            if item.id == id && item.leaf {
+                return item.bounds;
+            }
+        }
+        return self.bounds();
+    }
+
+    fn fit(self: Tab) {
+        if self.closing || self.tree.root == 0 {
+            return;
+        }
+        self.fitBounds(self.bounds());
+    }
+
+    fn fitBounds(self: Tab, bounds: layout.Box) throws(Error) {
+        if self.closing || self.tree.root == 0 {
+            return;
+        }
+        self.positions = self.tree.project(self.tree.root, bounds);
+        for item in self.positions {
+            if item.leaf {
+                let pane = self.terminal(item.id);
+                let focused = item.id == self.focused;
+                let hidden = self.zoomed && !focused;
+                pane.selectForPresentation(self.selected && focused, hidden);
+                if !hidden && self.selected {
+                    var rect = item.bounds;
+                    if self.zoomed {
+                        rect = bounds;
+                    }
+                    pane.place(state.nativeRect(rect));
+                }
+            }
+            else {
+                let divider = self.divider(item.id);
+                let wasHidden = divider.isHidden();
+                if wasHidden != self.zoomed {
+                    let changed = divider.setHidden(self.zoomed);
+                }
+                if !self.zoomed && self.selected {
+                    let resized = divider.setFrame(state.nativeRect(item.bounds));
+                }
+            }
+        }
+    }
+
+    fn minimum(self: Tab, screen: state.Screen) {
+        let space = self.tree.extent(self.tree.root);
+        let width = layout.minimum(layout.maximum(360.0, space.width), screen.visible.width);
+        let height = layout.minimum(
+            layout.maximum(220.0, space.height),
+            layout.maximum(96.0, screen.visible.height - 60.0)
+        );
+        let applied = self.window.setMinimumContentSize(width, height);
+    }
+
+    fn focus(self: Tab, id: Int, nativeState: Bool) {
+        let pane = self.terminal(id);
+        if self.focused != id {
+            self.focused = id;
+            self.fit();
+        }
+        if nativeState && self.selected {
+            let focused = pane.output.view.focus();
+        }
+        self.projectTitle();
+    }
+
+    fn directional(self: Tab, x: Int, y: Int) {
+        let id = layout.neighbor(self.positions, self.paneBounds(self.focused), x, y, self.focused);
+        if id != 0 {
+            self.focus(id, true);
+        }
+    }
+
+    fn drag(self: Tab, view: Int, x: Float, y: Float) {
+        if self.zoomed || !self.selected {
+            return;
+        }
+        for item in self.positions {
+            if !item.leaf && item.id == view {
+                if self.tree.drag(item, x, y) {
+                    self.fit();
+                }
+                return;
+            }
+        }
+    }
+
+    fn scheme(self: Tab, config: settings.Settings) -> vt.ColorScheme {
+        if self.window.effectiveTheme() == macos.themeLight {
+            return config.light;
+        }
+        return config.dark;
+    }
+
+    fn projectColors(self: Tab, config: settings.Settings) {
+        let palette = self.scheme(config);
+        for entry in rinzu.map.entries(self.panes) {
+            entry.value.presentColors(palette);
+        }
+    }
+
+    fn projectTitle(self: Tab) {
+        if self.closing || self.focused == 0 {
+            return;
+        }
+        var title = self.title;
+        if title == "" {
+            let pane = self.current();
+            switch pane.tabTitle() {
+                case Option.Some(text): {
+                    if settings.plain(text, 128) {
+                        title = text;
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+        if title == "" {
+            title = "Rinzu Terminal";
+        }
+        if title != self.projectedTitle {
+            let changed = self.window.setTitle(title);
+            self.projectedTitle = title;
+        }
+    }
+
+    fn metadata(self: Tab, title: String, color: Int) {
+        if !settings.plain(title, 128) {
+            throw error(1, "tab title is too long or contains control characters");
+        }
+        if color != self.color {
+            let applied = self.window.setTabColor(color);
+            self.color = color;
+        }
+        self.title = title;
+        self.projectTitle();
+    }
+
+    fn cwd(self: Tab, pane: terminal.Pane) throws(Error) -> String {
+        switch pane.processSnapshot() {
+            case Option.Some(process): {
+                // The PTY observes the owning shell's kernel cwd.
+                switch process.cwd {
+                    case Option.Some(bytes): {
+                        try {
+                            let path = rinzu.string.decodeUtf8(bytes);
+                            if settings.absolute(path) && self.owner.scope.session.directory(path, false) {
+                                return path;
+                            }
+                        }
+                        catch errors {}
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        if settings.absolute(pane.launchCwd) && self.owner.scope.session.directory(pane.launchCwd, false) {
+            return pane.launchCwd;
+        }
+        return "";
+    }
+
+    fn snapshot(self: Tab) throws(Error) -> state.Tab {
+        var tree: List<state.SavedNode> = [];
+        var focus = 0;
+        var index = 0;
+        for node in self.tree.order(self.tree.root) {
+            if node.leaf() {
+                if node.id == self.focused {
+                    focus = index;
+                }
+                tree = rinzu.list.append(
+                    tree,
+                    {
+                        kind = "pane",
+                        ratio = 0.0,
+                        cwd = self.cwd(self.terminal(node.id))
+                    }
+                );
+                index = index + 1;
+            }
+            else {
+                var kind = "rows";
+                if node.columns {
+                    kind = "columns";
+                }
+                tree = rinzu.list.append(
+                    tree,
+                    {
+                        kind = kind,
+                        ratio = node.fraction,
+                        cwd = ""
+                    }
+                );
+            }
+        }
+        return {
+            title = self.title,
+            color = self.color,
+            focused = focus,
+            zoomed = self.zoomed,
+            tree = tree
+        };
+    }
+
+    fn stop(self: Tab) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        for entry in rinzu.map.entries(self.panes) {
+            try {
+                entry.value.stop();
+            }
+            catch [problem: Error, ...rest] {
+                let diagnostic = rinzu.process.writeErrorLine(f"Could not stop a pane: {problem.message}");
+            }
+        }
+    }
+
+    async fn close(self: Tab) throws(Error) {
+        self.stop();
+        try {
+            for entry in rinzu.map.entries(self.panes) {
+                try {
+                    await entry.value.close();
+                }
+                catch [problem: Error, ...rest] {
+                    let diagnostic = rinzu.process.writeErrorLine(f"Could not settle a pane: {problem.message}");
+                }
+            }
+        }
+        finally {
+            let released = await self.owner.close();
+            self.panes = {};
+            self.dividers = {};
+            self.positions = [];
+        }
+    }
+}
+
+export Tab;
+export minimumCells;

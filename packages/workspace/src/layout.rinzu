@@ -1,0 +1,481 @@
+import rinzu.list;
+import rinzu.map;
+
+let dividerPoints = 7;
+
+let paneLimit = 16;
+
+let depthLimit = 12;
+
+type Box = {
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float
+};
+
+type Extent = { width: Float, height: Float };
+
+type Placement = {
+    id: Int,
+    leaf: Bool,
+    bounds: Box,
+    parent: Box
+};
+
+type Measure = {
+    width: Float,
+    height: Float,
+    columns: Int,
+    rows: Int
+};
+
+type Children = {
+    first: Box,
+    second: Box,
+    divider: Box
+};
+
+class Node {
+    const id: Int,
+    const columns: Bool,
+    fraction: Float,
+    first: Int,
+    second: Int,
+    const minimum: Extent
+
+    fn leaf(self: Node) -> Bool {
+        return self.first == 0;
+    }
+}
+
+fn maximum(first: Float, second: Float) -> Float {
+    if first >= second {
+        return first;
+    }
+    return second;
+}
+
+fn minimum(first: Float, second: Float) -> Float {
+    if first <= second {
+        return first;
+    }
+    return second;
+}
+
+fn clamp(value: Float, lower: Float, upper: Float) -> Float {
+    return minimum(maximum(value, lower), upper);
+}
+
+class Tree {
+    root: Int,
+    private nodes: Map<Int, Node>,
+    private measures: Map<Int, Measure>
+
+    fn create() -> Tree {
+        return Tree(root: 0, nodes: {}, measures: {});
+    }
+
+    fn node(self: Tree, id: Int) throws(Error) -> Node {
+        switch rinzu.map.get(self.nodes, id) {
+            case Option.Some(node): {
+                return node;
+            }
+            case Option.None: {
+                throw error(1, "unknown split tree node");
+            }
+        }
+    }
+
+    fn leaf(self: Tree, id: Int, extent: Extent) {
+        self.measures = {};
+        self.nodes = rinzu.map.insert(
+            self.nodes,
+            id,
+            Node(id: id, columns: false, fraction: 0.0, first: 0, second: 0, minimum: extent)
+        );
+    }
+
+    fn updateMinimum(self: Tree, id: Int, extent: Extent) {
+        self.leaf(id, extent);
+    }
+
+    fn branch(self: Tree, id: Int, columns: Bool, fraction: Float, first: Int, second: Int) {
+        self.measures = {};
+        self.nodes = rinzu.map.insert(
+            self.nodes,
+            id,
+            Node(
+                id: id,
+                columns: columns,
+                fraction: fraction,
+                first: first,
+                second: second,
+                minimum: { width = 0.0, height = 0.0 }
+            )
+        );
+    }
+
+    private fn parent(self: Tree, id: Int) -> Option<Node> {
+        for entry in rinzu.map.entries(self.nodes) {
+            let candidate = entry.value;
+            if candidate.first == id || candidate.second == id {
+                return Option<Node>.Some(value: candidate);
+            }
+        }
+        return Option<Node>.None();
+    }
+
+    fn depth(self: Tree, id: Int) -> Int {
+        var cursor = id;
+        var level = 0;
+        while cursor != self.root {
+            switch self.parent(cursor) {
+                case Option.Some(parent): {
+                    cursor = parent.id;
+                    level = level + 1;
+                }
+                case Option.None: {
+                    return level;
+                }
+            }
+        }
+        return level;
+    }
+
+    private fn replace(self: Tree, old: Int, next: Int) {
+        switch self.parent(old) {
+            case Option.Some(parent): {
+                if parent.first == old {
+                    parent.first = next;
+                }
+                else {
+                    parent.second = next;
+                }
+            }
+            case Option.None: {
+                self.root = next;
+            }
+        }
+    }
+
+    fn split(self: Tree, old: Int, newPane: Int, divider: Int, columns: Bool) {
+        self.replace(old, divider);
+        self.branch(divider, columns, 0.5, old, newPane);
+    }
+
+    /// Remove a leaf and its redundant divider, returning the divider identity.
+    fn remove(self: Tree, id: Int) throws(Error) -> Int {
+        switch self.parent(id) {
+            case Option.Some(parent): {
+                var sibling = parent.first;
+                if sibling == id {
+                    sibling = parent.second;
+                }
+                self.replace(parent.id, sibling);
+                self.nodes = rinzu.map.remove(self.nodes, id);
+                self.nodes = rinzu.map.remove(self.nodes, parent.id);
+                self.measures = {};
+                return parent.id;
+            }
+            case Option.None: {
+                throw error(1, "the only pane belongs to tab close");
+            }
+        }
+    }
+
+    fn extent(self: Tree, id: Int) throws(Error) -> Extent {
+        self.measure();
+        let value = measureAt(self.measures, id);
+        return {
+            width = value.width,
+            height = value.height
+        };
+    }
+
+    fn equalize(self: Tree) throws(Error) {
+        self.measure();
+        for node in self.order(self.root) {
+            if !node.leaf() {
+                let a = measureAt(self.measures, node.first);
+                let b = measureAt(self.measures, node.second);
+                var first = a.rows;
+                var second = b.rows;
+                if node.columns {
+                    first = a.columns;
+                    second = b.columns;
+                }
+                node.fraction = clamp(Float(first) / Float(first + second), 0.05, 0.95);
+            }
+        }
+    }
+
+    fn order(self: Tree, id: Int) throws(Error) -> List<Node> {
+        var pending = [id];
+        var result: List<Node> = [];
+        while rinzu.list.length(pending) != 0 {
+            let index = rinzu.list.length(pending) - 1;
+            switch rinzu.list.get(pending, index) {
+                case Option.Some(key): {
+                    let node = self.node(key);
+                    result = rinzu.list.append(result, node);
+                    switch rinzu.list.remove(pending, index) {
+                        case Option.Some(rest): {
+                            pending = rest;
+                        }
+                        case Option.None: {
+                            throw error(1, "missing split traversal entry");
+                        }
+                    }
+                    if !node.leaf() {
+                        pending = rinzu.list.append(pending, node.second);
+                        pending = rinzu.list.append(pending, node.first);
+                    }
+                }
+                case Option.None: {
+                    throw error(1, "missing split node");
+                }
+            }
+        }
+        return result;
+    }
+
+    fn leaves(self: Tree) throws(Error) -> List<Node> {
+        var result: List<Node> = [];
+        for node in self.order(self.root) {
+            if node.leaf() {
+                result = rinzu.list.append(result, node);
+            }
+        }
+        return result;
+    }
+
+    /// Compute minima from leaves to root once per topology or font change.
+    private fn measure(self: Tree) throws(Error) {
+        if rinzu.map.length(self.measures) != 0 {
+            return;
+        }
+        let nodes = self.order(self.root);
+        var result: Map<Int, Measure> = {};
+        var index = rinzu.list.length(nodes);
+        while index > 0 {
+            index = index - 1;
+            switch rinzu.list.get(nodes, index) {
+                case Option.Some(node): {
+                    var measurement: Measure = {
+                        width = node.minimum.width,
+                        height = node.minimum.height,
+                        columns = 1,
+                        rows = 1
+                    };
+                    if !node.leaf() {
+                        let left = measureAt(result, node.first);
+                        let right = measureAt(result, node.second);
+                        measurement = measureSplit(left, right, node.columns);
+                    }
+                    result = rinzu.map.insert(result, node.id, measurement);
+                }
+                case Option.None: {
+                    throw error(1, "missing split measurement");
+                }
+            }
+        }
+        self.measures = result;
+    }
+
+    fn project(self: Tree, id: Int, bounds: Box) throws(Error) -> List<Placement> {
+        self.measure();
+        let nodes = self.order(id);
+        var frames: Map<Int, Box> = {};
+        frames = rinzu.map.insert(frames, id, bounds);
+        var result: List<Placement> = [];
+        for node in nodes {
+            let rect = boxAt(frames, node.id);
+            if node.leaf() {
+                result = rinzu.list.append(
+                    result,
+                    {
+                        id = node.id,
+                        leaf = true,
+                        bounds = rect,
+                        parent = rect
+                    }
+                );
+            }
+            else {
+                let first = measureAt(self.measures, node.first);
+                let second = measureAt(self.measures, node.second);
+                let children = divide(rect, node, first, second);
+                frames = rinzu.map.insert(frames, node.first, children.first);
+                frames = rinzu.map.insert(frames, node.second, children.second);
+                result = rinzu.list.append(
+                    result,
+                    {
+                        id = node.id,
+                        leaf = false,
+                        bounds = children.divider,
+                        parent = rect
+                    }
+                );
+            }
+        }
+        return result;
+    }
+
+    fn drag(self: Tree, placement: Placement, x: Float, y: Float) -> Bool {
+        let node = self.node(placement.id);
+        let bounds = placement.parent;
+        var available = bounds.height - Float(dividerPoints);
+        var offset = bounds.y + bounds.height - y - Float(dividerPoints) / 2.0;
+        if node.columns {
+            available = bounds.width - Float(dividerPoints);
+            offset = x - bounds.x - Float(dividerPoints) / 2.0;
+        }
+        if available <= 0.0 {
+            return false;
+        }
+        let next = clamp(offset / available, 0.05, 0.95);
+        if next == node.fraction {
+            return false;
+        }
+        node.fraction = next;
+        return true;
+    }
+}
+
+fn measureAt(measures: Map<Int, Measure>, id: Int) throws(Error) -> Measure {
+    switch rinzu.map.get(measures, id) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "missing measured split");
+        }
+    }
+}
+
+fn boxAt(frames: Map<Int, Box>, id: Int) throws(Error) -> Box {
+    switch rinzu.map.get(frames, id) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "missing projected split frame");
+        }
+    }
+}
+
+fn larger(first: Int, second: Int) -> Int {
+    if first > second {
+        return first;
+    }
+    return second;
+}
+
+fn measureSplit(first: Measure, second: Measure, columns: Bool) -> Measure {
+    if columns {
+        return {
+            width = first.width + Float(dividerPoints) + second.width,
+            height = maximum(first.height, second.height),
+            columns = first.columns + second.columns,
+            rows = larger(first.rows, second.rows)
+        };
+    }
+    return {
+        width = maximum(first.width, second.width),
+        height = first.height + Float(dividerPoints) + second.height,
+        columns = larger(first.columns, second.columns),
+        rows = first.rows + second.rows
+    };
+}
+
+fn divide(bounds: Box, node: Node, first: Measure, second: Measure) -> Children {
+    let gap = Float(dividerPoints);
+    if node.columns {
+        let width = maximum(0.0, bounds.width - gap);
+        let left = partition(width, node.fraction, first.width, second.width);
+        return {
+            first = { ...bounds, width = left },
+            second = {
+                ...bounds,
+                x = bounds.x + left + gap,
+                width = width - left
+            },
+            divider = {
+                ...bounds,
+                x = bounds.x + left,
+                width = gap
+            }
+        };
+    }
+    let height = maximum(0.0, bounds.height - gap);
+    let top = partition(height, node.fraction, first.height, second.height);
+    return {
+        first = {
+            ...bounds,
+            y = bounds.y + height - top + gap,
+            height = top
+        },
+        second = { ...bounds, height = height - top },
+        divider = {
+            ...bounds,
+            y = bounds.y + height - top,
+            height = gap
+        }
+    };
+}
+
+fn partition(available: Float, fraction: Float, first: Float, second: Float) -> Float {
+    if available >= first + second {
+        return clamp(available * fraction, first, available - second);
+    }
+    return available * first / (first + second);
+}
+
+/// Prefer a pane sharing the current edge, then the closest center on that edge.
+fn neighbor(placements: List<Placement>, origin: Box, dx: Int, dy: Int, excluded: Int) -> Int {
+    var nearest = 0;
+    var distance = 1.0e20;
+    let x = origin.x + origin.width / 2.0;
+    let y = origin.y + origin.height / 2.0;
+    for candidate in placements {
+        if !candidate.leaf || candidate.id == excluded {
+            continue;
+        }
+        let rect = candidate.bounds;
+        var primary = (rect.x + rect.width / 2.0 - x) * Float(dx);
+        var secondary = absolute(rect.y + rect.height / 2.0 - y);
+        var overlap = minimum(origin.y + origin.height, rect.y + rect.height) - maximum(origin.y, rect.y);
+        if dy != 0 {
+            primary = (rect.y + rect.height / 2.0 - y) * Float(dy);
+            secondary = absolute(rect.x + rect.width / 2.0 - x);
+            overlap = minimum(origin.x + origin.width, rect.x + rect.width) - maximum(origin.x, rect.x);
+        }
+        if primary <= 0.0 {
+            continue;
+        }
+        let score = primary + secondary * 2.0 + maximum(0.0, -overlap) * 8.0;
+        if score < distance {
+            nearest = candidate.id;
+            distance = score;
+        }
+    }
+    return nearest;
+}
+
+fn absolute(value: Float) -> Float {
+    return maximum(value, -value);
+}
+
+export Box;
+export Extent;
+export Placement;
+export Node;
+export Tree;
+export paneLimit;
+export depthLimit;
+export dividerPoints;
+export maximum;
+export minimum;
+export clamp;
+export neighbor;

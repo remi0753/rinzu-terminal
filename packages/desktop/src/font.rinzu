@@ -1,0 +1,6 @@
+import "font-configuration.rinzu" as configuration;
+
+export configuration.FontConfiguration;
+export configuration.defaults;
+export configuration.equal;
+export configuration.parse;

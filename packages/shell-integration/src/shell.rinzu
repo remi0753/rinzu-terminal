@@ -384,10 +384,27 @@ async fn installTerminfo(root: String, home: String) throws(Error) -> Option<Str
     }
 }
 
-async fn launch(resourceRoot: String, inherited: Option<ByteArray>, rows: Int, columns: Int) throws(Error) -> Plan {
+class LaunchDefaults {
+    const environment: Environment,
+    const home: String,
+    const resources: String,
+    const verified: Bool
+
+    fn plan(self: LaunchDefaults, cwd: String, shell: Option<String>, rows: Int, columns: Int) -> Plan {
+        var entries = self.environment;
+        switch shell {
+            case Option.Some(executable): {
+                entries = put(entries, "SHELL", executable);
+            }
+            case Option.None: {}
+        }
+        return plan(entries, self.resources, cwd, rows, columns, self.verified);
+    }
+}
+
+async fn prepare(resourceRoot: String) throws(Error) -> LaunchDefaults {
     var entries = inheritedEnvironment();
     let home = value(entries, "HOME", "/");
-    let cwd = await workingDirectory(home, inherited);
     let root = f"{resourceRoot}/assets";
     var verified = false;
     try {
@@ -405,9 +422,17 @@ async fn launch(resourceRoot: String, inherited: Option<ByteArray>, rows: Int, c
         }
         catch [rest: Error, ...others] {}
     }
-    return plan(entries, f"{root}/shell-integration", cwd, rows, columns, verified);
+    return LaunchDefaults(environment: entries, home: home, resources: f"{root}/shell-integration", verified: verified);
 }
 
+async fn launch(resourceRoot: String, inherited: Option<ByteArray>, rows: Int, columns: Int) throws(Error) -> Plan {
+    let defaults = await prepare(resourceRoot);
+    let cwd = await workingDirectory(defaults.home, inherited);
+    return defaults.plan(cwd, Option<String>.None(), rows, columns);
+}
+
+export LaunchDefaults;
+export prepare;
 export Environment;
 export Result;
 export Plan;

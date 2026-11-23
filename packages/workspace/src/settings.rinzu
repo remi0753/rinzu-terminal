@@ -1,0 +1,535 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.json;
+import rinzu.list;
+import rinzu.map;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.string;
+import rinzu_terminal.vt as vt;
+import "actions.rinzu" as actions;
+import rinzu_terminal.desktop.font as fonts;
+
+let documentLimit = 65536;
+
+let emptyDocument = "{\n  \"version\": 1\n}\n";
+
+type Settings = {
+    font: fonts.FontConfiguration,
+    appearance: Int,
+    light: vt.ColorScheme,
+    dark: vt.ColorScheme,
+    history: Int,
+    shell: Option<String>,
+    width: Int,
+    height: Int,
+    restore: Bool,
+    registry: List<actions.Action>
+};
+
+type Launch = {
+    path: String,
+    required: Bool,
+    statePath: String,
+    overlays: List<String>
+};
+
+class Includes {
+    count: Int,
+    bytes: Int
+}
+
+fn plain(value: String, maximum: Int) -> Bool {
+    let data = rinzu.string.encodeUtf8(value);
+    let controls = rinzu.bytes.from(
+        b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
+    );
+    if rinzu.bytes.length(data) > maximum || rinzu.bytes.containsAny(data, controls) {
+        return false;
+    }
+    for mark in [
+        "\u{061c}",
+        "\u{200e}",
+        "\u{200f}",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{202a}",
+        "\u{202b}",
+        "\u{202c}",
+        "\u{202d}",
+        "\u{202e}",
+        "\u{2066}",
+        "\u{2067}",
+        "\u{2068}",
+        "\u{2069}"
+    ] {
+        if rinzu.string.find(value, mark, 0) != Option<Int>.None() {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn absolute(value: String) -> Bool {
+    return rinzu.string.get(value, 0) == Option<String>.Some(value: "/") && plain(value, 4096);
+}
+
+fn directoryOf(path: String) -> String {
+    let parts = rinzu.string.split(path, "/");
+    var parent = "";
+    var index = 1;
+    while index + 1 < rinzu.list.length(parts) {
+        parent = f"{parent}/{part(parts, index)}";
+        index = index + 1;
+    }
+    if parent == "" {
+        return "/";
+    }
+    return parent;
+}
+
+fn part(values: List<String>, index: Int) -> String {
+    switch rinzu.list.get(values, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "missing command-line value");
+        }
+    }
+}
+
+fn normalized(path: String, directory: String) -> String {
+    if path == "" || !plain(path, 4096) {
+        throw error(1, "invalid settings path");
+    }
+    var combined = path;
+    if !absolute(path) {
+        combined = f"{directory}/{path}";
+    }
+    if !absolute(combined) {
+        throw error(1, "settings path must resolve to an absolute path");
+    }
+    var parts: List<String> = [];
+    for value in rinzu.string.split(combined, "/") {
+        if value == ".." {
+            switch rinzu.list.remove(parts, rinzu.list.length(parts) - 1) {
+                case Option.Some(remaining): {
+                    parts = remaining;
+                }
+                case Option.None: {}
+            }
+        }
+        else if value != "" && value != "." {
+            parts = rinzu.list.append(parts, value);
+        }
+    }
+    var result = "";
+    for value in parts {
+        result = f"{result}/{value}";
+    }
+    if result == "" {
+        return "/";
+    }
+    return result;
+}
+
+fn startup(arguments: List<String>) throws(Error) -> Launch {
+    let home = rinzu.process.setting("HOME", "/");
+    let directory = f"{home}/Library/Application Support/Rinzu Terminal";
+    let cwd = rinzu.process.setting("PWD", home);
+    var statePath = normalized(rinzu.process.setting("RINZU_TERMINAL_STATE", f"{directory}/workspace.json"), cwd);
+    var path = f"{directory}/settings.json";
+    var required = false;
+    var overlays: List<String> = [];
+    var index = 0;
+    while index < rinzu.list.length(arguments) {
+        let key = part(arguments, index);
+        if key == "--no-restore" {
+            overlays = rinzu.list.append(overlays, "{\"restore\":false}");
+        }
+        else if key == "--config" || key == "--state" || key == "--set" {
+            index = index + 1;
+            let value = part(arguments, index);
+            if key == "--config" {
+                path = value;
+                required = true;
+            }
+            else if key == "--state" {
+                statePath = normalized(value, cwd);
+            }
+            else {
+                if rinzu.list.length(overlays) >= 16 {
+                    throw error(1, "too many settings overrides");
+                }
+                overlays = rinzu.list.append(overlays, value);
+            }
+        }
+        else {
+            throw error(1, "use --config FILE, --state FILE, --set JSON or --no-restore");
+        }
+        index = index + 1;
+    }
+    let configPath = normalized(path, cwd);
+    if configPath == statePath {
+        throw error(1, "settings and workspace paths must be distinct");
+    }
+    return {
+        path = configPath,
+        required = required,
+        statePath = statePath,
+        overlays = overlays
+    };
+}
+
+fn defaults() -> Settings {
+    let dark = vt.defaultScheme();
+    let light: vt.ColorScheme = {
+        foreground = 0x24272c,
+        background = 0xf5f5f7,
+        cursor = 0x24272c,
+        ansi = [
+            0x24272c,
+            0x9b2626,
+            0x2b651c,
+            0x775500,
+            0x234d99,
+            0x8a2a82,
+            0x176972,
+            0x484c54,
+            0x60656e,
+            0xb33030,
+            0x367823,
+            0x8a6200,
+            0x315dab,
+            0x963795,
+            0x237781,
+            0x676c76
+        ]
+    };
+    return {
+        font = fonts.defaults(),
+        appearance = macos.themeSystem,
+        light = light,
+        dark = dark,
+        history = 10000,
+        shell = Option<String>.None(),
+        width = 720,
+        height = 468,
+        restore = true,
+        registry = actions.configured([])
+    };
+}
+
+fn getField(value: rinzu.json.Value, name: String) -> rinzu.json.Value {
+    switch rinzu.json.field(value, name) {
+        case Option.Some(field): {
+            return field;
+        }
+        case Option.None: {
+            throw error(1, f"missing field {name}");
+        }
+    }
+}
+
+fn parse(source: String) throws(Error) -> rinzu.json.Value {
+    return rinzu.json.parseStringWithLimits(
+        source,
+        {
+            maxInputBytes = documentLimit,
+            maxDepth = 12,
+            maxNodes = 4096
+        }
+    );
+}
+
+fn color(text: String) -> Int {
+    if rinzu.string.length(text) != 7 || rinzu.string.get(text, 0) != Option<String>.Some(value: "#") {
+        throw error(1, "expected an RGB color in #rrggbb form");
+    }
+    let lower = rinzu.string.decodeUtf8(rinzu.bytes.lowerAscii(rinzu.string.encodeUtf8(text)));
+    var result = 0;
+    var index = 1;
+    while index < 7 {
+        switch rinzu.string.get(lower, index) {
+            case Option.Some(digit): {
+                switch rinzu.string.find("0123456789abcdef", digit, 0) {
+                    case Option.Some(value): {
+                        result = result * 16 + value;
+                    }
+                    case Option.None: {
+                        throw error(1, "invalid hexadecimal color");
+                    }
+                }
+            }
+            case Option.None: {
+                throw error(1, "incomplete RGB color");
+            }
+        }
+        index = index + 1;
+    }
+    return result;
+}
+
+fn colorText(rgb: Int) -> String {
+    let digits = "0123456789abcdef";
+    var number = rgb;
+    var result = "";
+    var index = 0;
+    while index < 6 {
+        switch rinzu.string.get(digits, number % 16) {
+            case Option.Some(digit): {
+                result = f"{digit}{result}";
+            }
+            case Option.None: {
+                throw error(1, "invalid tab color");
+            }
+        }
+        number = number / 16;
+        index = index + 1;
+    }
+    return f"#{result}";
+}
+
+fn colors(base: vt.ColorScheme, value: rinzu.json.Value) throws(Error) -> vt.ColorScheme {
+    var result = base;
+    var index = 0;
+    while index < rinzu.json.objectLength(value) {
+        switch rinzu.json.entryAt(value, index) {
+            case Option.Some(field): {
+                if field.key == "foreground" {
+                    result = {
+                        ...result,
+                        foreground = color(rinzu.json.asString(field.value))
+                    };
+                }
+                else if field.key == "background" {
+                    result = {
+                        ...result,
+                        background = color(rinzu.json.asString(field.value))
+                    };
+                }
+                else if field.key == "cursor" {
+                    result = {
+                        ...result,
+                        cursor = color(rinzu.json.asString(field.value))
+                    };
+                }
+                else if field.key == "ansi" {
+                    let ansi = rinzu.json.parseStringWithTy<List<String>>(rinzu.json.stringify(field.value));
+                    if rinzu.list.length(ansi) != 16 {
+                        throw error(1, "palette must supply 16 ANSI colors");
+                    }
+                    var entries: List<Int> = [];
+                    for entry in ansi {
+                        entries = rinzu.list.append(entries, color(entry));
+                    }
+                    result = { ...result, ansi = entries };
+                }
+                else {
+                    throw error(1, f"unknown palette setting {field.key}");
+                }
+            }
+            case Option.None: {}
+        }
+        index = index + 1;
+    }
+    return result;
+}
+
+fn range(value: rinzu.json.Value, minimum: Int, maximum: Int, key: String) throws(Error) -> Int {
+    let number = rinzu.json.asInt(value);
+    if number < minimum || number > maximum {
+        throw error(1, f"{key} must be between {minimum} and {maximum}");
+    }
+    return number;
+}
+
+fn merge(base: Settings, document: rinzu.json.Value, file: Bool) throws(Error) -> Settings {
+    if file && rinzu.json.asInt(getField(document, "version")) != 1 {
+        throw error(1, "unsupported settings version");
+    }
+    var result = base;
+    var index = 0;
+    while index < rinzu.json.objectLength(document) {
+        switch rinzu.json.entryAt(document, index) {
+            case Option.Some(entry): {
+                let field = entry.value;
+                let key = entry.key;
+                if file && (key == "version" || key == "include") {
+                    index = index + 1;
+                    continue;
+                }
+                if key == "font" {
+                    result = {
+                        ...result,
+                        font = fonts.parse(rinzu.json.stringify(field))
+                    };
+                }
+                else if key == "appearance" {
+                    let themes: Map<String, Int> = {
+                        "system": macos.themeSystem, "light": macos.themeLight, "dark": macos.themeDark
+                    };
+                    switch rinzu.map.get(themes, rinzu.json.asString(field)) {
+                        case Option.Some(theme): {
+                            result = { ...result, appearance = theme };
+                        }
+                        case Option.None: {
+                            throw error(1, "appearance must be system, light or dark");
+                        }
+                    }
+                }
+                else if key == "lightPalette" {
+                    result = {
+                        ...result,
+                        light = colors(result.light, field)
+                    };
+                }
+                else if key == "darkPalette" {
+                    result = {
+                        ...result,
+                        dark = colors(result.dark, field)
+                    };
+                }
+                else if key == "historyLines" {
+                    result = {
+                        ...result,
+                        history = range(field, 0, 10000, key)
+                    };
+                }
+                else if key == "shell" {
+                    let shell = rinzu.json.asString(field);
+                    if shell == "" {
+                        result = {
+                            ...result,
+                            shell = Option<String>.None()
+                        };
+                    }
+                    else {
+                        if !absolute(shell) {
+                            throw error(1, "shell must be an absolute path");
+                        }
+                        result = {
+                            ...result,
+                            shell = Option<String>.Some(value: shell)
+                        };
+                    }
+                }
+                else if key == "windowWidth" {
+                    result = {
+                        ...result,
+                        width = range(field, 360, 4096, key)
+                    };
+                }
+                else if key == "windowHeight" {
+                    result = {
+                        ...result,
+                        height = range(field, 240, 2160, key)
+                    };
+                }
+                else if key == "restore" {
+                    result = {
+                        ...result,
+                        restore = rinzu.json.asBool(field)
+                    };
+                }
+                else if key == "keybindings" {
+                    let list = rinzu.json.parseStringWithTy<List<actions.Binding>>(rinzu.json.stringify(field));
+                    result = {
+                        ...result,
+                        registry = actions.configured(list)
+                    };
+                }
+                else {
+                    throw error(1, f"unknown settings field {key}");
+                }
+            }
+            case Option.None: {}
+        }
+        index = index + 1;
+    }
+    return result;
+}
+
+async fn read(path: String, optional: Bool) throws(Error) -> String {
+    try {
+        return await rinzu.io.readText(path, documentLimit);
+    }
+    catch [problem: rinzu.io.FileOperationFailed, ...rest] {
+        if optional
+            && problem.payload.phase == rinzu.io.FilePhase.OpenFile()
+            && problem.payload.status == Option<Int>.Some(value: 2) {
+            return emptyDocument;
+        }
+        rethrow [problem, ...rest];
+    }
+    catch errors {
+        rethrow errors;
+    }
+}
+
+async fn loadFile(base: Settings, path: String, text: String, parents: List<String>, budget: Includes) throws(Error)
+    -> Settings {
+    if rinzu.list.length(parents) >= 8 || budget.count >= 24 {
+        throw error(1, "settings include file limit");
+    }
+    for parent in parents {
+        if parent == path {
+            throw error(1, "settings include cycle");
+        }
+    }
+    budget.count = budget.count + 1;
+    budget.bytes = budget.bytes + Int(rinzu.string.utf8ByteLength(text));
+    if budget.bytes > 262144 {
+        throw error(1, "settings includes exceed the aggregate size limit");
+    }
+    let document = parse(text);
+    var current = base;
+    switch rinzu.json.field(document, "include") {
+        case Option.Some(value): {
+            let files = rinzu.json.parseStringWithTy<List<String>>(rinzu.json.stringify(value));
+            let chain = rinzu.list.append(parents, path);
+            for file in files {
+                let include = normalized(file, directoryOf(path));
+                current = await loadFile(current, include, await read(include, false), chain, budget);
+            }
+        }
+        case Option.None: {}
+    }
+    return merge(current, document, true);
+}
+
+async fn load(launch: Launch, edited: Option<String>) throws(Error) -> Settings {
+    var base = defaults();
+    let font = rinzu.process.setting("RINZU_TERMINAL_FONT", "");
+    if font != "" {
+        base = { ...base, font = fonts.parse(font) };
+    }
+    var text = "";
+    switch edited {
+        case Option.Some(value): {
+            text = value;
+        }
+        case Option.None: {
+            text = await read(launch.path, !launch.required);
+        }
+    }
+    var settings = await loadFile(base, launch.path, text, [], Includes(count: 0, bytes: 0));
+    for overlay in launch.overlays {
+        settings = merge(settings, parse(overlay), false);
+    }
+    return settings;
+}
+
+export Settings;
+export Launch;
+export emptyDocument;
+export plain;
+export absolute;
+export directoryOf;
+export startup;
+export defaults;
+export color;
+export colorText;
+export read;
+export load;

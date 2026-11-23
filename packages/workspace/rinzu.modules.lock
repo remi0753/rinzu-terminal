@@ -1,0 +1,147 @@
+{
+  "schema": "rinzu.modules-lock",
+  "version": 1,
+  "packages": [
+    {
+      "name": "rinzu_terminal.workspace",
+      "source": {
+        "path": "."
+      },
+      "declarations_sha256": "f240de622beda721050df4fa8fd4627791af759448c7fb2c33e82d2ffd770926",
+      "dependencies": {
+        "rinzu.macos": 1,
+        "rinzu_terminal.desktop": 2,
+        "rinzu_terminal.frame_scheduler": 4,
+        "rinzu_terminal.pty": 8,
+        "rinzu_terminal.shell_integration": 12,
+        "rinzu_terminal.vt": 7
+      }
+    },
+    {
+      "name": "rinzu.macos",
+      "source": {
+        "path": "../../../../rinzuModules/rinzu-macos"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.desktop",
+      "source": {
+        "path": "../desktop"
+      },
+      "declarations_sha256": "4d9ef8928f96a0aea186a4762340cf34920ae0e42e5f44851d91a4c92a8b65fd",
+      "dependencies": {
+        "rinzu.macos": 1,
+        "rinzu_terminal.cell_mask": 3,
+        "rinzu_terminal.frame_scheduler": 4,
+        "rinzu_terminal.input_policy": 5,
+        "rinzu_terminal.input_protocols": 6,
+        "rinzu_terminal.pty": 8,
+        "rinzu_terminal.render_color": 9,
+        "rinzu_terminal.render_preferences": 10,
+        "rinzu_terminal.session": 11,
+        "rinzu_terminal.shell_integration": 12,
+        "rinzu_terminal.text_input": 13,
+        "rinzu_terminal.vt": 7
+      }
+    },
+    {
+      "name": "rinzu_terminal.cell_mask",
+      "source": {
+        "path": "../cell-mask"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.frame_scheduler",
+      "source": {
+        "path": "../frame-scheduler"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.input_policy",
+      "source": {
+        "path": "../input-policy"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.input_protocols",
+      "source": {
+        "path": "../input-protocols"
+      },
+      "declarations_sha256": "af620b2ae4cf8c7f30426d4962713e472bc9b99d4fbf21c2cd09affe5f847149",
+      "dependencies": {
+        "rinzu_terminal.vt": 7
+      }
+    },
+    {
+      "name": "rinzu_terminal.vt",
+      "source": {
+        "path": "../vt"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.pty",
+      "source": {
+        "path": "../pty"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.render_color",
+      "source": {
+        "path": "../render-color"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.render_preferences",
+      "source": {
+        "path": "../render-preferences"
+      },
+      "declarations_sha256": "859e960ffd0b57f5b4f379da22e4394b18877c216a7e5b6f6f15731332abae11",
+      "dependencies": {
+        "rinzu_terminal.render_color": 9
+      }
+    },
+    {
+      "name": "rinzu_terminal.session",
+      "source": {
+        "path": "../terminal-session"
+      },
+      "declarations_sha256": "939d0a66c287b9cb62663b837e0a869d243eca5d587eb2f33078b1cafab2706b",
+      "dependencies": {
+        "rinzu_terminal.pty": 8,
+        "rinzu_terminal.vt": 7
+      }
+    },
+    {
+      "name": "rinzu_terminal.shell_integration",
+      "source": {
+        "path": "../shell-integration"
+      },
+      "declarations_sha256": "b8188addc00cf5ab654b506c7e06c8e9ced143cf4977f7bb49a4745e83609e6b",
+      "dependencies": {
+        "rinzu_terminal.pty": 8
+      }
+    },
+    {
+      "name": "rinzu_terminal.text_input",
+      "source": {
+        "path": "../text-input"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    }
+  ]
+}
