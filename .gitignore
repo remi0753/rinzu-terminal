@@ -6,10 +6,14 @@ __pycache__/
 
 /AGENTS.md
 /assets/phase0.txt
+/docs/*.md
 /docs/design/
-/docs/phase[0-9]*.md
 /fixtures/
 /packages/pty/tests/
 /packages/terminal-transport/
 /probes/
+/tests/
+/tools/benchmark_*.py
+/tools/check_macos_sdk.py
 /tools/phase*
+/tools/test_*.py

@@ -1,8 +1,0 @@
-[package]
-name = "rinzu_terminal_text_input_acceptance"
-kind = "application"
-language = "0.5"
-entry = "src/main.rinzu"
-
-[dependencies]
-"rinzu_terminal.text_input" = { path = "../../packages/text-input" }
