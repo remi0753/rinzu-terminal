@@ -1,0 +1,413 @@
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.number;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing;
+import rinzu.timer;
+import rinzu_terminal.desktop as desktop;
+import rinzu_terminal.desktop_test as fixture;
+import rinzu_terminal.pty as pty;
+import rinzu_terminal.session as terminal;
+
+fn expect(ok: Bool, message: String) {
+    rinzu.testing.assertTrue(ok, message);
+}
+
+async fn inputReady(pane: desktop.Pane) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    var nextShow = 0;
+    while true {
+        let flags = fixture.captureInput(-2);
+        if rinzu.number.bitAnd(flags, 7) == 7 {
+            let state = pane.output.view.inputState();
+            let binding = pane.inputBinding();
+            if state.epoch == binding.epoch {
+                return;
+            }
+        }
+        let now = rinzu.io.monotonicMillis();
+        expect(!pane.ended && now < deadline, f"input did not become ready: {flags}");
+        if now >= nextShow {
+            let shown = pane.scope.window.show();
+            let focused = pane.output.view.focus();
+            pane.redraw();
+            nextShow = now + 500;
+        }
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn key(pane: desktop.Pane, code: Int, text: String, modifiers: Int, repeat: Int) {
+    await inputReady(pane);
+    let data = rinzu.string.encodeUtf8(text);
+    expect(fixture.injectKey(code, modifiers, data, rinzu.bytes.byteLength(data), repeat) == 0, "native key injection");
+}
+
+async fn typeText(pane: desktop.Pane, text: String) {
+    var index = 0;
+    while index < rinzu.string.length(text) {
+        switch rinzu.string.get(text, index) {
+            case Option.Some(scalar): {
+                await key(pane, 0, scalar, 0, 0);
+            }
+            case Option.None: {
+                throw error(1, "missing fixture character");
+            }
+        }
+        index = index + 1;
+        if index % 24 == 0 {
+            let deadline = rinzu.io.monotonicMillis() + 10000;
+            while fixture.inputQueue() > 0 {
+                expect(rinzu.io.monotonicMillis() < deadline, "native input queue did not drain");
+                await rinzu.timer.sleep(5);
+            }
+        }
+    }
+}
+
+async fn line(pane: desktop.Pane, text: String) {
+    await typeText(pane, text);
+    await key(pane, 36, "\r", 0, 0);
+}
+
+fn rowText(row: terminal.PaintRow) -> String {
+    var text = "";
+    for cell in row.cells {
+        var scalar = cell.text;
+        if scalar == "" {
+            scalar = " ";
+        }
+        text = f"{text}{scalar}";
+    }
+    return text;
+}
+
+fn contains(frame: terminal.Frame, needle: String) -> Bool {
+    for row in frame.rows {
+        if rinzu.string.find(rowText(row), needle, 0) != Option<Int>.None() {
+            return true;
+        }
+    }
+    return false;
+}
+
+async fn waitReady(pane: desktop.Pane) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while !pane.ready || fixture.focused() != 1 {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "shell and surface did not become ready");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn waitText(pane: desktop.Pane, text: String) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while !contains(pane.frame(), text) {
+        if pane.ended || rinzu.io.monotonicMillis() >= deadline {
+            let frame = pane.frame();
+            for row in frame.rows {
+                rinzu.stdio.writeLine(rowText(row));
+            }
+            rinzu.stdio.writeLine(
+                f"INPUT-STATE:{fixture.captureInput(-2)};epoch={pane.inputBinding()};sequence={pane.inputLastSequence()};queue={fixture.inputQueue()}"
+            );
+            expect(false, f"missing screen output: {text}");
+        }
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn waitPrompt(pane: desktop.Pane) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while true {
+        let frame = pane.frame();
+        switch rinzu.list.get(frame.rows, frame.cursor.row) {
+            case Option.Some(row): {
+                if frame.cursor.column == 4
+                    && rinzu.string.find(rowText(row), "RZ> ", 0) == Option<Int>.Some(value: 0) {
+                    return;
+                }
+            }
+            case Option.None: {}
+        }
+        if pane.ended || rinzu.io.monotonicMillis() >= deadline {
+            for visible in frame.rows {
+                rinzu.stdio.writeLine(rowText(visible));
+            }
+            rinzu.stdio.writeLine(
+                f"PROMPT-STATE:cursor={frame.cursor};firstRow={frame.firstRow};generation={frame.generation};revision={frame.revision};binding={pane.inputBinding()};sequence={pane.inputLastSequence()};queued={pane.queuedBytes()};native={fixture.captureInput(-2)};queue={fixture.inputQueue()}"
+            );
+            expect(false, "shell prompt did not return");
+        }
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn waitManualText(pane: desktop.Pane, marker: String, deadline: Int) {
+    while !contains(pane.frame(), marker) {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, f"manual input timed out waiting for {marker}");
+        await rinzu.timer.sleep(150);
+    }
+}
+
+async fn manualComposition(pane: desktop.Pane, active: Bool, deadline: Int) {
+    while pane.inputCompositionActive() != active {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, f"manual composition did not reach {active}");
+        await rinzu.timer.sleep(25);
+    }
+}
+
+async fn startIMERead(pane: desktop.Pane, stage: String) {
+    await line(
+        pane,
+        f"stty -echo; printf 'PH5:%s-READ\\n' '{stage}'; IFS= read -r value; printf 'PH5:%s-BYTES:%s-END\\n' '{stage}' \"$(printf %s \"$value\" | od -An -tx1 | tr -d ' \\n')\"; stty sane"
+    );
+    await waitText(pane, f"PH5:{stage}-READ");
+    while pane.ptyWritesPending() > 0 {
+        expect(!pane.ended, "IME reader closed before its input settled");
+        await rinzu.timer.sleep(5);
+    }
+    expect(fixture.inputSource(1) == 0, "Japanese Romaji input source is required");
+    await rinzu.timer.sleep(200);
+}
+
+async fn reportIME(pane: desktop.Pane, stage: String, expected: String, written: Int, amount: Int) {
+    await rinzu.timer.sleep(250);
+    let expectedCount = pane.ptyWrittenBytes() == written + amount && pane.ptyWritesPending() == 0;
+    let marker = f"PH5:{stage}-BYTES:";
+    let before = pane.frame();
+    let alreadySubmitted = contains(before, marker);
+    expect(fixture.inputSource(0) == 0, "restore ASCII source after IME");
+    if !alreadySubmitted {
+        await key(pane, 36, "\r", 0, 0);
+    }
+    await waitText(pane, marker);
+    await waitPrompt(pane);
+    let result = pane.frame();
+    if expectedCount && !alreadySubmitted && contains(result, f"{marker}{expected}-END") {
+        rinzu.stdio.writeLine(f"PH5:{stage}-PASS");
+    }
+    else {
+        for row in result.rows {
+            let text = rowText(row);
+            if rinzu.string.find(text, marker, 0) == Option<Int>.Some(value: 0) {
+                rinzu.stdio.writeLine(text);
+            }
+        }
+        rinzu.stdio.writeLine(f"PH5:{stage}-FAIL:unexpected PTY bytes or premature submission");
+    }
+}
+
+async fn manualIME(pane: desktop.Pane, deadline: Int) {
+    await startIMERead(pane, "IME-CANCEL");
+    let beforeCancel = pane.ptyWrittenBytes();
+    let cancelTitle = pane.scope.window.setTitle("1. 日本語IME取消：ka → 未確定の「か」を確認 → Escape");
+    rinzu.stdio.writeLine("PH5:IME-CANCEL-READY");
+    await manualComposition(pane, true, deadline);
+    await manualComposition(pane, false, deadline);
+    await reportIME(pane, "IME-CANCEL", "", beforeCancel, 0);
+    await startIMERead(pane, "IME");
+    let beforeCommit = pane.ptyWrittenBytes();
+    let commitTitle = pane.scope.window.setTitle("2. 日本語IME変換：nihon → 候補「日本」→ Return 1回");
+    rinzu.stdio.writeLine("PH5:IME-READY");
+    await manualComposition(pane, true, deadline);
+    await manualComposition(pane, false, deadline);
+    await reportIME(pane, "IME", "e697a5e69cac", beforeCommit, 6);
+}
+
+async fn manualKeys(pane: desktop.Pane, stage: String, title: String, expected: String, deadline: Int) {
+    await line(
+        pane,
+        f"printf '\\033[2J\\033[HPH5:%s-READY\\n' '{stage}'; while IFS= read -r value; do bytes=$(printf %s \"$value\" | od -An -tx1 | tr -d ' \\n'); if [ \"$bytes\" = '{expected}' ]; then printf 'PH5:%s-PASS\\n' '{stage}'; break; fi; printf 'PH5:%s-RETRY\\n' '{stage}'; done"
+    );
+    await waitText(pane, f"PH5:{stage}-READY");
+    let shown = pane.scope.window.setTitle(title);
+    rinzu.stdio.writeLine(f"PH5:{stage}-READY");
+    await waitManualText(pane, f"PH5:{stage}-PASS", deadline);
+    rinzu.stdio.writeLine(f"PH5:{stage}-PASS");
+}
+
+class ManualPaste {
+    completed: Bool,
+    accepted: Bool
+}
+
+async fn manualPasteCancel(pane: desktop.Pane, deadline: Int) {
+    let pending = ManualPaste(completed: false, accepted: false);
+    let started = pane.scope.start(
+        async fn (job: macos.UiJob) {
+            pending.accepted = await pane.pasteText("Rinzu verification first line\nRinzu verification second line");
+            pending.completed = true;
+        }
+    );
+    let presentationDeadline = rinzu.io.monotonicMillis() + 15000;
+    while !pane.modalActive() || fixture.interaction(10) != 1 {
+        expect(
+            !pending.completed && !pane.ended && rinzu.io.monotonicMillis() < presentationDeadline,
+            "input confirmation sheet did not appear"
+        );
+        await rinzu.timer.sleep(20);
+    }
+    // Admission settles earlier shell input before the sheet is attached.
+    let before = pane.ptyWrittenBytes();
+    rinzu.stdio.writeLine("PH5:FKA-SHEET-READY");
+    while !pending.completed {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "manual paste cancellation timed out");
+        await rinzu.timer.sleep(100);
+    }
+    expect(!pending.accepted, "the paste confirmation must be cancelled");
+    expect(pane.ptyWrittenBytes() == before, "cancelling the sheet must keep the PTY unchanged");
+}
+
+async fn manualAccessibility(pane: desktop.Pane, deadline: Int, voiceOver: Bool) {
+    await line(
+        pane,
+        "printf '\\033[2J\\033[H%s\\n' 'A日😀B'; while IFS= read -r value; do case $value in sheet) printf 'PH5:%s\\n' SHEET-REQUEST;; done) printf 'PH5:%s\\n' FKA-PASS; break;; esac; done"
+    );
+    await waitText(pane, "A日😀B");
+    if voiceOver {
+        let voiceTitle = pane.scope.window.setTitle("6. VoiceOver：A日😀B を確認 → FKAを有効にして sheet → Return");
+        rinzu.stdio.writeLine("PH5:VOICEOVER-READY");
+    }
+    else {
+        let readyTitle = pane.scope.window.setTitle("フルキーボードアクセス：オンにして sheet → Return");
+        rinzu.stdio.writeLine("PH5:FKA-READY");
+    }
+    await waitManualText(pane, "PH5:SHEET-REQUEST", deadline);
+    let sheetTitle = pane.scope.window.setTitle("7. フルキーボードアクセス：Tabで移動、CancelをSpaceで選択");
+    await manualPasteCancel(pane, deadline);
+    let restoredTitle = pane.scope.window.setTitle("8. 端末にフォーカスが戻ったことを確認 → done → Return");
+    rinzu.stdio.writeLine("PH5:FKA-RETURN-READY");
+    await waitManualText(pane, "PH5:FKA-PASS", deadline);
+    expect(fixture.focused() == 1, "keyboard focus did not return to the terminal");
+    rinzu.stdio.writeLine("PH5:SHEET-RECOVERY-PASS");
+}
+
+class Result {
+    asset: String,
+    accepted: Bool
+}
+
+async fn drive(pane: desktop.Pane, result: Result) {
+    await waitReady(pane);
+    expect(fixture.inputSource(0) == 0, "ASCII input source is required for fixture commands");
+    let boot = "PS1='RZ> '; unset HISTFILE; printf 'PH5:%s\\n' BOOT";
+    await line(pane, boot);
+    await waitText(pane, "PH5:BOOT");
+    let deadline = rinzu.io.monotonicMillis() + 3600000;
+    let section = rinzu.process.setting("RINZU_MANUAL_SECTION", "all");
+    if section == "all" || section == "ime" {
+        await manualIME(pane, deadline);
+    }
+    if section == "all" || section == "keyboard" {
+        await manualKeys(pane, "US", "3. ABC：aA[]・Option+2・Option+E, E → Return", "61415b5de284a2c3a9", deadline);
+        await manualKeys(pane, "EMOJI", "4. 文字ビューアで 😀 を挿入 → Return", "f09f9880", deadline);
+        await manualKeys(pane, "HEX", "5. Unicode Hex Input：Optionを押しながら 65E5 → Return", "e697a5", deadline);
+        expect(fixture.inputSource(0) == 0, "restore ASCII source after Hex Input");
+    }
+    if section == "all" || section == "accessibility" || section == "fka" {
+        await manualAccessibility(pane, deadline, section != "fka");
+    }
+    result.accepted = true;
+    pane.stop();
+}
+
+async fn application(app: macos.UiApplication, result: Result) {
+    result.asset = await desktop.title(app.session, rinzu.process.setting("RINZU_TERMINAL_RESOURCE_ROOT", "."));
+    expect(result.asset == "Rinzu Terminal", "JIT/AOT resource fixture differs");
+    let home = rinzu.process.setting("RINZU_PHASE3_HOME", "");
+    expect(home != "", "fixture HOME is required");
+    let width = Float(desktop.windowWidth);
+    let height = Float(desktop.windowHeight);
+    let size = desktop.terminalSize(width, height);
+    let spec = pty.LaunchSpec(
+        executable: "/bin/zsh",
+        arguments: ["-d", "-f", "-i"],
+        environment: [
+            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "ZDOTDIR", value: home),
+            pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin"),
+            pty.EnvEntry(name: "TERM", value: "vt100"),
+            pty.EnvEntry(name: "LANG", value: "en_US.UTF-8")
+        ],
+        cwd: home,
+        login: false,
+        rows: size.rows,
+        columns: size.columns
+    );
+    await desktop.withPane(
+        app,
+        spec,
+        width,
+        height,
+        async fn (pane: desktop.Pane) {
+            let started = pane.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        await drive(pane, result);
+                    }
+                    catch problems {
+                        pane.stop();
+                        rethrow problems;
+                    }
+                }
+            );
+            await pane.dispatch();
+            expect(!pane.ready && pane.queuedBytes() == 0, "close did not stop input");
+            pane.submit(rinzu.bytes.from(b"late input"));
+            expect(pane.queuedBytes() == 0, "late input was admitted");
+        }
+    );
+}
+
+async fn main() {
+    try {
+        let result = Result(asset: "", accepted: false);
+        let ran = await macos.applicationWithSignals(
+            "Rinzu Terminal Manual Input",
+            Float(desktop.windowWidth),
+            Float(desktop.windowHeight),
+            async fn (app: macos.UiApplication) {
+                try {
+                    await application(app, result);
+                }
+                finally {
+                    let restored = fixture.inputSource(3);
+                }
+            }
+        );
+        expect(result.accepted, "desktop scenario did not finish");
+        let resources = macos.statistics();
+        let transport = pty.resources();
+        expect(
+            resources.sessions == 0
+                && resources.windows == 0
+                && resources.views == 0
+                && resources.devices == 0
+                && resources.commands == 0
+                && resources.bufferBytes == 0
+                && resources.textures == 0
+                && resources.fonts == 0
+                && resources.textLayouts == 0
+                && resources.frameClocks == 0
+                && resources.frameTimers == 0
+                && resources.frameWaiters == 0
+                && transport.sessions == 0
+                && transport.descriptors == 0
+                && transport.children == 0
+                && transport.reactors == 0
+                && transport.waits == 0,
+            "desktop or PTY resources remained live"
+        );
+        rinzu.stdio.writeLine(f"PHASE3:mode=close;asset={result.asset};native:manual;resources=0");
+    }
+    catch [problem: Error, ...rest] {
+        let context = rinzu.error.context(problem);
+        let status = rinzu.error.nativeStatus(problem);
+        panic(f"Desktop acceptance: {problem.message}; {context}; {status}");
+    }
+}

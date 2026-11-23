@@ -125,39 +125,74 @@ alone cannot invoke an external URL.
 
 ## Human acceptance
 
-Normal Japanese IME, physical US/JIS/dead-key/Option/Hex Input, VoiceOver and Full
-Keyboard Access remain unverified. The user will perform these checks later.
-The previous manual window expired without completing its input sequence; it
-does not count as a pass.
-
 After formatting and checking the repository, open one isolated signed window:
 
 ```sh
 python3 -B tools/test_manual_input.py --rinzu /path/to/rinzu
 ```
 
-Follow its changing title: type `ka` and Escape; wait; type `nihon`, Space and
-Return. Check that candidate windows track the caret and that confirming text
-does not also submit the terminal line. The fixture checks exact committed
-bytes and restores its selected input source on teardown.
+Use a Rinzu toolchain with `rinzu.bytes.packInt64LE` (Rinzu `dee84a62` or later).
+Use `--section ime`, `--section keyboard`, or `--section accessibility` to
+repeat a group. Use `--section fka` to repeat the sheet and focus check by
+itself. The runner reports an IME byte mismatch and allows the following
+groups to continue.
 
-In the subsequent reading window, inspect `A日😀B` with VoiceOver and Full
-Keyboard Access: text/line navigation, whole-grapheme selection, focus return
-and operation of permission sheets. Also switch the OS input sources to check
-US/JIS punctuation, Option text, dead-key composition and Unicode Hex Input.
-Record the input source, key sequence, displayed result, candidate position
-and spoken output. Turn VoiceOver off, press Control-U, type `done` and Return
-to finish. Restore any OS accessibility settings changed during the check.
-Completion of the runner records delivery and cleanup; human observations
-must be recorded separately. All copied inputs, caches, reports and the bundle
-are removed on completion, timeout or interruption.
+Enable the Japanese Romaji and Unicode Hex Input sources beforehand. Follow
+the numbered window titles and pause after each step until the title changes.
+
+1. Type `ka`, observe marked `か`, then press Escape. Confirm that the mark
+   disappears. The fixture checks that cancellation did not write to the PTY.
+2. Type `nihon` and Space. Check that the candidate list appears beside the
+   active composition. Select `日本` and press Return once. The fixture checks
+   that this sent exactly six UTF-8 bytes and did not submit the shell line.
+3. In ABC, type `aA[]` with the physical US keys. Press Option+2 for `™`, then
+   press Option+E, release Option and press E for `é`. Press Return. The PTY
+   must receive `aA[]™é` exactly.
+4. Use the macOS Character Viewer to insert `😀`. Press Return.
+5. Select Unicode Hex Input. Hold Option, type `65E5`, release Option and check
+   that `日` appears once. Press Return. The fixture restores ABC for the next
+   step. If a keyboard line shows `RETRY`, repeat that line.
+6. With VoiceOver, navigate to the Terminal text area and read `A日😀B`.
+   Select `日😀` and check that the text and selection are spoken in order, the
+   CJK character and emoji are whole, and selection does not move the shell
+   cursor. Turn VoiceOver off after the check.
+7. In System Settings, open Accessibility → Keyboard and turn on Full Keyboard
+   Access. Return to the test window, type `sheet` and press Return. Use Tab and
+   Shift+Tab to move the visible focus between the confirmation buttons.
+   Activate Cancel with Space. Record if the focus does not move.
+8. Confirm that focus returns to the terminal without a click, then type
+   `done` and press Return. The fixture checks that the sheet sent zero bytes
+   and the terminal received the completion line after focus returned.
+
+When a physical JIS keyboard is available, repeat the layout check using its
+yen and underscore keys. Record the input source and the characters delivered,
+including the source's setting for the yen key. A US keyboard does not exercise
+those physical keys.
+
+Record the visible mark/candidate position, spoken output, selected range and
+focus movement separately from the fixture's PTY assertions. Restore any
+input sources or accessibility settings changed during the check. The
+fixture restores its original selected input source and removes the copied
+inputs, caches, reports and bundle on completion, timeout or interruption.
 
 The SDK's 49 native cases, ASan/UBSan, source core JIT/AOT, eight unchanged
-examples and local archive distribution probes passed. Human Japanese IME,
-hardware keyboard, VoiceOver and Full Keyboard Access acceptance remain
-separate from synthetic protocol proposals. Synthetic event injection also
-failed to start Kotoeri composition in a standard NSTextView on this machine;
-it cannot be used as evidence of normal IME acceptance.
+examples and local archive distribution probes passed. Synthetic event
+injection failed to start Kotoeri composition in a standard NSTextView on
+this machine. The physical-input observations below came from the signed
+acceptance window.
+
+### Physical input results (2026-11-23)
+
+The trials used the local SDK `79ba171` and the application at `9e07c25`.
+
+| Check                                  | Result                                                                                                                                                                                                                                                                                         |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Japanese Romaji conversion and commit  | The PTY received the six UTF-8 bytes for `日本` exactly once. The first Return committed the composition and left the shell line open. Candidate placement remains unverified visually.                                                                                                        |
+| Japanese Romaji cancellation           | The retry recorded a Return followed by a `か` commit. Physical Escape cancellation remains unverified.                                                                                                                                                                                        |
+| Physical US keyboard                   | ABC, Option+2 and the Option+E dead key delivered `aA[]™é` exactly. A physical JIS keyboard was unavailable.                                                                                                                                                                                  |
+| Character Viewer and Unicode Hex Input | The PTY received `😀` and `日` exactly.                                                                                                                                                                                                                                                        |
+| VoiceOver                              | The fixture displayed `A日😀B`. Spoken text, range selection and cursor behavior remain unverified by the user.                                                                                                                                                                                |
+| Full Keyboard Access                   | With the setting enabled, the user activated Paste with Space. The fixture observed the approval. Cancel via keyboard and focus return with the setting enabled remain unverified. The separate cancellation trial with the setting off confirmed zero PTY writes and restored terminal focus. |
 
 ## Desktop integration checkpoint (2026-11-22)
 
