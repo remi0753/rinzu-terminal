@@ -97,6 +97,31 @@ After editing one string in the application entry, `rinzu check` took 77.2 s
 and reused the frontend results for 13 dependencies. The signed product also
 passed relocation, shell startup, signal shutdown, and resource checks.
 
+### Cold-build comparison
+
+Rinzu `fb91ad02` runs Error contract checks and Future responsibility analysis
+concurrently after Error inference converges. Before the change, those two
+passes took 196.4 s in total across the desktop SDK and the linked application.
+Their combined elapsed time fell to 161.6 s.
+
+Each of the following measurements used the same application sources,
+rinzu.macos SDK, Xcode, and Apple M1. Each run started with empty Rinzu and
+Clang caches. The total includes linking and signing the application.
+
+| Phase                 | Before (`bfe2b2aa`) | After (`fb91ad02`) |
+| --------------------- | ------------------: | -----------------: |
+| Frontend              |             269.5 s |            231.6 s |
+| Clang for generated C |             111.2 s |            109.3 s |
+| Signed product bundle |             421.4 s |            382.1 s |
+
+The initial build was 39.3 s faster in this comparison. The compiler's
+232 targeted tests included a regression for diagnostic priority and source
+ranges when both analyses report errors. A rebuild took 27.3 s with both the
+frontend and generated C object restored from cache.
+The cold bundles had matching AOT function and native-call metadata. The
+relocated product passed shell startup, signal shutdown, signature, and
+resource checks.
+
 ## Application structure
 
 Application behavior and rendering geometry are implemented in Rinzu so that
