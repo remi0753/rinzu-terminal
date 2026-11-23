@@ -247,11 +247,22 @@ let mouseTracking: List<Int> = [9, 1000, 1002, 1003];
 
 let mouseEncoding: List<Int> = [1005, 1006, 1016, 1015];
 
+fn printableAscii() -> List<String> {
+    var values: List<String> = [];
+    var scalar = 32;
+    while scalar <= 126 {
+        values = rinzu.list.append(values, rinzu.string.decodeUtf8(unicode.encode(scalar)));
+        scalar = scalar + 1;
+    }
+    return values;
+}
+
 class State {
     const limits: settings.Config,
     const counters: settings.Counters,
     const clock: grid.Clock,
     const clusters: unicode.Clusters,
+    const ascii: List<String>,
     primary: grid.Screen,
     alternate: grid.Screen,
     history: grid.History,
@@ -285,6 +296,7 @@ class State {
             counters: settings.Counters.create(),
             clock: clock,
             clusters: unicode.Clusters.create(),
+            ascii: printableAscii(),
             primary: grid.Screen.initial(clock, true, config.rows, config.columns),
             alternate: grid.Screen.initial(clock, false, config.rows, config.columns),
             history: grid.History.create(config.historyLines, config.historyBytes),

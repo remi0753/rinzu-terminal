@@ -518,10 +518,24 @@ fn rasterKey(shape: macos.TextShape, start: Int, end: Int) throws(Error) -> Stri
 type RunIndex = {
     key: String,
     sorted: Bool,
-    contiguous: Bool
+    contiguous: Bool,
+    isolated: Bool,
+    keyBytes: Int
 };
 
+fn disjointRuns(shape: macos.TextShape) -> Bool {
+    var end = 0;
+    for run in shape.runs {
+        if run.start < end {
+            return false;
+        }
+        end = run.end;
+    }
+    return true;
+}
+
 fn indexRuns(shape: macos.TextShape) throws(Error) -> List<RunIndex> {
+    let disjoint = disjointRuns(shape);
     var indices: List<RunIndex> = [];
     for run in shape.runs {
         var step = 1;
@@ -543,12 +557,15 @@ fn indexRuns(shape: macos.TextShape) throws(Error) -> List<RunIndex> {
             previous = glyph.start;
             expected = expected + step;
         }
+        let key = f"{faceKey(run.font)}:{matrixKey(run.matrix)}";
         indices = rinzu.list.append(
             indices,
             {
-                key = f"{faceKey(run.font)}:{matrixKey(run.matrix)}",
+                key = key,
                 sorted = sorted,
-                contiguous = contiguous
+                contiguous = contiguous,
+                isolated = disjoint && sorted,
+                keyBytes = Int(rinzu.string.utf8ByteLength(key))
             }
         );
     }
@@ -604,6 +621,29 @@ fn glyphRange(run: macos.TextRun, index: RunIndex, start: Int, end: Int) -> Glyp
 
 type Fragment = { key: String, synthesis: Int };
 
+fn missingStyle(requested: Int, traits: Int) -> Int {
+    if requested == 0 || rinzu.number.bitAnd(traits, 8) != 0 {
+        return 0;
+    }
+    return requested - rinzu.number.bitAnd(requested, traits);
+}
+
+fn decimalWidth(glyph: Int) -> Int {
+    if glyph < 100 {
+        if glyph < 10 {
+            return 1;
+        }
+        return 2;
+    }
+    if glyph < 1000 {
+        return 3;
+    }
+    if glyph < 10000 {
+        return 4;
+    }
+    return 5;
+}
+
 /// Visit native runs and glyphs in the original order. A nonmonotonic run
 /// retains the full scan. Contiguous runs can locate ASCII cells directly.
 fn preparedFragment(shape: macos.TextShape, indices: List<RunIndex>, start: Int, end: Int, attrs: Int) throws(Error)
@@ -620,6 +660,16 @@ fn preparedFragment(shape: macos.TextShape, indices: List<RunIndex>, start: Int,
             continue;
         }
         let range = glyphRange(run, metadata, start, end);
+        if metadata.isolated && range.past == range.first + 1 && start >= run.start && end <= run.end {
+            let single = util.get(run.glyphs, range.first);
+            if single.y == 0.0 && single.identity >= 0 && single.identity <= 65535 {
+                let length = metadata.keyBytes + decimalWidth(single.identity) + 5;
+                return {
+                    key = f"shape:{length}:{metadata.key}/{single.identity}:0,0;",
+                    synthesis = missingStyle(missing, run.font.traits)
+                };
+            }
+        }
         var runKey = "";
         var position = range.first;
         while position < range.past {
@@ -638,14 +688,7 @@ fn preparedFragment(shape: macos.TextShape, indices: List<RunIndex>, start: Int,
         }
         if runKey != "" {
             key = f"{key}{rinzu.string.utf8ByteLength(runKey)}:{runKey};";
-            if missing != 0 {
-                if rinzu.number.bitAnd(run.font.traits, 8) != 0 {
-                    missing = 0;
-                }
-                else {
-                    missing = missing - rinzu.number.bitAnd(missing, run.font.traits);
-                }
-            }
+            missing = missingStyle(missing, run.font.traits);
         }
     }
     if !found {

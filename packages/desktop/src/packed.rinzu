@@ -2,6 +2,7 @@ import rinzu.bytes;
 import rinzu.error as err;
 import rinzu.list;
 import rinzu.macos as macos;
+import rinzu.number;
 import rinzu.testing;
 import rinzu_terminal.vt.support as util;
 import "geometry.rinzu" as geometry;
@@ -13,9 +14,16 @@ let stride = 32;
 // a full batch has at most 1,024 completed 64-quad or 64-span blocks.
 let blockSize = 64;
 
+type QuadWords = {
+    origin: Int,
+    extent: Int,
+    atlas: Int,
+    colorAndViewport: Int
+};
+
 /// The wire format is explicitly little endian, independent of record ABI.
 fn encode(area: geometry.Pixels, source: geometry.Pixels, rgb: Int, alpha: Float, width: Int, height: Int) throws(Error)
-    -> ByteArray {
+    -> QuadWords {
     var x = area.x;
     var y = area.y;
     let w = area.width;
@@ -59,44 +67,29 @@ fn encode(area: geometry.Pixels, source: geometry.Pixels, rgb: Int, alpha: Float
     if alpha != 1.0 {
         opacity = geometry.pixel(alpha * 255.0);
     }
-    // One immutable allocation per instance; no eight temporary word arrays.
-    let zero = CUInt8(0);
-    return rinzu.bytes.from(
-        [
-            CUInt8(x % 256),
-            CUInt8(x / 256 % 256),
-            CUInt8(x / 65536 % 256),
-            CUInt8(x / 16777216),
-            CUInt8(y % 256),
-            CUInt8(y / 256 % 256),
-            CUInt8(y / 65536 % 256),
-            CUInt8(y / 16777216),
-            CUInt8(w % 256),
-            CUInt8(w / 256),
-            zero,
-            zero,
-            CUInt8(h % 256),
-            CUInt8(h / 256),
-            zero,
-            zero,
-            CUInt8(sx % 256),
-            CUInt8(sx / 256),
-            CUInt8(sy % 256),
-            CUInt8(sy / 256),
-            CUInt8(sw % 256),
-            CUInt8(sw / 256),
-            CUInt8(sh % 256),
-            CUInt8(sh / 256),
-            CUInt8(opacity),
-            CUInt8(rgb % 256),
-            CUInt8(rgb / 256 % 256),
-            CUInt8(rgb / 65536),
-            CUInt8(width % 256),
-            CUInt8(width / 256),
-            CUInt8(height % 256),
-            CUInt8(height / 256)
-        ]
-    );
+    return {
+        origin = rinzu.number.bitOr(x, rinzu.number.shiftLeft(y, 32)),
+        extent = w + rinzu.number.shiftLeft(h, 32),
+        atlas = rinzu.number.bitOr(
+            sx + rinzu.number.shiftLeft(sy, 16) + rinzu.number.shiftLeft(sw, 32),
+            rinzu.number.shiftLeft(sh, 48)
+        ),
+        colorAndViewport = rinzu.number.bitOr(
+            opacity + rinzu.number.shiftLeft(rgb, 8) + rinzu.number.shiftLeft(width, 32),
+            rinzu.number.shiftLeft(height, 48)
+        )
+    };
+}
+
+fn pack(records: List<QuadWords>) -> ByteArray {
+    var words: List<Int> = [];
+    for quad in records {
+        words = rinzu.list.append(words, quad.origin);
+        words = rinzu.list.append(words, quad.extent);
+        words = rinzu.list.append(words, quad.atlas);
+        words = rinzu.list.append(words, quad.colorAndViewport);
+    }
+    return rinzu.bytes.packInt64LE(words);
 }
 
 enum Resource {
@@ -173,7 +166,7 @@ class PackedBatch {
     private height: Int,
     private clip: macos.Scissor,
     private clipVersion: Int,
-    private records: List<ByteArray>,
+    private records: List<QuadWords>,
     private recordBlocks: List<ByteArray>,
     private spans: List<PackedSpan>,
     private spanBlocks: List<List<PackedSpan>>,
@@ -448,7 +441,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         }
         self.records = rinzu.list.append(self.records, next);
         if rinzu.list.length(self.records) == blockSize {
-            self.recordBlocks = rinzu.list.append(self.recordBlocks, rinzu.bytes.concatAll(self.records));
+            self.recordBlocks = rinzu.list.append(self.recordBlocks, pack(self.records));
             self.records = [];
         }
         self.snapshot = Option<ByteArray>.None();
@@ -486,7 +479,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         }
         var parts = self.recordBlocks;
         if rinzu.list.length(self.records) != 0 {
-            parts = rinzu.list.append(parts, rinzu.bytes.concatAll(self.records));
+            parts = rinzu.list.append(parts, pack(self.records));
         }
         let bytes = rinzu.bytes.concatAll(parts);
         self.snapshot = Option<ByteArray>.Some(value: bytes);
@@ -670,29 +663,33 @@ fn test_packed_wire_byte_order_bounds_and_alpha() throws(Error) {
         height = 8
     };
     rinzu.testing.assertEqual<ByteArray>(
-        encode(area, source, 0x112233, 0.5, 9, 10),
+        pack([encode(area, source, 0x112233, 0.5, 9, 10)]),
         rinzu.bytes.from(
             b"\xff\xff\xff\xff\x02\x00\x00\x00\x03\x00\x00\x00\x04\x00\x00\x00\x05\x00\x06\x00\x07\x00\x08\x00\x80\x33\x22\x11\x09\x00\x0a\x00"
         ),
         "signed device origins, unsigned atlas bounds, RGBA and viewport have fixed little-endian offsets"
     );
-    let boundary = encode(
-        {
-            x = -65535,
-            y = 65535,
-            width = 65535,
-            height = 65535
-        },
-        {
-            x = 65535,
-            y = 65535,
-            width = 65535,
-            height = 65535
-        },
-        0xffffff,
-        0.0,
-        32768,
-        32768
+    let boundary = pack(
+        [
+            encode(
+                {
+                    x = -65535,
+                    y = 65535,
+                    width = 65535,
+                    height = 65535
+                },
+                {
+                    x = 65535,
+                    y = 65535,
+                    width = 65535,
+                    height = 65535
+                },
+                0xffffff,
+                0.0,
+                32768,
+                32768
+            )
+        ]
     );
     rinzu.testing.assertEqual<Int>(rinzu.bytes.length(boundary), stride, "legal extrema keep one 32-byte record");
     rinzu.testing.assertEqual<ByteArray>(

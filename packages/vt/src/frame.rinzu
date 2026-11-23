@@ -2,6 +2,7 @@ import rinzu.list;
 import "screen.rinzu" as grid;
 import "state.rinzu" as model;
 import "support.rinzu" as util;
+import "unicode.rinzu" as unicode;
 
 type PaintCell = {
     column: Int,
@@ -85,6 +86,13 @@ fn color(state: model.State, token: Int) -> Int {
     return token % 0x1000000;
 }
 
+fn cellText(state: model.State, cell: grid.Cell) -> String {
+    if cell.scalar >= 32 && cell.scalar <= 126 && cell.cluster == Option<unicode.Cluster>.None() {
+        return util.get(state.ascii, cell.scalar - 32);
+    }
+    return grid.cellText(cell);
+}
+
 fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row, ink: Int, paper: Int) -> PaintRow {
     var cells: List<PaintCell> = [];
     var x = 0;
@@ -115,7 +123,7 @@ fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row, ink: Int, 
                 {
                     column = x,
                     columns = columns,
-                    text = grid.cellText(cell),
+                    text = cellText(state, cell),
                     foreground = foreground,
                     background = background,
                     underline = underline,

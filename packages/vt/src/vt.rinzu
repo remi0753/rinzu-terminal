@@ -416,12 +416,16 @@ fn test_search_snapshot_ranges_source_and_viewport() throws(Error) {
 fn test_frame_detaches_wide_cells_and_cursor() {
     let terminal = Terminal.create(2, 5);
     try {
-        terminal.feed(rinzu.string.encodeUtf8("日a\u{1b}[1;2H"));
+        terminal.feed(rinzu.string.encodeUtf8("日ae\u{301}\u{1b}[1;2H"));
         let frame = terminal.frame();
         rinzu.testing.assertEqual<Int>(frame.bell, 0, "initial immutable frame has no bell");
         let row = util.get(frame.rows, 0);
         let cell = util.get(row.cells, 0);
+        let ascii = util.get(row.cells, 1);
+        let combined = util.get(row.cells, 2);
         rinzu.testing.assertTrue(cell.column == 0 && cell.columns == 2 && cell.text == "日", "wide frame cell");
+        rinzu.testing.assertEqual<String>(ascii.text, "a", "printable ASCII frame cell");
+        rinzu.testing.assertEqual<String>(combined.text, "e\u{301}", "ASCII base retains its grapheme");
         rinzu.testing.assertTrue(frame.cursor.column == 0 && frame.cursor.columns == 2, "cursor covers its wide cell");
         terminal.feed(rinzu.string.encodeUtf8("X\r\nnext\r\nscroll"));
         terminal.feed(rinzu.bytes.from(b"\x07\x1b]2;title\x07\x07"));

@@ -10,6 +10,7 @@ copies and observes GPU completion delivery. Every temporary file is removed.
 import argparse
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -111,12 +112,17 @@ def instrument(project):
         "                let profileStart = rinzu.io.monotonicMillis();\n"
         "                let profilePrepared = self.prepared;\n"
         "                let profileReused = self.reused;\n"
+        "                let profileShaped = self.resources.shapes.shaped;\n"
+        "                let profileRasterized = self.resources.cache.rasterized;\n"
         "                self.prepareRetained(info, previous, target, source, frame, preedit);\n"
         "                let profileEncode = rinzu.io.monotonicMillis();\n"
         "                let changed = self.encodeRetained(info, batch, previous, target, frame, preedit);\n"
+        "                let profileEnd = rinzu.io.monotonicMillis();\n"
         '                rinzu.stdio.writeLine(f"PAINT-STAGE:{profileEncode - profileStart}:'
-        "{rinzu.io.monotonicMillis() - profileEncode}:{self.prepared - profilePrepared}:"
+        "{profileEnd - profileEncode}:{self.prepared - profilePrepared}:"
         '{self.reused - profileReused}:{batch.count}");\n'
+        '                rinzu.stdio.writeLine(f"PAINT-WINDOW:{profileStart}:{profileEnd}:'
+        '{self.resources.shapes.shaped - profileShaped}:{self.resources.cache.rasterized - profileRasterized}");\n'
         "                return changed;",
         1,
     )
@@ -217,8 +223,9 @@ def instrument(project):
     ).replace(
         "                            self.drainNativeInput();",
         "                            self.drainNativeInput();\n"
+        "                            let profileDone = rinzu.io.monotonicMillis();\n"
         '                            rinzu.stdio.writeLine(f"PTY-CALLBACK:{profileRender - profileStart}:'
-        '{rinzu.io.monotonicMillis() - profileRender}");',
+        '{profileDone - profileRender}:{profileStart}:{profileDone}");',
         1,
     )
     assert "let profileRender =" in body and "PTY-CALLBACK:" in body
@@ -230,7 +237,7 @@ def instrument(project):
         "                    let profileStart = rinzu.io.monotonicMillis();\n"
         "                    self.core.feed(chunk.data);\n"
         '                    rinzu.stdio.writeLine(f"VT-FEED:{rinzu.bytes.length(chunk.data)}:'
-        '{rinzu.io.monotonicMillis() - profileStart}");',
+        '{rinzu.io.monotonicMillis() - profileStart}:{profileStart}");',
         1,
     )
     assert "VT-FEED:" in text
@@ -311,7 +318,28 @@ def stages(output, prefixes):
         rows = numeric_lines(output, prefix)
         assert rows, (prefix, output)
         for field, values in zip(fields, zip(*rows, strict=True), strict=True):
-            describe(f"{prefix} {field}", values)
+            if field is not None:
+                describe(f"{prefix} {field}", values)
+
+
+def longest_overlap(windows, start, end):
+    return max(
+        (max(0, min(end, finish) - max(start, begin)) for begin, finish in windows),
+        default=0,
+    )
+
+
+def describe_allocations(report):
+    final = json.loads(report.read_text().splitlines()[-1])
+    categories = {row["id"]: row for row in final["categories"]}
+    print(
+        "launch managed allocation [bytes, objects, peak bytes]:",
+        [
+            categories["managed"]["allocated"],
+            categories["managed_objects"]["allocated"],
+            categories["managed"]["peak"],
+        ],
+    )
 
 
 def summarize(output):
@@ -354,6 +382,10 @@ def summarize(output):
         "burst row work " + "/".join(ROW_FIELDS) + " ms:",
         numeric_lines(measured, "ROW-STAGE:")[-1],
     )
+    print(
+        "burst final [new shapes, new rasters]:",
+        numeric_lines(measured, "PAINT-WINDOW:")[-1][2:],
+    )
     command = output.split("COMMAND:BEGIN", 1)[1].split("COMMAND:END", 1)[0]
     for name in ("KEY", "COMMAND"):
         prefix = f"{name}:SAMPLE:single:"
@@ -368,6 +400,23 @@ def summarize(output):
     print(
         "bulk key [injection-to-ingress, admission, settlement, observation ms]:",
         key[0],
+    )
+    [(injected, returned, delivered, observed)] = numeric_lines(phase, "BULK:INGRESS:")
+    assert returned >= injected and delivered - injected == key[0][0], phase
+    assert observed - injected == bulk[0][1], phase
+    windows = numeric_lines(phase, "PAINT-WINDOW:")
+    feeds = numeric_lines(phase, "VT-FEED:")
+    callbacks = numeric_lines(phase, "PTY-CALLBACK:")
+    paint_overlap = longest_overlap((row[:2] for row in windows), injected, delivered)
+    pty_overlap = longest_overlap(
+        [(start, start + elapsed) for _, elapsed, start in feeds]
+        + [row[2:] for row in callbacks],
+        injected,
+        delivered,
+    )
+    print(
+        "bulk ingress [injection call, after return, longest paint overlap, longest PTY overlap ms]:",
+        [returned - injected, max(0, delivered - returned), paint_overlap, pty_overlap],
     )
     print(
         "bulk summed work [feed, snapshot/render update, requests/input, SDK publish, prepare rows, pack quads] ms:",
@@ -386,8 +435,11 @@ def summarize(output):
     stages(
         phase,
         (
-            ("VT-FEED:", ("bytes", "parse ms")),
-            ("PTY-CALLBACK:", ("snapshot/render update ms", "requests/input ms")),
+            ("VT-FEED:", ("bytes", "parse ms", None)),
+            (
+                "PTY-CALLBACK:",
+                ("snapshot/render update ms", "requests/input ms", None, None),
+            ),
             projection,
             paint,
         ),
@@ -404,9 +456,12 @@ def main():
     parser.add_argument(
         "--repetitions", type=int, default=1, help="fresh app launches per viewport"
     )
+    parser.add_argument("--key-after-bytes", type=int, default=4096)
     args = parser.parse_args()
     if args.repetitions < 1:
         parser.error("--repetitions must be positive")
+    if not 1 <= args.key_after_bytes <= 65536:
+        parser.error("--key-after-bytes must be between 1 and 65536")
     with runner.workspace() as work:
         project, fixture = runner.stage(work, args.sdk or runner.installed_sdk())
         if args.ref:
@@ -443,6 +498,7 @@ def main():
             "desktop/src/desktop.rinzu",
             "desktop/src/native-input.rinzu",
             "desktop/src/geometry.rinzu",
+            "desktop/src/packed.rinzu",
             "desktop/src/packed-canvas.rinzu",
             "desktop/src/text-document.rinzu",
             "desktop/src/renderer.rinzu",
@@ -485,6 +541,7 @@ def main():
             settings = env | {
                 "RINZU_SCROLL_WIDTH": str(width),
                 "RINZU_SCROLL_HEIGHT": str(height),
+                "RINZU_SCROLL_KEY_AFTER_BYTES": str(args.key_after_bytes),
                 "RINZU_RESOURCE_REPORT": str(report),
             }
             for repetition in range(1, args.repetitions + 1):
@@ -498,6 +555,7 @@ def main():
                     timeout=300,
                 )
                 runner.resources(report)
+                describe_allocations(report)
                 summarize(output)
 
 

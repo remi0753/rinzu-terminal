@@ -1,5 +1,157 @@
 # Scroll response measurements
 
+## Follow-up at `38772d1`
+
+The final CPU paint for a 120-row jump at 1280×800 took a median 84 ms.
+Shaping and raster preparation were the largest steady costs. Sampling also
+found the Rinzu collector under the quad encoder. The 720×468 bulk key's
+38 ms observation included 34 ms before application ingress.
+
+| Order | Path | Verification |
+| ----- | ---- | ------------ |
+| 1 | Packed quads | Measure the bytes and allocations needed to emit the same 32-byte records. Compare exact output and stack samples during retained row replay. |
+| 2 | Cold shaping and raster preparation | Measure shape misses and reuse of raster identities across rows. Keep CoreText ordering, fallback faces, cluster boundaries, and atlas lifetimes intact. |
+| 3 | Bulk key ingress | Record injection, native delivery, PTY admission and receipt alongside Main-thread paint intervals. Repeat at 720×468 to identify which interval accounts for the largest samples. |
+
+Compare the previous and candidate builds at both viewport sizes after builds
+finish. Record the 120-row endpoint, ordinary scroll and key response, and the
+900-line command through its final completed frame.
+
+### Changes and isolated checks
+
+- The packed renderer builds four 64-bit words per quad and emits a byte
+  array for up to 64 quads at once. Rinzu `dee84a62` adds `packInt64LE` for
+  immutable little-endian packing. The CPU/GPU record layout, validation,
+  quad order and draw spans are shared by both versions.
+- A single zero-baseline glyph in a disjoint native run produces its existing
+  raster key in one formatting operation. Composite, offset or overlapping
+  glyphs use the full run and relative geometry. SDK `79ba171` walks ordered
+  CoreText cluster boundaries directly and reserves the native glyph storage.
+  Unordered indices still use the sorted-boundary lookup.
+- The VT keeps printable ASCII strings in each terminal state and reuses them
+  while constructing snapshots. Combined graphemes and other scalars still
+  use the original cell text path. The PTY pump yields after a completed read
+  at 4 KiB or 5 ms and uses the existing intermediate paint budget.
+
+An isolated JIT/AOT probe matched 4,096 packed records and the existing
+geometry, opacity and byte-order assertions. Across three alternating AOT
+runs of 131,072 quads, median time was 170 → 150 ms, managed allocation was
+164.4 → 101.5 MB and the number of allocated managed objects was
+529,671 → 400,566. The Rinzu byte-construction suite passed four tests,
+including JIT/relocated AOT and worker GC stress.
+
+The native probe matched 245 canonical CoreText snapshots. For the bulk
+fixture's mixed lines, the median thread CPU time for 245 shapes was
+93.0 → 90.6 ms across alternating runs. The SDK's 49 native checks, including
+Metal and ASan/UBSan, passed.
+
+The ASCII reuse probe matched all paint cells and cursor geometry across 64
+mixed-text viewports in JIT and AOT. In three alternating AOT runs at 27 rows
+by 87 columns, the combined snapshot time for 160 output chunks fell from
+350 to 331 ms. Managed allocation across feed and snapshot fell from 240.4
+to 181.8 MB. All 12 VT unit tests passed.
+
+### 720×468 key outliers
+
+The fixture now times the synchronous AppKit injection call, delivery to Pane,
+PTY admission and settlement, and the fixture polling interval. It records
+the longest individual paint and PTY callback that overlaps ingress delay.
+A byte offset selects when the same `x` is injected during the stream.
+
+The 38 ms sample from the previous pass had only the ingress and receipt
+breakdown. In a new 720×468 baseline launch at 8 KiB, a 35 ms observation
+contained 30 ms before Pane ingress. AppKit injection returned within the
+same measured millisecond. A PTY callback covered 29 ms of the wait, with
+28 ms in the VT snapshot and renderer update stage. The CPU paint intervals
+fell outside that wait. Stack samples in separate runs showed snapshot work in
+`Pane.updateFrame`, including decoding printable cell text, and Rinzu
+collection during PTY processing and rendering. The pump checks its 5 ms
+yield deadline after each read, so one snapshot can run past that deadline.
+Another probe under the sampler waited 97 ms for ingress, with 90 ms
+overlapping a CPU paint. Both kinds of synchronous Main work can delay
+delivery.
+
+### Signed AOT comparison on 2026-11-23
+
+The signed app launches alternated after the builds had finished. There were
+nine launches per version at 720×468 and seven at 1280×800 for the standard
+4 KiB key probe. The table reports launch medians. GPU completion is software
+observation of the completed frame.
+
+| Measurement | 720×468 baseline → follow-up | 1280×800 baseline → follow-up |
+| ----------- | ---------------------------: | ----------------------------: |
+| 120-row jump to GPU completion (ms) | 51 → 53 | 114 → 106 |
+| Last CPU paint for the jump (ms) | 31 → 32 | 86 → 79 |
+| Single-row scroll to GPU completion (ms) | 17 → 17 | 34 → 34 |
+| Key echo to GPU completion (ms) | 15 → 15 | 12.5 → 11 |
+| 900-line command to final GPU completion (ms) | 793 → 796 | 1,703 → 1,566 |
+| Bulk key injection to observed PTY write receipt (ms) | 7 → 9 | 6 → 6 |
+| Bulk key injection to Pane ingress (ms) | 4 → 4 | 0 → 0 |
+| Managed allocation across the launch (MB) | 629.7 → 529.4 | 1,290.3 → 1,092.3 |
+
+The larger viewport prepared 49 fresh rows and 49 new shapes for the jump.
+All required glyph rasters were already in the atlas. Median row preparation
+was 77 → 45 ms, including 23 → 20 ms in shape lookup and shaping and
+24 → 17 ms in raster lookup, glyph positioning and paint recording. Quad
+construction was 9 → 8 ms. Whole-paint medians include different placements
+of pauses across launches. Follow-up CPU paints ranged from 52 to 87 ms,
+compared with 58 to 87 ms for the baseline. The median software GPU wait
+was 4 ms.
+
+Three one-second stack samples per version covered the jump and adjacent
+frames. The packed quad path still encountered `rinzu_managed_collect`.
+There were 151 collector samples under quad construction out of 467 samples
+on that path for the baseline, and 137 out of 416 for the follow-up. The
+isolated allocation change reduces the bytes that reach the collector.
+Collection can still extend a synchronous draw.
+
+At 720×468 the standard key probe ranged from 3–43 to 4–57 ms. The 57 ms
+follow-up sample spent 53 ms before Pane ingress, 47 ms of that interval
+overlapping a CPU paint. At 1280×800 the range was 6–73 → 6–67 ms. The longest
+1280×800 samples in both versions had already admitted the key by 6 ms and
+then waited for delivery of the PTY receipt.
+
+The separate 720×468 sweep completed three launches per version at each of
+8,192, 24,576 and 49,152 bytes. One baseline launch at 49,152 bytes timed out
+waiting for the exact receipt and was retried. At that offset the baseline's
+completed receipts were 7–8 ms; the follow-up's were 8, 71 and 77 ms. The
+71 ms observation followed a receipt delivered at 5 ms and a CPU paint that
+blocked the fixture's poll. The 77 ms observation spent 73 ms reaching Pane,
+66 ms of that interval overlapping a CPU paint.
+
+In a separate test-only native trace, four launches per version at each size
+recorded the successful `write` of `x` using the same monotonic clock as the
+fixture. The OS accepted all 16 writes within 1 ms of Pane admission. Two
+720×468 baseline probes at 8 KiB wrote at 4 ms and observed the receipt at
+67–68 ms. CPU paint accounted for 57–59 ms between the write and receipt
+delivery. The follow-up's native ingress at that offset ranged from 4 to
+22 ms in the four traced launches. This trace measures terminal delivery
+through the OS write and also shows how painting can delay its observation.
+Seven more traces per version at 49,152 bytes had a 4 ms median from injection
+to OS write in both versions. In one follow-up launch, the OS write completed
+at 4 ms, Main delivered the receipt 34 ms later, and the fixture observed it
+at 42 ms.
+
+The 24 Metal images from the final-source JIT matched the intermediate JIT
+build that contained the packing and shaping changes. That build's relocated
+AOT run matched the same 24 images and released all resources. The signed
+final app exercised the same VT snapshot path through AppKit, zsh and Metal
+in all completed measurement runs.
+
+For the follow-up build, use a toolchain built from Rinzu `dee84a62` or later
+with `packInt64LE` and the verified SDK `79ba171`. The baseline uses the
+previous SDK `35f5a43`. The standard key probe starts after 4,096 bytes, and
+`--key-after-bytes` runs the probe at another point in the same stream.
+
+```sh
+python3 -B tools/benchmark_scroll.py --rinzu /path/to/baseline/rinzu \
+  --ref 38772d1 --sdk /path/to/rinzu-macos-at-35f5a43 --repetitions 7
+python3 -B tools/benchmark_scroll.py --rinzu /path/to/follow-up/rinzu \
+  --repetitions 7
+python3 -B tools/benchmark_scroll.py --rinzu /path/to/follow-up/rinzu \
+  --key-after-bytes 8192 --repetitions 3
+```
+
 ## Follow-up at `c184486`
 
 The 1280×800 bulk fixture gained five intermediate paints while its final

@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/remi0753/rinzu-macos",
-  "revision": "35f5a435b9e7c72760387c0d759ebf3667a06c64",
+  "revision": "79ba171b246cdaee9159d8a938ff02f39deaf4a9",
   "version": "0.3.0-local",
   "package": "rinzu.macos",
   "archive": {
@@ -10,7 +10,7 @@
   "files": {
     "rinzu.toml": "808ba2481b9e2718fb592f7783b37766c97215d747896ed5a712813afbab9a18",
     "native/include/rinzu_macos.h": "74ce223982e30d03f94e6b78fc92decd7afb5b5f4d0b0aad259d3c336c0b89ad",
-    "native/src/macos.m": "bcd8af0d4990dc20bb606ec8b278795b2b83686247ee5b06150d732ce6bb4d78",
+    "native/src/macos.m": "58d040fe5d4e2893a527ad6c18ab0ac34adac9d573446a4de29d68ad41ee0cc3",
     "src/document.rinzu": "a7e61d4a67ad81ba67fc540eecd5be1c7593470b321e9d83247b5e6db3c06ab3",
     "src/document_files.rinzu": "19e8fe667597fac73d22dff4166207056f6ee8ce848fc331b29faf0bea1bc805",
     "src/image_files.rinzu": "7ab30920d164332c5ed30f28e94ef5be451c88405e4adafa9d8d7e4fe63ba85f",
