@@ -3,6 +3,7 @@ import rinzu.macos as macos;
 import rinzu.map;
 import rinzu.number;
 import rinzu.string;
+import rinzu.testing;
 import rinzu_terminal.text_input as editing;
 import rinzu_terminal.input_protocols as protocols;
 import rinzu_terminal.vt as vt;
@@ -49,6 +50,15 @@ fn replacement(packet: macos.InputPacket, current: Option<editing.Composition>) 
 fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: protocols.Modes) -> Option<
     editing.Event
 > {
+    let composing = current != Option<editing.Composition>.None();
+    // Some input methods leave marked text active after Escape. A plain Escape
+    // cancels the terminal's composition, including inserts owned by that key.
+    if packet.keyCode == 53
+        && packet.keyType == 10
+        && rinzu.number.bitAnd(packet.modifiers, 0x1e0000) == 0
+        && ((packet.kind == 1 && composing) || (packet.kind == 4 && (composing || util.has(packet.flags, 4)))) {
+        return Option<editing.Event>.Some(value: editing.Event.Cancel());
+    }
     if packet.kind == 3 {
         var location = packet.selectionStart;
         if packet.replacementStart >= 0 {
@@ -66,7 +76,7 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
         if (mode.kitty != 0 || mode.modifyOtherKeys != 0 || mode.keypad)
             && packet.keyType == 10
             && !util.has(packet.flags, 4)
-            && current == Option<editing.Composition>.None()
+            && !composing
             && rinzu.string.utf8ByteLength(packet.text) <= 256
             && rinzu.string.utf8ByteLength(packet.unmodified) <= 256
             && rinzu.string.find(packet.source, "com.apple.keylayout.", 0) == Option<Int>.Some(value: 0)
@@ -179,6 +189,75 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
         );
     }
     return Option<editing.Event>.None();
+}
+
+fn test_escape_cancels_marked_text_and_preserves_terminal_escape() {
+    let terminal = vt.Terminal.create(2, 8);
+    let mode = terminal.inputModes();
+    terminal.close();
+    let escape: macos.InputPacket = {
+        version = 1,
+        kind = 1,
+        epoch = 1,
+        revision = 1,
+        rangeBase = 0,
+        keyCode = 53,
+        keyType = 10,
+        modifiers = 0,
+        flags = 0,
+        text = "\u{1b}",
+        unmodified = "\u{1b}",
+        source = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese",
+        command = "",
+        selectionStart = -1,
+        selectionLength = 0,
+        replacementStart = -1,
+        replacementLength = 0,
+        x = 0.0,
+        y = 0.0,
+        button = 0,
+        buttons = 0,
+        clicks = 0,
+        deltaX = 0.0,
+        deltaY = 0.0,
+        phase = 0,
+        momentum = 0
+    };
+    let marked = Option<editing.Composition>.Some(value: editing.Composition.create("か", 1, 0));
+    let none = Option<editing.Composition>.None();
+    let cancelled = Option<editing.Event>.Some(value: editing.Event.Cancel());
+    rinzu.testing.assertTrue(edit(escape, marked, mode) == cancelled, "Escape cancels marked text");
+    rinzu.testing.assertTrue(
+        edit({ ...escape, flags = 2 }, marked, mode) == cancelled,
+        "Escape still cancels if the text system handles it without unmarking"
+    );
+    let insert = {
+        ...escape,
+        kind = 4,
+        flags = 4,
+        text = "か"
+    };
+    rinzu.testing.assertTrue(edit(insert, marked, mode) == cancelled, "Escape cannot commit the marked text");
+    rinzu.testing.assertTrue(
+        edit({ ...insert, keyCode = 36 }, marked, mode) == Option<editing.Event>.Some(
+            value: editing.Event.Commit(text: "か")
+        ),
+        "Return still commits the marked text"
+    );
+    let raw = editing.Event.Key(
+        value: {
+            code = 53,
+            text = "\u{1b}",
+            modifiers = 0,
+            repeated = false,
+            released = false,
+            owner = editing.KeyOwner.Terminal()
+        }
+    );
+    rinzu.testing.assertTrue(
+        edit(escape, none, mode) == Option<editing.Event>.Some(value: raw),
+        "idle Escape goes to the PTY"
+    );
 }
 
 /// Owned native packets wait behind a full PTY FIFO without reordering commits.
