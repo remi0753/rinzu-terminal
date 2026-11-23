@@ -1499,7 +1499,10 @@ class Pane {
                         return Option<pty.Snapshot>.None();
                     }
                     let written = self.terminal.writtenBytes();
-                    let answer = await self.scope.window.alert(title, message, "Cancel", approve, "");
+                    let options = macos.AlertOptions.create(title, message, ["Cancel", approve]);
+                    options.defaultButton = 0;
+                    options.cancelButton = 1;
+                    let answer = await self.scope.window.alertWithOptions(options);
                     if self.closing || self.ended {
                         return Option<pty.Snapshot>.None();
                     }
@@ -2401,14 +2404,20 @@ async fn manifestIdentity(path: String) -> String {
 }
 
 async fn showWindow(app: macos.UiApplication) {
+    let resources = app.session.resourceRoot();
+    // A standalone launch needs a regular activation policy to receive keyboard input.
+    if resources == Option<String>.None() {
+        let activated = app.session.setActivationPolicy(macos.activationRegular);
+    }
     let developmentRoot = rinzu.process.setting("RINZU_TERMINAL_RESOURCE_ROOT", ".");
     let heading = await title(app.session, developmentRoot);
     let changed = app.primary.window.setTitle(heading);
+    let shown = app.primary.window.show();
     let width = Float(windowWidth);
     let height = Float(windowHeight);
     let spec = await shellForWindow(app.session, terminalSize(width, height), Option<ByteArray>.None());
     var identity = Option<String>.None();
-    switch app.session.resourceRoot() {
+    switch resources {
         case Option.Some(root): {
             let name = await manifestIdentity(app.session.resourcePath("macos-app.json"));
             identity = Option<String>.Some(value: name);
@@ -2435,7 +2444,11 @@ async fn showWindow(app: macos.UiApplication) {
 }
 
 async fn run() {
-    let ran = await macos.applicationWithSignals("Rinzu Terminal", Float(windowWidth), Float(windowHeight), showWindow);
+    let options = macos.ApplicationOptions.create(Float(windowWidth), Float(windowHeight));
+    options.signals = true;
+    options.activationPolicy = macos.activationKeepCurrent;
+    options.window.visible = false;
+    let ran = await macos.applicationWithOptions("Rinzu Terminal", options, showWindow);
 }
 
 export geometry.Size;
