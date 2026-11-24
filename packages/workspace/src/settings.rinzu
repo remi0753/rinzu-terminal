@@ -2,17 +2,43 @@ import rinzu.bytes;
 import rinzu.io;
 import rinzu.json;
 import rinzu.list;
-import rinzu.map;
 import rinzu.macos as macos;
+import rinzu.number;
 import rinzu.process;
 import rinzu.string;
+import rinzu.testing;
 import rinzu_terminal.vt as vt;
 import "actions.rinzu" as actions;
+import "settings-text.rinzu" as configText;
 import rinzu_terminal.desktop.font as fonts;
 
-let documentLimit = 65536;
+let emptyDocument = r#"# Rinzu Terminal settings
+# Uncomment a line to set its value. Save with Command-S.
 
-let emptyDocument = "{\n  \"version\": 1\n}\n";
+# theme = system                         # system, light, dark
+# palette-foreground = #e5e5e5
+# palette-background = #151719
+# palette-cursor = #e5e5e5
+# palette-0 = #151719                    # ANSI palette entries 0–15
+# light-palette-background = #f5f5f7
+# dark-palette-background = #151719
+# background-opacity = 1                 # 0 is transparent, 1 is opaque
+
+# font-family = Menlo
+# font-size = 13
+# font-ligatures = true
+# font-synthetic-style = allow           # allow, deny
+
+# window-width = 720                     # New windows, in points
+# window-height = 468
+# window-padding-horizontal = 6          # New panes, in points per side
+# window-padding-vertical = 6
+
+# history-lines = 10000
+# shell = /bin/zsh
+# restore = true
+# include = "shared theme.conf"
+"#;
 
 type Settings = {
     font: fonts.FontConfiguration,
@@ -23,6 +49,10 @@ type Settings = {
     shell: Option<String>,
     width: Int,
     height: Int,
+    paddingX: Float,
+    paddingY: Float,
+    opacity: Float,
+    syntheticStyle: Bool,
     restore: Bool,
     registry: List<actions.Action>
 };
@@ -30,6 +60,7 @@ type Settings = {
 type Launch = {
     path: String,
     required: Bool,
+    legacyPath: Option<String>,
     statePath: String,
     overlays: List<String>
 };
@@ -139,14 +170,14 @@ fn startup(arguments: List<String>) throws(Error) -> Launch {
     let directory = f"{home}/Library/Application Support/Rinzu Terminal";
     let cwd = rinzu.process.setting("PWD", home);
     var statePath = normalized(rinzu.process.setting("RINZU_TERMINAL_STATE", f"{directory}/workspace.json"), cwd);
-    var path = f"{directory}/settings.json";
+    var path = f"{directory}/config";
     var required = false;
     var overlays: List<String> = [];
     var index = 0;
     while index < rinzu.list.length(arguments) {
         let key = part(arguments, index);
         if key == "--no-restore" {
-            overlays = rinzu.list.append(overlays, "{\"restore\":false}");
+            overlays = rinzu.list.append(overlays, "restore = false");
         }
         else if key == "--config" || key == "--state" || key == "--set" {
             index = index + 1;
@@ -166,17 +197,22 @@ fn startup(arguments: List<String>) throws(Error) -> Launch {
             }
         }
         else {
-            throw error(1, "use --config FILE, --state FILE, --set JSON or --no-restore");
+            throw error(1, "use --config FILE, --state FILE, --set 'key = value' or --no-restore");
         }
         index = index + 1;
     }
     let configPath = normalized(path, cwd);
-    if configPath == statePath {
+    var legacyPath = Option<String>.None();
+    if !required {
+        legacyPath = Option<String>.Some(value: normalized(f"{directory}/settings.json", cwd));
+    }
+    if configPath == statePath || legacyPath == Option<String>.Some(value: statePath) {
         throw error(1, "settings and workspace paths must be distinct");
     }
     return {
         path = configPath,
         required = required,
+        legacyPath = legacyPath,
         statePath = statePath,
         overlays = overlays
     };
@@ -216,6 +252,10 @@ fn defaults() -> Settings {
         shell = Option<String>.None(),
         width = 720,
         height = 468,
+        paddingX = 6.0,
+        paddingY = 6.0,
+        opacity = 1.0,
+        syntheticStyle = true,
         restore = true,
         registry = actions.configured([])
     };
@@ -236,7 +276,7 @@ fn parse(source: String) throws(Error) -> rinzu.json.Value {
     return rinzu.json.parseStringWithLimits(
         source,
         {
-            maxInputBytes = documentLimit,
+            maxInputBytes = configText.documentLimit,
             maxDepth = 12,
             maxNodes = 4096
         }
@@ -337,15 +377,37 @@ fn colors(base: vt.ColorScheme, value: rinzu.json.Value) throws(Error) -> vt.Col
     return result;
 }
 
-fn range(value: rinzu.json.Value, minimum: Int, maximum: Int, key: String) throws(Error) -> Int {
-    let number = rinzu.json.asInt(value);
+fn range(number: Int, minimum: Int, maximum: Int, key: String) throws(Error) -> Int {
     if number < minimum || number > maximum {
         throw error(1, f"{key} must be between {minimum} and {maximum}");
     }
     return number;
 }
 
-fn merge(base: Settings, document: rinzu.json.Value, file: Bool) throws(Error) -> Settings {
+fn theme(value: String) -> Int {
+    if value == "system" {
+        return macos.themeSystem;
+    }
+    if value == "light" {
+        return macos.themeLight;
+    }
+    if value == "dark" {
+        return macos.themeDark;
+    }
+    throw error(1, "theme must be system, light or dark");
+}
+
+fn shellPath(value: String) -> Option<String> {
+    if value == "" {
+        return Option<String>.None();
+    }
+    if !absolute(value) {
+        throw error(1, "shell must be an absolute path");
+    }
+    return Option<String>.Some(value: value);
+}
+
+fn mergeLegacy(base: Settings, document: rinzu.json.Value, file: Bool) throws(Error) -> Settings {
     if file && rinzu.json.asInt(getField(document, "version")) != 1 {
         throw error(1, "unsupported settings version");
     }
@@ -367,17 +429,10 @@ fn merge(base: Settings, document: rinzu.json.Value, file: Bool) throws(Error) -
                     };
                 }
                 else if key == "appearance" {
-                    let themes: Map<String, Int> = {
-                        "system": macos.themeSystem, "light": macos.themeLight, "dark": macos.themeDark
+                    result = {
+                        ...result,
+                        appearance = theme(rinzu.json.asString(field))
                     };
-                    switch rinzu.map.get(themes, rinzu.json.asString(field)) {
-                        case Option.Some(theme): {
-                            result = { ...result, appearance = theme };
-                        }
-                        case Option.None: {
-                            throw error(1, "appearance must be system, light or dark");
-                        }
-                    }
                 }
                 else if key == "lightPalette" {
                     result = {
@@ -394,37 +449,25 @@ fn merge(base: Settings, document: rinzu.json.Value, file: Bool) throws(Error) -
                 else if key == "historyLines" {
                     result = {
                         ...result,
-                        history = range(field, 0, 10000, key)
+                        history = range(rinzu.json.asInt(field), 0, 10000, key)
                     };
                 }
                 else if key == "shell" {
-                    let shell = rinzu.json.asString(field);
-                    if shell == "" {
-                        result = {
-                            ...result,
-                            shell = Option<String>.None()
-                        };
-                    }
-                    else {
-                        if !absolute(shell) {
-                            throw error(1, "shell must be an absolute path");
-                        }
-                        result = {
-                            ...result,
-                            shell = Option<String>.Some(value: shell)
-                        };
-                    }
+                    result = {
+                        ...result,
+                        shell = shellPath(rinzu.json.asString(field))
+                    };
                 }
                 else if key == "windowWidth" {
                     result = {
                         ...result,
-                        width = range(field, 360, 4096, key)
+                        width = range(rinzu.json.asInt(field), 360, 4096, key)
                     };
                 }
                 else if key == "windowHeight" {
                     result = {
                         ...result,
-                        height = range(field, 240, 2160, key)
+                        height = range(rinzu.json.asInt(field), 240, 2160, key)
                     };
                 }
                 else if key == "restore" {
@@ -451,21 +494,254 @@ fn merge(base: Settings, document: rinzu.json.Value, file: Bool) throws(Error) -
     return result;
 }
 
-async fn read(path: String, optional: Bool) throws(Error) -> String {
+fn suffix(key: String, prefix: String) -> Option<String> {
+    if rinzu.string.find(key, prefix, 0) == Option<Int>.Some(value: 0) {
+        return rinzu.string.slice(key, rinzu.string.length(prefix), rinzu.string.length(key));
+    }
+    return Option<String>.None();
+}
+
+fn paletteEntry(base: vt.ColorScheme, key: String, rgb: Int) -> vt.ColorScheme {
+    if key == "foreground" {
+        return { ...base, foreground = rgb };
+    }
+    if key == "background" {
+        return { ...base, background = rgb };
+    }
+    if key == "cursor" {
+        return { ...base, cursor = rgb };
+    }
     try {
-        return await rinzu.io.readText(path, documentLimit);
+        let index = rinzu.number.parseInt(key);
+        switch rinzu.list.set(base.ansi, index, rgb) {
+            case Option.Some(ansi): {
+                return { ...base, ansi = ansi };
+            }
+            case Option.None: {}
+        }
+    }
+    catch errors {}
+    throw error(1, "palette expects foreground, background, cursor or an ANSI index from 0 to 15");
+}
+
+fn boolean(value: String, key: String) -> Bool {
+    if value == "true" {
+        return true;
+    }
+    if value == "false" {
+        return false;
+    }
+    throw error(1, f"{key} must be true or false");
+}
+
+fn intSetting(value: String, minimum: Int, maximum: Int, key: String) -> Int {
+    var number = 0;
+    try {
+        number = rinzu.number.parseInt(value);
+    }
+    catch errors {
+        throw error(1, f"{key} must be a whole number");
+    }
+    return range(number, minimum, maximum, key);
+}
+
+fn floatSetting(value: String, minimum: Float, maximum: Float, key: String) -> Float {
+    var number = 0.0;
+    var decimal = value;
+    if rinzu.string.get(value, 0) == Option<String>.Some(value: ".") {
+        decimal = f"0{value}";
+    }
+    try {
+        number = rinzu.json.parseStringWithTy<Float>(decimal);
+    }
+    catch errors {
+        throw error(1, f"{key} must be a number");
+    }
+    if !(number >= minimum && number <= maximum) {
+        throw error(1, f"{key} must be between {minimum} and {maximum}");
+    }
+    return number;
+}
+
+fn apply(base: Settings, key: String, value: String) -> Settings {
+    if key == "theme" {
+        return { ...base, appearance = theme(value) };
+    }
+    if key == "font-family" {
+        if value == "" || !plain(value, 1024) {
+            throw error(1, "font-family must be a font family or PostScript name");
+        }
+        var family = value;
+        if value == "system" {
+            let standard = fonts.defaults();
+            family = standard.name;
+        }
+        return {
+            ...base,
+            font = { ...base.font, name = family }
+        };
+    }
+    if key == "font-size" {
+        return {
+            ...base,
+            font = {
+                ...base.font,
+                size = floatSetting(value, 4.0, 128.0, key)
+            }
+        };
+    }
+    if key == "font-ligatures" {
+        return {
+            ...base,
+            font = {
+                ...base.font,
+                ligatures = boolean(value, key)
+            }
+        };
+    }
+    if key == "font-synthetic-style" {
+        if value != "allow" && value != "deny" {
+            throw error(1, "font-synthetic-style must be allow or deny");
+        }
+        return {
+            ...base,
+            syntheticStyle = value == "allow"
+        };
+    }
+    if key == "shell" {
+        return { ...base, shell = shellPath(value) };
+    }
+    if key == "history-lines" {
+        return {
+            ...base,
+            history = intSetting(value, 0, 10000, key)
+        };
+    }
+    if key == "window-width" {
+        return {
+            ...base,
+            width = intSetting(value, 360, 4096, key)
+        };
+    }
+    if key == "window-height" {
+        return {
+            ...base,
+            height = intSetting(value, 240, 2160, key)
+        };
+    }
+    if key == "window-padding-horizontal" {
+        return {
+            ...base,
+            paddingX = floatSetting(value, 0.0, 64.0, key)
+        };
+    }
+    if key == "window-padding-vertical" {
+        return {
+            ...base,
+            paddingY = floatSetting(value, 0.0, 64.0, key)
+        };
+    }
+    if key == "background-opacity" {
+        return {
+            ...base,
+            opacity = floatSetting(value, 0.0, 1.0, key)
+        };
+    }
+    if key == "restore" {
+        return {
+            ...base,
+            restore = boolean(value, key)
+        };
+    }
+    switch suffix(key, "palette-") {
+        case Option.Some(entry): {
+            let rgb = color(value);
+            return {
+                ...base,
+                light = paletteEntry(base.light, entry, rgb),
+                dark = paletteEntry(base.dark, entry, rgb)
+            };
+        }
+        case Option.None: {}
+    }
+    switch suffix(key, "light-palette-") {
+        case Option.Some(entry): {
+            return {
+                ...base,
+                light = paletteEntry(base.light, entry, color(value))
+            };
+        }
+        case Option.None: {}
+    }
+    switch suffix(key, "dark-palette-") {
+        case Option.Some(entry): {
+            return {
+                ...base,
+                dark = paletteEntry(base.dark, entry, color(value))
+            };
+        }
+        case Option.None: {}
+    }
+    throw error(1, f"unknown setting {key}");
+}
+
+fn applyLine(base: Settings, entry: configText.Assignment, path: String) -> Settings {
+    try {
+        return apply(base, entry.key, entry.value);
+    }
+    catch [problem: Error, ...rest] {
+        throw error(1, f"{path}:{entry.line}: {problem.message}");
+    }
+}
+
+async fn readDocument(path: String, optional: Bool) throws(Error) -> Option<String> {
+    try {
+        return Option<String>.Some(value: await rinzu.io.readText(path, configText.documentLimit));
     }
     catch [problem: rinzu.io.FileOperationFailed, ...rest] {
         if optional
             && problem.payload.phase == rinzu.io.FilePhase.OpenFile()
             && problem.payload.status == Option<Int>.Some(value: 2) {
-            return emptyDocument;
+            return Option<String>.None();
         }
         rethrow [problem, ...rest];
     }
     catch errors {
         rethrow errors;
     }
+}
+
+async fn read(path: String, optional: Bool) throws(Error) -> String {
+    switch await readDocument(path, optional) {
+        case Option.Some(text): {
+            return text;
+        }
+        case Option.None: {
+            return emptyDocument;
+        }
+    }
+}
+
+async fn primary(launch: Launch, optional: Bool) throws(Error) -> String {
+    switch await readDocument(launch.path, optional) {
+        case Option.Some(text): {
+            return text;
+        }
+        case Option.None: {}
+    }
+    switch launch.legacyPath {
+        case Option.Some(path): {
+            switch await readDocument(path, true) {
+                case Option.Some(text): {
+                    return
+                        f"# Load your previous settings before applying this file.\ninclude = settings.json\n\n{emptyDocument}";
+                }
+                case Option.None: {}
+            }
+        }
+        case Option.None: {}
+    }
+    return emptyDocument;
 }
 
 async fn loadFile(base: Settings, path: String, text: String, parents: List<String>, budget: Includes) throws(Error)
@@ -483,20 +759,40 @@ async fn loadFile(base: Settings, path: String, text: String, parents: List<Stri
     if budget.bytes > 262144 {
         throw error(1, "settings includes exceed the aggregate size limit");
     }
-    let document = parse(text);
+    let chain = rinzu.list.append(parents, path);
     var current = base;
-    switch rinzu.json.field(document, "include") {
-        case Option.Some(value): {
-            let files = rinzu.json.parseStringWithTy<List<String>>(rinzu.json.stringify(value));
-            let chain = rinzu.list.append(parents, path);
-            for file in files {
-                let include = normalized(file, directoryOf(path));
+    if configText.isLegacy(text) {
+        let document = parse(text);
+        switch rinzu.json.field(document, "include") {
+            case Option.Some(value): {
+                let files = rinzu.json.parseStringWithTy<List<String>>(rinzu.json.stringify(value));
+                for file in files {
+                    let include = normalized(file, directoryOf(path));
+                    current = await loadFile(current, include, await read(include, false), chain, budget);
+                }
+            }
+            case Option.None: {}
+        }
+        return mergeLegacy(current, document, true);
+    }
+    let entries = configText.assignments(text, path);
+    for entry in entries {
+        if entry.key == "include" {
+            try {
+                let include = normalized(entry.value, directoryOf(path));
                 current = await loadFile(current, include, await read(include, false), chain, budget);
             }
+            catch [problem: Error, ...rest] {
+                throw error(1, f"{path}:{entry.line}: {problem.message}");
+            }
         }
-        case Option.None: {}
     }
-    return merge(current, document, true);
+    for entry in entries {
+        if entry.key != "include" {
+            current = applyLine(current, entry, path);
+        }
+    }
+    return current;
 }
 
 async fn load(launch: Launch, edited: Option<String>) throws(Error) -> Settings {
@@ -511,14 +807,98 @@ async fn load(launch: Launch, edited: Option<String>) throws(Error) -> Settings 
             text = value;
         }
         case Option.None: {
-            text = await read(launch.path, !launch.required);
+            text = await primary(launch, !launch.required);
         }
     }
     var settings = await loadFile(base, launch.path, text, [], Includes(count: 0, bytes: 0));
     for overlay in launch.overlays {
-        settings = merge(settings, parse(overlay), false);
+        if configText.isLegacy(overlay) {
+            settings = mergeLegacy(settings, parse(overlay), false);
+        }
+        else {
+            let entries = configText.assignments(overlay, "--set");
+            switch rinzu.list.get(entries, 0) {
+                case Option.Some(entry): {
+                    if rinzu.list.length(entries) != 1 {
+                        throw error(1, "--set expects one key = value assignment");
+                    }
+                    settings = applyLine(settings, entry, "--set");
+                }
+                case Option.None: {
+                    throw error(1, "--set expects one key = value assignment");
+                }
+            }
+        }
     }
     return settings;
+}
+
+fn test_settings_text_appearance_and_comments() throws(Error) {
+    let path = "test.conf";
+    let source = r##"# A theme with its own palette.
+theme = dark
+font-family = "Mono #2" # A quoted hash remains in the value
+font-size = 16.5
+font-ligatures = false
+font-synthetic-style = deny
+palette-background = #abcdef # full opacity is optional
+dark-palette-background = #131920
+palette-10 = "#123456"
+background-opacity = .75
+window-width = 900
+window-height = 580
+window-padding-horizontal = 23
+window-padding-vertical = 9.5
+"##;
+    var config = defaults();
+    for entry in configText.assignments(source, path) {
+        config = applyLine(config, entry, path);
+    }
+    rinzu.testing.assertTrue(config.appearance == macos.themeDark, "theme selection");
+    rinzu.testing.assertTrue(
+        config.font.name == "Mono #2" && config.font.size == 16.5 && !config.font.ligatures && !config.syntheticStyle,
+        "font and style"
+    );
+    rinzu.testing.assertTrue(
+        config.dark.background == 0x131920
+            && config.light.background == 0xabcdef
+            && rinzu.list.get(config.dark.ansi, 10) == Option<Int>.Some(value: 0x123456)
+            && config.opacity == 0.75,
+        "shared and appearance-specific palettes and opacity"
+    );
+    rinzu.testing.assertTrue(
+        config.width == 900 && config.height == 580 && config.paddingX == 23.0 && config.paddingY == 9.5,
+        "window geometry"
+    );
+    rinzu.testing.assertTrue(
+        configText.assignments(emptyDocument, path) == [],
+        "opening the sample leaves defaults and includes intact"
+    );
+}
+
+fn test_settings_text_errors_report_the_line() throws(Error) {
+    let base = defaults();
+    for value in [
+        "background-opacity = 1.01",
+        "window-padding-horizontal = -1",
+        "palette-16 = #123456",
+        "font-size = nope",
+        "restore = yes",
+        "theme dark",
+        "font-family = \"missing end quote",
+        "unknown-setting = true"
+    ] {
+        var rejected = false;
+        try {
+            for entry in configText.assignments(f"# A comment\r\n{value}", "bad.conf") {
+                let saved = applyLine(base, entry, "bad.conf");
+            }
+        }
+        catch [problem: Error, ...rest] {
+            rejected = rinzu.string.find(problem.message, "bad.conf:2:", 0) == Option<Int>.Some(value: 0);
+        }
+        rinzu.testing.assertTrue(rejected, f"invalid assignment with line diagnostic: {value}");
+    }
 }
 
 export Settings;
@@ -531,5 +911,5 @@ export startup;
 export defaults;
 export color;
 export colorText;
-export read;
+export primary;
 export load;

@@ -27,6 +27,7 @@ type ProjectionMeta = {
     width: Float,
     height: Float,
     inset: Float,
+    verticalInset: Float,
     scale: Float
 };
 
@@ -274,6 +275,7 @@ class NativeInput {
     private edgeKey: String,
     private edges: Option<geometry.Edges>,
     private projected: Option<document.Document>,
+    private marked: Bool,
     private sourceFrame: Option<vt.Frame>,
     private const gridCache: document.GridCache,
     private const projections: util.Ring<ProjectionMeta>,
@@ -291,6 +293,7 @@ class NativeInput {
             edgeKey: "",
             edges: Option<geometry.Edges>.None(),
             projected: Option<document.Document>.None(),
+            marked: false,
             sourceFrame: Option<vt.Frame>.None(),
             gridCache: document.GridCache.create(),
             projections: util.Ring<ProjectionMeta>.create(64),
@@ -352,6 +355,7 @@ class NativeInput {
         self.bytes = 0;
         self.key = "";
         self.projected = Option<document.Document>.None();
+        self.marked = false;
         self.sourceFrame = Option<vt.Frame>.None();
         self.gridCache.clear();
         self.projections.clear();
@@ -374,6 +378,7 @@ class NativeInput {
                     && source.width == grid.width
                     && source.height == grid.height
                     && source.inset == grid.inset
+                    && source.verticalInset == grid.verticalInset
                     && source.scale == scale;
             }
             index = index + 1;
@@ -382,6 +387,11 @@ class NativeInput {
     }
 
     private fn ownedDocument(self: NativeInput) throws(Error) -> Option<document.Document> {
+        // A compact marked snapshot still owns an IME range, so AX cannot use
+        // the backing VT cells as a reading selection until composition ends.
+        if self.marked {
+            return Option<document.Document>.None();
+        }
         if self.projected == Option<document.Document>.None() {
             switch self.sourceFrame {
                 case Option.Some(frame): {
@@ -413,7 +423,7 @@ class NativeInput {
     fn selectAll(self: NativeInput) throws(Error) -> Option<vt.SelectionSnapshot> {
         switch self.ownedDocument() {
             case Option.Some(value): {
-                if value.limited || value.markedStart >= 0 {
+                if value.limited {
                     return Option<vt.SelectionSnapshot>.None();
                 }
                 switch value.cellRange(0, document.units(value.text)) {
@@ -443,7 +453,7 @@ class NativeInput {
         }
         switch self.ownedDocument() {
             case Option.Some(value): {
-                if value.limited || value.markedStart >= 0 {
+                if value.limited {
                     return Option<vt.SelectionSnapshot>.None();
                 }
                 switch value.cellRange(packet.selectionStart, packet.selectionLength) {
@@ -469,7 +479,7 @@ class NativeInput {
 
     private fn deviceEdges(self: NativeInput, frame: vt.Frame, grid: geometry.Grid, scale: Float) -> geometry.Edges {
         let rowCount = rinzu.list.length(frame.rows);
-        let key = f"{rowCount}:{frame.columns}:{grid.width}:{grid.height}:{grid.inset}:{scale}";
+        let key = f"{rowCount}:{frame.columns}:{grid.width}:{grid.height}:{grid.inset}:{grid.verticalInset}:{scale}";
         if key != self.edgeKey {
             self.edges = Option<geometry.Edges>.Some(
                 value: geometry.Edges.create(grid, rowCount, frame.columns, scale)
@@ -511,10 +521,7 @@ class NativeInput {
             let acknowledged = self.view.acknowledgeInput(binding.epoch, self.acknowledged);
             return;
         }
-        var compact = Option<document.GridDocument>.None();
-        if composition == Option<editing.Composition>.None() || plan.frame == Option<vt.Frame>.None() {
-            compact = self.gridCache.project(frame, selection);
-        }
+        let compact = self.gridCache.project(frame, plan, composition, selection);
         var projected = Option<document.Document>.None();
         if compact == Option<document.GridDocument>.None() {
             projected = Option<document.Document>.Some(value: document.bounded(frame, plan, composition, selection));
@@ -537,6 +544,8 @@ class NativeInput {
                 text = value.text;
                 selectedStart = value.selectedStart;
                 selectedLength = value.selectedLength;
+                markedStart = value.markedStart;
+                markedLength = value.markedLength;
                 inputStart = value.cursor;
             }
             case Option.None: {}
@@ -550,11 +559,6 @@ class NativeInput {
                 markedStart = value.markedStart;
                 markedLength = value.markedLength;
                 inputStart = value.cursor;
-                if markedStart >= 0 {
-                    inputStart = selectedStart;
-                    inputLength = selectedLength;
-                    caret = plan.caret(grid, scale);
-                }
                 spans = rinzu.list.map(
                     value.clusters,
                     fn (item: document.Cluster) -> macos.InputSpan {
@@ -572,6 +576,11 @@ class NativeInput {
                 );
             }
             case Option.None: {}
+        }
+        if markedStart >= 0 {
+            inputStart = selectedStart;
+            inputLength = selectedLength;
+            caret = plan.caret(grid, scale);
         }
         if self.revision == 9223372036854775807 {
             throw error(1, "input snapshot revision exhausted");
@@ -654,6 +663,7 @@ class NativeInput {
         self.revision = next;
         self.key = key;
         self.projected = projected;
+        self.marked = markedStart >= 0;
         self.sourceFrame = Option<vt.Frame>.Some(value: frame);
         if self.projections.count == self.projections.capacity {
             self.projections.drop();
@@ -668,6 +678,7 @@ class NativeInput {
                 width = grid.width,
                 height = grid.height,
                 inset = grid.inset,
+                verticalInset = grid.verticalInset,
                 scale = scale
             }
         );

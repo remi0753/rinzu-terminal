@@ -122,6 +122,18 @@ type GridDocument = {
     cursor: Int,
     selectedStart: Int,
     selectedLength: Int,
+    markedStart: Int,
+    markedLength: Int,
+    lines: List<ByteArray>
+};
+
+type GridMark = {
+    data: ByteArray,
+    length: Int,
+    start: Int,
+    markedLength: Int,
+    selectedStart: Int,
+    selectedLength: Int,
     lines: List<ByteArray>
 };
 
@@ -156,10 +168,19 @@ class GridCache {
         return GridRow.create(source);
     }
 
-    fn project(self: GridCache, frame: vt.Frame, selection: Option<vt.SelectionSnapshot>) throws(Error) -> Option<
-        GridDocument
-    > {
+    fn project(
+        self: GridCache,
+        frame: vt.Frame,
+        plan: preedit.PreeditPlan,
+        composition: Option<editing.Composition>,
+        selection: Option<vt.SelectionSnapshot>
+    ) throws(Error) -> Option<GridDocument> {
         try {
+            let mark = gridMark(frame, plan, composition);
+            var readingSelection = selection;
+            if mark.markedLength != 0 {
+                readingSelection = Option<vt.SelectionSnapshot>.None();
+            }
             var rows: List<GridRow> = [];
             var lines: List<ByteArray> = [];
             var text: List<ByteArray> = [];
@@ -169,10 +190,32 @@ class GridCache {
             var cursor = 0;
             var selectedStart = -1;
             var selectedEnd = 0;
+            var markedStart = -1;
             var y = 0;
             for source in frame.rows {
                 let row = self.row(frame, source, y);
                 rows = rinzu.list.append(rows, row);
+                switch rinzu.list.get(mark.lines, y - frame.cursor.row) {
+                    case Option.Some(metrics): {
+                        if y == frame.cursor.row {
+                            text = rinzu.list.append(text, mark.data);
+                            cursor = length + mark.start;
+                            markedStart = cursor;
+                            selectedStart = length + mark.selectedStart;
+                            selectedEnd = selectedStart + mark.selectedLength;
+                            length = length + mark.length;
+                            size = size + rinzu.bytes.length(mark.data);
+                        }
+                        lines = rinzu.list.append(lines, metrics);
+                        clusters = clusters + rinzu.bytes.length(metrics) / 2;
+                        if size > 1048576 || clusters > 32768 {
+                            return Option<GridDocument>.None();
+                        }
+                        y = y + 1;
+                        continue;
+                    }
+                    case Option.None: {}
+                }
                 text = rinzu.list.append(text, row.data);
                 var metrics = row.metrics;
                 if y == frame.cursor.row {
@@ -181,7 +224,7 @@ class GridCache {
                 }
                 let newline = lineBreak(frame, source, y);
                 let absolute = frame.firstRow + y;
-                switch selection {
+                switch readingSelection {
                     case Option.Some(value): {
                         let range = value.range;
                         if selectionMatches(value, frame) && absolute >= range.startRow && absolute <= range.endRow {
@@ -232,6 +275,8 @@ class GridCache {
                     cursor = cursor,
                     selectedStart = selectedStart,
                     selectedLength = selectedEnd - selectedStart,
+                    markedStart = markedStart,
+                    markedLength = mark.markedLength,
                     lines = lines
                 }
             );
@@ -466,6 +511,110 @@ fn selected(selection: Option<vt.SelectionSnapshot>, frame: vt.Frame, row: Int, 
     }
 }
 
+fn markEnd(frame: vt.Frame, plan: preedit.PreeditPlan) -> { row: Int, column: Int } {
+    if plan.clipped {
+        return {
+            row = rinzu.list.length(frame.rows) - 1,
+            column = frame.columns
+        };
+    }
+    switch rinzu.list.get(plan.cells, rinzu.list.length(plan.cells) - 1) {
+        case Option.Some(cell): {
+            return {
+                row = cell.row,
+                column = cell.cell.column + cell.cell.columns
+            };
+        }
+        case Option.None: {
+            return {
+                row = frame.cursor.row,
+                column = frame.cursor.column
+            };
+        }
+    }
+}
+
+/// Encode only the rows touched by the mark. Their UTF-16 offsets and gaps
+/// come from the same projection as explicit spans.
+fn markedRows(frame: vt.Frame, composed: vt.Frame, plan: preedit.PreeditPlan, composition: editing.Composition) throws(
+    Error
+) -> GridMark {
+    let end = markEnd(frame, plan);
+    let build = Builder.create();
+    let mark = Option<editing.Composition>.Some(value: composition);
+    let noSelection = Option<vt.SelectionSnapshot>.None();
+    var data: List<ByteArray> = [];
+    var rows: List<List<Cluster>> = [];
+    var row = frame.cursor.row;
+    while row <= end.row {
+        let line = build.row(frame, util.get(composed.rows, row), row, plan, mark, end.row, end.column, noSelection);
+        data = rinzu.list.append(data, line.data);
+        rows = rinzu.list.append(rows, line.clusters);
+        row = row + 1;
+    }
+    let clusters = rinzu.list.concatAll(rows);
+    var lines: List<ByteArray> = [];
+    var index = 0;
+    var start = 0;
+    row = frame.cursor.row;
+    while row <= end.row {
+        var column = 0;
+        var metrics: List<CUInt8> = [];
+        while index < rinzu.list.length(clusters) {
+            let cluster = util.get(clusters, index);
+            if cluster.row != row {
+                break;
+            }
+            if cluster.start != start || cluster.column != column || cluster.length > 255 {
+                throw ProjectionLimit(message: "marked text needs explicit geometry");
+            }
+            metrics = rinzu.list.append(metrics, CUInt8(cluster.length));
+            metrics = rinzu.list.append(metrics, CUInt8(cluster.columns));
+            start = start + cluster.length;
+            column = column + cluster.columns;
+            index = index + 1;
+        }
+        lines = rinzu.list.append(lines, rinzu.bytes.from(metrics));
+        row = row + 1;
+    }
+    if !build.inserted || start != build.length || index != rinzu.list.length(clusters) {
+        throw ProjectionLimit(message: "part of the marked text has no grid geometry");
+    }
+    return {
+        data = rinzu.bytes.concatAll(data),
+        length = build.length,
+        start = build.markedStart,
+        markedLength = build.markedLength,
+        selectedStart = build.selectedStart,
+        selectedLength = build.selectedEnd - build.selectedStart,
+        lines = lines
+    };
+}
+
+fn gridMark(frame: vt.Frame, plan: preedit.PreeditPlan, composition: Option<editing.Composition>) throws(Error)
+    -> GridMark {
+    switch composition {
+        case Option.Some(value): {
+            switch plan.frame {
+                case Option.Some(composed): {
+                    return markedRows(frame, composed, plan, value);
+                }
+                case Option.None: {}
+            }
+        }
+        case Option.None: {}
+    }
+    return {
+        data = rinzu.bytes.from(b""),
+        length = 0,
+        start = 0,
+        markedLength = 0,
+        selectedStart = 0,
+        selectedLength = 0,
+        lines = []
+    };
+}
+
 fn project(
     frame: vt.Frame,
     plan: preedit.PreeditPlan,
@@ -477,7 +626,7 @@ fn project(
     var displayed = frame.rows;
     var endRow = frame.cursor.row;
     var endColumn = frame.cursor.column;
-    if plan.frame != Option<vt.Frame>.None() {
+    if plan.active() {
         mark = composition;
         if mark != Option<editing.Composition>.None() {
             switch plan.frame {
@@ -487,16 +636,9 @@ fn project(
                 case Option.None: {}
             }
         }
-        if plan.clipped {
-            endRow = rinzu.list.length(frame.rows) - 1;
-            endColumn = frame.columns;
-        }
-        else {
-            for cell in plan.cells {
-                endRow = cell.row;
-                endColumn = cell.cell.column + cell.cell.columns;
-            }
-        }
+        let end = markEnd(frame, plan);
+        endRow = end.row;
+        endColumn = end.column;
     }
     // Each row uses private local buffers; concatenate once instead of growing
     // lists stored in mutable fields on every cell of a large viewport.
@@ -539,7 +681,7 @@ fn limited(frame: vt.Frame, plan: preedit.PreeditPlan, composition: Option<editi
     var clusters: List<Cluster> = [];
     switch composition {
         case Option.Some(value): {
-            if plan.frame != Option<vt.Frame>.None() {
+            if plan.active() {
                 text = value.text;
                 selectedStart = value.selectionLocation;
                 selectedLength = value.selectionLength;
@@ -593,16 +735,24 @@ fn bounded(
     }
 }
 
-fn assertGridDocument(cache: GridCache, frame: vt.Frame, selection: Option<vt.SelectionSnapshot>) throws(Error) {
-    let ordinary = bounded(frame, preedit.PreeditPlan.empty(), Option<editing.Composition>.None(), selection);
-    switch cache.project(frame, selection) {
+fn assertGridDocument(
+    cache: GridCache,
+    frame: vt.Frame,
+    plan: preedit.PreeditPlan,
+    composition: Option<editing.Composition>,
+    selection: Option<vt.SelectionSnapshot>
+) throws(Error) {
+    let ordinary = bounded(frame, plan, composition, selection);
+    switch cache.project(frame, plan, composition, selection) {
         case Option.Some(compact): {
             rinzu.testing.assertTrue(
                 compact.text == ordinary.text
                     && compact.cursor == ordinary.cursor
                     && compact.selectedStart == ordinary.selectedStart
-                    && compact.selectedLength == ordinary.selectedLength,
-                "text, UTF-16 insertion and reading selection are identical"
+                    && compact.selectedLength == ordinary.selectedLength
+                    && compact.markedStart == ordinary.markedStart
+                    && compact.markedLength == ordinary.markedLength,
+                "text, UTF-16 insertion, selected range and mark are identical"
             );
             var row = 0;
             var start = 0;
@@ -643,17 +793,19 @@ fn test_grid_document_matches_explicit_spans_after_scroll_and_edits() throws(Err
     try {
         terminal.feed(rinzu.string.encodeUtf8("abc日😀12e\u{301}\r\n\u{1b}[8m秘密\u{1b}[0m\r\nlast"));
         let none = Option<vt.SelectionSnapshot>.None();
+        let noPlan = preedit.PreeditPlan.empty();
+        let noMark = Option<editing.Composition>.None();
         let range = terminal.selection(0, 4, 2, 3);
         let selection = Option<vt.SelectionSnapshot>.Some(value: range);
-        assertGridDocument(cache, terminal.frame(), none);
+        assertGridDocument(cache, terminal.frame(), noPlan, noMark, none);
         for rows in [1, 2, 0] {
             let moved = terminal.scrollViewport(rows);
-            assertGridDocument(cache, terminal.frame(), selection);
+            assertGridDocument(cache, terminal.frame(), noPlan, noMark, selection);
         }
         terminal.feed(rinzu.string.encodeUtf8("\u{1b}[2;2H界\u{1b}[3;1HZ"));
-        assertGridDocument(cache, terminal.frame(), selection);
+        assertGridDocument(cache, terminal.frame(), noPlan, noMark, selection);
         terminal.resize(4, 6);
-        assertGridDocument(cache, terminal.frame(), none);
+        assertGridDocument(cache, terminal.frame(), noPlan, noMark, none);
     }
     finally {
         terminal.close();
@@ -705,6 +857,8 @@ fn test_visible_document_utf16_concealment_and_wide_selection() {
 fn test_visible_document_wrap_gap_hidden_cursor_and_limit() {
     let core = vt.Terminal.create(2, 4);
     let overlay = preedit.PreeditOverlay.create();
+    let cache = GridCache.create();
+    let noSelection = Option<vt.SelectionSnapshot>.None();
     try {
         core.feed(rinzu.string.encodeUtf8("ABCD\r\nEFGH\u{1b}[1;4H\u{1b}[?25l"));
         let frame = core.frame();
@@ -716,12 +870,25 @@ fn test_visible_document_wrap_gap_hidden_cursor_and_limit() {
             )
         );
         let plan = overlay.plan(frame);
-        let doc = project(
-            frame,
-            plan,
-            Option<editing.Composition>.Some(value: value),
-            Option<vt.SelectionSnapshot>.None()
+        let mark = Option<editing.Composition>.Some(value: value);
+        let doc = project(frame, plan, mark, noSelection);
+        assertGridDocument(cache, frame, plan, mark, noSelection);
+        let readRange = Option<vt.SelectionSnapshot>.Some(value: core.selection(0, 0, 0, 2));
+        let reselected = editing.Composition.create("日😀", 1, 2);
+        let updated = overlay.publish(
+            2,
+            Option<preedit.PreeditSnapshot>.Some(
+                value: preedit.PreeditSnapshot.create(frame, preedit.PreeditText.create(reselected.text, 1, 2))
+            )
         );
+        assertGridDocument(
+            cache,
+            frame,
+            overlay.plan(frame),
+            Option<editing.Composition>.Some(value: reselected),
+            readRange
+        );
+        assertGridDocument(cache, frame, preedit.PreeditPlan.empty(), Option<editing.Composition>.None(), readRange);
         rinzu.testing.assertTrue(
             !frame.cursor.visible && frame.cursor.onscreen && published,
             "a TUI-hidden cursor still has an input insertion point"
@@ -806,21 +973,37 @@ fn test_visible_document_wrap_gap_hidden_cursor_and_limit() {
         let narrowFrame = core.frame();
         let narrowValue = editing.Composition.create("a", 1, 0);
         let narrowPublished = overlay.publish(
-            2,
+            3,
             Option<preedit.PreeditSnapshot>.Some(
                 value: preedit.PreeditSnapshot.create(narrowFrame, preedit.PreeditText.create("a", 1, 0))
             )
         );
         let narrowPlan = overlay.plan(narrowFrame);
-        let narrow = project(
-            narrowFrame,
-            narrowPlan,
-            Option<editing.Composition>.Some(value: narrowValue),
-            Option<vt.SelectionSnapshot>.None()
-        );
+        let narrowMark = Option<editing.Composition>.Some(value: narrowValue);
+        let narrow = project(narrowFrame, narrowPlan, narrowMark, noSelection);
+        assertGridDocument(cache, narrowFrame, narrowPlan, narrowMark, noSelection);
         rinzu.testing.assertTrue(
             narrowPublished && rinzu.string.find(narrow.text, "a AB", 0) == Option<Int>.Some(value: 0),
             "the exposed remainder of an overwritten wide cell is a real blank in both projections"
+        );
+        core.feed(rinzu.string.encodeUtf8("\u{1b}[2;3H"));
+        let clippedFrame = core.frame();
+        let clippedValue = editing.Composition.create("日本語", 3, 0);
+        let clippedPublished = overlay.publish(
+            4,
+            Option<preedit.PreeditSnapshot>.Some(
+                value: preedit.PreeditSnapshot.create(clippedFrame, preedit.PreeditText.create(clippedValue.text, 3, 0))
+            )
+        );
+        let clippedPlan = overlay.plan(clippedFrame);
+        let clippedMark = Option<editing.Composition>.Some(value: clippedValue);
+        let clipped = bounded(clippedFrame, clippedPlan, clippedMark, noSelection);
+        rinzu.testing.assertTrue(
+            clippedPublished
+                && clippedPlan.clipped
+                && cache.project(clippedFrame, clippedPlan, clippedMark, noSelection) == Option<GridDocument>.None()
+                && clipped.markedLength == 3,
+            "clipped geometry still publishes the full marked text through explicit spans"
         );
     }
     finally {

@@ -69,9 +69,14 @@ class Grid {
     const width: Float,
     const height: Float,
     const baseline: Float,
-    const inset: Float
+    const inset: Float,
+    const verticalInset: Float
 
     fn create(width: Float, height: Float, baseline: Float, inset: Float) -> Grid {
+        return Grid.withInsets(width, height, baseline, inset, inset);
+    }
+
+    fn withInsets(width: Float, height: Float, baseline: Float, inset: Float, verticalInset: Float) -> Grid {
         if !(
             width >= 1.0
                 && width <= 512.0
@@ -81,10 +86,16 @@ class Grid {
                 && baseline <= height
                 && inset >= 0.0
                 && inset <= 64.0
+                && verticalInset >= 0.0
+                && verticalInset <= 64.0
         ) {
             throw error(1, "invalid terminal font grid");
         }
-        return Grid(width: width, height: height, baseline: baseline, inset: inset);
+        return Grid(width: width, height: height, baseline: baseline, inset: inset, verticalInset: verticalInset);
+    }
+
+    fn withPadding(self: Grid, horizontal: Float, vertical: Float) -> Grid {
+        return Grid.withInsets(self.width, self.height, self.baseline, horizontal, vertical);
     }
 
     fn standard() -> Grid {
@@ -96,11 +107,11 @@ class Grid {
     }
 
     fn y(self: Grid, row: Int, scale: Float) -> Int {
-        return pixel((self.inset + Float(row) * self.height) * scale);
+        return pixel((self.verticalInset + Float(row) * self.height) * scale);
     }
 
     fn textBaseline(self: Grid, row: Int, scale: Float) -> Int {
-        return pixel((self.inset + Float(row) * self.height + self.baseline) * scale);
+        return pixel((self.verticalInset + Float(row) * self.height + self.baseline) * scale);
     }
 
     fn cell(self: Grid, row: Int, column: Int, columns: Int, scale: Float) -> Pixels {
@@ -122,8 +133,8 @@ class Grid {
         if !(scale > 0.0 && scale <= 8.0) {
             throw error(1, "invalid terminal backing scale");
         }
-        let columns = fitting(width - 24.0 - 2.0 * self.inset, self.width, maximumColumns);
-        let rows = fitting(height - 40.0 - 2.0 * self.inset, self.height, maximumRows);
+        let columns = fitting(width - 2.0 * self.inset, self.width, maximumColumns);
+        let rows = fitting(height - 2.0 * self.verticalInset, self.height, maximumRows);
         return {
             rows = rows,
             columns = columns,
@@ -258,6 +269,18 @@ fn test_cached_grid_edges_preserve_fractional_wide_and_newline_rectangles() {
     }
 }
 
+fn test_asymmetric_grid_padding_affects_fit_and_both_rendered_edges() {
+    let standard = Grid.standard();
+    let grid = standard.withPadding(20.0, 4.5);
+    let size = grid.fitAtScale(144.0, 145.0, 2.0);
+    let origin = grid.cell(0, 0, 1, 2.0);
+    rinzu.testing.assertTrue(size.columns == 13 && size.rows == 8, "only the configured padding limits the grid");
+    rinzu.testing.assertTrue(
+        origin.x == 40 && origin.y == 9 && grid.textBaseline(0, 2.0) == 35,
+        "cells and baseline start at the configured inset"
+    );
+}
+
 fn test_fractional_grid_rounds_edges_and_preserves_wide_cells() {
     let grid = Grid.create(7.25, 15.5, 12.25, 0.25);
     rinzu.testing.assertEqual<Int>(grid.x(1, 1.0), 8, "half pixel rounds up");
@@ -278,7 +301,7 @@ fn test_fractional_grid_rounds_edges_and_preserves_wide_cells() {
     rinzu.testing.assertEqual<Int>(pixel(-1.5), -2, "negative glyph overhang rounds symmetrically");
     let standard = Grid.standard();
     let size = standard.fit(816.0, 548.0);
-    rinzu.testing.assertTrue(size.rows == 31 && size.columns == 97, "initial window grid remains compatible");
+    rinzu.testing.assertTrue(size.rows == 33 && size.columns == 100, "the grid uses the available pane area");
 }
 
 export Grid;

@@ -68,8 +68,13 @@ class FontResources {
     private closed: Bool
 
     /// The renderer calls this in a cancellation-masked acquisition block.
-    fn create(session: macos.Session, device: macos.Device, settings: configuration.FontConfiguration) throws(Error)
-        -> FontResources {
+    fn create(
+        session: macos.Session,
+        device: macos.Device,
+        settings: configuration.FontConfiguration,
+        paddingX: Float,
+        paddingY: Float
+    ) throws(Error) -> FontResources {
         let fonts = shaping.FontBook.configured(session, settings);
         var adopted = false;
         var acquired: Option<FontResources> = Option<FontResources>.None();
@@ -79,11 +84,12 @@ class FontResources {
             try {
                 let metrics = sample.metrics();
                 let face = regular.metrics();
-                let grid = geometry.Grid.create(
+                let grid = geometry.Grid.withInsets(
                     metrics.width,
                     face.ascent + face.descent + face.leading,
                     face.ascent,
-                    Float(inset)
+                    paddingX,
+                    paddingY
                 );
                 let createdResources = FontResources(
                     fonts: fonts,
@@ -145,7 +151,8 @@ class FontResources {
 type DrawnFrame = {
     frame: vt.Frame,
     grid: geometry.Grid,
-    scale: Float
+    scale: Float,
+    backgroundOpacity: Float
 };
 
 /// The canvas and presentation survive replacement of a complete font generation.
@@ -164,6 +171,8 @@ class Renderer {
     private presentedFrame: Option<DrawnFrame>,
     private presentedThrough: Int,
     private preferences: preferences.Preferences,
+    private backgroundOpacity: Float,
+    private syntheticStyle: Bool,
     private const searchState: searching.SearchOverlay,
     private searchKey: String,
     private const selectionState: selecting.SelectionOverlay,
@@ -207,7 +216,7 @@ class Renderer {
 
     fn measureFont(session: macos.Session, device: macos.Device, settings: configuration.FontConfiguration)
         -> geometry.Grid {
-        let resources = FontResources.create(session, device, settings);
+        let resources = FontResources.create(session, device, settings, Float(inset), Float(inset));
         try {
             return resources.grid;
         }
@@ -221,12 +230,24 @@ class Renderer {
         device: macos.Device,
         settings: configuration.FontConfiguration
     ) throws(Error) -> Renderer {
+        return Renderer.withPadding(session, device, settings, Float(inset), Float(inset));
+    }
+
+    fn withPadding(
+        session: macos.Session,
+        device: macos.Device,
+        settings: configuration.FontConfiguration,
+        paddingX: Float,
+        paddingY: Float
+    ) throws(Error) -> Renderer {
         var acquired: Option<FontResources> = Option<FontResources>.None();
         var adopted = false;
         try {
             try {}
             finally {
-                acquired = Option<FontResources>.Some(value: FontResources.create(session, device, settings));
+                acquired = Option<FontResources>.Some(
+                    value: FontResources.create(session, device, settings, paddingX, paddingY)
+                );
             }
             switch acquired {
                 case Option.Some(resources): {
@@ -245,6 +266,8 @@ class Renderer {
                         presentedFrame: Option<DrawnFrame>.None(),
                         presentedThrough: 0,
                         preferences: preferences.standard(),
+                        backgroundOpacity: 1.0,
+                        syntheticStyle: true,
                         searchState: searching.SearchOverlay.create(),
                         searchKey: "clear",
                         selectionState: selecting.SelectionOverlay.create(),
@@ -320,22 +343,29 @@ class Renderer {
         return self.presentedFrame;
     }
 
-    private fn didPresent(self: Renderer) {
+    private fn didPresent(self: Renderer, view: macos.View) {
         switch self.drawingFrame {
             case Option.Some(next): {
+                var samePosition = false;
+                var sameBackground = false;
                 switch self.presentedFrame {
                     case Option.Some(previous): {
-                        if next.frame.generation == previous.frame.generation
+                        samePosition = next.frame.generation == previous.frame.generation
                             && next.frame.revision == previous.frame.revision
                             && next.frame.firstRow == previous.frame.firstRow
                             && next.grid == previous.grid
-                            && next.scale == previous.scale {
-                            return;
-                        }
+                            && next.scale == previous.scale;
+                        sameBackground = next.frame.background == previous.frame.background
+                            && next.backgroundOpacity == previous.backgroundOpacity;
                     }
                     case Option.None: {}
                 }
-                self.presentedThrough = self.session.eventSequence();
+                if !sameBackground {
+                    let fill = view.setLiveResizeBackground(color(next.frame.background, next.backgroundOpacity));
+                }
+                if !samePosition {
+                    self.presentedThrough = self.session.eventSequence();
+                }
             }
             case Option.None: {}
         }
@@ -353,6 +383,22 @@ class Renderer {
 
     fn presentationPreferences(self: Renderer) -> preferences.Preferences {
         return self.preferences;
+    }
+
+    fn setStyle(self: Renderer, opacity: Float, syntheticStyle: Bool) -> Bool {
+        if !(opacity >= 0.0 && opacity <= 1.0) {
+            throw error(1, "terminal background opacity must be between 0 and 1");
+        }
+        if self.closed || (self.backgroundOpacity == opacity && self.syntheticStyle == syntheticStyle) {
+            return false;
+        }
+        if self.syntheticStyle != syntheticStyle {
+            self.preparedKey = "";
+        }
+        self.backgroundOpacity = opacity;
+        self.syntheticStyle = syntheticStyle;
+        self.imageIdentity = 0;
+        return true;
     }
 
     fn setPresentationPreferences(self: Renderer, settings: preferences.Preferences) throws(Error) -> Bool {
@@ -555,7 +601,10 @@ class Renderer {
         try {
             try {}
             finally {
-                acquired = Option<FontResources>.Some(value: FontResources.create(self.session, self.device, settings));
+                let grid = self.grid();
+                acquired = Option<FontResources>.Some(
+                    value: FontResources.create(self.session, self.device, settings, grid.inset, grid.verticalInset)
+                );
             }
             switch acquired {
                 case Option.Some(next): {
@@ -768,8 +817,15 @@ class Renderer {
         try {
             try {}
             finally {
+                let grid = self.grid();
                 acquired = Option<FontResources>.Some(
-                    value: FontResources.create(self.session, device, self.resources.configuration)
+                    value: FontResources.create(
+                        self.session,
+                        device,
+                        self.resources.configuration,
+                        grid.inset,
+                        grid.verticalInset
+                    )
                 );
             }
             switch acquired {
@@ -885,7 +941,8 @@ class Renderer {
                             value: {
                                 frame = frame,
                                 grid = self.resources.grid,
-                                scale = info.scale
+                                scale = info.scale,
+                                backgroundOpacity = self.backgroundOpacity
                             }
                         );
                     }
@@ -894,7 +951,9 @@ class Renderer {
                 return self.drawRetained(info, batch, previous, target);
             },
             fn () {
-                self.didPresent();
+                if !job.isStopping() {
+                    self.didPresent(output.view);
+                }
             },
             fn () {
                 self.suspendDevice();
@@ -1009,7 +1068,7 @@ class Renderer {
     ) throws(Error) {
         self.resources.cache.begin(scale);
         let preedit = self.preeditState.plan(source);
-        let preeditActive = preedit.frame != Option<vt.Frame>.None();
+        let preeditActive = preedit.active();
         var frame = source;
         switch preedit.frame {
             case Option.Some(composed): {
@@ -1033,7 +1092,7 @@ class Renderer {
                 height = height
             },
             frame.background,
-            1.0
+            self.backgroundOpacity
         );
         var y = 0;
         for row in frame.rows {
@@ -1167,12 +1226,16 @@ class Renderer {
                     try {
                         for cluster in shaping.clusters(span, entry.value) {
                             let fragment = entry.fragment(cluster.start, cluster.end, cell.attrs);
+                            var synthesis = 0;
+                            if self.syntheticStyle {
+                                synthesis = fragment.synthesis;
+                            }
                             let raster = self.resources.cache.styledFragment(
                                 fragment.key,
                                 entry.layout,
                                 cluster.start,
                                 cluster.end,
-                                fragment.synthesis
+                                synthesis
                             );
                             self.paintRaster(batch, raster, cluster.cell, cursor, cursorDrawn, y, scale);
                         }
@@ -1283,7 +1346,7 @@ class Renderer {
             }
         }
         self.paintRow(painting.Paint.recording(glyphs), row, frame.cursor, cursorDrawn, y, scale, false);
-        if preedit.frame != Option<vt.Frame>.None() {
+        if util.has(attributes, preediting.marked) {
             self.paintRow(painting.Paint.recording(markedGlyphs), row, frame.cursor, cursorDrawn, y, scale, true);
         }
         var decorated = Option<decoration.Layer>.None();
@@ -1305,7 +1368,7 @@ class Renderer {
         switch self.rowLayer(search, selection, frame, y, scale, decorated) {
             case Option.Some(layer): {
                 var composedLayer = layer;
-                if preedit.frame != Option<vt.Frame>.None() {
+                if preedit.active() {
                     switch util.get(preedit.regions, y) {
                         case Option.Some(region): {
                             let area = self.resources.grid.cell(y, 0, frame.columns, scale);
@@ -1351,6 +1414,7 @@ class Renderer {
         cursorDrawn: Bool
     ) throws(Error) {
         let cursor = frame.cursor;
+        let preeditActive = preedit.active();
         let empty = rinzu.bytes.from(b"");
         var searchMasks: List<ByteArray> = [];
         var selectionMasks: List<ByteArray> = [];
@@ -1369,7 +1433,7 @@ class Renderer {
                 selectionMask = util.get(selection.rows, y);
             }
             var preeditKey = "clear";
-            if preedit.frame != Option<vt.Frame>.None() {
+            if preeditActive {
                 switch util.get(preedit.regions, y) {
                     case Option.Some(region): {
                         preeditKey = preedit.key;
@@ -1472,11 +1536,11 @@ class Renderer {
         let cursorDrawn = cursor.visible && self.presentationClock.cursorDrawn();
         let bell = self.presentationClock.bellActive();
         let paint = painting.Paint.compact(batch);
-        paint.fill(clip, frame.background, 1.0);
+        paint.fill(clip, frame.background, self.backgroundOpacity);
         for row in self.preparedRows {
             row.backgrounds.replay(paint, clip);
         }
-        let marked = preedit.frame != Option<vt.Frame>.None();
+        let marked = preedit.active();
         if cursorDrawn && !marked {
             var area = self.resources.grid.cell(cursor.row, cursor.column, cursor.columns, scale);
             let stroke = geometry.ceiling(scale);
@@ -1625,7 +1689,19 @@ class Renderer {
                 if !full {
                     switch previous {
                         case Option.Some(image): {
-                            batch.texture(image, info.width, info.height);
+                            // Leave the dirty band clear so its new background
+                            // cannot accumulate alpha over the previous image.
+                            if clip.y > 0 {
+                                batch.setClip(macos.Scissor(x: 0, y: 0, width: info.width, height: clip.y));
+                                batch.texture(image, info.width, info.height);
+                            }
+                            let bottom = clip.y + clip.height;
+                            if bottom < info.height {
+                                batch.setClip(
+                                    macos.Scissor(x: 0, y: bottom, width: info.width, height: info.height - bottom)
+                                );
+                                batch.texture(image, info.width, info.height);
+                            }
                         }
                         case Option.None: {
                             throw error(1, "terminal partial frame is missing its base");
@@ -1730,7 +1806,7 @@ async fn damageFrame(
             batch.reset(info.width, info.height);
             let changed = renderer.drawRetained(frame, batch, images.previous(), next.identity());
             if changed {
-                let rendered = await batch.renderTexture(next, color(0, 1.0));
+                let rendered = await batch.renderTexture(next, color(0, 0.0));
                 images.publish();
             }
         }
@@ -1740,7 +1816,7 @@ async fn damageFrame(
     }
     reference.reset(info.width, info.height);
     oracle.drawPacked(frame, reference);
-    let drawn = await reference.renderTexture(target, color(0, 1.0));
+    let drawn = await reference.renderTexture(target, color(0, 0.0));
     let expected = target.read(macos.Scissor(x: 0, y: 0, width: info.width, height: info.height));
     switch images.previous() {
         case Option.Some(front): {
@@ -2017,6 +2093,34 @@ async fn damageEdits(
     let oracleCleared = oracle.publishPreedit(2, Option<preediting.PreeditSnapshot>.None());
     let restored = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
     rinzu.testing.assertEqual<ByteArray>(restored, overlay, "clear restores original ink and all overlays exactly");
+    let translucentStyle = renderer.setStyle(0.72, false);
+    let oracleTranslucentStyle = oracle.setStyle(0.72, false);
+    let translucent = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    let partial = renderer.partialPaints;
+    let translucentMark = renderer.publishPreedit(3, Option<preediting.PreeditSnapshot>.Some(value: marked));
+    let oracleTranslucentMark = oracle.publishPreedit(3, Option<preediting.PreeditSnapshot>.Some(value: oracleMarked));
+    let translucentComposition = await damageFrame(
+        renderer,
+        oracle,
+        core,
+        images,
+        batch,
+        reference,
+        target,
+        Float(scale)
+    );
+    let translucentClear = renderer.publishPreedit(4, Option<preediting.PreeditSnapshot>.None());
+    let oracleTranslucentClear = oracle.publishPreedit(4, Option<preediting.PreeditSnapshot>.None());
+    let translucentRestored = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertTrue(
+        translucent != restored
+            && translucentComposition != translucent
+            && translucentRestored == translucent
+            && renderer.partialPaints == partial + 2,
+        "marked updates and clear preserve translucent pixels using partial repaint"
+    );
+    let opaqueStyle = renderer.setStyle(1.0, false);
+    let oracleOpaqueStyle = oracle.setStyle(1.0, false);
     return rinzu.bytes.concatAll([first, edited, moved, overlay, composition, restored]);
 }
 

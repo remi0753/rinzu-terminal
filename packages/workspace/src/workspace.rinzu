@@ -129,9 +129,8 @@ class Workspace {
     const scheduler: admission.Scheduler,
     const identity: Option<String>,
     const title: String,
-    const initialWidth: Int,
-    const initialHeight: Int,
     private config: settings.Settings,
+    private paneGrid: terminal.Grid,
     private menu: macos.Menu,
     private displays: List<state.Screen>,
     private groups: Map<Int, Group>,
@@ -153,6 +152,7 @@ class Workspace {
         title: String,
         identity: Option<String>,
         config: settings.Settings,
+        paneGrid: terminal.Grid,
         device: macos.Device
     ) -> Workspace {
         let menu = actions.install(app.primary, config.registry);
@@ -164,9 +164,8 @@ class Workspace {
             scheduler: admission.Scheduler.create(app.primary.windowId),
             identity: identity,
             title: title,
-            initialWidth: config.width,
-            initialHeight: config.height,
             config: config,
+            paneGrid: paneGrid,
             menu: menu,
             displays: state.screens(app.session),
             groups: {},
@@ -306,12 +305,13 @@ class Workspace {
         if scheduled.registered >= state.paneLimit {
             throw error(1, "pane limit reached");
         }
+        let grid = self.paneGrid;
         let area: layout.Box = {
             ...bounds,
-            width = layout.maximum(bounds.width, 132.0),
-            height = layout.maximum(bounds.height, 112.0)
+            width = layout.maximum(bounds.width, layout.maximum(132.0, 2.0 * grid.inset + grid.width)),
+            height = layout.maximum(bounds.height, layout.maximum(112.0, 2.0 * grid.verticalInset + grid.height))
         };
-        let size = terminal.terminalSize(area.width, area.height);
+        let size = grid.fit(area.width, area.height);
         let planned = self.shellDefaults.plan(self.validatedCwd(cwd), self.config.shell, size.rows, size.columns);
         let options = terminal.PaneOptions(
             frame: state.nativeRect(area),
@@ -321,7 +321,15 @@ class Workspace {
             history: self.config.history,
             integrated: true
         );
-        return await terminal.Pane.open(tab.owner.scope.child(), self.device, self.scheduler, planned.spec, options);
+        return await terminal.Pane.openWithPadding(
+            tab.owner.scope.child(),
+            self.device,
+            self.scheduler,
+            planned.spec,
+            options,
+            grid.inset,
+            grid.verticalInset
+        );
     }
 
     private async fn restoreTree(
@@ -381,6 +389,9 @@ class Workspace {
             self.placeTab(tab, group);
             let root = await self.restoreTree(tab, saved.tree, 0, tab.bounds());
             tab.tree.root = root.id;
+            if self.config.opacity != 1.0 || !self.config.syntheticStyle {
+                tab.projectStyle(self.config);
+            }
             switch rinzu.list.get(tab.tree.leaves(), saved.focused) {
                 case Option.Some(selected): {
                     tab.focused = selected.id;
@@ -455,7 +466,7 @@ class Workspace {
     }
 
     async fn openWindow(self: Workspace, cwd: String) {
-        let placement = boundsForWindow(self.initialWidth, self.initialHeight, self.displays);
+        let placement = boundsForWindow(self.config.width, self.config.height, self.displays);
         let group = await self.buildWindow(
             {
                 placement = placement,
@@ -499,8 +510,9 @@ class Workspace {
         }
         let rect = tab.paneBounds(old.viewId);
         let minimum = tabs.minimumCells(old.grid());
-        if (columns && rect.width < minimum.width * 2.0 + Float(layout.dividerPoints))
-            || (!columns && rect.height < minimum.height * 2.0 + Float(layout.dividerPoints)) {
+        let fresh = tabs.minimumCells(self.paneGrid);
+        if (columns && rect.width < minimum.width + fresh.width + Float(layout.dividerPoints))
+            || (!columns && rect.height < minimum.height + fresh.height + Float(layout.dividerPoints)) {
             throw error(1, "enlarge the window to split this pane");
         }
         var next = rect;
@@ -525,6 +537,9 @@ class Workspace {
             tab.adopt(pane);
             tab.tree.split(old.viewId, pane.viewId, divider, columns);
             adopted = true;
+            if self.config.opacity != 1.0 || !self.config.syntheticStyle {
+                tab.projectStyle(self.config);
+            }
             tab.zoomed = false;
             let parent = self.group(tab.group);
             tab.minimum(self.currentScreen(tab, parent.placement.screen));
@@ -1038,7 +1053,7 @@ class Workspace {
             );
         }
         else if command.action == actions.settings {
-            let source = await settings.read(self.launch.path, true);
+            let source = await settings.primary(self.launch, true);
             self.tool = Option<tools.Tool>.Some(value: await tools.editor(session, appearance, command.tab, source));
         }
         else {
@@ -1064,11 +1079,14 @@ class Workspace {
             let layouts = tab.tree.project(tab.tree.root, bounds);
             for part in layouts {
                 if part.leaf {
+                    let pane = tab.terminal(part.id);
+                    let previous = pane.grid();
+                    let padded = grid.withPadding(previous.inset, previous.verticalInset);
                     var box = part.bounds;
                     if tab.zoomed && part.id == tab.focused {
                         box = bounds;
                     }
-                    let size = grid.fit(box.width, box.height);
+                    let size = padded.fit(box.width, box.height);
                     if size.rows < 1 || size.columns < 1 {
                         throw error(1, "the selected font does not fit every pane");
                     }
@@ -1081,10 +1099,13 @@ class Workspace {
         let candidate = await settings.load(self.launch, edited);
         let previous = self.config;
         let fontChanged = !fonts.equal(candidate.font, previous.font);
+        let styleChanged = candidate.opacity != previous.opacity || candidate.syntheticStyle != previous.syntheticStyle;
+        var nextGrid = self.paneGrid;
         if fontChanged {
-            let grid = terminal.Renderer.measureFont(self.application.session, self.device, candidate.font);
-            self.fontTargets(grid);
+            nextGrid = terminal.Renderer.measureFont(self.application.session, self.device, candidate.font);
+            self.fontTargets(nextGrid);
         }
+        nextGrid = nextGrid.withPadding(candidate.paddingX, candidate.paddingY);
         var updated: List<terminal.Pane> = [];
         var candidateMenu = Option<macos.Menu>.None();
         var adopted = false;
@@ -1120,6 +1141,7 @@ class Workspace {
                 case Option.None: {}
             }
             self.config = candidate;
+            self.paneGrid = nextGrid;
             switch candidateMenu {
                 case Option.Some(menu): {
                     let old = self.menu;
@@ -1148,6 +1170,9 @@ class Workspace {
             let tab = entry.value;
             let style = tab.window.setTheme(candidate.appearance);
             tab.projectColors(candidate);
+            if styleChanged {
+                tab.projectStyle(candidate);
+            }
             if fontChanged {
                 for item in rinzu.map.entries(tab.panes) {
                     tab.tree.updateMinimum(item.key, tabs.minimumCells(item.value.grid()));
@@ -1196,14 +1221,27 @@ class Workspace {
                             case Option.None: {}
                         }
                     }
-                    case tools.Controls.Settings(editor): {
-                        if command.action == tools.applySettings {
+                    case tools.Controls.Settings(editor, mode): {
+                        if command.action == tools.settingsModeChanged {
+                            var label = "NORMAL";
+                            if editor.isEditable() {
+                                label = "INSERT";
+                            }
+                            let modeUpdated = mode.setText(label);
+                        }
+                        else if command.action == tools.applySettings {
+                            if editor.isComposing() {
+                                return;
+                            }
                             await self.reload(Option<String>.Some(value: editor.text()));
                         }
                         else if command.action == actions.reload {
+                            let draft = editor.text();
                             await self.reload(Option<String>.None());
-                            let text = await settings.read(self.launch.path, true);
-                            let updated = editor.setText(text);
+                            let text = await settings.primary(self.launch, true);
+                            if !editor.isComposing() && editor.text() == draft {
+                                let updated = editor.setText(text);
+                            }
                         }
                     }
                     case tools.Controls.TabTitle(title, color): {
@@ -1523,7 +1561,7 @@ class Workspace {
                                     tool.filter(query.text());
                                 }
                             }
-                            case tools.Controls.Settings(editor): {}
+                            case tools.Controls.Settings(editor, mode): {}
                             case tools.Controls.TabTitle(title, color): {}
                         }
                     }
@@ -1604,15 +1642,17 @@ class Workspace {
         let device = app.session.device();
         try {
             var config = settings.defaults();
+            var grid = terminal.Grid.standard();
             try {
                 let loaded = await settings.load(options, Option<String>.None());
                 let measured = terminal.Renderer.measureFont(app.session, device, loaded.font);
+                grid = measured.withPadding(loaded.paddingX, loaded.paddingY);
                 config = loaded;
             }
             catch [problem: Error, ...rest] {
                 note(f"Using default settings. {problem.message}");
             }
-            let controller = Workspace.create(app, options, shellDefaults, heading, identity, config, device);
+            let controller = Workspace.create(app, options, shellDefaults, heading, identity, config, grid, device);
             try {
                 let started = app.primary.start(
                     async fn (job: macos.UiJob) {

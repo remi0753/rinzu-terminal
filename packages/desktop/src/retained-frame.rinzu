@@ -1,8 +1,8 @@
 import rinzu.macos as macos;
 import rinzu_terminal.vt.support as util;
 
-/// Two opaque RGBA8 frames permit partial repaint with existing clear-only
-/// render passes. Previous pixels are sampled before a clipped paint pass.
+/// Two premultiplied RGBA8 frames support cached presentation and partial
+/// repaint while preserving pixels outside the dirty band.
 /// Acquisition, replacement and release all run after physical settlement.
 class RetainedFrame {
     private const device: macos.Device,

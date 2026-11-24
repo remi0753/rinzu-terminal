@@ -74,7 +74,7 @@ fn hit(frame: vt.Frame, grid: geometry.Grid, x: Float, y: Float, scale: Float) -
         direction = -1;
     }
     let column = coordinate(deviceX, grid.inset, grid.width, frame.columns, scale);
-    let row = coordinate(deviceY, grid.inset, grid.height, rows, scale);
+    let row = coordinate(deviceY, grid.verticalInset, grid.height, rows, scale);
     return {
         row = row,
         column = column,

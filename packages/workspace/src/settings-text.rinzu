@@ -1,0 +1,135 @@
+import rinzu.bytes;
+import rinzu.json;
+import rinzu.list;
+import rinzu.string;
+
+let documentLimit = 65536;
+
+type Assignment = {
+    key: String,
+    value: String,
+    line: Int
+};
+
+fn slice(data: ByteArray, start: Int, end: Int) -> ByteArray {
+    switch rinzu.bytes.slice(data, start, end) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "invalid settings range");
+        }
+    }
+}
+
+fn trim(data: ByteArray) -> ByteArray {
+    return rinzu.bytes.trim(data, rinzu.bytes.from(b" \t\r\n"));
+}
+
+fn startsWith(data: ByteArray, value: Int) -> Bool {
+    return rinzu.bytes.get(data, 0) == Option<CUInt8>.Some(value: CUInt8(value));
+}
+
+fn isLegacy(source: String) -> Bool {
+    return startsWith(trim(rinzu.string.encodeUtf8(source)), 123);
+}
+
+fn quoted(data: ByteArray) -> String {
+    let length = rinzu.bytes.length(data);
+    let quoteMarkers = rinzu.bytes.from(b"\\\"");
+    var start = 1;
+    while start < length {
+        switch rinzu.bytes.findAny(data, quoteMarkers, start) {
+            case Option.None: {
+                break;
+            }
+            case Option.Some(index): {
+                if rinzu.bytes.get(data, index) == Option<CUInt8>.Some(value: CUInt8(34)) {
+                    let tail = trim(slice(data, index + 1, length));
+                    if rinzu.bytes.length(tail) != 0 && !startsWith(tail, 35) {
+                        throw error(1, "expected a comment after the quoted value");
+                    }
+                    return rinzu.json.parseStringWithTy<String>(rinzu.string.decodeUtf8(slice(data, 0, index + 1)));
+                }
+                start = index + 2;
+            }
+        }
+    }
+    throw error(1, "unterminated quoted value");
+}
+
+fn value(data: ByteArray) -> String {
+    if startsWith(data, 34) {
+        return quoted(data);
+    }
+    let length = rinzu.bytes.length(data);
+    let hexDigits = rinzu.bytes.from(b"0123456789abcdefABCDEF");
+    var start = 0;
+    // An unquoted RGB literal can precede an inline comment.
+    if startsWith(data, 35) && length >= 7 && rinzu.bytes.allIn(slice(data, 1, 7), hexDigits) {
+        if length == 7 || rinzu.bytes.findAny(data, rinzu.bytes.from(b" \t#"), 7) == Option<Int>.Some(value: 7) {
+            start = 7;
+        }
+    }
+    switch rinzu.bytes.findAny(data, rinzu.bytes.from(b"#\""), start) {
+        case Option.Some(index): {
+            if rinzu.bytes.get(data, index) == Option<CUInt8>.Some(value: CUInt8(34)) {
+                throw error(1, "quote the whole value");
+            }
+            return rinzu.string.decodeUtf8(trim(slice(data, 0, index)));
+        }
+        case Option.None: {
+            return rinzu.string.decodeUtf8(data);
+        }
+    }
+}
+
+fn assignments(source: String, name: String) -> List<Assignment> {
+    if rinzu.string.utf8ByteLength(source) > CSize(documentLimit) {
+        throw error(1, f"{name} exceeds the settings size limit");
+    }
+    var entries: List<Assignment> = [];
+    var line = 0;
+    for text in rinzu.string.split(source, "\n") {
+        line = line + 1;
+        var row = trim(rinzu.string.encodeUtf8(text));
+        let length = rinzu.bytes.length(row);
+        if line == 1 && length >= 3 && slice(row, 0, 3) == rinzu.bytes.from(b"\xef\xbb\xbf") {
+            row = trim(slice(row, 3, length));
+        }
+        if rinzu.bytes.length(row) == 0 || startsWith(row, 35) {
+            continue;
+        }
+        try {
+            switch rinzu.bytes.findAny(row, rinzu.bytes.from(b"="), 0) {
+                case Option.Some(separator): {
+                    let key = trim(slice(row, 0, separator));
+                    if rinzu.bytes.length(key) == 0
+                        || !rinzu.bytes.allIn(key, rinzu.bytes.from(b"abcdefghijklmnopqrstuvwxyz0123456789-")) {
+                        throw error(1, "invalid setting name");
+                    }
+                    entries = rinzu.list.append(
+                        entries,
+                        {
+                            key = rinzu.string.decodeUtf8(key),
+                            value = value(trim(slice(row, separator + 1, rinzu.bytes.length(row)))),
+                            line = line
+                        }
+                    );
+                }
+                case Option.None: {
+                    throw error(1, "expected key = value");
+                }
+            }
+        }
+        catch [problem: Error, ...rest] {
+            throw error(1, f"{name}:{line}: {problem.message}");
+        }
+    }
+    return entries;
+}
+
+export Assignment;
+export documentLimit;
+export isLegacy;
+export assignments;

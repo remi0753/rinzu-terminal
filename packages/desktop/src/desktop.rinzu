@@ -46,10 +46,6 @@ fn systemPreferences(snapshot: macos.Environment) -> preferences.Preferences {
     };
 }
 
-fn outputRect(rect: macos.Rect) -> macos.Rect {
-    return macos.Rect(x: rect.x + 12.0, y: rect.y + 28.0, width: rect.width - 24.0, height: rect.height - 40.0);
-}
-
 fn statusRect(rect: macos.Rect) -> macos.Rect {
     return macos.Rect(x: rect.x + 12.0, y: rect.y + 5.0, width: rect.width - 24.0, height: 19.0);
 }
@@ -142,7 +138,9 @@ class Pane {
 
     /// A burst of native resize or divider events retains only its newest rectangle.
     fn place(self: Pane, rect: macos.Rect) {
-        if self.closing || !validPaneRect(rect) || sameRect(rect, self.layoutTarget) {
+        if self.closing
+            || !validPaneRect(rect)
+            || (sameRect(rect, self.layoutTarget) && sameRect(rect, self.output.view.frame())) {
             return;
         }
         self.layoutTarget = rect;
@@ -153,7 +151,6 @@ class Pane {
         let registered = self.scope.start(
             async fn (job: macos.UiJob) {
                 try {
-                    await rinzu.timer.sleep(12);
                     if !job.isStopping() {
                         await self.applyLayout();
                     }
@@ -169,7 +166,7 @@ class Pane {
         if self.closing || self.scope.isStopping() || !validPaneRect(self.layoutTarget) {
             return;
         }
-        let changingFrame = !sameRect(self.layoutApplied, self.layoutTarget);
+        let changingFrame = !sameRect(self.output.view.frame(), self.layoutTarget);
         if changingFrame {
             self.output.hold();
         }
@@ -181,9 +178,12 @@ class Pane {
                 return;
             }
             let rect = self.layoutTarget;
-            let changed = !sameRect(self.layoutApplied, rect);
+            let moved = !sameRect(self.output.view.frame(), rect);
+            let changed = !sameRect(self.layoutApplied, rect) || moved;
+            if moved {
+                let display = self.output.view.setFrame(rect);
+            }
             if changed {
-                let display = self.output.view.setFrame(outputRect(rect));
                 let caption = self.status.view.setFrame(statusRect(rect));
                 self.layoutApplied = rect;
                 self.width = rect.width;
@@ -214,7 +214,7 @@ class Pane {
         if self.suppressed != hidden {
             self.suppressed = hidden;
             let surface = self.output.view.setHidden(hidden);
-            let caption = self.status.view.setHidden(hidden);
+            let caption = self.status.view.setHidden(hidden || self.statusText == "");
         }
         self.schedulePresentation();
     }
@@ -241,6 +241,12 @@ class Pane {
     fn presentColors(self: Pane, scheme: vt.ColorScheme) {
         if !self.closing && self.terminal.configureColors(scheme) {
             self.render();
+        }
+    }
+
+    fn presentStyle(self: Pane, opacity: Float, syntheticStyle: Bool) {
+        if !self.closing && self.renderer.setStyle(opacity, syntheticStyle) {
+            let invalidated = self.output.invalidate();
         }
     }
 
@@ -458,7 +464,7 @@ class Pane {
         var stale = false;
         if self.inputOwner.composing() {
             let plan = self.renderer.preeditPlan();
-            stale = plan.frame == Option<terminal.Frame>.None();
+            stale = !plan.active();
         }
         if !changed && stale {
             switch self.inputComposition {
@@ -1266,6 +1272,7 @@ class Pane {
     private fn message(self: Pane, value: String) {
         if value != self.statusText {
             let changed = self.status.setText(value);
+            let visibility = self.status.view.setHidden(self.suppressed || value == "");
             self.statusText = value;
         }
     }
@@ -2494,15 +2501,41 @@ class Pane {
         spec: pty.LaunchSpec,
         options: PaneOptions
     ) -> Pane {
+        let standard = geometry.Grid.standard();
+        return await Pane.openWithPadding(
+            scope,
+            device,
+            scheduler,
+            spec,
+            options,
+            standard.inset,
+            standard.verticalInset
+        );
+    }
+
+    async fn openWithPadding(
+        scope: macos.UiScope,
+        device: macos.Device,
+        scheduler: admission.Scheduler,
+        spec: pty.LaunchSpec,
+        options: PaneOptions,
+        paddingX: Float,
+        paddingY: Float
+    ) -> Pane {
         let frame = options.frame;
-        let renderer = painting.Renderer.withConfiguration(scope.session, device, options.font);
+        let renderer = painting.Renderer.withPadding(scope.session, device, options.font, paddingX, paddingY);
         var adopted = false;
         try {
-            let output = renderer.canvasScheduled(scope, outputRect(frame), scheduler);
+            let preview = scope.window.setLiveResizePreview(true);
+            let output = renderer.canvasScheduled(scope, frame, scheduler);
+            // Flex both dimensions and the surrounding margins with the content view.
+            let followsWindow = output.view.setAutoresizing(63);
             let status = scope.label("Starting the shell…", statusRect(frame));
             try {
                 let content = scope.window.contentView();
                 let added = content.addSubview(status.view);
+                // Follow the same resize while keeping the label's height fixed.
+                let followsPane = status.view.setAutoresizing(47);
                 let outputLabel = output.view.setAccessibility(
                     "Terminal",
                     "Type to send input to the shell",

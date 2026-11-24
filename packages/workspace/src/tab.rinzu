@@ -12,8 +12,8 @@ import "state.rinzu" as state;
 
 fn minimumCells(grid: terminal.Grid) -> layout.Extent {
     return {
-        width = layout.maximum(132.0, 24.0 + 2.0 * grid.inset + 12.0 * grid.width),
-        height = layout.maximum(112.0, 40.0 + 2.0 * grid.inset + 4.0 * grid.height)
+        width = layout.maximum(132.0, 2.0 * grid.inset + 12.0 * grid.width),
+        height = layout.maximum(112.0, 2.0 * grid.verticalInset + 4.0 * grid.height)
     };
 }
 
@@ -90,6 +90,8 @@ class Tab {
         var adopted = false;
         try {
             let attached = self.content.addSubview(view);
+            // Follow the pane edges until the split tree applies its final layout.
+            let followsWindow = view.setAutoresizing(63);
             let id = view.identity();
             self.dividers = rinzu.map.insert(self.dividers, id, view);
             adopted = true;
@@ -244,6 +246,15 @@ class Tab {
         let palette = self.scheme(config);
         for entry in rinzu.map.entries(self.panes) {
             entry.value.presentColors(palette);
+        }
+    }
+
+    fn projectStyle(self: Tab, config: settings.Settings) {
+        let transparent = config.opacity < 1.0;
+        let background = self.window.setTransparentBackground(transparent);
+        for entry in rinzu.map.entries(self.panes) {
+            let surface = entry.value.output.view.setSurfaceOpaque(!transparent);
+            entry.value.presentStyle(config.opacity, config.syntheticStyle);
         }
     }
 

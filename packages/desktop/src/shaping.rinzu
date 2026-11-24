@@ -175,6 +175,17 @@ class FontBook {
                 name = face.postscriptName;
             }
         }
+        var family = "";
+        for face in catalog.faces {
+            if face.family == settings.name && rinzu.number.bitAnd(face.traits, 7) == 4 {
+                if family == "" || before(face.postscriptName, family) {
+                    family = face.postscriptName;
+                }
+            }
+        }
+        if family != "" {
+            name = family;
+        }
         for face in catalog.faces {
             if face.postscriptName == settings.name {
                 name = settings.name;

@@ -12,9 +12,11 @@ let applySettings = 6201;
 
 let applyTab = 6202;
 
+let settingsModeChanged = 6203;
+
 enum Controls {
     Commands(query: macos.TextField, buttons: List<macos.Button>),
-    Settings(editor: macos.TextView),
+    Settings(editor: macos.TextView, mode: macos.Label),
     TabTitle(title: macos.TextField, color: macos.TextField)
 }
 
@@ -63,7 +65,7 @@ class Tool {
                 }
                 self.message(label);
             }
-            case Controls.Settings(editor): {}
+            case Controls.Settings(editor, mode): {}
             case Controls.TabTitle(title, color): {}
         }
     }
@@ -74,6 +76,7 @@ class Tool {
 
     fn message(self: Tool, message: String) {
         let changed = self.status.setText(message);
+        let hint = self.status.view.setTooltip(message);
     }
 }
 
@@ -158,31 +161,101 @@ async fn commands(session: macos.Session, theme: Int, target: Int, registry: Lis
     }
 }
 
+fn editorKey(key: String, modifiers: Int, context: Int, command: Int, action: Int) -> macos.TextKeyBinding {
+    return {
+        key = key,
+        modifiers = modifiers,
+        context = context,
+        command = command,
+        action = action
+    };
+}
+
+fn normalKey(key: String, command: Int) -> macos.TextKeyBinding {
+    return editorKey(key, 0, macos.textKeyReadOnly, command, 0);
+}
+
+fn settingsKeys(editor: macos.TextView) {
+    let normal = macos.textKeyReadOnly;
+    let escape = "\u{1b}";
+    let configured = editor.configureKeys(
+        [
+            editorKey("s", macos.modifierCommand, macos.textKeyWindow, macos.textKeyNotify, applySettings),
+            editorKey("S", macos.modifierCommand, macos.textKeyWindow, macos.textKeyNotify, applySettings),
+            editorKey("i", 0, normal, macos.textKeyEditBefore, settingsModeChanged),
+            editorKey("a", 0, normal, macos.textKeyEditAfter, settingsModeChanged),
+            editorKey(escape, 0, macos.textKeyEditable, macos.textKeyMakeReadOnly, settingsModeChanged),
+            editorKey(escape, 0, normal, macos.textKeyNotify, actions.closeWindow),
+            editorKey(escape, 0, macos.textKeyFindBar, macos.textKeyHideFind, 0),
+            editorKey("N", macos.modifierShift, normal, macos.textKeyFindPrevious, 0),
+            normalKey("N", macos.textKeyFindPrevious),
+            normalKey("n", macos.textKeyFindNext),
+            normalKey("/", macos.textKeyShowFind),
+            editorKey("/", macos.modifierShift, normal, macos.textKeyShowFind, 0),
+            normalKey("h", macos.textKeyLeft),
+            normalKey("j", macos.textKeyDown),
+            normalKey("k", macos.textKeyUp),
+            normalKey("l", macos.textKeyRight),
+            normalKey("0", macos.textKeyLineStart),
+            normalKey("$", macos.textKeyLineEnd),
+            editorKey("$", macos.modifierShift, normal, macos.textKeyLineEnd, 0),
+            // AppKit arrow, Home, End, and Page Up/Down characters.
+            normalKey("\u{f702}", macos.textKeyLeft),
+            normalKey("\u{f701}", macos.textKeyDown),
+            normalKey("\u{f700}", macos.textKeyUp),
+            normalKey("\u{f703}", macos.textKeyRight),
+            normalKey("\u{f729}", macos.textKeyLineStart),
+            normalKey("\u{f72b}", macos.textKeyLineEnd),
+            normalKey("\u{f72c}", macos.textKeyPageUp),
+            normalKey("\u{f72d}", macos.textKeyPageDown)
+        ],
+        {
+            blockCaret = true,
+            consumeReadOnlyKeys = true,
+            findBar = true
+        }
+    );
+    let start = editor.select(0, 0);
+    let readOnly = editor.setEditable(false);
+}
+
 async fn editor(session: macos.Session, theme: Int, target: Int, source: String) throws(Error) -> Tool {
     let owner = open(session, "Rinzu Terminal Settings", 680.0, 460.0, theme);
+    let scope = owner.scope;
     var adopted = false;
     try {
-        let scope = owner.scope;
         let scroll = scope.scrollView(rect(18.0, 63.0, 644.0, 354.0));
         let options = macos.TextViewOptions.create();
         options.allowsUndo = true;
         let input = scope.textViewWithOptions(source, rect(0.0, 0.0, 644.0, 354.0), options);
-        let named = input.view.setAccessibility("Settings JSON", "", "settings-json");
+        let named = input.view.setAccessibility(
+            "Settings document",
+            "Press i to edit and Escape for normal mode",
+            "settings-document"
+        );
         let parent = scope.window.contentView();
         let attached = parent.addSubview(scroll.view);
         let document = scroll.setContent(input.view);
-        let label = addLabel(scope, "Settings JSON", rect(18.0, 426.0, 644.0, 20.0));
+        let mode = addLabel(scope, "NORMAL", rect(18.0, 426.0, 82.0, 20.0));
+        let modeName = mode.view.setAccessibility("Editor mode", "", "settings-mode");
+        let shortcuts = addLabel(
+            scope,
+            "i / a  Edit      h j k l  Move      /  Find      Esc  Normal      ⌘S  Save",
+            rect(106.0, 426.0, 556.0, 20.0)
+        );
         let reload = addButton(scope, "Reload from Disk", rect(18.0, 25.0, 142.0, 30.0), actions.reload);
         let save = addButton(scope, "Save and Apply", rect(515.0, 25.0, 147.0, 30.0), applySettings);
+        let saveName = save.view.setAccessibility("Save and Apply", "", "settings-save");
         let status = addLabel(scope, "", rect(18.0, 4.0, 644.0, 18.0));
         let result = Tool(
             owner: owner,
             target: target,
-            controls: Controls.Settings(editor: input),
+            controls: Controls.Settings(editor: input, mode: mode),
             status: status,
             matches: [],
             registry: []
         );
+        settingsKeys(input);
         let shown = scope.window.show();
         let focused = input.view.focus();
         adopted = true;
@@ -240,3 +313,4 @@ export commandFirst;
 export runCommand;
 export applySettings;
 export applyTab;
+export settingsModeChanged;

@@ -483,6 +483,34 @@ fn test_resize_preserves_the_insertion_point_after_a_filled_line() {
     }
 }
 
+fn test_height_resize_does_not_scroll_multiline_prompt_into_history() {
+    let terminal = Terminal.create(24, 40);
+    try {
+        terminal.feed(rinzu.bytes.from(b"previous output\r\nuser@host\r\n$ "));
+        let original = terminal.visibleText();
+        for rows in [8, 24, 6, 24] {
+            terminal.resize(rows, 40);
+            // zsh moves up a row and redraws its two-line prompt after SIGWINCH.
+            terminal.feed(rinzu.bytes.from(b"\r\r\x1b[A\x1b[0m\x1b[Juser@host\r\n$ "));
+            let frame = terminal.frame();
+            rinzu.testing.assertTrue(
+                frame.firstRow == 0 && frame.cursor.row == 2,
+                "height resize keeps the prompt together"
+            );
+            if rows == 24 {
+                rinzu.testing.assertEqual<String>(
+                    terminal.visibleText(),
+                    original,
+                    "redrawing keeps one copy of the prompt"
+                );
+            }
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
 fn test_pixel_resize_reports_once_without_reflow() {
     let terminal = Terminal.create(2, 4);
     try {

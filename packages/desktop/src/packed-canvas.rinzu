@@ -10,6 +10,10 @@ type Draw = fn (macos.FrameInfo, packing.PackedBatch, Option<macos.Texture>, Int
 
 type Rebuild = fn () -> Future<Unit>;
 
+fn clearColor() -> macos.Color {
+    return macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0);
+}
+
 fn renderFailure(errors: List<Error>) throws(Error) -> Int {
     var result = 1;
     for problem in errors {
@@ -254,10 +258,7 @@ class PackedCanvas {
                 self.paintMillis = rinzu.io.monotonicMillis() - started;
                 if updated {
                     let gpuStarted = rinzu.io.monotonicMillis();
-                    let rendered = await self.batch.renderTexture(
-                        target,
-                        macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
-                    );
+                    let rendered = await self.batch.renderTexture(target, clearColor());
                     self.gpuMillis = rinzu.io.monotonicMillis() - gpuStarted;
                     self.images.publish();
                 }
@@ -329,15 +330,18 @@ class PackedCanvas {
         draw: Draw,
         didPresent: fn () -> Unit
     ) throws(Error) -> Int {
+        // A frame queued before resize completion may still carry the preview extent.
+        let extent = self.view.drawableSize();
+        if info.width != Int(extent.width) || info.height != Int(extent.height) {
+            let requested = self.invalidate();
+            return 0;
+        }
         self.drawing = true;
         try {
             await self.compose(info, draw);
             if !job.isStopping() && !self.stopped {
                 let started = rinzu.io.monotonicMillis();
-                let rendered = await self.batch.render(
-                    self.view,
-                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
-                );
+                let rendered = await self.batch.render(self.view, clearColor());
                 self.gpuMillis = self.gpuMillis + rinzu.io.monotonicMillis() - started;
                 let presented = self.clock.presented();
                 self.lastTime = info.time;

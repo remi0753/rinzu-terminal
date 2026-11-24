@@ -264,8 +264,20 @@ class PreeditPlan {
         );
     }
 
+    /// Inspect the tag without comparing the composed viewport's cells.
+    fn active(self: PreeditPlan) -> Bool {
+        switch self.frame {
+            case Option.Some(frame): {
+                return true;
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
     fn caret(self: PreeditPlan, grid: geometry.Grid, scale: Float) -> geometry.Pixels {
-        if self.frame == Option<vt.Frame>.None() || !(scale > 0.0 && scale <= 8.0) {
+        if !self.active() || !(scale > 0.0 && scale <= 8.0) {
             throw error(1, "inactive or invalid preedit caret geometry");
         }
         let area = grid.cell(self.caretRow, self.caretColumn, 1, scale);

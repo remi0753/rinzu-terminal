@@ -467,7 +467,8 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
             width = width,
             height = height
         };
-        self.add(texture, texture.identity(), true, area, area, 0xffffff, 1.0);
+        // The render target already contains premultiplied pixels.
+        self.add(texture, texture.identity(), false, area, area, 0xffffff, 1.0);
     }
 
     fn data(self: PackedBatch) throws(Error) -> ByteArray {
@@ -944,6 +945,60 @@ async fn test_packed_gpu_parity_leases_capacity_and_cleanup() throws(Error) {
                         finally {
                             let targetRetired = target.destroy();
                         }
+                    }
+                    let source = device.texture2D(
+                        2,
+                        1,
+                        macos.pixelRGBA8Srgb,
+                        macos.textureRenderTarget + macos.textureSampled
+                    );
+                    try {
+                        let composited = device.texture2D(2, 1, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+                        try {
+                            let clear = macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0);
+                            let region = macos.Scissor(x: 0, y: 0, width: 2, height: 1);
+                            batch.reset(2, 1);
+                            batch.fill(
+                                {
+                                    x = 0,
+                                    y = 0,
+                                    width = 2,
+                                    height = 1
+                                },
+                                0xffffff,
+                                0.5
+                            );
+                            batch.fill(
+                                {
+                                    x = 1,
+                                    y = 0,
+                                    width = 1,
+                                    height = 1
+                                },
+                                0x00ff00,
+                                1.0
+                            );
+                            let backgroundDraw = await batch.renderTexture(source, clear);
+                            let expected = source.read(region);
+                            rinzu.testing.assertTrue(
+                                util.byte(expected, 3) == 128 && util.byte(expected, 7) == 255,
+                                "clear pixels retain background alpha while an explicit fill is opaque"
+                            );
+                            batch.reset(2, 1);
+                            batch.texture(source, 2, 1);
+                            let copied = await batch.renderTexture(composited, clear);
+                            rinzu.testing.assertEqual<ByteArray>(
+                                composited.read(region),
+                                expected,
+                                "presenting a retained image applies its alpha once"
+                            );
+                        }
+                        finally {
+                            let compositedReleased = composited.destroy();
+                        }
+                    }
+                    finally {
+                        let sourceReleased = source.destroy();
                     }
                 }
                 finally {
