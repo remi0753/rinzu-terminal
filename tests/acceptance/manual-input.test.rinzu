@@ -1,9 +1,0 @@
-import "manual-input.rinzu" as manual;
-import rinzu.process;
-import rinzu.testing as testing;
-
-async fn main() {
-    if rinzu.process.setting("RINZU_TERMINAL_TEST_MANUAL_INPUT", "0") == "1" {
-        await testing.runAsyncCase("use physical input for IME and accessibility", manual.run);
-    }
-}

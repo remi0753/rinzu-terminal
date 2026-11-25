@@ -1,7 +1,6 @@
 import "../support.rinzu" as support;
 import rinzu.bytes;
 import rinzu.error;
-import rinzu.io;
 import rinzu.list;
 import rinzu.stdio;
 import rinzu.string;
@@ -173,33 +172,6 @@ async fn shell(home: String) {
     rinzu.stdio.writeLine("phase2 real zsh, nine ordered replies, paste, resize, EOF and zero PTY resources");
 }
 
-fn bench() {
-    var data = rinzu.string.encodeUtf8("UTF-8 日本語 😀 \u{1b}[31mRED\u{1b}[0m\r\n");
-    while rinzu.bytes.length(data) <= 32768 {
-        data = rinzu.bytes.concatAll([data, data]);
-    }
-    let terminal = vt.Terminal.create(24, 80);
-    try {
-        var sample = 0;
-        while sample < 4 {
-            let start = rinzu.io.monotonicMillis();
-            var block = 0;
-            while block < 16 {
-                terminal.feed(data);
-                block = block + 1;
-            }
-            let elapsed = rinzu.io.monotonicMillis() - start;
-            if sample > 0 {
-                rinzu.stdio.writeLine(f"phase2 bench bytes={16 * rinzu.bytes.length(data)} ms={elapsed}");
-            }
-            sample = sample + 1;
-        }
-    }
-    finally {
-        terminal.close();
-    }
-}
-
 async fn vtAcceptance() throws(Error) {
     core();
     let scratch = await support.Scratch.create();
@@ -212,4 +184,3 @@ async fn vtAcceptance() throws(Error) {
 }
 
 export vtAcceptance;
-export bench;

@@ -3,9 +3,9 @@ name = "rinzu_terminal"
 language = "0.5"
 
 [toolchain]
-version = "0.4.0"
+version = "0.5.0"
 
 [dependencies]
-"rinzu.macos" = { path = "../../rinzuModules/rinzu-macos" }
 "rinzu_terminal.desktop_test" = { path = "tests/desktop-bridge" }
 "rinzu_terminal.pty" = { path = "packages/pty" }
+"rinzu.macos" = { archive = "https://github.com/remi0753/rinzu-macos/releases/download/v0.4.0/rinzu-macos-0.4.0.tar.gz" }

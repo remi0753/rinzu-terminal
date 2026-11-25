@@ -1,0 +1,78 @@
+# User guide
+
+Open **Rinzu Terminal.app** from Finder or follow the source launch instructions.
+[Run Rinzu Terminal](../README.md#run)
+
+## Windows, tabs, and panes
+
+| Shortcut       | Action                   |
+| -------------- | ------------------------ |
+| ⌘N             | New window               |
+| ⌘T             | New tab                  |
+| ⌘D             | Split right              |
+| ⇧⌘D            | Split down               |
+| ⌥⌘ + arrow key | Focus a neighboring pane |
+| ⌘W             | Close the active pane    |
+| ⇧⌘P            | Open the command palette |
+| ⌘,             | Open Settings            |
+
+Drag a divider to resize panes. The **Pane** menu can equalize splits or zoom
+the active pane. The **Tab** menu can move a tab to a new window or change its
+title and color. Closing a pane with an active foreground job asks for
+confirmation.
+
+Scroll to browse previous output. Drag to select text, then press ⌘C to copy
+or ⌘V to paste into the active pane. Command-click a terminal hyperlink to open
+it. Pastes containing line breaks or control characters may ask for confirmation.
+
+## Settings
+
+Open **Rinzu Terminal → Settings** to edit
+`~/Library/Application Support/Rinzu Terminal/config`. Press `i` or `a` to edit,
+`Esc` to return to Normal mode, and `/` to find text in the editor. Press ⌘S or
+click **Save and Apply** to validate and apply changes. Choose **Reload Settings**
+from the app menu after editing the file externally.
+
+```ini
+# Appearance and text
+theme = dark
+palette-background = #151719
+palette-foreground = #e5e5e5
+background-opacity = 0.88
+font-family = Menlo
+font-size = 15
+font-ligatures = true
+font-synthetic-style = allow
+
+# Dimensions in points
+window-width = 900
+window-height = 580
+window-padding-horizontal = 14
+window-padding-vertical = 10
+```
+
+Theme, colors, font, and opacity apply to open panes. Window dimensions apply to
+new windows, padding applies to new panes, and `shell` and `history-lines` apply
+to new sessions. By default the app uses the shell in `$SHELL` and falls back to
+`/bin/zsh` when it is unset.
+
+Use `palette-cursor` and `palette-0` through `palette-15` for cursor and ANSI
+colors. Prefix a palette setting with `light-` or `dark-` to target a specific
+appearance. Use `include = "shared theme.conf"` to load a file relative to the
+current config. The current file takes precedence over included settings.
+When `config` is absent, Settings can load an existing `settings.json` through
+an include.
+
+To choose a different config for one launch, use `--config`. Add `--set` to
+override one setting for that launch. Command-line overrides apply last.
+
+```sh
+rinzu run . -- --config ./my-config --set 'theme = dark'
+```
+
+## Workspace restoration
+
+**File → Save Workspace** saves windows, tabs, splits, and pane directories. A
+normal quit also saves the workspace. Relaunching starts fresh shells in the
+saved panes. Set `restore = false` in your config to disable startup restoration,
+or use `rinzu run . -- --no-restore` for one launch.

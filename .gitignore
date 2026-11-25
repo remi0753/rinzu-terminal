@@ -5,11 +5,16 @@ rinzu.lock
 __pycache__/
 
 /AGENTS.md
-/docs/*.md
-!/docs/testing.md
-/docs/design/
+/docs/*
+!/docs/architecture.md
+!/docs/user-guide.md
+/tests/acceptance/cell-profile.rinzu
+/tests/acceptance/manual-input.rinzu
+/tests/acceptance/manual-input.test.rinzu
+/tests/acceptance/packed-profile.rinzu
+/tests/acceptance/profiles.test.rinzu
+/tests/acceptance/scroll.rinzu
+/tests/compare.rinzu
 /tests/desktop-bridge/fixtures/
 /tests/macos-sdk.json
-/tools/benchmark_*.py
-/tools/check_macos_sdk.py
-/tools/test_*.py
+/tools/
