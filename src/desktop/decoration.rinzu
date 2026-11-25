@@ -1,0 +1,383 @@
+import rinzu.bytes;
+import rinzu.list;
+import "../vt/vt.rinzu" as vt;
+import "../vt/support.rinzu" as util;
+import "geometry.rinzu" as geometry;
+
+type Mark = {
+    left: Int,
+    width: Int,
+    style: Int,
+    strike: Bool,
+    overline: Bool,
+    foreground: Int,
+    underline: Int,
+    alpha: Int
+};
+
+type Outline = {
+    left: Int,
+    width: Int,
+    thickness: Int,
+    color: Int
+};
+
+/// Immutable row-local paint instructions. Text is deliberately absent from identity.
+class Layer {
+    const key: String,
+    const width: Int,
+    const height: Int,
+    const thickness: Int,
+    const underline: Int,
+    const strike: Int,
+    const overline: Int,
+    const marks: List<Mark>,
+    const outline: Option<Outline>,
+    const additional: Option<Outline>,
+    const cutLeft: Int,
+    const cutRight: Int
+
+    /// Restore the SGR row inside an opaque marked-text region, hiding any
+    /// search outline there while retaining the preedit's own underline.
+    fn occlude(self: Layer, left: Int, width: Int) -> Layer {
+        if left < 0 || width < 1 || left + width > self.width {
+            throw error(1, "invalid row outline occlusion");
+        }
+        if self.outline == Option<Outline>.None() && self.additional == Option<Outline>.None() {
+            return self;
+        }
+        return Layer(
+            key: f"{self.key}|cut:{left}:{width}",
+            width: self.width,
+            height: self.height,
+            thickness: self.thickness,
+            underline: self.underline,
+            strike: self.strike,
+            overline: self.overline,
+            marks: self.marks,
+            outline: self.outline,
+            additional: self.additional,
+            cutLeft: left,
+            cutRight: left + width
+        );
+    }
+
+    /// Merge an opaque outline into the same bounded row image as SGR lines.
+    fn outlined(base: Option<Layer>, width: Int, height: Int, outline: Outline) -> Layer {
+        requireExtent(width, height);
+        if outline.left < 0
+            || outline.width < 1
+            || outline.left + outline.width > width
+            || outline.thickness < 1
+            || outline.thickness > util.minimum(outline.width, height)
+            || outline.color < 0
+            || outline.color > 0xffffff {
+            throw error(1, "invalid terminal row outline");
+        }
+        let suffix = f"|outline:{outline.left}:{outline.width}:{outline.thickness}:{outline.color}";
+        switch base {
+            case Option.Some(layer): {
+                if layer.width != width || layer.height != height || layer.additional != Option<Outline>.None() {
+                    throw error(1, "incompatible terminal decoration layer");
+                }
+                var first = Option<Outline>.Some(value: outline);
+                var second = Option<Outline>.None();
+                if layer.outline != Option<Outline>.None() {
+                    first = layer.outline;
+                    second = Option<Outline>.Some(value: outline);
+                }
+                return Layer(
+                    key: f"{layer.key}{suffix}",
+                    width: width,
+                    height: height,
+                    thickness: layer.thickness,
+                    underline: layer.underline,
+                    strike: layer.strike,
+                    overline: layer.overline,
+                    marks: layer.marks,
+                    outline: first,
+                    additional: second,
+                    cutLeft: 0,
+                    cutRight: 0
+                );
+            }
+            case Option.None: {
+                return Layer(
+                    key: f"decor:blank:{width}:{height}{suffix}",
+                    width: width,
+                    height: height,
+                    thickness: 1,
+                    underline: 0,
+                    strike: 0,
+                    overline: 0,
+                    marks: [],
+                    outline: Option<Outline>.Some(value: outline),
+                    additional: Option<Outline>.None(),
+                    cutLeft: 0,
+                    cutRight: 0
+                );
+            }
+        }
+    }
+
+    private fn outlines(self: Layer) -> List<Outline> {
+        var result: List<Outline> = [];
+        switch self.outline {
+            case Option.Some(value): {
+                result = rinzu.list.append(result, value);
+            }
+            case Option.None: {}
+        }
+        switch self.additional {
+            case Option.Some(other): {
+                result = rinzu.list.append(result, other);
+            }
+            case Option.None: {}
+        }
+        return result;
+    }
+
+    fn raster(self: Layer) throws(Error) -> ByteArray {
+        var bands: List<ByteArray> = [];
+        let outlines = self.outlines();
+        var y = 0;
+        while y < self.height {
+            var end = self.height;
+            for edge in [
+                self.underline,
+                self.underline + self.thickness,
+                self.underline + 2 * self.thickness,
+                self.underline + 3 * self.thickness,
+                self.strike,
+                self.strike + self.thickness,
+                self.overline,
+                self.overline + self.thickness
+            ] {
+                if edge > y && edge < end {
+                    end = edge;
+                }
+            }
+            for outline in outlines {
+                for edge in [outline.thickness, self.height - outline.thickness] {
+                    if edge > y && edge < end {
+                        end = edge;
+                    }
+                }
+            }
+            var parts: List<ByteArray> = [];
+            var x = 0;
+            for mark in self.marks {
+                parts = rinzu.list.append(parts, repeat(rinzu.bytes.from(b"\x00\x00\x00\x00"), mark.left - x));
+                parts = rinzu.list.append(parts, self.row(mark, y));
+                x = mark.left + mark.width;
+            }
+            parts = rinzu.list.append(parts, repeat(rinzu.bytes.from(b"\x00\x00\x00\x00"), self.width - x));
+            let original = rinzu.bytes.concatAll(parts);
+            var row = original;
+            for outline in outlines {
+                row = self.outlineRow(row, y, outline);
+            }
+            if self.cutLeft < self.cutRight {
+                row = rinzu.bytes.concatAll(
+                    [
+                        util.bytes(row, 0, self.cutLeft * 4),
+                        util.bytes(original, self.cutLeft * 4, self.cutRight * 4),
+                        util.bytes(row, self.cutRight * 4, self.width * 4)
+                    ]
+                );
+            }
+            bands = rinzu.list.append(bands, repeat(row, end - y));
+            y = end;
+        }
+        return rinzu.bytes.concatAll(bands);
+    }
+
+    private fn outlineRow(self: Layer, row: ByteArray, y: Int, outline: Outline) -> ByteArray {
+        let left = outline.left;
+        let right = left + outline.width;
+        let ink = rgba(outline.color, 255);
+        if y < outline.thickness || y >= self.height - outline.thickness || 2 * outline.thickness >= outline.width {
+            return rinzu.bytes.concatAll(
+                [util.bytes(row, 0, left * 4), repeat(ink, outline.width), util.bytes(row, right * 4, self.width * 4)]
+            );
+        }
+        return rinzu.bytes.concatAll(
+            [
+                util.bytes(row, 0, left * 4),
+                repeat(ink, outline.thickness),
+                util.bytes(row, (left + outline.thickness) * 4, (right - outline.thickness) * 4),
+                repeat(ink, outline.thickness),
+                util.bytes(row, right * 4, self.width * 4)
+            ]
+        );
+    }
+
+    private fn row(self: Layer, mark: Mark, y: Int) throws(Error) -> ByteArray {
+        let clear = rinzu.bytes.from(b"\x00\x00\x00\x00");
+        // Foreground lines paint over underline where a tiny cell makes them overlap.
+        if (mark.overline && y >= self.overline && y < self.overline + self.thickness)
+            || (mark.strike && y >= self.strike && y < self.strike + self.thickness) {
+            return repeat(rgba(mark.foreground, mark.alpha), mark.width);
+        }
+        let upper = y >= self.underline && y < self.underline + self.thickness;
+        let lower = y >= self.underline + self.thickness && y < self.underline + 2 * self.thickness;
+        let double = y >= self.underline + 2 * self.thickness && y < self.underline + 3 * self.thickness;
+        if mark.style == 0 || (!upper && !(mark.style == 2 && double) && !(mark.style == 3 && lower)) {
+            return repeat(clear, mark.width);
+        }
+        let ink = rgba(mark.underline, mark.alpha);
+        if mark.style <= 2 {
+            return repeat(ink, mark.width);
+        }
+        var period = rinzu.bytes.concatAll([repeat(ink, self.thickness), repeat(clear, self.thickness)]);
+        if mark.style == 3 {
+            if upper {
+                period = rinzu.bytes.concatAll(
+                    [repeat(ink, self.thickness), repeat(clear, 2 * self.thickness), repeat(ink, self.thickness)]
+                );
+            }
+            else {
+                period = rinzu.bytes.concatAll(
+                    [repeat(clear, self.thickness), repeat(ink, 2 * self.thickness), repeat(clear, self.thickness)]
+                );
+            }
+        }
+        else if mark.style == 5 {
+            period = rinzu.bytes.concatAll([repeat(ink, 3 * self.thickness), repeat(clear, 2 * self.thickness)]);
+        }
+        let pixels = rinzu.bytes.length(period) / 4;
+        // A row-local phase continues through adjacent cells and wide-cell boundaries.
+        let offset = mark.left % pixels;
+        let tiled = repeat(period, (offset + mark.width + pixels - 1) / pixels);
+        return util.bytes(tiled, offset * 4, (offset + mark.width) * 4);
+    }
+}
+
+fn repeat(bytes: ByteArray, count: Int) throws(Error) -> ByteArray {
+    if count < 0 || count > 4194304 || rinzu.bytes.length(bytes) * count > 4194304 {
+        throw error(1, "terminal decoration raster exceeds byte limit");
+    }
+    var parts: List<ByteArray> = [];
+    var block = bytes;
+    var remaining = count;
+    while remaining > 0 {
+        if remaining % 2 != 0 {
+            parts = rinzu.list.append(parts, block);
+        }
+        remaining = remaining / 2;
+        if remaining > 0 {
+            block = rinzu.bytes.concat(block, block);
+        }
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+fn rgba(rgb: Int, alpha: Int) -> ByteArray {
+    return rinzu.bytes.from([CUInt8(rgb / 65536 % 256), CUInt8(rgb / 256 % 256), CUInt8(rgb % 256), CUInt8(alpha)]);
+}
+
+fn requireExtent(width: Int, height: Int) {
+    if width < 1 || width > 4096 || height < 1 || height > 4096 || width * height > 1048576 {
+        throw error(1, "terminal decoration row exceeds raster limits");
+    }
+}
+
+/// At most one quad per row, independently of the number or style of decorations.
+fn plan(
+    grid: geometry.Grid,
+    row: Int,
+    columns: Int,
+    scale: Float,
+    position: Float,
+    lineThickness: Float,
+    cells: List<vt.PaintCell>,
+    textDrawn: Bool,
+    cursor: vt.PaintCursor,
+    cursorDrawn: Bool
+) throws(Error) -> Option<Layer> {
+    let area = grid.cell(row, 0, columns, scale);
+    let thickness = util.clamp(geometry.pixel(lineThickness * scale), 1, area.height);
+    let baseline = grid.textBaseline(row, scale) - area.y;
+    // Reserve room for the second underline where the exact cell permits it.
+    let underline = util.clamp(
+        geometry.pixel(Float(baseline) - position * scale),
+        0,
+        util.maximum(0, area.height - 3 * thickness)
+    );
+    let strike = util.clamp(geometry.pixel(Float(baseline) - grid.baseline * scale * 0.35), 0, area.height - thickness);
+    var marks: List<Mark> = [];
+    var key = f"decor:{area.width}:{area.height}:{thickness}:{underline}:{strike}";
+    var previous = 0;
+    for cell in cells {
+        let style = cell.attrs / 8 % 8;
+        let struck = util.has(cell.attrs, 512);
+        let overline = util.has(cell.attrs, 1024);
+        if (style >= 1 && style <= 5 || struck || overline)
+            && !util.has(cell.attrs, 256)
+            && (!util.has(cell.attrs, 64) || textDrawn) {
+            let rect = grid.cell(row, cell.column, cell.columns, scale);
+            let left = rect.x - area.x;
+            if left < previous || rect.width < 1 || left + rect.width > area.width {
+                throw error(1, "invalid terminal decoration cell order");
+            }
+            var foreground = cell.foreground;
+            var underlineColor = cell.underline;
+            var alpha = 255;
+            if util.has(cell.attrs, 2) {
+                alpha = 128;
+            }
+            if cursorDrawn
+                && cursor.shape == 0
+                && cursor.row == row
+                && cursor.column >= cell.column
+                && cursor.column < cell.column + cell.columns {
+                foreground = cell.background;
+                if underlineColor == cell.foreground {
+                    underlineColor = foreground;
+                }
+                alpha = 255;
+            }
+            marks = rinzu.list.append(
+                marks,
+                {
+                    left = left,
+                    width = rect.width,
+                    style = style,
+                    strike = struck,
+                    overline = overline,
+                    foreground = foreground,
+                    underline = underlineColor,
+                    alpha = alpha
+                }
+            );
+            key = f"{key}|{left}:{rect.width}:{style}:{struck}:{overline}:{foreground}:{underlineColor}:{alpha}";
+            previous = left + rect.width;
+        }
+    }
+    if rinzu.list.length(marks) == 0 {
+        return Option<Layer>.None();
+    }
+    requireExtent(area.width, area.height);
+    return Option<Layer>.Some(
+        value: Layer(
+            key: key,
+            width: area.width,
+            height: area.height,
+            thickness: thickness,
+            underline: underline,
+            strike: strike,
+            overline: 0,
+            marks: marks,
+            outline: Option<Outline>.None(),
+            additional: Option<Outline>.None(),
+            cutLeft: 0,
+            cutRight: 0
+        )
+    );
+}
+
+export Layer;
+export Mark;
+export Outline;
+export plan;
+export repeat;

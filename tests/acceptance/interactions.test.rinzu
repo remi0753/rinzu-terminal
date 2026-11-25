@@ -1,0 +1,6 @@
+import "interactions.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("route keyboard, mouse, OSC 8, clipboard and application focus", cases.exercise);
+}

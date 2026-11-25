@@ -1,0 +1,601 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.json;
+import rinzu.list;
+import rinzu.process;
+import rinzu.stdio;
+import "pty.rinzu" as consoleFixture;
+import rinzu.string;
+import rinzu.timer;
+import rinzu.testing;
+import "../support.rinzu" as support;
+import "../../src/shell-integration/shell.rinzu" as shell;
+import rinzu_terminal.pty as pty;
+import "../../src/input-protocols/input.rinzu" as protocols;
+import "../../src/terminal-session/session.rinzu" as terminal;
+
+type Step = {
+    waitFor: String,
+    keyCode: Int,
+    keyText: String,
+    send: String,
+    rows: Int,
+    columns: Int,
+    delay: Int
+};
+
+type Script = {
+    executable: String,
+    arguments: List<String>,
+    environment: List<{ name: String, value: String }>,
+    cwd: String,
+    steps: List<Step>
+};
+
+class State {
+    done: Bool,
+    ended: Bool,
+    failed: Bool,
+    frames: Int,
+    outputBytes: Int,
+    resizes: List<
+        {
+            output: Int,
+            rows: Int,
+            columns: Int
+        }
+    >
+}
+
+async fn drive(session: terminal.Session, state: State, steps: List<Step>) nothrow {
+    try {
+        let deadline = rinzu.io.monotonicMillis() + 20000;
+        for step in steps {
+            while rinzu.string.find(session.visibleText(), step.waitFor, 0) == Option<Int>.None() {
+                if state.ended || rinzu.io.monotonicMillis() >= deadline {
+                    panic(f"TUI checkpoint missing: {step.waitFor}; screen={session.visibleText()}");
+                }
+                await rinzu.timer.sleep(20);
+            }
+            await rinzu.timer.sleep(step.delay);
+            state.frames = state.frames + 1;
+            if step.rows > 0 && step.columns > 0 {
+                state.resizes = rinzu.list.append(
+                    state.resizes,
+                    {
+                        output = state.outputBytes,
+                        rows = step.rows,
+                        columns = step.columns
+                    }
+                );
+                session.resize(step.rows, step.columns);
+            }
+            var data = protocols.committed(step.send, session.inputModes());
+            if step.keyCode >= 0 {
+                data = protocols.encode(
+                    {
+                        code = step.keyCode,
+                        text = step.keyText,
+                        unmodified = step.keyText,
+                        source = "com.apple.keylayout.ABC",
+                        modifiers = 0,
+                        repeated = false,
+                        released = false
+                    },
+                    session.inputModes()
+                );
+            }
+            if rinzu.bytes.length(data) != 0 {
+                var accepted = false;
+                while !accepted {
+                    switch session.submit(data) {
+                        case pty.Admission.Accepted(id): {
+                            accepted = true;
+                        }
+                        case pty.Admission.Full: {
+                            if rinzu.io.monotonicMillis() >= deadline {
+                                panic("TUI input remained full");
+                            }
+                            await rinzu.timer.sleep(5);
+                        }
+                        case pty.Admission.Unavailable: {
+                            panic("TUI input unavailable");
+                        }
+                        case pty.Admission.InvalidSize: {
+                            panic("TUI input exceeded bound");
+                        }
+                    }
+                }
+            }
+        }
+        state.done = true;
+        while !state.ended && rinzu.io.monotonicMillis() < deadline {
+            await rinzu.timer.sleep(20);
+        }
+        if !state.ended {
+            state.failed = true;
+            session.requestClose(100);
+        }
+    }
+    catch problems {
+        state.failed = true;
+        try {
+            session.requestClose(100);
+        }
+        catch closeProblems {}
+    }
+}
+
+async fn verify(script: Script) throws(Error) -> ByteArray {
+    let baseline = pty.resources();
+    var environment: List<pty.EnvEntry> = [];
+    for entry in script.environment {
+        environment = rinzu.list.append(environment, pty.EnvEntry(name: entry.name, value: entry.value));
+    }
+    let session = terminal.Session.create(
+        pty.LaunchSpec(
+            executable: script.executable,
+            arguments: script.arguments,
+            environment: environment,
+            cwd: script.cwd,
+            login: false,
+            rows: 24,
+            columns: 80
+        )
+    );
+    let state = State(done: false, ended: false, failed: false, frames: 0, outputBytes: 0, resizes: []);
+    let driver = drive(session, state, script.steps);
+    var output: List<ByteArray> = [];
+    var bytes = 0;
+    try {
+        session.start();
+        var ended = false;
+        while !ended {
+            switch await session.nextEvent() {
+                case pty.Event.Output(chunk): {
+                    bytes = bytes + rinzu.bytes.length(chunk.data);
+                    state.outputBytes = bytes;
+                    if bytes > 1048576 {
+                        panic("TUI output exceeded bound");
+                    }
+                    output = rinzu.list.append(output, chunk.data);
+                }
+                case pty.Event.End: {
+                    ended = true;
+                }
+                case pty.Event.Started(pid): {}
+                case pty.Event.ReadEof(natural): {}
+                case pty.Event.WriteSettled(receipt): {
+                    if receipt.systemError != 0 || receipt.written != receipt.requested {
+                        panic("TUI input was not delivered");
+                    }
+                }
+                case pty.Event.Failure(issue): {
+                    panic(f"TUI PTY failure: {issue}");
+                }
+                case pty.Event.Exited(exit): {}
+            }
+        }
+        state.ended = true;
+        await driver;
+        if !state.done || state.failed || state.frames != rinzu.list.length(script.steps) {
+            panic("TUI driver did not finish");
+        }
+        let frame = session.frame();
+        if frame.cursor.row < 0
+            || frame.cursor.row >= rinzu.list.length(frame.rows)
+            || frame.cursor.column < 0
+            || frame.cursor.column >= frame.columns {
+            panic("TUI cursor escaped grid");
+        }
+        let stats = session.stats();
+        if stats.unsupportedControls != 0
+            || stats.cancelled != 0
+            || stats.limited != 0
+            || stats.malformed != 0
+            || stats.incomplete != 0 {
+            panic(f"TUI parser failure: {stats}");
+        }
+        rinzu.stdio.writeLine(f"PARSER:unsupported-sequences={stats.unsupportedSequences}");
+        var changes: List<rinzu.json.Value> = [];
+        for change in state.resizes {
+            changes = rinzu.list.append(
+                changes,
+                rinzu.json.array(
+                    [
+                        rinzu.json.intValue(change.output),
+                        rinzu.json.intValue(change.rows),
+                        rinzu.json.intValue(change.columns)
+                    ]
+                )
+            );
+        }
+        rinzu.stdio.writeLine(f"RESIZES:{rinzu.json.stringify(rinzu.json.array(changes))}");
+        let snapshot = session.snapshot();
+        if rinzu.json.intField(rinzu.json.parse(snapshot), "active") != Option<Int>.Some(value: 0) {
+            panic("TUI failed to restore primary screen");
+        }
+        let report = await session.close(100);
+        if report.exit.termination != pty.Termination.Exited(code: 0) {
+            panic(f"TUI exit: {report}");
+        }
+        rinzu.stdio.writeLine(rinzu.string.decodeUtf8(snapshot));
+    }
+    finally {
+        state.ended = true;
+        await driver;
+        let closed = await session.close(100);
+    }
+    let resources = pty.resources();
+    if resources.sessions != baseline.sessions
+        || resources.children != baseline.children
+        || resources.descriptors != baseline.descriptors
+        || resources.reactors != baseline.reactors
+        || resources.waits != baseline.waits {
+        panic("TUI PTY resources remained live");
+    }
+    rinzu.stdio.writeLine(f"TUI:steps={state.frames}:bytes={bytes}:resources=0");
+    return rinzu.bytes.concatAll(output);
+}
+
+fn input(marker: String, text: String) -> Step {
+    return {
+        waitFor = marker,
+        keyCode = -1,
+        keyText = "",
+        send = text,
+        rows = 0,
+        columns = 0,
+        delay = 100
+    };
+}
+
+fn key(marker: String, code: Int, text: String) -> Step {
+    return {
+        ...input(marker, ""),
+        keyCode = code,
+        keyText = text
+    };
+}
+
+fn resize(marker: String) -> Step {
+    return {
+        ...input(marker, ""),
+        rows = 27,
+        columns = 87
+    };
+}
+
+async fn environment(home: String) -> List<{ name: String, value: String }> {
+    let terminfo = await shell.installTerminfo(f"{support.resourceRoot()}/assets", home);
+    var entries: List<{ name: String, value: String }> = [
+        { name = "HOME", value = home },
+        { name = "TMPDIR", value = home },
+        {
+            name = "PATH",
+            value = "/usr/bin:/bin:/usr/sbin:/sbin"
+        },
+        { name = "LANG", value = "en_US.UTF-8" },
+        {
+            name = "TERM",
+            value = "xterm-256color"
+        },
+        {
+            name = "COLORTERM",
+            value = "truecolor"
+        },
+        {
+            name = "XDG_CONFIG_HOME",
+            value = f"{home}/.config"
+        },
+        {
+            name = "XDG_DATA_HOME",
+            value = f"{home}/.local/share"
+        },
+        {
+            name = "XDG_STATE_HOME",
+            value = f"{home}/.local/state"
+        },
+        {
+            name = "XDG_CACHE_HOME",
+            value = f"{home}/.cache"
+        }
+    ];
+    switch terminfo {
+        case Option.Some(database): {
+            entries = rinzu.list.append(entries, { name = "TERMINFO", value = database });
+        }
+        case Option.None: {
+            panic("test terminfo installation failed");
+        }
+    }
+    return entries;
+}
+
+async fn editor(executable: String, neovim: Bool) throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let file = f"{home}/editor.txt";
+        let written = await rinzu.io.replaceBytes(file, rinzu.string.encodeUtf8("RINZU_EDITOR_READY\n日本語\n"));
+        var arguments = ["-N", "-u", "NONE", "-n", "-i", "NONE"];
+        if neovim {
+            arguments = ["--clean", "-n", "-i", "NONE", "--cmd", "set shortmess+=I noswapfile"];
+        }
+        let config = await environment(home);
+        let output = await verify(
+            {
+                executable = executable,
+                arguments = rinzu.list.append(arguments, file),
+                environment = config,
+                cwd = home,
+                steps = [
+                    input("RINZU_EDITOR_READY", "gg0A_EDITED"),
+                    key("RINZU_EDITOR_READY_EDITED", 53, "\u{1b}"),
+                    resize("RINZU_EDITOR_READY_EDITED"),
+                    input("RINZU_EDITOR_READY_EDITED", ":wq\r")
+                ]
+            }
+        );
+        let edited = await rinzu.io.readBytes(file, 4096);
+        rinzu.testing.assertTrue(
+            rinzu.string.find(rinzu.string.decodeUtf8(edited), "RINZU_EDITOR_READY_EDITED\n", 0) == Option<Int>.Some(
+                value: 0
+            ),
+            "the real editor wrote the controlled input"
+        );
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+async fn tuiVimAcceptance() throws(Error) {
+    await editor("/usr/bin/vim", false);
+}
+
+async fn neovim(executable: String) throws(Error) {
+    await editor(executable, true);
+}
+
+async fn tmux(executable: String) throws(Error) {
+    let scratch = await support.Scratch.create();
+    let socket = f"{scratch.path}/tmux.sock";
+    try {
+        let home = scratch.path;
+        let configuration = f"{home}/tmux.conf";
+        let config = await rinzu.io.replaceBytes(
+            configuration,
+            rinzu.string.encodeUtf8(
+                "set -g exit-empty on\nset -g status off\nset -s escape-time 0\nset -g default-terminal xterm-256color\n"
+            )
+        );
+        let output = await verify(
+            {
+                executable = executable,
+                arguments = [
+                    "-S",
+                    socket,
+                    "-f",
+                    configuration,
+                    "new-session",
+                    "-s",
+                    "acceptance",
+                    "/bin/zsh",
+                    "-d",
+                    "-f",
+                    "-c",
+                    "printf 'RINZU_TMUX_READY\\n'; stty -echo; IFS= read -r value; printf 'RINZU_TMUX_SIZE:%s\\nRINZU_TMUX_DONE:%s\\n' \"$(stty size)\" \"$value\"; sleep .2"
+                ],
+                environment = await environment(home),
+                cwd = home,
+                steps = [
+                    resize("RINZU_TMUX_READY"),
+                    {
+                        ...input("RINZU_TMUX_READY", "rinzu-tmux\r"),
+                        delay = 300
+                    },
+                    input("RINZU_TMUX_DONE:rinzu-tmux", "")
+                ]
+            }
+        );
+        rinzu.testing.assertTrue(
+            rinzu.string.find(rinzu.string.decodeUtf8(output), "RINZU_TMUX_SIZE:27 87", 0) != Option<Int>.None(),
+            "tmux propagated the real PTY resize"
+        );
+    }
+    finally {
+        let stopped = await shell.command(executable, ["-S", socket, "kill-server"], scratch.path);
+        await scratch.close();
+    }
+}
+
+export tuiVimAcceptance;
+export neovim;
+export tmux;
+
+async fn tuiNcursesAcceptance() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let command =
+            "tput smcup; tput smkx; stty -icanon -echo min 1 time 0; printf 'RINZU_NCURSES_READY\\r\\n'; IFS= read -r -k 3 key; [[ $key == $'\\033OA' || $key == $'\\033[A' ]] || exit 11; printf 'RINZU_NCURSES_KEY_UP\\r\\n'; for attempt in {1..100}; do [[ $(stty size) == '27 87' ]] && break; sleep .05; done; [[ $(stty size) == '27 87' ]] || exit 12; printf 'RINZU_NCURSES_SIZE:27x87\\r\\n'; IFS= read -r -k 1 quit; [[ $quit == q ]] || exit 13; tput rmkx; tput rmcup; printf 'RINZU_NCURSES_DONE\\r\\n'";
+        let output = await verify(
+            {
+                executable = "/bin/zsh",
+                arguments = ["-d", "-f", "-c", command],
+                environment = await environment(home),
+                cwd = home,
+                steps = [
+                    key("RINZU_NCURSES_READY", 126, ""),
+                    resize("RINZU_NCURSES_KEY_UP"),
+                    input("RINZU_NCURSES_SIZE:27x87", "q"),
+                    input("RINZU_NCURSES_DONE", "")
+                ]
+            }
+        );
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export tuiNcursesAcceptance;
+
+fn quoteShell(value: String) -> String {
+    var quoted = "";
+    var first = true;
+    for piece in rinzu.string.split(value, "'") {
+        if first {
+            quoted = piece;
+            first = false;
+        }
+        else {
+            quoted = f"{quoted}'\\''{piece}";
+        }
+    }
+    return f"'{quoted}'";
+}
+
+async fn file(path: String, content: String) {
+    let written = await rinzu.io.replaceBytes(path, rinzu.string.encodeUtf8(content));
+}
+
+async fn runSsh(home: String, user: String, port: Int, hostKey: String, clientKey: String, config: String) throws(Error)
+    -> Bool {
+    let daemon = pty.Session.create(
+        pty.LaunchSpec(
+            executable: "/usr/bin/env",
+            arguments: ["/usr/sbin/sshd", "-D", "-e", "-f", config, "-p", f"{port}", "-o", "ListenAddress=127.0.0.1"],
+            environment: [pty.EnvEntry(name: "HOME", value: home), pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin")],
+            cwd: home,
+            login: false,
+            rows: 24,
+            columns: 80
+        )
+    );
+    let console = consoleFixture.Console(terminal: daemon, output: "");
+    try {
+        daemon.start();
+        while rinzu.string.find(console.output, "Server listening on 127.0.0.1", 0) == Option<Int>.None() {
+            let event = await console.next();
+            if event == pty.Event.End() {
+                if rinzu.string.find(console.output, "Address already in use", 0) != Option<Int>.None() {
+                    return false;
+                }
+                throw error(1, f"could not start the SSH fixture: {console.output}");
+            }
+        }
+        let publicKey = rinzu.string.decodeUtf8(await rinzu.io.readBytes(f"{hostKey}.pub", 4096));
+        let knownHosts = f"{home}/known_hosts";
+        await file(knownHosts, f"rinzu-owned-fixture {publicKey}");
+        let captured = await verify(
+            {
+                executable = "/usr/bin/ssh",
+                arguments = [
+                    "-F",
+                    "/dev/null",
+                    "-tt",
+                    "-p",
+                    f"{port}",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "IdentitiesOnly=yes",
+                    "-i",
+                    clientKey,
+                    "-o",
+                    "PasswordAuthentication=no",
+                    "-o",
+                    "ForwardAgent=no",
+                    "-o",
+                    "ClearAllForwardings=yes",
+                    "-o",
+                    "PermitLocalCommand=no",
+                    "-o",
+                    "ConnectTimeout=5",
+                    "-o",
+                    "StrictHostKeyChecking=yes",
+                    "-o",
+                    "HostKeyAlias=rinzu-owned-fixture",
+                    "-o",
+                    f"UserKnownHostsFile={knownHosts}",
+                    "-o",
+                    "GlobalKnownHostsFile=/dev/null",
+                    f"{user}@127.0.0.1"
+                ],
+                environment = await environment(home),
+                cwd = home,
+                steps = [
+                    resize("RINZU_SSH_READY"),
+                    input("RINZU_SSH_RESIZE:27x87", "rinzu-ssh\r"),
+                    input("RINZU_SSH_DONE", "")
+                ]
+            }
+        );
+        return true;
+    }
+    finally {
+        let closed = await daemon.close(250);
+    }
+}
+
+async fn tuiSshAcceptance() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let identity = await support.command("/usr/bin/id", ["-un"], home);
+        let user = rinzu.list.get(rinzu.string.split(identity, "\r"), 0);
+        switch user {
+            case Option.Some(name): {
+                let hostKey = f"{home}/host";
+                let clientKey = f"{home}/client";
+                let host = await support.command(
+                    "/usr/bin/ssh-keygen",
+                    ["-q", "-t", "ed25519", "-N", "", "-f", hostKey],
+                    home
+                );
+                let client = await support.command(
+                    "/usr/bin/ssh-keygen",
+                    ["-q", "-t", "ed25519", "-N", "", "-f", clientKey],
+                    home
+                );
+                let remote = f"{home}/remote.zsh";
+                await file(
+                    remote,
+                    "[[ $TERM == xterm-256color && -z \"${TERMINFO+x}\" ]] || exit 11\nstty -icanon -echo min 1 time 0\nprintf '\\033[?1049h\\033[2J\\033[HRINZU_SSH_READY\\r\\n\\033[c\\033[6n'\nexpected=$'\\033[?62;22c\\033[2;1R'\nIFS= read -r -k ${#expected} replies\n[[ $replies == $expected ]] || exit 12\nfor attempt in {1..100}; do [[ $(stty size) == '27 87' ]] && break; sleep .05; done\n[[ $(stty size) == '27 87' ]] || exit 13\nprintf 'RINZU_SSH_RESIZE:27x87\\r\\n'\nIFS= read -r received\n[[ $received == rinzu-ssh ]] || exit 14\nprintf '\\033[?1049l\\r\\nRINZU_SSH_DONE\\r\\n'\n"
+                );
+                let config = f"{home}/sshd_config";
+                let privateHost = rinzu.json.stringify(rinzu.json.text(hostKey));
+                let authorized = rinzu.json.stringify(rinzu.json.text(f"{clientKey}.pub"));
+                let pid = rinzu.json.stringify(rinzu.json.text(f"{home}/sshd.pid"));
+                let force = quoteShell(remote);
+                await file(
+                    config,
+                    f"HostKey {privateHost}\nAuthorizedKeysFile {authorized}\nStrictModes no\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin no\nAllowUsers {name}\nPidFile {pid}\nAllowTcpForwarding no\nAllowAgentForwarding no\nX11Forwarding no\nForceCommand /bin/zsh -df {force}\n"
+                );
+                let start = 40000 + rinzu.process.identifier() % 8000;
+                var attempt = 0;
+                var finished = false;
+                while attempt < 5 && !finished {
+                    finished = await runSsh(home, name, start + attempt, hostKey, clientKey, config);
+                    attempt = attempt + 1;
+                }
+                rinzu.testing.assertTrue(finished, "an owned loopback SSH listener was available");
+            }
+            case Option.None: {
+                panic("could not determine the local user for the owned SSH fixture");
+            }
+        }
+        let live = pty.resources();
+        rinzu.testing.assertTrue(
+            live.sessions == 0 && live.children == 0 && live.descriptors == 0 && live.reactors == 0 && live.waits == 0,
+            "SSH fixture left no PTY resources"
+        );
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export tuiSshAcceptance;

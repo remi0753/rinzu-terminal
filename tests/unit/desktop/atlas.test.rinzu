@@ -1,0 +1,244 @@
+import "../../../src/desktop/atlas.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.macos as macos;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import rinzu.testing;
+
+fn requireRegion(region: Option<subject.AtlasRegion>) -> subject.AtlasRegion {
+    switch region {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "test atlas allocation failed");
+        }
+    }
+}
+
+async fn atlasUploadUvReuseBudgetAndCleanup() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let atlas = subject.Atlas.create(device, 8, 320);
+        try {
+            let mask = rinzu.bytes.from(b"\xff\x80\x00\x40");
+            let rgba = rinzu.bytes.from(b"\xff\xff\xff\xff\x80\x80\x80\x80\x00\x00\x00\x00\x40\x40\x40\x40");
+            let color = rinzu.bytes.from(b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\x40\x20\x00\x80");
+            let a = requireRegion(atlas.upload(2, 2, false, mask));
+            let b = requireRegion(atlas.upload(2, 2, false, mask));
+            let c = requireRegion(atlas.upload(2, 2, false, mask));
+            let d = requireRegion(atlas.upload(2, 2, false, mask));
+            let colored = requireRegion(atlas.upload(2, 2, true, color));
+            rinzu.testing.assertTrue(
+                a.page.texture.identity() == b.page.texture.identity() && a.slot != b.slot,
+                "mask glyphs share a page with distinct slots"
+            );
+            rinzu.testing.assertTrue(
+                a.page.texture.identity() != colored.page.texture.identity() && atlas.bytes == 320,
+                "color and mask pages share the bounded byte budget"
+            );
+            rinzu.testing.assertTrue(
+                !subject.AtlasRegion.exists(atlas.upload(1, 1, false, subject.zeros(1))),
+                "live slots cannot be overwritten at the page limit"
+            );
+            rinzu.testing.assertEqual<ByteArray>(a.page.texture.read(a.pixels()), mask, "atlas upload is byte-exact");
+            let area = a.pixels();
+            rinzu.testing.assertEqual<ByteArray>(
+                a.page.texture.read(macos.Scissor(x: area.x - 1, y: area.y - 1, width: 4, height: 4)),
+                rinzu.bytes.concatAll(
+                    [
+                        subject.zeros(4),
+                        subject.zeros(1),
+                        util.bytes(mask, 0, 2),
+                        subject.zeros(1),
+                        subject.zeros(1),
+                        util.bytes(mask, 2, 4),
+                        subject.zeros(1),
+                        subject.zeros(4)
+                    ]
+                ),
+                "all four atlas gutters are transparent"
+            );
+            let batch = device.batch2D(4);
+            try {
+                let target = device.texture2D(8, 2, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+                try {
+                    let reference = device.texture2D(2, 2, macos.pixelRGBA8, macos.textureSampled);
+                    try {
+                        let uploaded = reference.write(macos.Scissor(x: 0, y: 0, width: 2, height: 2), 8, rgba);
+                        batch.reset(8, 2);
+                        batch.setFilter(macos.filterNearest);
+                        let tint = macos.Color(red: 1.0, green: 0.0, blue: 1.0, alpha: 1.0);
+                        batch.imageRegion(
+                            a.page.texture,
+                            macos.Rect(x: 0.0, y: 0.0, width: 2.0, height: 2.0),
+                            a.uv(),
+                            tint
+                        );
+                        batch.imageRegion(
+                            b.page.texture,
+                            macos.Rect(x: 2.0, y: 0.0, width: 2.0, height: 2.0),
+                            b.uv(),
+                            tint
+                        );
+                        rinzu.testing.assertEqual<Int>(
+                            batch.drawCallCount(),
+                            1,
+                            "neighboring atlas glyphs form one draw span"
+                        );
+                        batch.imageRegion(
+                            colored.page.texture,
+                            macos.Rect(x: 4.0, y: 0.0, width: 2.0, height: 2.0),
+                            colored.uv(),
+                            macos.Color(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                        );
+                        batch.image(reference, macos.Rect(x: 6.0, y: 0.0, width: 2.0, height: 2.0), tint);
+                        let begun = batch.command.beginRenderTexture(
+                            target,
+                            macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                        );
+                        try {
+                            let encoded = batch.encode(batch.command, macos.pixelRGBA8Srgb);
+                            let live = colored.page.live;
+                            let uploads = atlas.uploads;
+                            var rejected = false;
+                            try {
+                                let pending = atlas.upload(2, 2, true, color);
+                            }
+                            catch [problem: Error, ...rest] {
+                                rejected = true;
+                            }
+                            rinzu.testing.assertTrue(
+                                rejected && colored.page.live == live && atlas.uploads == uploads,
+                                "an upload to a GPU-leased page rolls back its reserved slot"
+                            );
+                        }
+                        finally {
+                            let abandoned = batch.command.abandon();
+                        }
+                        let drawn = await batch.renderTexture(
+                            target,
+                            macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                        );
+                        let actual = target.read(macos.Scissor(x: 0, y: 0, width: 2, height: 2));
+                        rinzu.testing.assertEqual<ByteArray>(
+                            actual,
+                            rinzu.bytes.from(b"\xff\x00\xff\xff\xbc\x00\xbc\xff\x00\x00\x00\xff\x89\x00\x89\xff"),
+                            "mask tint and coverage use linear-light source-over"
+                        );
+                        rinzu.testing.assertEqual<ByteArray>(
+                            actual,
+                            target.read(macos.Scissor(x: 2, y: 0, width: 2, height: 2)),
+                            "second atlas slot samples identical pixels"
+                        );
+                        rinzu.testing.assertEqual<ByteArray>(
+                            actual,
+                            target.read(macos.Scissor(x: 6, y: 0, width: 2, height: 2)),
+                            "atlas and standalone texture readback match exactly"
+                        );
+                        let colorPixels = target.read(macos.Scissor(x: 4, y: 0, width: 2, height: 2));
+                        let colorOracle = rinzu.bytes.from(
+                            b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\x2c\x14\x00\xff"
+                        );
+                        var colorOffset = 0;
+                        while colorOffset < rinzu.bytes.length(colorOracle) {
+                            let delta = util.byte(colorPixels, colorOffset) - util.byte(colorOracle, colorOffset);
+                            rinzu.testing.assertTrue(
+                                delta >= -1 && delta <= 1,
+                                "sRGB color decode and alpha agree with CPU within one channel"
+                            );
+                            colorOffset = colorOffset + 1;
+                        }
+                    }
+                    finally {
+                        let referenceRetired = reference.destroy();
+                    }
+                }
+                finally {
+                    let targetRetired = target.destroy();
+                }
+            }
+            finally {
+                batch.destroy();
+            }
+            let previousSlot = a.slot;
+            let previousPage = b.page.texture.identity();
+            a.release();
+            a.release();
+            let replacement = requireRegion(atlas.upload(1, 1, false, rinzu.bytes.from(b"\xff")));
+            rinzu.testing.assertTrue(
+                replacement.page.texture.identity() == b.page.texture.identity() && replacement.slot == previousSlot,
+                "only released slots are reused"
+            );
+            let replacedArea = replacement.pixels();
+            rinzu.testing.assertEqual<ByteArray>(
+                replacement.page.texture.read(
+                    macos.Scissor(x: replacedArea.x - 1, y: replacedArea.y - 1, width: 3, height: 3)
+                ),
+                rinzu.bytes.concatAll(
+                    [subject.zeros(3), subject.zeros(1), rinzu.bytes.from(b"\xff"), subject.zeros(1), subject.zeros(3)]
+                ),
+                "reusing a slot clears its former pixels from the new gutter"
+            );
+            rinzu.testing.assertEqual<ByteArray>(
+                b.page.texture.read(b.pixels()),
+                mask,
+                "slot reuse cannot overwrite another live glyph"
+            );
+            b.release();
+            c.release();
+            d.release();
+            replacement.release();
+            let recycled = requireRegion(atlas.upload(3, 3, false, subject.zeros(9)));
+            rinzu.testing.assertTrue(
+                atlas.reclaimed == 1 && atlas.bytes == 320 && recycled.page.texture.identity() != previousPage,
+                "empty pages can change size class within the byte limit"
+            );
+            rinzu.testing.assertEqual<ByteArray>(
+                colored.page.texture.read(colored.pixels()),
+                color,
+                "page reclamation preserves live color glyphs"
+            );
+            atlas.reset();
+            var invalidated = false;
+            try {
+                let invalid = recycled.uv();
+            }
+            catch [problem: Error, ...rest] {
+                invalidated = true;
+            }
+            rinzu.testing.assertTrue(
+                invalidated && atlas.bytes == 0,
+                "reset invalidates old regions and retires every page"
+            );
+            let oversized = requireRegion(atlas.upload(9, 1, false, subject.zeros(9)));
+            rinzu.testing.assertTrue(
+                atlas.bytes == 88 && oversized.page.width == 11 && oversized.page.height == 8,
+                "a raster larger than the normal page uses a bounded padded extent"
+            );
+            rinzu.testing.assertEqual<ByteArray>(
+                oversized.page.texture.read(oversized.pixels()),
+                subject.zeros(9),
+                "oversized atlas upload preserves exact source pixels"
+            );
+        }
+        finally {
+            atlas.close();
+            atlas.close();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let resources = macos.statistics();
+    rinzu.testing.assertTrue(
+        resources.sessions == 0 && resources.textures == 0 && resources.bufferBytes == 0 && resources.commands == 0,
+        "atlas resources remained live"
+    );
+}
+
+async fn main() {
+    await rinzu.testing.runAsyncCase("atlas upload UV reuse budget and cleanup", atlasUploadUvReuseBudgetAndCleanup);
+}

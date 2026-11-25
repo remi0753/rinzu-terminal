@@ -1,0 +1,270 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing;
+import rinzu.timer;
+import rinzu_terminal.pty as pty;
+import "../../src/shell-integration/shell.rinzu" as shell;
+import "../support.rinzu" as support;
+import "pty.rinzu" as terminal;
+
+fn includes(text: String, match: String, offset: Int) -> Bool {
+    return rinzu.string.find(text, match, offset) != Option<Int>.None();
+}
+
+fn setting(entries: shell.Environment, name: String) -> Option<String> {
+    for entry in entries {
+        if entry.name == name {
+            return Option<String>.Some(value: entry.value);
+        }
+    }
+    return Option<String>.None();
+}
+
+fn environment(home: String, executable: String) -> shell.Environment {
+    return [
+        pty.EnvEntry(name: "HOME", value: home),
+        pty.EnvEntry(name: "SHELL", value: executable),
+        pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin:/usr/sbin:/sbin"),
+        pty.EnvEntry(name: "ENV", value: "original-env"),
+        pty.EnvEntry(name: "TERM", value: "xterm-256color"),
+        pty.EnvEntry(name: "XDG_CONFIG_HOME", value: f"{home}/.config")
+    ];
+}
+
+async fn write(path: String, value: String) {
+    let written = await rinzu.io.replaceBytes(path, rinzu.string.encodeUtf8(value));
+}
+
+class Replies {
+    offset: Int,
+
+    async fn wait(self: Replies, console: terminal.Console, marker: String, start: Int) {
+        while !includes(console.output, marker, start) {
+            let event = await console.next();
+            rinzu.testing.assertTrue(event != pty.Event.End(), f"shell closed before {marker}: {console.output}");
+            switch rinzu.string.find(console.output, "\u{1b}[6n", self.offset) {
+                case Option.Some(query): {
+                    self.offset = query + 4;
+                    await console.send(rinzu.bytes.from(b"\x1b[1;1R"));
+                }
+                case Option.None: {}
+            }
+        }
+    }
+}
+
+async fn interact(plan: shell.Plan, command: String, expected: String, marker: String) throws(Error) -> String {
+    let session = pty.Session.create(plan.spec);
+    let console = terminal.Console(terminal: session, output: "");
+    let replies = Replies(offset: 0);
+    try {
+        session.start();
+        await replies.wait(console, "\u{1b}]133;B\u{7}", 0);
+        await rinzu.timer.sleep(150);
+        let start = rinzu.string.length(console.output);
+        await console.send(rinzu.string.encodeUtf8(f"{command}\r"));
+        await replies.wait(console, expected, start);
+        if marker != "" {
+            await replies.wait(console, marker, start);
+        }
+        await rinzu.timer.sleep(150);
+        await console.send(rinzu.bytes.from(b"exit 0\r"));
+        var ended = false;
+        while !ended {
+            ended = await console.next() == pty.Event.End();
+        }
+        let report = await session.close(250);
+        rinzu.testing.assertTrue(report.exit.termination == pty.Termination.Exited(code: 0), "startup shell exits");
+        rinzu.testing.assertTrue(
+            includes(console.output, "USER:PRE", 0) && includes(console.output, "\u{1b}]133;C\u{7}", 0),
+            "user startup hooks and shell integration both ran"
+        );
+        return console.output;
+    }
+    finally {
+        let closed = await session.close(250);
+    }
+}
+
+async fn checkTerminfo(defaults: shell.LaunchDefaults) {
+    switch setting(defaults.environment, "TERMINFO") {
+        case Option.Some(database): {
+            let info = await support.command(
+                "/usr/bin/infocmp",
+                ["-x", "-1", "-A", database, "xterm-256color"],
+                defaults.home
+            );
+            for required in ["Tc,", "BE=", "BD=", "setrgbf=", "kmous=\\E[<,", "u8=\\E[?62;22c,"] {
+                rinzu.testing.assertTrue(includes(info, required, 0), f"terminfo has {required}");
+            }
+            for removed in ["Ms=", "mc0=", "mc4=", "mc5=", "sgr=", "rep="] {
+                rinzu.testing.assertTrue(!includes(info, f"\t{removed}", 0), f"terminfo omits {removed}");
+            }
+        }
+        case Option.None: {
+            panic("verified resources did not install a terminfo entry");
+        }
+    }
+}
+
+async fn shellStartupPolicy() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let root = support.resourceRoot();
+        let entries = environment(home, "/bin/zsh");
+        let defaults = await shell.prepareFor(root, entries);
+        rinzu.testing.assertTrue(defaults.verified, "application startup assets match their manifest");
+        await checkTerminfo(defaults);
+        let child = f"{home}/child cwd";
+        let made = await support.command("/bin/mkdir", [child], home);
+        let existing = await shell.workingDirectory(
+            home,
+            Option<ByteArray>.Some(value: rinzu.string.encodeUtf8(child))
+        );
+        let absent = await shell.workingDirectory(
+            home,
+            Option<ByteArray>.Some(value: rinzu.string.encodeUtf8(f"{home}/absent"))
+        );
+        rinzu.testing.assertEqual<String>(existing, child, "inherited working directory");
+        rinzu.testing.assertEqual<String>(absent, home, "missing working directory falls back to HOME");
+        let appleBash = defaults.plan(home, Option<String>.Some(value: "/bin/bash"), 24, 80);
+        rinzu.testing.assertTrue(
+            !appleBash.integrated
+                && setting(appleBash.spec.environment, "ENV") == Option<String>.Some(value: "original-env"),
+            "Apple bash keeps the original environment"
+        );
+        let corrupt = f"{home}/broken";
+        let created = await support.command("/bin/mkdir", ["-p", f"{corrupt}/assets/shell-integration/zsh"], home);
+        await write(f"{corrupt}/assets/shell-integration/zsh/.zshenv", "broken fixture\n");
+        let custom = rinzu.list.append(entries, pty.EnvEntry(name: "ZDOTDIR", value: home));
+        let ordinary = await shell.prepareFor(corrupt, custom);
+        let plan = ordinary.plan(home, Option<String>.None(), 24, 80);
+        rinzu.testing.assertTrue(
+            !plan.integrated
+                && setting(plan.spec.environment, "ZDOTDIR") == Option<String>.Some(value: home)
+                && setting(plan.spec.environment, "TERMINFO") == Option<String>.None(),
+            "damaged assets fall back to ordinary startup"
+        );
+        rinzu.testing.assertTrue(
+            await shell.verifiedResources(f"{root}/assets", home),
+            "test preserved the original assets"
+        );
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+async fn realZshStartup() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        await write(f"{home}/.zshenv", "export USER_ENV_COUNT=$(( ${USER_ENV_COUNT:-0} + 1 ))\n");
+        await write(f"{home}/.zprofile", "export USER_PROFILE_COUNT=$(( ${USER_PROFILE_COUNT:-0} + 1 ))\n");
+        let rc =
+            "typeset USER_TYPED=kept\ntypeset -U path\npath=(\"$HOME/custom-bin\" $path)\nfunction user_pre() { printf 'USER:PRE;' ; }\nfunction user_exec() { printf 'USER:EXEC;' ; }\nprecmd_functions=(user_pre)\npreexec_functions=(user_exec)\nPS1='SHELL> '\n";
+        await write(f"{home}/.zshrc", rc);
+        let entries = rinzu.list.append(environment(home, "/bin/zsh"), pty.EnvEntry(name: "ZDOTDIR", value: home));
+        let defaults = await shell.prepareFor(support.resourceRoot(), entries);
+        let plan = defaults.plan(home, Option<String>.None(), 24, 80);
+        rinzu.testing.assertTrue(plan.integrated, "zsh startup resources selected");
+        let transcript = await interact(
+            plan,
+            "printf '\\nSHELL:%s:%s:%s:%s:%s\\n' \"$RINZU_TERMINAL_SHELL_INTEGRATION_VERSION\" \"$RINZU_TERMINAL_SHELL_INTEGRATION_SHELL\" \"$USER_PROFILE_COUNT\" \"$USER_ENV_COUNT\" \"$ENV\"; false",
+            "SHELL:2:zsh:1:1:original-env",
+            "\u{1b}]133;D;1\u{7}"
+        );
+        for history in [".zsh_history", "custom-history"] {
+            if history == "custom-history" {
+                await write(f"{home}/.zshrc", f"{rc}HISTFILE=\"$HOME/custom-history\"\n");
+            }
+            let variant = await shell.prepareFor(support.resourceRoot(), environment(home, "/bin/zsh"));
+            let checked = await interact(
+                variant.plan(home, Option<String>.None(), 24, 80),
+                "printf '\\nHISTORY:%s:%s:%s\\n' \"$HISTFILE\" \"$USER_TYPED\" \"${path[1]}\"",
+                f"HISTORY:{home}/{history}:kept:{home}/custom-bin",
+                ""
+            );
+        }
+        rinzu.stdio.writeLine("SHELL: zsh startup hooks, command status, environment, PATH and history");
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export shellStartupPolicy;
+export realZshStartup;
+
+async fn otherShell(kind: String, executable: String) throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        var entries = environment(home, executable);
+        var command = "";
+        var expected = "";
+        var ended = "\u{1b}]133;D;1\u{7}";
+        if kind == "bash" {
+            await write(
+                f"{home}/.bash_profile",
+                "export USER_PROFILE_COUNT=$(( ${USER_PROFILE_COUNT:-0} + 1 ))\nPROMPT_COMMAND='printf \"USER:PRE:%s;\" \"$?\"'\nPS1='SHELL> '\n"
+            );
+            command =
+                "printf '\\nSHELL:%s:%s:%s:%s\\n' \"$RINZU_TERMINAL_SHELL_INTEGRATION_VERSION\" \"$RINZU_TERMINAL_SHELL_INTEGRATION_SHELL\" \"$USER_PROFILE_COUNT\" \"$ENV\"; false";
+            expected = "SHELL:2:bash:1:original-env";
+        }
+        else if kind == "fish" {
+            let made = await support.command("/bin/mkdir", ["-p", f"{home}/.config/fish"], home);
+            await write(
+                f"{home}/.config/fish/config.fish",
+                "set -gx USER_PROFILE_COUNT 1\nfunction fish_prompt; printf 'USER:PRE;SHELL> '; end\nfunction user_exec --on-event fish_preexec; printf 'USER:EXEC;'; end\n"
+            );
+            entries = rinzu.list.append(
+                entries,
+                pty.EnvEntry(name: "XDG_DATA_DIRS", value: "/original/data:/usr/share")
+            );
+            command =
+                "printf '\\nSHELL:%s:%s:%s:%s\\n' $RINZU_TERMINAL_SHELL_INTEGRATION_VERSION $RINZU_TERMINAL_SHELL_INTEGRATION_SHELL $USER_PROFILE_COUNT $XDG_DATA_DIRS; false";
+            expected = "SHELL:2:fish:1:/original/data:/usr/share";
+        }
+        else if kind == "nu" {
+            let configDirectory = await support.command("/bin/mkdir", ["-p", f"{home}/.config/nushell"], home);
+            await write(f"{home}/.config/nushell/env.nu", "$env.USER_ENV_COUNT = \"1\"\n");
+            await write(
+                f"{home}/.config/nushell/config.nu",
+                "$env.USER_PROFILE_COUNT = \"1\"\n$env.config = {show_banner: false, hooks: {pre_prompt: [{|| print --no-newline \"USER:PRE;\"}], pre_execution: [{|| print --no-newline \"USER:EXEC;\"}]}}\n"
+            );
+            command =
+                "print $\"SHELL:($env.RINZU_TERMINAL_SHELL_INTEGRATION_VERSION):($env.RINZU_TERMINAL_SHELL_INTEGRATION_SHELL):($env.USER_PROFILE_COUNT):($env.USER_ENV_COUNT)\"";
+            expected = "SHELL:2:nushell:1:1";
+            ended = "\u{1b}]133;B\u{7}";
+        }
+        else {
+            panic(f"unsupported shell fixture: {kind}");
+        }
+        let defaults = await shell.prepareFor(support.resourceRoot(), entries);
+        let plan = defaults.plan(home, Option<String>.None(), 24, 80);
+        rinzu.testing.assertTrue(plan.integrated, f"{kind} integration enabled");
+        let transcript = await interact(plan, command, expected, ended);
+        if kind == "fish" {
+            let probe =
+                "if set -q XDG_DATA_DIRS; printf '\\nXDG:SET:[%s]\\n' \"$XDG_DATA_DIRS\"; else; printf '\\nXDG:UNSET\\n'; end";
+            let unset = await shell.prepareFor(support.resourceRoot(), environment(home, executable));
+            let absent = await interact(unset.plan(home, Option<String>.None(), 24, 80), probe, "XDG:UNSET", "");
+            let empty = await shell.prepareFor(
+                support.resourceRoot(),
+                rinzu.list.append(environment(home, executable), pty.EnvEntry(name: "XDG_DATA_DIRS", value: ""))
+            );
+            let cleared = await interact(empty.plan(home, Option<String>.None(), 24, 80), probe, "XDG:SET:[]", "");
+        }
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export otherShell;

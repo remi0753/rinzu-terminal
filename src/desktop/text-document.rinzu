@@ -1,0 +1,816 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import "../text-input/input.rinzu" as editing;
+import "../vt/vt.rinzu" as vt;
+import "../vt/support.rinzu" as util;
+import "preedit.rinzu" as preedit;
+
+type Cluster = {
+    start: Int,
+    length: Int,
+    row: Int,
+    column: Int,
+    columns: Int
+};
+
+error ProjectionLimit {}
+
+fn offset(row: vt.PaintRow, column: Int) -> Int {
+    var result = row.offset;
+    for cell in row.cells {
+        if cell.column < column {
+            result = result + 1;
+        }
+    }
+    return result;
+}
+
+fn units(text: String) -> Int {
+    return byteUnits(rinzu.string.encodeUtf8(text));
+}
+
+fn byteUnits(bytes: ByteArray) -> Int {
+    let length = rinzu.bytes.length(bytes);
+    if length <= 1 {
+        return length;
+    }
+    var result = 0;
+    var index = 0;
+    while index < length {
+        let value = util.byte(bytes, index);
+        if value < 128 || value >= 192 {
+            result = result + 1;
+            if value >= 240 {
+                result = result + 1;
+            }
+        }
+        index = index + 1;
+    }
+    return result;
+}
+
+fn cellData(cell: vt.PaintCell) -> ByteArray {
+    if cell.text != "" && !util.has(cell.attrs, 256) {
+        return rinzu.string.encodeUtf8(cell.text);
+    }
+    if cell.columns == 2 {
+        return rinzu.bytes.from(b"  ");
+    }
+    return rinzu.bytes.from(b" ");
+}
+
+fn lineBreak(frame: vt.Frame, line: vt.PaintRow, row: Int) -> Bool {
+    if row + 1 >= rinzu.list.length(frame.rows) {
+        return false;
+    }
+    let next = util.get(frame.rows, row + 1);
+    return next.id != line.id || next.offset <= line.offset;
+}
+
+/// A row's text and grid metrics are independent of its viewport position.
+class GridRow {
+    const source: vt.PaintRow,
+    const data: ByteArray,
+    const metrics: ByteArray,
+    const length: Int
+
+    fn create(source: vt.PaintRow) throws(Error) -> GridRow {
+        var parts: List<ByteArray> = [];
+        var metrics: List<CUInt8> = [];
+        var length = 0;
+        for cell in source.cells {
+            let data = cellData(cell);
+            let count = byteUnits(data);
+            if count < 1 || count > 255 {
+                throw ProjectionLimit(message: "visible grid cluster length exceeds one byte");
+            }
+            parts = rinzu.list.append(parts, data);
+            metrics = rinzu.list.append(metrics, CUInt8(count));
+            metrics = rinzu.list.append(metrics, CUInt8(cell.columns));
+            length = length + count;
+        }
+        return GridRow(
+            source: source,
+            data: rinzu.bytes.concatAll(parts),
+            metrics: rinzu.bytes.from(metrics),
+            length: length
+        );
+    }
+
+    fn cluster(self: GridRow, column: Int) -> { start: Int, end: Int } {
+        var x = 0;
+        var start = 0;
+        var index = 0;
+        let length = rinzu.bytes.length(self.metrics);
+        while index < length {
+            let end = start + util.byte(self.metrics, index);
+            x = x + util.byte(self.metrics, index + 1);
+            if column < x {
+                return { start = start, end = end };
+            }
+            start = end;
+            index = index + 2;
+        }
+        return { start = 0, end = 0 };
+    }
+}
+
+type GridDocument = {
+    text: String,
+    cursor: Int,
+    selectedStart: Int,
+    selectedLength: Int,
+    markedStart: Int,
+    markedLength: Int,
+    lines: List<ByteArray>
+};
+
+type GridMark = {
+    data: ByteArray,
+    length: Int,
+    start: Int,
+    markedLength: Int,
+    selectedStart: Int,
+    selectedLength: Int,
+    lines: List<ByteArray>
+};
+
+/// Retain the previous viewport only. Wrap separators and the cursor use
+/// the new viewport, even when all of its text rows are reused.
+class GridCache {
+    private generation: Int,
+    private columns: Int,
+    private firstRow: Int,
+    private rows: List<GridRow>
+
+    fn create() -> GridCache {
+        return GridCache(generation: -1, columns: 0, firstRow: 0, rows: []);
+    }
+
+    fn clear(self: GridCache) {
+        self.rows = [];
+    }
+
+    private fn row(self: GridCache, frame: vt.Frame, source: vt.PaintRow, y: Int) throws(Error) -> GridRow {
+        if self.generation == frame.generation && self.columns == frame.columns {
+            switch rinzu.list.get(self.rows, frame.firstRow + y - self.firstRow) {
+                case Option.Some(row): {
+                    let old = row.source;
+                    if old.revision == source.revision && old.id == source.id && old.offset == source.offset {
+                        return row;
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+        return GridRow.create(source);
+    }
+
+    fn project(
+        self: GridCache,
+        frame: vt.Frame,
+        plan: preedit.PreeditPlan,
+        composition: Option<editing.Composition>,
+        selection: Option<vt.SelectionSnapshot>
+    ) throws(Error) -> Option<GridDocument> {
+        try {
+            let mark = gridMark(frame, plan, composition);
+            var readingSelection = selection;
+            if mark.markedLength != 0 {
+                readingSelection = Option<vt.SelectionSnapshot>.None();
+            }
+            var rows: List<GridRow> = [];
+            var lines: List<ByteArray> = [];
+            var text: List<ByteArray> = [];
+            var length = 0;
+            var size = 0;
+            var clusters = 0;
+            var cursor = 0;
+            var selectedStart = -1;
+            var selectedEnd = 0;
+            var markedStart = -1;
+            var y = 0;
+            for source in frame.rows {
+                let row = self.row(frame, source, y);
+                rows = rinzu.list.append(rows, row);
+                switch rinzu.list.get(mark.lines, y - frame.cursor.row) {
+                    case Option.Some(metrics): {
+                        if y == frame.cursor.row {
+                            text = rinzu.list.append(text, mark.data);
+                            cursor = length + mark.start;
+                            markedStart = cursor;
+                            selectedStart = length + mark.selectedStart;
+                            selectedEnd = selectedStart + mark.selectedLength;
+                            length = length + mark.length;
+                            size = size + rinzu.bytes.length(mark.data);
+                        }
+                        lines = rinzu.list.append(lines, metrics);
+                        clusters = clusters + rinzu.bytes.length(metrics) / 2;
+                        if size > 1048576 || clusters > 32768 {
+                            return Option<GridDocument>.None();
+                        }
+                        y = y + 1;
+                        continue;
+                    }
+                    case Option.None: {}
+                }
+                text = rinzu.list.append(text, row.data);
+                var metrics = row.metrics;
+                if y == frame.cursor.row {
+                    let cell = row.cluster(frame.cursor.column);
+                    cursor = length + cell.start;
+                }
+                let newline = lineBreak(frame, source, y);
+                let absolute = frame.firstRow + y;
+                switch readingSelection {
+                    case Option.Some(value): {
+                        let range = value.range;
+                        if selectionMatches(value, frame) && absolute >= range.startRow && absolute <= range.endRow {
+                            if selectedStart < 0 {
+                                selectedStart = length;
+                                if absolute == range.startRow {
+                                    let first = row.cluster(range.startColumn);
+                                    selectedStart = selectedStart + first.start;
+                                }
+                            }
+                            if absolute == range.endRow {
+                                let last = row.cluster(range.endColumn);
+                                selectedEnd = length + last.end;
+                            }
+                            else {
+                                selectedEnd = length + row.length + util.bit(newline);
+                            }
+                        }
+                    }
+                    case Option.None: {}
+                }
+                length = length + row.length;
+                size = size + rinzu.bytes.length(row.data);
+                if newline {
+                    text = rinzu.list.append(text, rinzu.bytes.from(b"\n"));
+                    metrics = rinzu.bytes.concat(metrics, rinzu.bytes.from(b"\x01\x00"));
+                    length = length + 1;
+                    size = size + 1;
+                }
+                clusters = clusters + rinzu.bytes.length(metrics) / 2;
+                if size > 1048576 || clusters > 32768 {
+                    return Option<GridDocument>.None();
+                }
+                lines = rinzu.list.append(lines, metrics);
+                y = y + 1;
+            }
+            self.generation = frame.generation;
+            self.columns = frame.columns;
+            self.firstRow = frame.firstRow;
+            self.rows = rows;
+            if selectedStart < 0 {
+                selectedStart = cursor;
+                selectedEnd = cursor;
+            }
+            return Option<GridDocument>.Some(
+                value: {
+                    text = rinzu.string.decodeUtf8(rinzu.bytes.concatAll(text)),
+                    cursor = cursor,
+                    selectedStart = selectedStart,
+                    selectedLength = selectedEnd - selectedStart,
+                    markedStart = markedStart,
+                    markedLength = mark.markedLength,
+                    lines = lines
+                }
+            );
+        }
+        catch [limit: ProjectionLimit, ...rest] {
+            return Option<GridDocument>.None();
+        }
+        catch problems {
+            rethrow problems;
+        }
+    }
+}
+
+/// The visible document is owned by Rinzu. OS queries and input use the same
+/// UTF-16 cluster intervals; concealed cells expose spaces, never their text.
+class Document {
+    const text: String,
+    const clusters: List<Cluster>,
+    const cursor: Int,
+    const selectedStart: Int,
+    const selectedLength: Int,
+    const markedStart: Int,
+    const markedLength: Int,
+    const limited: Bool,
+    const frame: vt.Frame
+
+    fn cellRange(self: Document, start: Int, length: Int) -> Option<vt.CellRange> {
+        if start < 0 || length <= 0 || start + length > units(self.text) {
+            return Option<vt.CellRange>.None();
+        }
+        var first = Option<Cluster>.None();
+        var last = Option<Cluster>.None();
+        for item in self.clusters {
+            if item.columns > 0 && item.start < start + length && item.start + item.length > start {
+                if self.markedStart >= 0
+                    && item.start < self.markedStart + self.markedLength
+                    && item.start + item.length > self.markedStart {
+                    return Option<vt.CellRange>.None();
+                }
+                if first == Option<Cluster>.None() {
+                    first = Option<Cluster>.Some(value: item);
+                }
+                last = Option<Cluster>.Some(value: item);
+            }
+        }
+        switch first {
+            case Option.Some(a): {
+                switch last {
+                    case Option.Some(b): {
+                        let firstRow = util.get(self.frame.rows, a.row);
+                        let lastRow = util.get(self.frame.rows, b.row);
+                        return Option<vt.CellRange>.Some(
+                            value: {
+                                startRow = self.frame.firstRow + a.row,
+                                startColumn = a.column,
+                                endRow = self.frame.firstRow + b.row,
+                                endColumn = b.column + b.columns - 1,
+                                startId = firstRow.id,
+                                startOffset = offset(firstRow, a.column),
+                                endId = lastRow.id,
+                                endOffset = offset(lastRow, b.column)
+                            }
+                        );
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<vt.CellRange>.None();
+    }
+}
+
+type RowDocument = {
+    data: ByteArray,
+    clusters: List<Cluster>
+};
+
+class Builder {
+    length: Int,
+    bytes: Int,
+    cursor: Int,
+    selectedStart: Int,
+    selectedEnd: Int,
+    markedStart: Int,
+    markedLength: Int,
+    inserted: Bool
+
+    fn create() -> Builder {
+        return Builder(
+            length: 0,
+            bytes: 0,
+            cursor: 0,
+            selectedStart: -1,
+            selectedEnd: -1,
+            markedStart: -1,
+            markedLength: 0,
+            inserted: false
+        );
+    }
+
+    fn reserve(self: Builder, size: Int) throws(Error) {
+        if size > 1048576 - self.bytes {
+            throw ProjectionLimit(message: "visible text projection exceeds its byte bound");
+        }
+        self.bytes = self.bytes + size;
+    }
+
+    fn row(
+        self: Builder,
+        frame: vt.Frame,
+        line: vt.PaintRow,
+        row: Int,
+        plan: preedit.PreeditPlan,
+        mark: Option<editing.Composition>,
+        endRow: Int,
+        endColumn: Int,
+        selection: Option<vt.SelectionSnapshot>
+    ) throws(Error) -> RowDocument {
+        var parts: List<ByteArray> = [];
+        var clusters: List<Cluster> = [];
+        for cell in line.cells {
+            if row == frame.cursor.row
+                && cell.column <= frame.cursor.column
+                && cell.column + cell.columns > frame.cursor.column {
+                self.cursor = self.length;
+                switch mark {
+                    case Option.Some(value): {
+                        self.markedStart = self.length;
+                        self.markedLength = value.utf16Length;
+                        self.selectedStart = self.length + value.selectionLocation;
+                        self.selectedEnd = self.selectedStart + value.selectionLength;
+                        let compositionData = rinzu.string.encodeUtf8(value.text);
+                        self.reserve(rinzu.bytes.length(compositionData));
+                        parts = rinzu.list.append(parts, compositionData);
+                        for marked in plan.cells {
+                            if marked.end > marked.start {
+                                clusters = rinzu.list.append(
+                                    clusters,
+                                    {
+                                        start = self.length + marked.start,
+                                        length = marked.end - marked.start,
+                                        row = marked.row,
+                                        column = marked.cell.column,
+                                        columns = marked.cell.columns
+                                    }
+                                );
+                            }
+                        }
+                        self.length = self.length + value.utf16Length;
+                        self.inserted = true;
+                    }
+                    case Option.None: {}
+                }
+            }
+            let covered = self.inserted
+                && (row > frame.cursor.row || cell.column + cell.columns > frame.cursor.column)
+                && (row < endRow || (row == endRow && cell.column < endColumn));
+            if !covered {
+                let data = cellData(cell);
+                self.reserve(rinzu.bytes.length(data));
+                let length = byteUnits(data);
+                let start = self.length;
+                parts = rinzu.list.append(parts, data);
+                clusters = rinzu.list.append(
+                    clusters,
+                    {
+                        start = start,
+                        length = length,
+                        row = row,
+                        column = cell.column,
+                        columns = cell.columns
+                    }
+                );
+                self.length = self.length + length;
+                if !self.inserted && selected(selection, frame, row, cell.column, cell.columns) {
+                    if self.selectedStart < 0 {
+                        self.selectedStart = start;
+                    }
+                    self.selectedEnd = self.length;
+                }
+            }
+        }
+        if !(self.inserted && row < endRow) && lineBreak(frame, line, row) {
+            self.reserve(1);
+            parts = rinzu.list.append(parts, rinzu.bytes.from(b"\n"));
+            clusters = rinzu.list.append(
+                clusters,
+                {
+                    start = self.length,
+                    length = 1,
+                    row = row,
+                    column = frame.columns,
+                    columns = 0
+                }
+            );
+            if !self.inserted
+                && selected(selection, frame, row, frame.columns - 1, 1)
+                && selected(selection, frame, row + 1, 0, 1) {
+                if self.selectedStart < 0 {
+                    self.selectedStart = self.length;
+                }
+                self.selectedEnd = self.length + 1;
+            }
+            self.length = self.length + 1;
+        }
+        return {
+            data = rinzu.bytes.concatAll(parts),
+            clusters = clusters
+        };
+    }
+}
+
+fn selectionMatches(value: vt.SelectionSnapshot, frame: vt.Frame) -> Bool {
+    return value.generation == frame.generation && value.revision == frame.revision && value.columns == frame.columns;
+}
+
+fn selected(selection: Option<vt.SelectionSnapshot>, frame: vt.Frame, row: Int, column: Int, columns: Int) -> Bool {
+    switch selection {
+        case Option.Some(value): {
+            let range = value.range;
+            let absolute = frame.firstRow + row;
+            return selectionMatches(value, frame)
+                && absolute >= range.startRow
+                && absolute <= range.endRow
+                && (absolute != range.startRow || column + columns > range.startColumn)
+                && (absolute != range.endRow || column <= range.endColumn);
+        }
+        case Option.None: {
+            return false;
+        }
+    }
+}
+
+fn markEnd(frame: vt.Frame, plan: preedit.PreeditPlan) -> { row: Int, column: Int } {
+    if plan.clipped {
+        return {
+            row = rinzu.list.length(frame.rows) - 1,
+            column = frame.columns
+        };
+    }
+    switch rinzu.list.get(plan.cells, rinzu.list.length(plan.cells) - 1) {
+        case Option.Some(cell): {
+            return {
+                row = cell.row,
+                column = cell.cell.column + cell.cell.columns
+            };
+        }
+        case Option.None: {
+            return {
+                row = frame.cursor.row,
+                column = frame.cursor.column
+            };
+        }
+    }
+}
+
+/// Encode only the rows touched by the mark. Their UTF-16 offsets and gaps
+/// come from the same projection as explicit spans.
+fn markedRows(frame: vt.Frame, composed: vt.Frame, plan: preedit.PreeditPlan, composition: editing.Composition) throws(
+    Error
+) -> GridMark {
+    let end = markEnd(frame, plan);
+    let build = Builder.create();
+    let mark = Option<editing.Composition>.Some(value: composition);
+    let noSelection = Option<vt.SelectionSnapshot>.None();
+    var data: List<ByteArray> = [];
+    var rows: List<List<Cluster>> = [];
+    var row = frame.cursor.row;
+    while row <= end.row {
+        let line = build.row(frame, util.get(composed.rows, row), row, plan, mark, end.row, end.column, noSelection);
+        data = rinzu.list.append(data, line.data);
+        rows = rinzu.list.append(rows, line.clusters);
+        row = row + 1;
+    }
+    let clusters = rinzu.list.concatAll(rows);
+    var lines: List<ByteArray> = [];
+    var index = 0;
+    var start = 0;
+    row = frame.cursor.row;
+    while row <= end.row {
+        var column = 0;
+        var metrics: List<CUInt8> = [];
+        while index < rinzu.list.length(clusters) {
+            let cluster = util.get(clusters, index);
+            if cluster.row != row {
+                break;
+            }
+            if cluster.start != start || cluster.column != column || cluster.length > 255 {
+                throw ProjectionLimit(message: "marked text needs explicit geometry");
+            }
+            metrics = rinzu.list.append(metrics, CUInt8(cluster.length));
+            metrics = rinzu.list.append(metrics, CUInt8(cluster.columns));
+            start = start + cluster.length;
+            column = column + cluster.columns;
+            index = index + 1;
+        }
+        lines = rinzu.list.append(lines, rinzu.bytes.from(metrics));
+        row = row + 1;
+    }
+    if !build.inserted || start != build.length || index != rinzu.list.length(clusters) {
+        throw ProjectionLimit(message: "part of the marked text has no grid geometry");
+    }
+    return {
+        data = rinzu.bytes.concatAll(data),
+        length = build.length,
+        start = build.markedStart,
+        markedLength = build.markedLength,
+        selectedStart = build.selectedStart,
+        selectedLength = build.selectedEnd - build.selectedStart,
+        lines = lines
+    };
+}
+
+fn gridMark(frame: vt.Frame, plan: preedit.PreeditPlan, composition: Option<editing.Composition>) throws(Error)
+    -> GridMark {
+    switch composition {
+        case Option.Some(value): {
+            switch plan.frame {
+                case Option.Some(composed): {
+                    return markedRows(frame, composed, plan, value);
+                }
+                case Option.None: {}
+            }
+        }
+        case Option.None: {}
+    }
+    return {
+        data = rinzu.bytes.from(b""),
+        length = 0,
+        start = 0,
+        markedLength = 0,
+        selectedStart = 0,
+        selectedLength = 0,
+        lines = []
+    };
+}
+
+fn project(
+    frame: vt.Frame,
+    plan: preedit.PreeditPlan,
+    composition: Option<editing.Composition>,
+    selection: Option<vt.SelectionSnapshot>
+) throws(Error) -> Document {
+    let build = Builder.create();
+    var mark = Option<editing.Composition>.None();
+    var displayed = frame.rows;
+    var endRow = frame.cursor.row;
+    var endColumn = frame.cursor.column;
+    if plan.active() {
+        mark = composition;
+        if mark != Option<editing.Composition>.None() {
+            switch plan.frame {
+                case Option.Some(value): {
+                    displayed = value.rows;
+                }
+                case Option.None: {}
+            }
+        }
+        let end = markEnd(frame, plan);
+        endRow = end.row;
+        endColumn = end.column;
+    }
+    // Each row uses private local buffers; concatenate once instead of growing
+    // lists stored in mutable fields on every cell of a large viewport.
+    var parts: List<ByteArray> = [];
+    var rows: List<List<Cluster>> = [];
+    var row = 0;
+    for line in displayed {
+        let prepared = build.row(frame, line, row, plan, mark, endRow, endColumn, selection);
+        parts = rinzu.list.append(parts, prepared.data);
+        rows = rinzu.list.append(rows, prepared.clusters);
+        row = row + 1;
+    }
+    let clusters = rinzu.list.concatAll(rows);
+    if rinzu.list.length(clusters) > 32768 {
+        throw ProjectionLimit(message: "visible cluster projection bound");
+    }
+    if build.selectedStart < 0 {
+        build.selectedStart = build.cursor;
+        build.selectedEnd = build.cursor;
+    }
+    return Document(
+        text: rinzu.string.decodeUtf8(rinzu.bytes.concatAll(parts)),
+        clusters: clusters,
+        cursor: build.cursor,
+        selectedStart: build.selectedStart,
+        selectedLength: build.selectedEnd - build.selectedStart,
+        markedStart: build.markedStart,
+        markedLength: build.markedLength,
+        limited: false,
+        frame: frame
+    );
+}
+
+fn limited(frame: vt.Frame, plan: preedit.PreeditPlan, composition: Option<editing.Composition>) -> Document {
+    var text = "";
+    var selectedStart = 0;
+    var selectedLength = 0;
+    var markedStart = -1;
+    var markedLength = 0;
+    var clusters: List<Cluster> = [];
+    switch composition {
+        case Option.Some(value): {
+            if plan.active() {
+                text = value.text;
+                selectedStart = value.selectionLocation;
+                selectedLength = value.selectionLength;
+                markedStart = 0;
+                markedLength = value.utf16Length;
+                for cell in plan.cells {
+                    if cell.end > cell.start {
+                        clusters = rinzu.list.append(
+                            clusters,
+                            {
+                                start = cell.start,
+                                length = cell.end - cell.start,
+                                row = cell.row,
+                                column = cell.cell.column,
+                                columns = cell.cell.columns
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        case Option.None: {}
+    }
+    return Document(
+        text: text,
+        clusters: clusters,
+        cursor: 0,
+        selectedStart: selectedStart,
+        selectedLength: selectedLength,
+        markedStart: markedStart,
+        markedLength: markedLength,
+        limited: true,
+        frame: frame
+    );
+}
+
+fn bounded(
+    frame: vt.Frame,
+    plan: preedit.PreeditPlan,
+    composition: Option<editing.Composition>,
+    selection: Option<vt.SelectionSnapshot>
+) throws(Error) -> Document {
+    try {
+        return project(frame, plan, composition, selection);
+    }
+    catch [limit: ProjectionLimit, ...rest] {
+        return limited(frame, plan, composition);
+    }
+    catch problems {
+        rethrow problems;
+    }
+}
+
+export Document;
+export Cluster;
+export project;
+export units;
+export GridCache;
+export GridDocument;
+export bounded;
+export limited;
+export Builder;
+export RowDocument;
+export ProjectionLimit;
+
+fn utf16Byte(data: ByteArray, target: Int) -> Int {
+    var index = 0;
+    var offset = 0;
+    while index < rinzu.bytes.length(data) && offset < target {
+        let first = util.byte(data, index);
+        if first < 128 {
+            index = index + 1;
+        }
+        else if first < 224 {
+            index = index + 2;
+        }
+        else if first < 240 {
+            index = index + 3;
+        }
+        else {
+            index = index + 4;
+            offset = offset + 1;
+        }
+        offset = offset + 1;
+    }
+    if offset != target {
+        throw error(1, "selection splits a UTF-16 scalar");
+    }
+    return index;
+}
+
+fn selectionText(doc: Document, selection: vt.SelectionSnapshot) -> Option<String> {
+    let frame = doc.frame;
+    let range = selection.range;
+    if doc.limited
+        || doc.markedStart >= 0
+        || selection.generation != frame.generation
+        || selection.revision != frame.revision
+        || range.startRow < frame.firstRow
+        || range.endRow >= frame.firstRow + rinzu.list.length(frame.rows) {
+        return Option<String>.None();
+    }
+    var start = -1;
+    var end = 0;
+    for cluster in doc.clusters {
+        let row = frame.firstRow + cluster.row;
+        let newline = cluster.columns == 0 && row < range.endRow;
+        let covered = row >= range.startRow
+            && row <= range.endRow
+            && (row != range.startRow || cluster.column + cluster.columns > range.startColumn)
+            && (row != range.endRow || cluster.column <= range.endColumn);
+        if covered || (newline && row >= range.startRow) {
+            if start < 0 {
+                start = cluster.start;
+            }
+            end = cluster.start + cluster.length;
+        }
+    }
+    if start < 0 {
+        return Option<String>.None();
+    }
+    let data = rinzu.string.encodeUtf8(doc.text);
+    switch rinzu.bytes.slice(data, utf16Byte(data, start), utf16Byte(data, end)) {
+        case Option.Some(value): {
+            return Option<String>.Some(value: rinzu.string.decodeUtf8(value));
+        }
+        case Option.None: {
+            throw error(1, "selection byte range exceeds its document");
+        }
+    }
+}
+
+export selectionText;

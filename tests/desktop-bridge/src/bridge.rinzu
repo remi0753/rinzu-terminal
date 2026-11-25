@@ -1,0 +1,83 @@
+native {
+    fn workspace(operation: Int, value: Int, modifiers: Int, text: ByteArray, length: CSize)
+        -> Int symbol "rinzu_terminal_test_workspace";
+
+    fn quitProposal() -> Int symbol "rinzu_terminal_test_quit_proposal";
+
+    fn transferFocus(pid: Int) -> Int symbol "rinzu_terminal_test_transfer_focus";
+
+    fn interaction(mode: Int) -> Int symbol "rinzu_terminal_test_interaction";
+
+    fn keyboard(
+        kind: Int,
+        code: Int,
+        modifiers: Int,
+        text: ByteArray,
+        length: CSize,
+        unmodified: ByteArray,
+        baseLength: CSize,
+        repeat: Int
+    ) -> Int symbol "rinzu_terminal_test_keyboard";
+
+    fn pointer(
+        kind: Int,
+        x: Float,
+        y: Float,
+        button: Int,
+        modifiers: Int,
+        dx: Float,
+        dy: Float,
+        phase: Int,
+        momentum: Int,
+        precise: Int
+    ) -> Int symbol "rinzu_terminal_test_pointer";
+
+    fn postEnvironment(reason: Int) -> Int symbol "rinzu_terminal_test_environment";
+
+    fn injectKey(code: Int, modifiers: Int, text: ByteArray, length: CSize, repeat: Int)
+        -> Int symbol "rinzu_terminal_test_key";
+
+    fn focused() -> Int symbol "rinzu_terminal_test_focused";
+
+    fn closeWindow(quit: Int) -> Int symbol "rinzu_terminal_test_close";
+
+    fn describeSurface() -> Int symbol "rinzu_terminal_test_describe_surface";
+
+    fn inputSource(mode: Int) -> Int symbol "rinzu_terminal_test_input_source";
+
+    fn watchMarkedKey(code: Int) -> Int symbol "rinzu_terminal_test_watch_marked_key";
+
+    fn inputText(
+        kind: Int,
+        text: ByteArray,
+        length: CSize,
+        location: Int,
+        selectedLength: Int,
+        replacement: Int,
+        replacementLength: Int
+    ) -> Int symbol "rinzu_terminal_test_input_text";
+
+    fn captureInput(index: Int) -> Int symbol "rinzu_terminal_test_input_capture";
+
+    fn inputQueue() -> Int symbol "rinzu_terminal_test_input_queue";
+
+    fn accessibility(mode: Int) -> Int symbol "rinzu_terminal_test_accessibility";
+}
+
+export injectKey;
+export focused;
+export closeWindow;
+export describeSurface;
+export postEnvironment;
+export inputSource;
+export watchMarkedKey;
+export inputText;
+export captureInput;
+export inputQueue;
+export accessibility;
+export interaction;
+export transferFocus;
+export keyboard;
+export pointer;
+export quitProposal;
+export workspace;

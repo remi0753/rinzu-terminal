@@ -1,0 +1,6 @@
+import "workspace.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("save, restore and recover the real workspace", cases.workspaceAcceptance);
+}

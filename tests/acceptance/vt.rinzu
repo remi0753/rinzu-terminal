@@ -1,0 +1,215 @@
+import "../support.rinzu" as support;
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.io;
+import rinzu.list;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu_terminal.pty as pty;
+import "../../src/terminal-session/session.rinzu" as exchange;
+import "../../src/vt/vt.rinzu" as vt;
+
+fn expect(ok: Bool, message: String) {
+    if !ok {
+        panic(message);
+    }
+}
+
+fn contains(value: String, fragment: String) -> Bool {
+    return rinzu.string.find(value, fragment, 0) != Option<Int>.None();
+}
+
+fn selection() {
+    let terminal = vt.Terminal.create(2, 5);
+    try {
+        let text = rinzu.string.encodeUtf8("A日BXY");
+        terminal.feed(text);
+        let selected = rinzu.string.decodeUtf8(terminal.copy(0, 2, 1, 0));
+        expect(selected == "日BXY", "selection broken across wide cell and soft wrap");
+        let reverse = rinzu.string.decodeUtf8(terminal.copy(1, 0, 0, 2));
+        expect(reverse == selected, "reversed selection changed text");
+        let matches = rinzu.string.decodeUtf8(terminal.find(rinzu.string.encodeUtf8(selected)));
+        expect(matches == "[[0,1,1,0,1,1,1,4]]", "search lost a logical line anchor");
+        terminal.resize(3, 4);
+        let resized = rinzu.string.decodeUtf8(terminal.damage(1, 0));
+        expect(
+            contains(resized, "\"generation\":2") && contains(resized, "\"full\":1"),
+            "reflow did not invalidate damage"
+        );
+        terminal.feed(rinzu.bytes.from(b"\x1bc\x1b]133;A\x07$ \x1b]133;B\x07cmd\x1b]133;C\x07"));
+        let semantic = rinzu.string.decodeUtf8(terminal.snapshot());
+        expect(
+            contains(semantic, "\"semantic\":{\"ranges\":[[0,1,2,") && contains(semantic, "],[0,1,4,"),
+            "semantic ranges are missing"
+        );
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn core() {
+    let terminal = vt.Terminal.create(2, 8);
+    try {
+        terminal.feed(rinzu.bytes.from(b"A\xe6\x97"));
+        terminal.feed(rinzu.bytes.from(b"\xa5\x1b[6n\x1b]9;probe\x07"));
+        expect(rinzu.string.decodeUtf8(terminal.copy(0, 0, 0, 2)) == "A日", "split UTF-8 was not preserved");
+        expect(rinzu.string.decodeUtf8(terminal.reply()) == "\u{1b}[1;4R", "cursor report was wrong");
+        terminal.acknowledgeReply();
+        expect(rinzu.bytes.length(terminal.reply()) == 0, "reply was not acknowledged");
+        switch terminal.request() {
+            case Option.Some(request): {
+                expect(request.family == vt.Family.Osc() && request.version == 1 && request.finalByte == 9, "bad DTO");
+                terminal.acknowledgeRequest();
+            }
+            case Option.None: {
+                panic("OSC notification request missing");
+            }
+        }
+        expect(terminal.request() == Option<vt.ProtocolRequest>.None(), "request was not acknowledged");
+        let damage = rinzu.string.decodeUtf8(terminal.damage(0, 0));
+        expect(contains(damage, "\"full\":1"), "generation did not invalidate damage");
+        let stats = terminal.stats();
+        expect(stats.repliesAccepted == 1, "reply counter was wrong");
+    }
+    finally {
+        terminal.close();
+        terminal.close();
+    }
+    selection();
+    rinzu.stdio.writeLine("phase2 Rinzu UTF-8, VT reply, request DTO, damage, selection, search and semantic ranges");
+}
+
+async fn shell(home: String) {
+    let mode = "/bin/stty -echo -icanon min 0 time 30 || exit 11;";
+    let queries = "printf 'ABC\\033[6n'; for ((i=1;i<9;i++)); do printf '\\033[6n'; done;";
+    let readReply = "for ((i=0;i<9;i++)); do data=$(/bin/dd bs=1 count=6 2>/dev/null);";
+    let checkReply = "[[ \"$data\" == $'\\033[1;4R' ]] || exit 12; done;";
+    let readInput = "printf '\\r\\nREADY\\r\\n'; IFS= read -r data; [[ \"$data\" == paste ]] || exit 13;";
+    let show = "printf '\\033[2J\\033[HRZ:%s:done\\342\\202' \"$(/bin/stty size)\"";
+    let command = f"{mode} {queries} {readReply} {checkReply} {readInput} {show}";
+    let session = exchange.Session.create(
+        pty.LaunchSpec(
+            executable: "/bin/zsh",
+            arguments: ["-d", "-f", "-c", command],
+            environment: [
+                pty.EnvEntry(name: "HOME", value: home),
+                pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin"),
+                pty.EnvEntry(name: "TERM", value: "xterm-256color"),
+                pty.EnvEntry(name: "LC_ALL", value: "C")
+            ],
+            cwd: home,
+            login: false,
+            rows: 4,
+            columns: 16
+        )
+    );
+    try {
+        session.start();
+        var state = "";
+        var last = 0;
+        var inputSent = false;
+        var eof = false;
+        var exited = false;
+        while !eof || !exited || last < 10 {
+            let event = await session.nextEvent();
+            switch event {
+                case pty.Event.Started(pid): {
+                    expect(pid > 0, "shell PID is missing");
+                }
+                case pty.Event.Output(chunk): {
+                    if !inputSent {
+                        state = rinzu.string.decodeUtf8(session.copy(0, 0, 3, 15));
+                        if contains(state, "READY") {
+                            session.resize(6, 20);
+                            let data = rinzu.string.encodeUtf8("paste\n");
+                            expect(session.submit(data) == pty.Admission.Accepted(sequence: 10), "paste FIFO order");
+                            inputSent = true;
+                        }
+                    }
+                }
+                case pty.Event.WriteSettled(receipt): {
+                    expect(
+                        receipt.sequence == last + 1
+                            && receipt.systemError == 0
+                            && receipt.requested == receipt.written,
+                        "write FIFO settlement order"
+                    );
+                    last = receipt.sequence;
+                }
+                case pty.Event.ReadEof(natural): {
+                    expect(natural, "output truncated");
+                    eof = true;
+                }
+                case pty.Event.Failure(fault): {
+                    panic(f"PTY failure {fault.stage}: {fault.systemError}");
+                }
+                case pty.Event.Exited(exit): {
+                    expect(exit.termination == pty.Termination.Exited(code: 0), f"shell failed: {exit.termination}");
+                    exited = true;
+                }
+                case pty.Event.End: {
+                    panic("PTY ended before settlement");
+                }
+            }
+        }
+        let row = rinzu.string.decodeUtf8(session.copy(0, 0, 0, 19));
+        expect(row == "RZ:6 20:done�", f"unexpected screen after resize and EOF: {row}");
+        let stats = session.stats();
+        expect(stats.repliesAccepted == 9, "PTY cursor report count was wrong");
+    }
+    finally {
+        let result = await session.close(250);
+    }
+    let resources = pty.resources();
+    expect(
+        resources.sessions == 0
+            && resources.descriptors == 0
+            && resources.children == 0
+            && resources.reactors == 0
+            && resources.waits == 0,
+        "PTY resources remained live"
+    );
+    rinzu.stdio.writeLine("phase2 real zsh, nine ordered replies, paste, resize, EOF and zero PTY resources");
+}
+
+fn bench() {
+    var data = rinzu.string.encodeUtf8("UTF-8 日本語 😀 \u{1b}[31mRED\u{1b}[0m\r\n");
+    while rinzu.bytes.length(data) <= 32768 {
+        data = rinzu.bytes.concatAll([data, data]);
+    }
+    let terminal = vt.Terminal.create(24, 80);
+    try {
+        var sample = 0;
+        while sample < 4 {
+            let start = rinzu.io.monotonicMillis();
+            var block = 0;
+            while block < 16 {
+                terminal.feed(data);
+                block = block + 1;
+            }
+            let elapsed = rinzu.io.monotonicMillis() - start;
+            if sample > 0 {
+                rinzu.stdio.writeLine(f"phase2 bench bytes={16 * rinzu.bytes.length(data)} ms={elapsed}");
+            }
+            sample = sample + 1;
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+async fn vtAcceptance() throws(Error) {
+    core();
+    let scratch = await support.Scratch.create();
+    try {
+        await shell(scratch.path);
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export vtAcceptance;
+export bench;

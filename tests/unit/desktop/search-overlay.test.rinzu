@@ -1,0 +1,252 @@
+import "../../../src/desktop/search-overlay.rinzu" as subject;
+import "../../../src/render-preferences/preferences.rinzu" as preferences;
+import "../../../src/render-color/color.rinzu" as color;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.number;
+import rinzu.string;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import rinzu.testing;
+
+fn searchOverlayProjectionWideWrapOverlapAndStale() throws(Error) {
+    let core = vt.Terminal.create(3, 8);
+    let state = subject.SearchOverlay.create();
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}banana\r\na日é"));
+        let source = core.search(rinzu.bytes.from(b"ana"));
+        let published = state.publish(1, Option<vt.SearchResult>.Some(value: source), 1);
+        let frame = core.frame();
+        let plan = state.plan(frame);
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(plan.rows, 0),
+            rinzu.bytes.from(b"\x00\x01\x01\x03\x02\x02\x00\x00"),
+            "overlapping ordinary and selected matches retain their paint order"
+        );
+        let row = util.get(frame.rows, 0);
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, util.get(row.cells, 1)),
+            0x947a41,
+            "normal fill over #203040"
+        );
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, util.get(row.cells, 4)),
+            0xc27c2b,
+            "selected fill over #203040"
+        );
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, util.get(row.cells, 3)),
+            0xd6902b,
+            "selected source-over normal overlap"
+        );
+        let builds = state.plans;
+        let warm = state.plan(frame);
+        rinzu.testing.assertTrue(
+            state.plans == builds && warm.key == plan.key,
+            "an unchanged frame reuses its projection"
+        );
+        let wide = core.search(rinzu.string.encodeUtf8("日"));
+        let republished = state.publish(2, Option<vt.SearchResult>.Some(value: wide), 0);
+        let widePlan = state.plan(frame);
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(widePlan.rows, 1),
+            rinzu.bytes.from(b"\x00\x02\x02\x00\x00\x00\x00\x00"),
+            "a matched wide grapheme fills both columns"
+        );
+        rinzu.testing.assertEqual<Int>(widePlan.selectedCells, 2, "projected counts include the complete wide cell");
+        let combining = core.search(rinzu.string.encodeUtf8("́"));
+        let combinedPublished = state.publish(3, Option<vt.SearchResult>.Some(value: combining), -1);
+        let combinedPlan = state.plan(frame);
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(combinedPlan.rows, 1),
+            rinzu.bytes.from(b"\x00\x00\x00\x01\x00\x00\x00\x00"),
+            "a byte match within a grapheme highlights its atomic cell"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[3;1HZ"));
+        let stale = state.plan(core.frame());
+        rinzu.testing.assertTrue(stale.cells == 0, "stale result coordinates cannot paint new content");
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(plan.rows, 0),
+            rinzu.bytes.from(b"\x00\x01\x01\x03\x02\x02\x00\x00"),
+            "retained projection masks remain owned snapshots"
+        );
+        let refreshedSource = core.search(rinzu.bytes.from(b"ana"));
+        let refreshedPublication = state.publish(4, Option<vt.SearchResult>.Some(value: refreshedSource), 1);
+        let refreshedPlan = state.plan(core.frame());
+        rinzu.testing.assertEqual<Int>(refreshedPlan.cells, 5, "a refreshed result restores visible coverage");
+        core.feed(rinzu.bytes.from(b"\x1b[?47h"));
+        let alternate = core.frame();
+        rinzu.testing.assertTrue(
+            alternate.generation != refreshedSource.generation && alternate.revision == refreshedSource.revision,
+            "alternate-screen admission changes generation without changing content revision"
+        );
+        let alternatePlan = state.plan(alternate);
+        rinzu.testing.assertEqual<Int>(
+            alternatePlan.cells,
+            0,
+            "primary-screen ranges cannot mark the alternate screen"
+        );
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+    let wrapped = vt.Terminal.create(2, 4);
+    let wrappedState = subject.SearchOverlay.create();
+    try {
+        wrapped.feed(rinzu.bytes.from(b"ABCDEFG"));
+        let wrapResult = wrapped.search(rinzu.bytes.from(b"CDE"));
+        let wrapPublished = wrappedState.publish(1, Option<vt.SearchResult>.Some(value: wrapResult), 0);
+        let wrapPlan = wrappedState.plan(wrapped.frame());
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(wrapPlan.rows, 0),
+            rinzu.bytes.from(b"\x00\x00\x02\x02"),
+            "soft-wrap start"
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(wrapPlan.rows, 1),
+            rinzu.bytes.from(b"\x02\x00\x00\x00"),
+            "soft-wrap end"
+        );
+    }
+    finally {
+        wrappedState.close();
+        wrapped.close();
+    }
+    let history = vt.Terminal.create(2, 4);
+    let historyState = subject.SearchOverlay.create();
+    try {
+        history.feed(rinzu.bytes.from(b"one\r\ntwo\r\nhit"));
+        let historyResult = history.search(rinzu.bytes.from(b"one"));
+        let historyPublished = historyState.publish(1, Option<vt.SearchResult>.Some(value: historyResult), -1);
+        let outside = historyState.plan(history.frame());
+        rinzu.testing.assertTrue(outside.cells == 0, "offscreen matches allocate no retained masks");
+        let scrolledBack = history.scrollViewport(1);
+        let visible = historyState.plan(history.frame());
+        rinzu.testing.assertEqual<Int>(visible.cells, 3, "the same result projects into a scrolled viewport");
+    }
+    finally {
+        historyState.close();
+        history.close();
+    }
+}
+
+fn searchOverlayPublicationLimitsAndOwnedMasks() throws(Error) {
+    let core = vt.Terminal.create(128, 255);
+    let state = subject.SearchOverlay.create();
+    try {
+        let frame = core.frame();
+        let first = util.get(frame.rows, 0);
+        let last = util.get(frame.rows, 127);
+        let match: vt.SearchMatch = {
+            startRow = 0,
+            startColumn = 0,
+            endRow = 127,
+            endColumn = 254,
+            startId = first.id,
+            startOffset = 0,
+            endId = last.id,
+            endOffset = 254
+        };
+        let source = vt.SearchResult(
+            generation: frame.generation,
+            revision: frame.revision,
+            columns: 255,
+            rows: 128,
+            matches: [match],
+            limitReached: false
+        );
+        let published = state.publish(1, Option<vt.SearchResult>.Some(value: source), 0);
+        let plan = state.plan(frame);
+        rinzu.testing.assertTrue(
+            plan.cells == 32640 && plan.selectedCells == 32640 && rinzu.list.length(plan.rows) == 128,
+            "the maximum viewport needs only one coverage byte per column"
+        );
+        var bytes = 0;
+        for row in plan.rows {
+            bytes = bytes + rinzu.bytes.length(row);
+        }
+        rinzu.testing.assertEqual<Int>(bytes, 32640, "projection storage is bounded by viewport area");
+        let duplicate = state.publish(1, Option<vt.SearchResult>.Some(value: source), 0);
+        rinzu.testing.assertTrue(!duplicate, "identical generation publication is idempotent");
+        var conflict = false;
+        try {
+            let rejected = state.publish(1, Option<vt.SearchResult>.Some(value: source), -1);
+        }
+        catch errors {
+            conflict = true;
+        }
+        rinzu.testing.assertTrue(
+            conflict && state.generation == 1 && state.selectedIndex() == 0,
+            "conflicts preserve state"
+        );
+        var regressed = false;
+        try {
+            let badGeneration = state.publish(0, Option<vt.SearchResult>.None(), -1);
+        }
+        catch errors {
+            regressed = true;
+        }
+        rinzu.testing.assertTrue(regressed, "publication generations cannot regress");
+        var invalidSelection = false;
+        try {
+            let badSelection = state.publish(2, Option<vt.SearchResult>.Some(value: source), 1);
+        }
+        catch errors {
+            invalidSelection = true;
+        }
+        rinzu.testing.assertTrue(
+            invalidSelection && state.generation == 1,
+            "invalid selection is rejected before adoption"
+        );
+        var matches: List<vt.SearchMatch> = [];
+        var index = 0;
+        while index < 257 {
+            matches = rinzu.list.append(matches, match);
+            index = index + 1;
+        }
+        let oversized = vt.SearchResult(
+            generation: frame.generation,
+            revision: frame.revision,
+            columns: 255,
+            rows: 128,
+            matches: matches,
+            limitReached: true
+        );
+        var invalidCount = false;
+        try {
+            let badCount = state.publish(2, Option<vt.SearchResult>.Some(value: oversized), -1);
+        }
+        catch errors {
+            invalidCount = true;
+        }
+        rinzu.testing.assertTrue(invalidCount && state.generation == 1, "retained match count is bounded");
+        let cleared = state.publish(2, Option<vt.SearchResult>.None(), -1);
+        let empty = state.plan(frame);
+        rinzu.testing.assertTrue(
+            empty.cells == 0 && rinzu.list.length(empty.rows) == 0,
+            "clear retires projected masks"
+        );
+        rinzu.testing.assertEqual<Int>(
+            util.byte(util.get(plan.rows, 127), 254),
+            2,
+            "old masks remain valid after clear"
+        );
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "search overlay projection wide wrap overlap and stale",
+        searchOverlayProjectionWideWrapOverlapAndStale
+    );
+    rinzu.testing.runCase(
+        "search overlay publication limits and owned masks",
+        searchOverlayPublicationLimitsAndOwnedMasks
+    );
+}

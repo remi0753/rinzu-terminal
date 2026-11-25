@@ -1,0 +1,204 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.macos as macos;
+import rinzu.number;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.testing;
+import "../../src/cell-mask/mask.rinzu" as masks;
+import "../../src/desktop/desktop.rinzu" as desktop;
+
+type Sample = {
+    build: Int,
+    total: Int,
+    transferred: Int
+};
+
+async fn sample(
+    legacy: macos.Batch2D,
+    packed: desktop.PackedBatch,
+    target: macos.Texture,
+    glyph: desktop.AtlasRegion,
+    compact: Bool,
+    cells: Int,
+    height: Int
+) throws(Error) -> Sample {
+    let start = rinzu.io.monotonicMillis();
+    var built = start;
+    var transferred = 0;
+    let clear = macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0);
+    if compact {
+        packed.reset(512, height);
+        for phase in [0, 1] {
+            var index = 0;
+            while index < cells {
+                let x = index % 64 * 8;
+                let y = index / 64 * 16;
+                if phase == 0 {
+                    packed.fill(
+                        {
+                            x = x,
+                            y = y,
+                            width = 8,
+                            height = 16
+                        },
+                        0x102030,
+                        1.0
+                    );
+                }
+                else {
+                    packed.image(
+                        glyph,
+                        {
+                            x = x,
+                            y = y,
+                            width = 7,
+                            height = 15
+                        },
+                        0xffffff,
+                        1.0
+                    );
+                }
+                index = index + 1;
+            }
+        }
+        transferred = rinzu.bytes.length(packed.data());
+        built = rinzu.io.monotonicMillis();
+        let compactDrawn = await packed.renderTexture(target, clear);
+    }
+    else {
+        legacy.reset(512, height);
+        legacy.setFilter(macos.filterNearest);
+        let uv = glyph.uv();
+        let tint = macos.Color(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0);
+        let background = macos.Color(red: 16.0 / 255.0, green: 32.0 / 255.0, blue: 48.0 / 255.0, alpha: 1.0);
+        for stage in [0, 1] {
+            var position = 0;
+            while position < cells {
+                let left = Float(position % 64 * 8);
+                let top = Float(position / 64 * 16);
+                if stage == 0 {
+                    legacy.fillRect(macos.Rect(x: left, y: top, width: 8.0, height: 16.0), background);
+                }
+                else {
+                    legacy.imageRegion(
+                        glyph.page.texture,
+                        macos.Rect(x: left, y: top, width: 7.0, height: 15.0),
+                        uv,
+                        tint
+                    );
+                }
+                position = position + 1;
+            }
+        }
+        transferred = legacy.count * 6 * 32;
+        built = rinzu.io.monotonicMillis();
+        let legacyDrawn = await legacy.renderTexture(target, clear);
+    }
+    return {
+        build = built - start,
+        total = rinzu.io.monotonicMillis() - start,
+        transferred = transferred
+    };
+}
+
+async fn run() throws(Error) {
+    let cells = rinzu.number.parseInt(rinzu.process.setting("RINZU_PACKED_PROFILE_CELLS", "4096"));
+    if cells < 64 || cells > 32768 || cells % 64 != 0 {
+        throw error(1, "invalid benchmark cell count");
+    }
+    let height = cells / 64 * 16;
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let storage = desktop.Atlas.create(device, 512, 262144);
+        try {
+            let mask = masks.raster(0x2807, 7, 15, 1);
+            switch storage.upload(7, 15, false, mask.coverage) {
+                case Option.Some(glyph): {
+                    let legacy = device.batch2D(cells * 2);
+                    try {
+                        let packed = desktop.PackedBatch.create(device, cells * 2);
+                        try {
+                            let target = device.texture2D(512, height, macos.pixelRGBA8, macos.textureRenderTarget);
+                            try {
+                                var iteration = 0;
+                                while iteration < 7 {
+                                    var old: Sample = {
+                                        build = 0,
+                                        total = 0,
+                                        transferred = 0
+                                    };
+                                    var modern: Sample = old;
+                                    var reference = rinzu.bytes.from(b"");
+                                    var actual = reference;
+                                    if iteration % 2 == 0 {
+                                        old = await sample(legacy, packed, target, glyph, false, cells, height);
+                                        reference = target.read(macos.Scissor(x: 0, y: 0, width: 512, height: height));
+                                        modern = await sample(legacy, packed, target, glyph, true, cells, height);
+                                        actual = target.read(macos.Scissor(x: 0, y: 0, width: 512, height: height));
+                                    }
+                                    else {
+                                        modern = await sample(legacy, packed, target, glyph, true, cells, height);
+                                        actual = target.read(macos.Scissor(x: 0, y: 0, width: 512, height: height));
+                                        old = await sample(legacy, packed, target, glyph, false, cells, height);
+                                        reference = target.read(macos.Scissor(x: 0, y: 0, width: 512, height: height));
+                                    }
+                                    rinzu.testing.assertEqual<ByteArray>(
+                                        actual,
+                                        reference,
+                                        "benchmark streams paint the same cells exactly"
+                                    );
+                                    rinzu.testing.assertTrue(
+                                        old.transferred == cells * 384
+                                            && modern.transferred == cells * 64
+                                            && legacy.drawCallCount() == 2
+                                            && packed.drawCallCount() == 2,
+                                        "ordered instances keep two spans and reduce uploaded bytes sixfold"
+                                    );
+                                    if iteration >= 2 {
+                                        rinzu.stdio.writeLine(
+                                            f"PACKED-PROFILE:{old.build}:{old.total}:{modern.build}:{modern.total}:{old.transferred}:{modern.transferred}"
+                                        );
+                                    }
+                                    if iteration == 0 {
+                                        rinzu.stdio.writeLine(
+                                            f"PACKED-PROFILE:cold:{old.build}:{old.total}:{modern.build}:{modern.total}"
+                                        );
+                                    }
+                                    iteration = iteration + 1;
+                                }
+                            }
+                            finally {
+                                let targetRetired = target.destroy();
+                            }
+                        }
+                        finally {
+                            packed.destroy();
+                        }
+                    }
+                    finally {
+                        legacy.destroy();
+                    }
+                }
+                case Option.None: {
+                    throw error(1, "benchmark mask admission failed");
+                }
+            }
+        }
+        finally {
+            storage.close();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let remaining = macos.statistics();
+    rinzu.testing.assertTrue(
+        remaining.sessions == 0 && remaining.textures == 0 && remaining.bufferBytes == 0 && remaining.commands == 0,
+        "benchmark resources retired"
+    );
+    rinzu.stdio.writeLine("PACKED-PROFILE:resources=0");
+}
+
+export run;

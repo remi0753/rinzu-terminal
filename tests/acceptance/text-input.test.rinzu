@@ -1,0 +1,6 @@
+import "text-input.rinzu" as cases;
+import rinzu.testing as testing;
+
+fn main() {
+    testing.runCase("route text input and settle ownership", cases.textInputAcceptance);
+}

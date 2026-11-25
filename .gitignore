@@ -5,15 +5,11 @@ rinzu.lock
 __pycache__/
 
 /AGENTS.md
-/assets/phase0.txt
 /docs/*.md
+!/docs/testing.md
 /docs/design/
-/fixtures/
-/packages/pty/tests/
-/packages/terminal-transport/
-/probes/
-/tests/
+/tests/desktop-bridge/fixtures/
+/tests/macos-sdk.json
 /tools/benchmark_*.py
 /tools/check_macos_sdk.py
-/tools/phase*
 /tools/test_*.py

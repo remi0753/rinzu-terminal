@@ -1,0 +1,139 @@
+import "../../../src/desktop/damage.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.number;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import "../../../src/desktop/paint.rinzu" as painting;
+import "../../../src/desktop/glyph-cache.rinzu" as caching;
+import rinzu.testing;
+
+fn damageBandClipsOldNewInkAndMergesEdits() {
+    let damage = subject.Damage.create(200, 100);
+    rinzu.testing.assertEqual<Option<geometry.Pixels>>(
+        damage.area(),
+        Option<geometry.Pixels>.None(),
+        "unchanged frames have no damage"
+    );
+    damage.add(-30, -1);
+    damage.add(100, 150);
+    rinzu.testing.assertEqual<Option<geometry.Pixels>>(
+        damage.area(),
+        Option<geometry.Pixels>.None(),
+        "offscreen ink does not manufacture damage"
+    );
+    damage.add(23, 38);
+    damage.add(15, 35);
+    damage.add(76, 120);
+    rinzu.testing.assertEqual<Option<geometry.Pixels>>(
+        damage.area(),
+        Option<geometry.Pixels>.Some(
+            value: {
+                x = 0,
+                y = 15,
+                width = 200,
+                height = 85
+            }
+        ),
+        "old overhang and new ink merge into one bounded band"
+    );
+    damage.full();
+    rinzu.testing.assertEqual<Option<geometry.Pixels>>(
+        damage.area(),
+        Option<geometry.Pixels>.Some(
+            value: {
+                x = 0,
+                y = 0,
+                width = 200,
+                height = 100
+            }
+        ),
+        "a global change covers margins as well as cells"
+    );
+    rinzu.testing.assertTrue(
+        !painting.intersects(
+            {
+                x = 0,
+                y = 0,
+                width = 8,
+                height = 15
+            },
+            {
+                x = 0,
+                y = 15,
+                width = 200,
+                height = 85
+            }
+        ),
+        "half-open ink edges do not overlap"
+    );
+    rinzu.testing.assertTrue(
+        painting.intersects(
+            {
+                x = -5,
+                y = 14,
+                width = 8,
+                height = 2
+            },
+            {
+                x = 0,
+                y = 15,
+                width = 200,
+                height = 85
+            }
+        ),
+        "neighboring ink that enters a dirty row must replay"
+    );
+}
+
+fn preparedPaintBlocksFilterHalfOpenInkBounds() throws(Error) {
+    let source = painting.Record.create();
+    let paint = painting.Paint.recording(source);
+    var y = 0;
+    while y < 130 {
+        paint.fill(
+            {
+                x = 0,
+                y = y,
+                width = 8,
+                height = 1
+            },
+            y,
+            1.0
+        );
+        y = y + 1;
+    }
+    let destination = painting.Record.create();
+    source.replay(
+        painting.Paint.recording(destination),
+        {
+            x = 0,
+            y = 63,
+            width = 8,
+            height = 4
+        }
+    );
+    rinzu.testing.assertTrue(
+        source.count == 130 && destination.count == 4 && destination.top == 63 && destination.bottom == 67,
+        "damage across sealed and pending blocks includes exactly four intersecting rows"
+    );
+    let outside = painting.Record.create();
+    source.replay(
+        painting.Paint.recording(outside),
+        {
+            x = 8,
+            y = 0,
+            width = 1,
+            height = 130
+        }
+    );
+    rinzu.testing.assertEqual<Int>(outside.count, 0, "touching horizontal edges produce no packed paint");
+}
+
+fn main() {
+    rinzu.testing.runCase("damage band clips old new ink and merges edits", damageBandClipsOldNewInkAndMergesEdits);
+    rinzu.testing.runCase(
+        "prepared paint blocks filter half open ink bounds",
+        preparedPaintBlocksFilterHalfOpenInkBounds
+    );
+}

@@ -1,0 +1,6 @@
+import "vt.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("emulate VT responses, resizing and shell I/O", cases.vtAcceptance);
+}

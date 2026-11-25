@@ -1,0 +1,6 @@
+import "pty.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("deliver shell input, resize and EOF through a real PTY", cases.ptyAcceptance);
+}

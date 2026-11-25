@@ -1,0 +1,455 @@
+import "../../../src/text-input/input.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.string;
+import rinzu.testing;
+
+fn utf16ReplacementIsOwnedAndPreservesUnselectedText() {
+    rinzu.testing.assertEqual<String>(
+        subject.replaceComposition("a日😀e\u{301}z", 1, 3, "本👩‍💻"),
+        "a本👩‍💻e\u{301}z",
+        "CJK/emoji replacement preserves the remaining combining cluster"
+    );
+    rinzu.testing.assertEqual<String>(
+        subject.replaceComposition("😀", 2, 0, "!"),
+        "😀!",
+        "insertion at a UTF-16 end boundary"
+    );
+    var split = false;
+    try {
+        let invalid = subject.replaceComposition("😀", 1, 0, "x");
+    }
+    catch errors {
+        split = true;
+    }
+    rinzu.testing.assertTrue(split, "partial surrogate replacement is rejected before editing");
+}
+
+fn testKey(owner: subject.KeyOwner, released: Bool) -> subject.Event {
+    return subject.Event.Key(
+        value: {
+            code = 0,
+            text = "a",
+            modifiers = 0,
+            repeated = false,
+            released = released,
+            owner = owner
+        }
+    );
+}
+
+class Probe {
+    text: String,
+    repeats: Int,
+    effects: Int
+
+    fn create() -> Probe {
+        return Probe(text: "", repeats: 0, effects: 0);
+    }
+}
+
+fn compositionUtf16SelectionAndByteBounds() {
+    let value = subject.Composition.create("日e\u{301}👩‍💻", 3, 5);
+    rinzu.testing.assertTrue(
+        value.utf16Length == 8 && value.selectionLength == 5,
+        "UTF-16 over CJK, combining text and ZWJ emoji"
+    );
+    for location in [-1, 4, 7, 9] {
+        var rejected = false;
+        try {
+            let invalidLocation = subject.Composition.create(value.text, location, 0);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid UTF-16 location is rejected");
+    }
+    var split = false;
+    try {
+        let invalidEnd = subject.Composition.create(value.text, 3, 1);
+    }
+    catch errors {
+        split = true;
+    }
+    rinzu.testing.assertTrue(split, "selection end cannot split a surrogate pair");
+    let empty = subject.Composition.create("", 0, 0);
+    let controls = subject.Composition.create("\u{0}\n", 1, 1);
+    rinzu.testing.assertTrue(
+        empty.utf16Length == 0 && controls.utf16Length == 2,
+        "owned strings preserve controls and empty compositions"
+    );
+    var text = "a";
+    var index = 0;
+    while index < 16 {
+        text = f"{text}{text}";
+        index = index + 1;
+    }
+    let maximum = subject.Composition.create(text, 65536, 0);
+    var oversized = false;
+    try {
+        let invalidSize = subject.Composition.create(f"{text}a", 0, 0);
+    }
+    catch errors {
+        oversized = true;
+    }
+    rinzu.testing.assertTrue(
+        maximum.utf16Length == subject.maximumBytes && oversized,
+        "64 KiB is inclusive and byte bounded"
+    );
+}
+
+fn singleDeliveryKeyOwnershipCompositionCancelAndRepeat() {
+    let owner = subject.Authority.create(7);
+    let binding = owner.binding();
+    let probe = Probe.create();
+    let receive = fn (event: subject.Event) -> Bool {
+        switch event {
+            case subject.Event.Key(key): {
+                probe.text = f"{probe.text}raw;";
+                if key.repeated {
+                    probe.repeats = probe.repeats + 1;
+                }
+            }
+            case subject.Event.Preedit(value): {
+                probe.text = f"{probe.text}marked;";
+            }
+            case subject.Event.Commit(text): {
+                probe.text = f"{probe.text}{text};";
+            }
+            case subject.Event.Cancel: {
+                probe.text = f"{probe.text}cancel;";
+            }
+            case subject.Event.Overflow: {
+                probe.text = f"{probe.text}overflow;";
+            }
+        }
+        return true;
+    };
+    let menu = owner.route(binding, 1, testKey(subject.KeyOwner.Menu(), false), receive);
+    let interpreted = owner.route(binding, 2, testKey(subject.KeyOwner.TextSystem(), false), receive);
+    let marked = owner.route(binding, 3, subject.Event.Preedit(value: subject.Composition.create("かな", 1, 1)), receive);
+    let suppressed = owner.route(binding, 4, testKey(subject.KeyOwner.Terminal(), false), receive);
+    let committed = owner.route(binding, 5, subject.Event.Commit(text: "仮名😀"), receive);
+    let duplicate = owner.route(binding, 5, subject.Event.Commit(text: "仮名😀"), receive);
+    let release = owner.route(binding, 6, testKey(subject.KeyOwner.Terminal(), true), receive);
+    let raw = owner.route(binding, 7, testKey(subject.KeyOwner.Terminal(), false), receive);
+    let repeated = owner.route(
+        binding,
+        8,
+        subject.Event.Key(
+            value: {
+                code = 0,
+                text = "a",
+                modifiers = 0,
+                repeated = true,
+                released = false,
+                owner = subject.KeyOwner.Terminal()
+            }
+        ),
+        receive
+    );
+    let again = owner.route(binding, 9, subject.Event.Preedit(value: subject.Composition.create("取消", 0, 2)), receive);
+    let cancelled = owner.route(binding, 10, subject.Event.Cancel(), receive);
+    rinzu.testing.assertTrue(
+        menu == subject.Disposition.Menu() && interpreted == subject.Disposition.Suppressed(),
+        "menu and text-system owners cannot enter the PTY"
+    );
+    rinzu.testing.assertTrue(
+        marked == subject.Disposition.Preedit() && suppressed == subject.Disposition.Suppressed(),
+        "marked text suppresses defensive raw delivery"
+    );
+    rinzu.testing.assertTrue(
+        committed == subject.Disposition.Committed() && duplicate == subject.Disposition.Stale(),
+        "commit is delivered exactly once"
+    );
+    rinzu.testing.assertTrue(
+        release == subject.Disposition.KeyUp() && raw == subject.Disposition.RawKey(),
+        "legacy release is ignored and subsequent raw input resumes"
+    );
+    rinzu.testing.assertTrue(
+        cancelled == subject.Disposition.Cancelled() && !owner.composing(),
+        "cancel clears composition without insertion"
+    );
+    rinzu.testing.assertEqual<String>(
+        probe.text,
+        "marked;仮名😀;raw;raw;marked;cancel;",
+        "owned delivery stream including repeated press"
+    );
+    rinzu.testing.assertEqual<Int>(probe.repeats, 1, "repeat metadata survives delivery");
+}
+
+fn backpressureErrorsAndReentrantDeliveryPreserveRetry() {
+    let owner = subject.Authority.create(1);
+    let binding = owner.binding();
+    let event = subject.Event.Preedit(value: subject.Composition.create("日", 1, 0));
+    let full = owner.route(
+        binding,
+        1,
+        event,
+        fn (value: subject.Event) -> Bool {
+            return false;
+        }
+    );
+    rinzu.testing.assertTrue(
+        full == subject.Disposition.Full() && owner.sequence() == 0 && !owner.composing(),
+        "full admission leaves the same packet retryable"
+    );
+    var rejected = false;
+    try {
+        let result = owner.route(
+            binding,
+            1,
+            event,
+            fn (value: subject.Event) -> Bool {
+                owner.reset();
+                return true;
+            }
+        );
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(
+        rejected && owner.sequence() == 0 && !owner.composing(),
+        "reentrancy fails without consuming the event"
+    );
+    let marked = owner.route(
+        binding,
+        1,
+        event,
+        fn (value: subject.Event) -> Bool {
+            return true;
+        }
+    );
+    let pending = owner.route(
+        binding,
+        2,
+        subject.Event.Commit(text: "日本"),
+        fn (value: subject.Event) -> Bool {
+            return false;
+        }
+    );
+    rinzu.testing.assertTrue(
+        pending == subject.Disposition.Full() && owner.composing() && owner.sequence() == 1,
+        "full commit retains the preedit and sequence"
+    );
+    let committed = owner.route(
+        binding,
+        2,
+        subject.Event.Commit(text: "日本"),
+        fn (value: subject.Event) -> Bool {
+            return true;
+        }
+    );
+    rinzu.testing.assertTrue(
+        committed == subject.Disposition.Committed() && !owner.composing(),
+        "successful retry clears composition"
+    );
+    let empty = owner.route(
+        binding,
+        3,
+        subject.Event.Commit(text: ""),
+        fn (value: subject.Event) -> Bool {
+            return true;
+        }
+    );
+    rinzu.testing.assertTrue(empty == subject.Disposition.Committed(), "empty commit still settles composition");
+}
+
+fn bindingsDisableOverflowResetAndCloseRevokeLateEvents() {
+    let owner = subject.Authority.create(9);
+    let original = owner.binding();
+    let probe = Probe.create();
+    let receive = fn (event: subject.Event) -> Bool {
+        probe.effects = probe.effects + 1;
+        return true;
+    };
+    let marked = owner.route(
+        original,
+        1,
+        subject.Event.Preedit(value: subject.Composition.create("候補", 2, 0)),
+        receive
+    );
+    let disabled = owner.setEnabled(false);
+    let stale = owner.route(original, 2, subject.Event.Commit(text: "stale"), receive);
+    let blocked = owner.route(owner.binding(), 1, subject.Event.Commit(text: "blocked"), receive);
+    let enabled = owner.setEnabled(true);
+    let binding = owner.binding();
+    let overflow = owner.route(binding, 1, subject.Event.Overflow(), receive);
+    let lost = owner.route(binding, 2, subject.Event.Commit(text: "lost"), receive);
+    let fresh = owner.route(owner.binding(), 1, subject.Event.Commit(text: "fresh"), receive);
+    rinzu.testing.assertTrue(
+        disabled && enabled && !owner.composing(),
+        "permission transitions revoke the composition epoch"
+    );
+    rinzu.testing.assertTrue(
+        stale == subject.Disposition.Stale() && blocked == subject.Disposition.Blocked(),
+        "old and disabled authority cannot insert"
+    );
+    rinzu.testing.assertTrue(
+        overflow == subject.Disposition.OverflowReset() && lost == subject.Disposition.Stale(),
+        "queue overflow revokes every later packet from the lost stream"
+    );
+    let beforeReset = owner.binding();
+    owner.reset();
+    let reset = owner.route(beforeReset, 2, subject.Event.Commit(text: "reset"), receive);
+    owner.close();
+    let closed = owner.route(owner.binding(), 2, subject.Event.Commit(text: "closed"), receive);
+    rinzu.testing.assertTrue(
+        reset == subject.Disposition.Stale() && closed == subject.Disposition.Closed() && !owner.acceptsInput(),
+        "reset and close fence late insertion"
+    );
+    rinzu.testing.assertEqual<Int>(
+        probe.effects,
+        3,
+        "only preedit, overflow reset and the current commit were delivered"
+    );
+}
+
+fn invalidPacketsDoNotAdvanceTheDeliveryStream() {
+    let owner = subject.Authority.create(3);
+    let probe = Probe.create();
+    let receive = fn (event: subject.Event) -> Bool {
+        probe.effects = probe.effects + 1;
+        return true;
+    };
+    let invalidBindings: List<subject.Binding> = [
+        { owner = 4, epoch = 1 },
+        { owner = 3, epoch = 2 },
+        { owner = 3, epoch = 0 }
+    ];
+    for binding in invalidBindings {
+        var invalid = false;
+        try {
+            let foreignResult = owner.route(binding, 1, subject.Event.Cancel(), receive);
+        }
+        catch errors {
+            invalid = true;
+        }
+        rinzu.testing.assertTrue(
+            invalid && owner.sequence() == 0,
+            "foreign or unissued binding cannot poison the stream"
+        );
+    }
+    var text = "日";
+    var count = 0;
+    while count < 15 {
+        text = f"{text}{text}";
+        count = count + 1;
+    }
+    var oversized = false;
+    try {
+        let oversizedResult = owner.route(owner.binding(), 1, subject.Event.Commit(text: text), receive);
+    }
+    catch errors {
+        oversized = true;
+    }
+    rinzu.testing.assertTrue(oversized && owner.sequence() == 0, "commit bound measures UTF-8 bytes, not characters");
+    var zero = false;
+    try {
+        let zeroResult = owner.route(owner.binding(), 0, subject.Event.Cancel(), receive);
+    }
+    catch errors {
+        zero = true;
+    }
+    rinzu.testing.assertTrue(zero && owner.sequence() == 0, "serial zero is never issued");
+    var invalidKey = false;
+    try {
+        let keyResult = owner.route(
+            owner.binding(),
+            1,
+            subject.Event.Key(
+                value: {
+                    code = -1,
+                    text = "a",
+                    modifiers = 0,
+                    repeated = false,
+                    released = false,
+                    owner = subject.KeyOwner.Terminal()
+                }
+            ),
+            receive
+        );
+    }
+    catch errors {
+        invalidKey = true;
+    }
+    rinzu.testing.assertTrue(invalidKey && probe.effects == 0, "invalid packets never invoke the receiver");
+    let valid = owner.route(
+        owner.binding(),
+        1,
+        subject.Event.Cancel(),
+        fn (event: subject.Event) -> Bool {
+            return true;
+        }
+    );
+    rinzu.testing.assertTrue(
+        valid == subject.Disposition.Cancelled(),
+        "valid packet remains retryable after validation errors"
+    );
+}
+
+fn keyReleaseReportsAreExplicitAndStillOwned() {
+    let owner = subject.Authority.create(1);
+    let log = Probe.create();
+    let key: subject.Key = {
+        code = 0,
+        text = "a",
+        modifiers = 0,
+        repeated = false,
+        released = true,
+        owner = subject.KeyOwner.Terminal()
+    };
+    let receive = fn (value: subject.Event) -> Bool {
+        log.effects = log.effects + 1;
+        return true;
+    };
+    let ignored = owner.route(owner.binding(), 1, subject.Event.Key(value: key), receive);
+    owner.releaseReports(true);
+    let reported = owner.route(owner.binding(), 2, subject.Event.Key(value: key), receive);
+    let suppressed = owner.route(
+        owner.binding(),
+        3,
+        subject.Event.Key(
+            value: {
+                ...key,
+                owner = subject.KeyOwner.TextSystem()
+            }
+        ),
+        receive
+    );
+    rinzu.testing.assertTrue(
+        ignored == subject.Disposition.KeyUp()
+            && reported == subject.Disposition.RawKey()
+            && suppressed == subject.Disposition.Suppressed()
+            && log.effects == 1,
+        "release opt-in preserves ownership gates"
+    );
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "UTF-16 replacement is owned and preserves unselected text",
+        utf16ReplacementIsOwnedAndPreservesUnselectedText
+    );
+    rinzu.testing.runCase("composition UTF-16 selection and byte bounds", compositionUtf16SelectionAndByteBounds);
+    rinzu.testing.runCase(
+        "single delivery key ownership composition cancel and repeat",
+        singleDeliveryKeyOwnershipCompositionCancelAndRepeat
+    );
+    rinzu.testing.runCase(
+        "backpressure errors and reentrant delivery preserve retry",
+        backpressureErrorsAndReentrantDeliveryPreserveRetry
+    );
+    rinzu.testing.runCase(
+        "bindings disable overflow reset and close revoke late events",
+        bindingsDisableOverflowResetAndCloseRevokeLateEvents
+    );
+    rinzu.testing.runCase(
+        "invalid packets do not advance the delivery stream",
+        invalidPacketsDoNotAdvanceTheDeliveryStream
+    );
+    rinzu.testing.runCase(
+        "key release reports are explicit and still owned",
+        keyReleaseReportsAreExplicitAndStillOwned
+    );
+}

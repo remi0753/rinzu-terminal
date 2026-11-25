@@ -1,0 +1,68 @@
+import "../../../src/desktop/pointer.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import "../../../src/input-protocols/input.rinzu" as protocols;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import rinzu.testing;
+
+fn pointerWideSelectionPaddingAndStaleDrag() {
+    let core = vt.Terminal.create(2, 8);
+    let grid = geometry.Grid.standard();
+    let pointer = subject.Pointer.create();
+    try {
+        core.feed(rinzu.bytes.from(b"A\xe6\x97\xa5B"));
+        let frame = core.frame();
+        rinzu.testing.assertTrue(!pointer.begin(frame, grid, 0.0, 0.0), "padding does not select a cell");
+        let began = pointer.begin(frame, grid, grid.inset + 2.5 * grid.width, grid.inset + 1.0);
+        switch pointer.extend(frame, grid, grid.inset + 2.6 * grid.width, grid.inset + 1.0) {
+            case Option.Some(value): {
+                rinzu.testing.assertTrue(
+                    began && value.range.startColumn == 1 && value.range.endColumn == 2,
+                    "wide continuation hit selects the whole grapheme"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "missing drag selection");
+            }
+        }
+        let dragged = pointer.extend(frame, grid, grid.inset, -2.0);
+        rinzu.testing.assertTrue(pointer.scrolling() == 1, "outside drag requests history auto-scroll");
+        core.feed(rinzu.bytes.from(b"x"));
+        let rejected = pointer.tick(core.frame(), grid);
+        rinzu.testing.assertTrue(
+            rejected == Option<vt.SelectionSnapshot>.None() && !pointer.dragging(),
+            "new output revokes stale anchors"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn pointerPhysicalPixelsFloorScaleAndBoundaries() {
+    let grid = geometry.Grid.create(7.25, 15.5, 12.25, 6.25);
+    let size = grid.fitAtScale(816.0, 548.0, 2.0);
+    let core = vt.Terminal.create(size.rows, size.columns);
+    try {
+        let frame = core.frame();
+        let first = subject.hit(frame, grid, Float(grid.x(0, 2.0)) / 2.0, Float(grid.y(0, 2.0)) / 2.0, 2.0);
+        let edge = subject.hit(frame, grid, Float(grid.x(1, 2.0)) / 2.0, Float(grid.y(0, 2.0)) / 2.0, 2.0);
+        let last = subject.hit(frame, grid, Float(grid.x(size.columns, 2.0) - 1) / 2.0, 10.0, 2.0);
+        rinzu.testing.assertTrue(first.inside && first.pixelX == 1 && first.pixelY == 1, "first rendered pixel");
+        rinzu.testing.assertEqual<Int>(edge.column, 1, "the mouse crosses cells at the drawn edge");
+        rinzu.testing.assertTrue(last.inside && last.pixelX == size.width, "last pixel matches the reported width");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("pointer wide selection padding and stale drag", pointerWideSelectionPaddingAndStaleDrag);
+    rinzu.testing.runCase(
+        "pointer physical pixels floor scale and boundaries",
+        pointerPhysicalPixelsFloorScaleAndBoundaries
+    );
+}

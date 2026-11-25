@@ -1,0 +1,210 @@
+import "../../src/frame-scheduler/scheduler.rinzu" as admission;
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.macos as macos;
+import rinzu.stdio;
+import rinzu.testing;
+import rinzu.timer;
+import "../../src/desktop/desktop.rinzu" as desktop;
+import "../../src/vt/vt.rinzu" as vt;
+
+fn pixels(canvas: desktop.PackedCanvas) throws(Error) -> ByteArray {
+    switch canvas.readback() {
+        case Option.Some(bytes): {
+            return bytes;
+        }
+        case Option.None: {
+            throw error(1, "recovered canvas has no published image");
+        }
+    }
+}
+
+async fn verify(renderer: desktop.Renderer, canvas: desktop.PackedCanvas) throws(Error) {
+    let actual = pixels(canvas);
+    let extent = canvas.view.drawableSize();
+    let logical = canvas.view.frame();
+    let width = Int(extent.width);
+    let height = Int(extent.height);
+    let device = renderer.currentDevice();
+    let batch = desktop.PackedBatch.create(device, 128);
+    try {
+        let target = device.texture2D(width, height, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+        try {
+            batch.reset(width, height);
+            renderer.drawPacked(
+                macos.FrameInfo(
+                    sequence: 1,
+                    width: width,
+                    height: height,
+                    scale: extent.width / logical.width,
+                    time: 0.0,
+                    delta: 0.0
+                ),
+                batch
+            );
+            let rendered = await batch.renderTexture(target, macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0));
+            rinzu.testing.assertEqual<ByteArray>(
+                actual,
+                target.read(macos.Scissor(x: 0, y: 0, width: width, height: height)),
+                "recovered real surface equals complete repaint"
+            );
+        }
+        finally {
+            let targetRetired = target.destroy();
+        }
+    }
+    finally {
+        batch.destroy();
+    }
+}
+
+async fn drive(
+    scope: macos.UiScope,
+    renderer: desktop.Renderer,
+    canvas: desktop.PackedCanvas,
+    core: vt.Terminal,
+    expected: Int
+) throws(Error) {
+    let canonical = core.snapshot();
+    let deadline = rinzu.io.monotonicMillis() + 30000;
+    if expected == 3 {
+        while canvas.failures < 3 || canvas.drawing {
+            rinzu.testing.assertTrue(
+                !scope.isStopping() && rinzu.io.monotonicMillis() < deadline,
+                "three GPU failures did not settle"
+            );
+            await rinzu.timer.sleep(5);
+        }
+        await rinzu.timer.sleep(100);
+        let before = canvas.clock.statistics();
+        await rinzu.timer.sleep(250);
+        let after = canvas.clock.statistics();
+        let scheduling = canvas.scheduling();
+        let cache = renderer.cache();
+        let stats = macos.statistics();
+        rinzu.testing.assertTrue(
+            canvas.frames == 0 && canvas.failures == 3 && renderer.deviceUnavailable(),
+            "bounded repeated GPU failure"
+        );
+        rinzu.testing.assertTrue(
+            before.ticks == after.ticks
+                && stats.frameTimers == 0
+                && scheduling.active == 0
+                && scheduling.queued == 0
+                && cache.pinnedCount() == 0
+                && canvas.retainedBytes() == 0
+                && !renderer.waiting(),
+            "failed device retains no active frame, pin, image or presentation deadline"
+        );
+        rinzu.testing.assertTrue(stats.devices <= 2, "retired replacement devices do not accumulate");
+        renderer.requestDeviceRecovery();
+    }
+    while canvas.frames == 0 || canvas.drawing || canvas.recoveryPending() {
+        rinzu.testing.assertTrue(
+            !scope.isStopping() && rinzu.io.monotonicMillis() < deadline,
+            "GPU recovery did not present current content"
+        );
+        await rinzu.timer.sleep(5);
+    }
+    rinzu.testing.assertTrue(
+        canvas.failures == expected && canvas.recoveries >= 1 && renderer.deviceGeneration >= 1,
+        "real GPU completion failures caused device replacement"
+    );
+    rinzu.testing.assertEqual<ByteArray>(core.snapshot(), canonical, "device recovery preserves terminal state");
+    await verify(renderer, canvas);
+    rinzu.stdio.writeLine(f"RENDER-RECOVERY:{expected}:physical:bounded:content:timers=0");
+    scope.requestStop();
+}
+
+class CompletionFailures {
+    remaining: Int
+}
+
+async fn body(app: macos.UiApplication, expected: Int) throws(Error) {
+    let scope = app.primary;
+    let device = scope.session.device();
+    let renderer = desktop.Renderer.create(scope.session, device);
+    try {
+        let core = vt.Terminal.create(2, 20);
+        try {
+            core.feed(rinzu.bytes.from(b"\x1b[?25lRECOVERY stable"));
+            let updated = renderer.update(core.frame());
+            let failures = CompletionFailures(remaining: expected);
+            let canvas = renderer.canvasWithTextureRenderer(
+                scope,
+                macos.Rect(x: 0.0, y: 0.0, width: 320.0, height: 180.0),
+                admission.Scheduler.create(scope.windowId),
+                async fn (batch: desktop.PackedBatch, target: macos.Texture, clear: macos.Color) -> Int {
+                    let rendered = await batch.renderTexture(target, clear);
+                    if failures.remaining > 0 {
+                        failures.remaining = failures.remaining - 1;
+                        throw error(-7809, "controlled error after Metal completion");
+                    }
+                    return rendered;
+                }
+            );
+            let registered = scope.start(
+                async fn (job: macos.UiJob) {
+                    await drive(scope, renderer, canvas, core, expected);
+                }
+            );
+            try {
+                await scope.dispatch(async fn (owner: macos.UiScope, event: macos.UiEvent) {});
+            }
+            finally {
+                scope.requestStop();
+                let joined = await scope.join();
+            }
+        }
+        finally {
+            core.close();
+        }
+    }
+    finally {
+        renderer.close();
+    }
+}
+
+async fn run(failures: Int) {
+    try {
+        let ran = await macos.application(
+            "Rinzu render recovery",
+            320.0,
+            180.0,
+            async fn (app: macos.UiApplication) {
+                await body(app, failures);
+            }
+        );
+        let stats = macos.statistics();
+        rinzu.testing.assertTrue(
+            stats.sessions == 0
+                && stats.devices == 0
+                && stats.frameClocks == 0
+                && stats.frameTimers == 0
+                && stats.frameWaiters == 0
+                && stats.commands == 0
+                && stats.textures == 0
+                && stats.bufferBytes == 0
+                && stats.fonts == 0
+                && stats.pipelines == 0
+                && stats.samplers == 0,
+            "GPU recovery resources retire"
+        );
+        rinzu.stdio.writeLine("RENDER-RECOVERY:resources=0");
+    }
+    catch [problem: Error, ...rest] {
+        panic(f"Render recovery: {problem.message}");
+    }
+}
+
+async fn renderRecoveryAcceptance() {
+    await run(1);
+}
+
+async fn renderRepeatedRecoveryAcceptance() {
+    await run(3);
+}
+
+export run;
+export renderRecoveryAcceptance;
+export renderRepeatedRecoveryAcceptance;

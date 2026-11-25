@@ -1,0 +1,168 @@
+import rinzu.bytes;
+import rinzu.map;
+import rinzu.number;
+import rinzu.string;
+import "../vt/support.rinzu" as util;
+
+let shift = 0x20000;
+
+let control = 0x40000;
+
+let option = 0x80000;
+
+let command = 0x100000;
+
+let navigation: Map<Int, String> = {
+    123: "D", 124: "C", 125: "B", 126: "A", 115: "H", 119: "F"
+};
+
+let editing: Map<Int, Int> = {
+    114: 2, 117: 3, 116: 5, 121: 6, 96: 15, 97: 17, 98: 18, 100: 19, 101: 20, 109: 21, 103: 23, 111: 24
+};
+
+let functions: Map<Int, String> = {
+    122: "P", 120: "Q", 99: "R", 118: "S"
+};
+
+fn parameter(modifiers: Int) -> Int {
+    var value = 1;
+    if util.has(modifiers, shift) {
+        value = value + 1;
+    }
+    if util.has(modifiers, option) {
+        value = value + 2;
+    }
+    if util.has(modifiers, control) {
+        value = value + 4;
+    }
+    return value;
+}
+
+/// Initial legacy encoding. AppKit owns Command shortcuts; IME and extended
+/// keyboard protocols are added by the later input-routing phase.
+fn encode(code: Int, text: String, modifiers: Int, applicationCursor: Bool) -> ByteArray {
+    if util.has(modifiers, command) {
+        return rinzu.bytes.from(b"");
+    }
+    let modifier = parameter(modifiers);
+    if code == 36 || code == 76 {
+        return rinzu.bytes.from(b"\r");
+    }
+    if code == 51 {
+        return rinzu.bytes.from(b"\x7f");
+    }
+    if code == 53 {
+        return rinzu.bytes.from(b"\x1b");
+    }
+    if code == 48 {
+        if util.has(modifiers, shift) {
+            return rinzu.bytes.from(b"\x1b[Z");
+        }
+        return rinzu.bytes.from(b"\t");
+    }
+    switch rinzu.map.get(navigation, code) {
+        case Option.Some(finalByte): {
+            if modifier != 1 {
+                return rinzu.string.encodeUtf8(f"\u{1b}[1;{modifier}{finalByte}");
+            }
+            if applicationCursor {
+                return rinzu.string.encodeUtf8(f"\u{1b}O{finalByte}");
+            }
+            return rinzu.string.encodeUtf8(f"\u{1b}[{finalByte}");
+        }
+        case Option.None: {}
+    }
+    switch rinzu.map.get(editing, code) {
+        case Option.Some(number): {
+            if modifier != 1 {
+                return rinzu.string.encodeUtf8(f"\u{1b}[{number};{modifier}~");
+            }
+            return rinzu.string.encodeUtf8(f"\u{1b}[{number}~");
+        }
+        case Option.None: {}
+    }
+    switch rinzu.map.get(functions, code) {
+        case Option.Some(letter): {
+            if modifier != 1 {
+                return rinzu.string.encodeUtf8(f"\u{1b}[1;{modifier}{letter}");
+            }
+            return rinzu.string.encodeUtf8(f"\u{1b}O{letter}");
+        }
+        case Option.None: {}
+    }
+    let data = rinzu.string.encodeUtf8(text);
+    if rinzu.bytes.length(data) == 3 && util.byte(data, 0) == 0xef && util.between(util.byte(data, 1), 0x9c, 0xa3) {
+        // Unhandled NSEvent function-key characters must not become PTY text.
+        return rinzu.bytes.from(b"");
+    }
+    return data;
+}
+
+/// Retain unaccepted key frames until the PTY can accept them in FIFO order.
+class Queue {
+    private const frames: util.Ring<ByteArray>,
+    private const budget: Int,
+    private used: Int,
+    private stopped: Bool
+
+    fn create() -> Queue {
+        return Queue.bounded(256, 65536);
+    }
+
+    fn bounded(capacity: Int, bytes: Int) -> Queue {
+        if capacity < 1 || capacity > 256 || bytes < 1 || bytes > 65536 {
+            throw error(1, "invalid desktop input queue bound");
+        }
+        return Queue(frames: util.Ring<ByteArray>.create(capacity), budget: bytes, used: 0, stopped: false);
+    }
+
+    fn count(self: Queue) -> Int {
+        return self.frames.count;
+    }
+
+    fn bytes(self: Queue) -> Int {
+        return self.used;
+    }
+
+    fn append(self: Queue, data: ByteArray) -> Bool {
+        let length = rinzu.bytes.length(data);
+        if self.stopped || length == 0 || length > self.budget - self.used {
+            return false;
+        }
+        if !self.frames.push(data) {
+            return false;
+        }
+        self.used = self.used + length;
+        return true;
+    }
+
+    fn first(self: Queue) -> ByteArray {
+        if self.frames.count == 0 {
+            throw error(1, "desktop input queue is empty");
+        }
+        return self.frames.at(0);
+    }
+
+    fn accepted(self: Queue) {
+        let first = self.first();
+        self.used = self.used - rinzu.bytes.length(first);
+        self.frames.drop();
+    }
+
+    fn close(self: Queue) {
+        self.stopped = true;
+        self.clear();
+    }
+
+    fn clear(self: Queue) {
+        self.frames.clear();
+        self.used = 0;
+    }
+}
+
+export encode;
+export Queue;
+export command;
+export control;
+export option;
+export shift;

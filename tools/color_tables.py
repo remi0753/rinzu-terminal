@@ -5,7 +5,7 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET = ROOT / "packages/render-color/src/transfer.rinzu"
+TARGET = ROOT / "src/render-color/transfer.rinzu"
 SCALE = 10**11
 
 

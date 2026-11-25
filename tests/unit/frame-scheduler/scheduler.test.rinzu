@@ -1,0 +1,123 @@
+import "../../../src/frame-scheduler/scheduler.rinzu" as subject;
+import rinzu.list;
+import rinzu.testing;
+
+fn hotPaneCoalescingPreservesEveryColdTurn() {
+    let scheduler = subject.Scheduler.create(1);
+    let hot = scheduler.register();
+    let cold = [scheduler.register(), scheduler.register(), scheduler.register()];
+    let first = scheduler.request(hot);
+    for pane in cold {
+        let requested = scheduler.request(pane);
+    }
+    var round = 0;
+    while round < 100 {
+        rinzu.testing.assertTrue(scheduler.acquire(hot), "hot pane owns exactly its FIFO turn");
+        let next = scheduler.request(hot);
+        scheduler.release(hot);
+        for pane in cold {
+            var flood = 0;
+            while flood < 100 {
+                let coalesced = scheduler.request(hot);
+                flood = flood + 1;
+            }
+            rinzu.testing.assertTrue(!scheduler.acquire(hot), "continuous hot damage cannot jump a waiting pane");
+            rinzu.testing.assertTrue(scheduler.acquire(pane), "cold pane is admitted within one round");
+            let requested = scheduler.request(pane);
+            scheduler.release(pane);
+        }
+        round = round + 1;
+    }
+    let stats = scheduler.statistics();
+    rinzu.testing.assertTrue(
+        stats.registered == 4
+            && stats.queued == 4
+            && stats.active == 0
+            && stats.turns == 400
+            && scheduler.served(hot) == 100,
+        "bounded one-turn backlog"
+    );
+    for pane in cold {
+        rinzu.testing.assertEqual<Int>(scheduler.served(pane), 100, "no pane is starved");
+    }
+    scheduler.close();
+    let closed = scheduler.statistics();
+    rinzu.testing.assertTrue(closed.registered == 0 && closed.queued == 0 && closed.active == 0, "all tickets retire");
+}
+
+fn capacityScopedTicketsAndClosePreservePhysicalLease() {
+    let scheduler = subject.Scheduler.create(1);
+    var tickets: List<subject.Ticket> = [];
+    var count = 0;
+    while count < subject.maximumPanes {
+        let created = scheduler.register();
+        tickets = rinzu.list.append(tickets, created);
+        let requested = scheduler.request(created);
+        count = count + 1;
+    }
+    var full = false;
+    try {
+        let excess = scheduler.register();
+    }
+    catch errors {
+        full = true;
+    }
+    rinzu.testing.assertTrue(full, "64 panes are the admission bound");
+    let other = subject.Scheduler.create(2);
+    let foreign = other.register();
+    var rejected = false;
+    try {
+        let admitted = scheduler.request(foreign);
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "equal serials cannot transfer between owners");
+    var first: Option<subject.Ticket> = Option<subject.Ticket>.None();
+    for candidate in tickets {
+        if first == Option<subject.Ticket>.None() {
+            first = Option<subject.Ticket>.Some(value: candidate);
+        }
+        else {
+            scheduler.cancel(candidate);
+        }
+    }
+    switch first {
+        case Option.Some(active): {
+            rinzu.testing.assertTrue(scheduler.acquire(active) && !scheduler.acquire(active), "one physical lease");
+            let queued = scheduler.request(active);
+            scheduler.close();
+            let draining = scheduler.statistics();
+            rinzu.testing.assertTrue(
+                draining.registered == 1 && draining.active == 1 && draining.queued == 0,
+                "close retains the physical lease until settlement"
+            );
+            scheduler.release(active);
+            let ended = scheduler.statistics();
+            rinzu.testing.assertTrue(
+                ended.registered == 0 && ended.active == 0 && !scheduler.request(active),
+                "late invalidation cannot reopen a closed pane"
+            );
+            var duplicate = false;
+            try {
+                scheduler.release(active);
+            }
+            catch errors {
+                duplicate = true;
+            }
+            rinzu.testing.assertTrue(duplicate, "double settlement is rejected");
+        }
+        case Option.None: {
+            throw error(1, "missing first scheduler ticket");
+        }
+    }
+    other.close();
+}
+
+fn main() {
+    rinzu.testing.runCase("hot pane coalescing preserves every cold turn", hotPaneCoalescingPreservesEveryColdTurn);
+    rinzu.testing.runCase(
+        "capacity scoped tickets and close preserve physical lease",
+        capacityScopedTicketsAndClosePreservePhysicalLease
+    );
+}

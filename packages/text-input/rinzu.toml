@@ -1,5 +1,0 @@
-[package]
-name = "rinzu_terminal.text_input"
-kind = "sdk"
-language = "0.5"
-entry = "src/input.rinzu"

@@ -1,0 +1,8 @@
+import "outline-contrast.rinzu" as contrast;
+import "cell-render.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    testing.runCase("check outline contrast for every RGB cutoff", contrast.outlineContrastAllRgbCutoffs);
+    await testing.runAsyncCase("read back cell and text rendering at both backing scales", cases.cellRenderAcceptance);
+}

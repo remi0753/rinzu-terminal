@@ -1,0 +1,80 @@
+import rinzu.bytes;
+import rinzu.string;
+import "canvas.rinzu" as draw;
+import "glyphs.rinzu" as glyphs;
+
+type Mask = {
+    width: Int,
+    height: Int,
+    coverage: ByteArray
+};
+
+fn supports(scalar: Int) -> Bool {
+    return (scalar >= 0x2500 && scalar <= 0x259f)
+        || (scalar >= 0x2800 && scalar <= 0x28ff)
+        || (scalar >= 0xe0b0 && scalar <= 0xe0bf)
+        || scalar == 0xe0d2
+        || scalar == 0xe0d4;
+}
+
+/// Only one reviewed scalar in a plain narrow cell belongs to this rasterizer.
+fn scalar(text: String, columns: Int, preedit: Bool) -> Option<Int> {
+    if columns != 1 || preedit || rinzu.string.length(text) != 1 || rinzu.string.utf8ByteLength(text) != 3 {
+        return Option<Int>.None();
+    }
+    let encoded = rinzu.string.encodeUtf8(text);
+    var value = 0;
+    var index = 0;
+    while index < 3 {
+        switch rinzu.bytes.get(encoded, index) {
+            case Option.Some(byte): {
+                if index == 0 {
+                    value = Int(byte) % 16;
+                }
+                else {
+                    value = value * 64 + Int(byte) % 64;
+                }
+            }
+            case Option.None: {
+                throw error(1, "invalid terminal cell scalar");
+            }
+        }
+        index = index + 1;
+    }
+    if supports(value) {
+        return Option<Int>.Some(value: value);
+    }
+    return Option<Int>.None();
+}
+
+fn raster(scalar: Int, width: Int, height: Int, thickness: Int) throws(Error) -> Mask {
+    if !supports(scalar)
+        || width < 1
+        || width > 4096
+        || height < 1
+        || height > 4096
+        || thickness < 1
+        || thickness > width
+        || thickness > height {
+        throw error(1, "invalid terminal cell mask request");
+    }
+    if scalar >= 0x2800 && scalar <= 0x28ff {
+        return {
+            width = width,
+            height = height,
+            coverage = glyphs.brailleBytes(scalar, width, height)
+        };
+    }
+    let canvas = draw.create(width, height, thickness);
+    glyphs.paint(canvas, scalar);
+    return {
+        width = width,
+        height = height,
+        coverage = draw.bytes(canvas)
+    };
+}
+
+export Mask;
+export supports;
+export scalar;
+export raster;

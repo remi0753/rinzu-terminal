@@ -1,0 +1,74 @@
+import "../../../src/desktop/font-configuration.rinzu" as subject;
+import rinzu.json;
+import rinzu.list;
+import rinzu.process;
+import rinzu.string;
+import rinzu.testing;
+
+fn fontConfigurationSchemaBoundsAndAxisIdentity() throws(Error) {
+    let standard = subject.defaults();
+    rinzu.testing.assertTrue(subject.equal(subject.parse(""), standard), "an absent setting keeps the default font");
+    let value = subject.parse(
+        "{\"name\":\"Monaco\",\"size\":18.5,\"ligatures\":false,\"axes\":[{\"identifier\":2,\"value\":1.5},{\"identifier\":1,\"value\":-2}]}"
+    );
+    rinzu.testing.assertTrue(value.name == "Monaco" && value.size == 18.5 && !value.ligatures, "typed font settings");
+    rinzu.testing.assertTrue(
+        subject.equal(
+            value,
+            {
+                name = "Monaco",
+                size = 18.5,
+                ligatures = false,
+                axes = [{ identifier = 1, value = -2.0 }, { identifier = 2, value = 1.5 }]
+            }
+        ),
+        "variation identity is independent of input axis order"
+    );
+    for source in [
+        "{}",
+        "{\"name\":\"Monaco\",\"size\":0,\"ligatures\":true,\"axes\":[]}",
+        "{\"name\":\"\",\"size\":13,\"ligatures\":true,\"axes\":[]}",
+        "{\"name\":\"M\\u0000\",\"size\":13,\"ligatures\":true,\"axes\":[]}",
+        "{\"name\":\"M\",\"size\":513,\"ligatures\":true,\"axes\":[]}",
+        "{\"name\":\"M\",\"size\":13,\"ligatures\":true,\"axes\":[{\"identifier\":-1,\"value\":0}]}",
+        "{\"name\":\"M\",\"size\":13,\"ligatures\":true,\"axes\":[{\"identifier\":1,\"value\":0},{\"identifier\":1,\"value\":2}]}",
+        "{\"name\":\"M\",\"size\":13,\"ligatures\":true,\"axes\":[],\"extra\":1}"
+    ] {
+        var rejected = false;
+        try {
+            let invalid = subject.parse(source);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid font settings fail before acquisition");
+    }
+    var axes: List<subject.FontAxisSetting> = [];
+    var index = 0;
+    while index < 65 {
+        axes = rinzu.list.append(axes, { identifier = index, value = 0.0 });
+        index = index + 1;
+    }
+    var rejected = false;
+    try {
+        subject.validate(
+            {
+                name = "M",
+                size = 13.0,
+                ligatures = true,
+                axes = axes
+            }
+        );
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "axis count is bounded");
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "font configuration schema bounds and axis identity",
+        fontConfigurationSchemaBoundsAndAxisIdentity
+    );
+}

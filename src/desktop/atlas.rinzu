@@ -1,0 +1,356 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.macos as macos;
+import "../vt/support.rinzu" as util;
+import "geometry.rinzu" as geometry;
+
+fn zeros(length: Int) -> ByteArray {
+    var block = rinzu.bytes.from(b"\x00");
+    var remaining = length;
+    var parts: List<ByteArray> = [];
+    while remaining > 0 {
+        if remaining % 2 == 1 {
+            parts = rinzu.list.append(parts, block);
+        }
+        remaining = remaining / 2;
+        if remaining > 0 {
+            block = rinzu.bytes.concat(block, block);
+        }
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+fn components(colored: Bool) -> Int {
+    if colored {
+        return 4;
+    }
+    return 1;
+}
+
+fn bucket(extent: Int, page: Int) -> Int {
+    var size = 4;
+    while size < extent && size < page {
+        size = size * 2;
+    }
+    if size < extent {
+        return extent;
+    }
+    return size;
+}
+
+/// Pages contain one size class and one raster kind. Released slots are reused
+/// only by the cache owner after physical GPU settlement and frame unpinning.
+class AtlasPage {
+    const texture: macos.Texture,
+    const textureId: Int,
+    const width: Int,
+    const height: Int,
+    const slotWidth: Int,
+    const slotHeight: Int,
+    const colored: Bool,
+    private const released: util.Ring<Int>,
+    private next: Int,
+    live: Int,
+    closed: Bool
+
+    fn create(texture: macos.Texture, width: Int, height: Int, slotWidth: Int, slotHeight: Int, colored: Bool)
+        -> AtlasPage {
+        return AtlasPage(
+            texture: texture,
+            textureId: texture.identity(),
+            width: width,
+            height: height,
+            slotWidth: slotWidth,
+            slotHeight: slotHeight,
+            colored: colored,
+            released: util.Ring<Int>.create(width / slotWidth * (height / slotHeight)),
+            next: 0,
+            live: 0,
+            closed: false
+        );
+    }
+
+    fn acquire(self: AtlasPage, width: Int, height: Int) throws(Error) -> Option<AtlasRegion> {
+        if self.closed {
+            throw error(1, "terminal atlas page is closed");
+        }
+        var slot = self.next;
+        if self.released.count > 0 {
+            slot = self.released.at(0);
+            self.released.drop();
+        }
+        else {
+            if slot >= self.width / self.slotWidth * (self.height / self.slotHeight) {
+                return Option<AtlasRegion>.None();
+            }
+            self.next = self.next + 1;
+        }
+        self.live = self.live + 1;
+        return Option<AtlasRegion>.Some(value: AtlasRegion.create(self, slot, width, height));
+    }
+
+    fn close(self: AtlasPage) throws(Error) {
+        if !self.closed {
+            let retired = self.texture.destroy();
+            self.closed = true;
+            self.released.clear();
+        }
+    }
+
+    fn release(self: AtlasPage, slot: Int) throws(Error) {
+        if !self.closed {
+            if !self.released.push(slot) {
+                throw error(1, "terminal atlas free slot overflow");
+            }
+            self.live = self.live - 1;
+        }
+    }
+}
+
+class AtlasRegion {
+    const page: AtlasPage,
+    const slot: Int,
+    const width: Int,
+    const height: Int,
+    private const area: geometry.Pixels,
+    private active: Bool
+
+    fn create(page: AtlasPage, slot: Int, width: Int, height: Int) -> AtlasRegion {
+        return AtlasRegion(
+            page: page,
+            slot: slot,
+            width: width,
+            height: height,
+            area: {
+                x = slot % (page.width / page.slotWidth) * page.slotWidth + 1,
+                y = slot / (page.width / page.slotWidth) * page.slotHeight + 1,
+                width = width,
+                height = height
+            },
+            active: true
+        );
+    }
+
+    fn exists(region: Option<AtlasRegion>) -> Bool {
+        switch region {
+            case Option.Some(value): {
+                return true;
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    fn bounds(self: AtlasRegion) -> geometry.Pixels {
+        if !self.active || self.page.closed {
+            throw error(1, "terminal atlas region is retired");
+        }
+        return self.area;
+    }
+
+    fn pixels(self: AtlasRegion) -> macos.Scissor {
+        let area = self.bounds();
+        return macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height);
+    }
+
+    fn uv(self: AtlasRegion) -> macos.Rect {
+        if !self.active || self.page.closed {
+            throw error(1, "terminal atlas region is retired");
+        }
+        let pixels = self.bounds();
+        return macos.Rect(
+            x: Float(pixels.x) / Float(self.page.width),
+            y: Float(pixels.y) / Float(self.page.height),
+            width: Float(self.width) / Float(self.page.width),
+            height: Float(self.height) / Float(self.page.height)
+        );
+    }
+
+    fn release(self: AtlasRegion) throws(Error) {
+        if self.active {
+            self.page.release(self.slot);
+            self.active = false;
+        }
+    }
+}
+
+/// Terminal-owned placement and lifetime policy over generic SDK texture uploads.
+/// Coverage uses R8-backed Alpha8; native-color pages use straight sRGB RGBA8.
+class Atlas {
+    private const device: macos.Device,
+    private const pageSize: Int,
+    private const budget: Int,
+    private pages: List<AtlasPage>,
+    private closed: Bool,
+    bytes: Int,
+    uploads: Int,
+    reclaimed: Int
+
+    fn create(device: macos.Device, pageSize: Int, budget: Int) -> Atlas {
+        if pageSize < 8 || pageSize > 1024 || bucket(pageSize, 1024) != pageSize || budget < 1 || budget > 67108864 {
+            throw error(1, "invalid terminal atlas limits");
+        }
+        return Atlas(
+            device: device,
+            pageSize: pageSize,
+            budget: budget,
+            pages: [],
+            closed: false,
+            bytes: 0,
+            uploads: 0,
+            reclaimed: 0
+        );
+    }
+
+    fn pageBytes(self: Atlas, width: Int, height: Int, colored: Bool) -> Int {
+        if width < 1
+            || height < 1
+            || width > 4096
+            || height > 4096
+            || width * height > 16777216
+            || (colored && width * height * 4 > 4194304) {
+            throw error(1, "terminal glyph raster exceeds atlas limits");
+        }
+        return util.maximum(self.pageSize, bucket(width + 2, self.pageSize)) * util.maximum(
+            self.pageSize,
+            bucket(height + 2, self.pageSize)
+        ) * components(colored);
+    }
+
+    private fn reserve(self: Atlas, width: Int, height: Int, colored: Bool) throws(Error) -> Option<AtlasRegion> {
+        let needed = self.pageBytes(width, height, colored);
+        let slotWidth = bucket(width + 2, self.pageSize);
+        let slotHeight = bucket(height + 2, self.pageSize);
+        for page in self.pages {
+            if page.slotWidth == slotWidth && page.slotHeight == slotHeight && page.colored == colored {
+                let region = page.acquire(width, height);
+                if AtlasRegion.exists(region) {
+                    return region;
+                }
+            }
+        }
+        if needed > self.budget {
+            return Option<AtlasRegion>.None();
+        }
+        if self.bytes + needed > self.budget {
+            for page in self.pages {
+                if page.live == 0 && self.bytes + needed > self.budget {
+                    page.close();
+                    self.bytes = self.bytes - page.width * page.height * components(page.colored);
+                    self.reclaimed = self.reclaimed + 1;
+                }
+            }
+            self.pages = rinzu.list.filter(
+                self.pages,
+                fn (page: AtlasPage) -> Bool {
+                    return !page.closed;
+                }
+            );
+        }
+        if self.bytes + needed > self.budget {
+            return Option<AtlasRegion>.None();
+        }
+        let pageWidth = util.maximum(self.pageSize, slotWidth);
+        let pageHeight = util.maximum(self.pageSize, slotHeight);
+        var format = macos.pixelAlpha8;
+        if colored {
+            format = macos.pixelRGBA8Srgb;
+        }
+        let texture = self.device.texture2D(pageWidth, pageHeight, format, macos.textureSampled);
+        var retained = false;
+        try {
+            let page = AtlasPage.create(texture, pageWidth, pageHeight, slotWidth, slotHeight, colored);
+            self.pages = rinzu.list.append(self.pages, page);
+            self.bytes = self.bytes + needed;
+            retained = true;
+            return page.acquire(width, height);
+        }
+        finally {
+            if !retained {
+                let retired = texture.destroy();
+            }
+        }
+    }
+
+    fn upload(self: Atlas, width: Int, height: Int, colored: Bool, pixels: ByteArray) throws(Error) -> Option<
+        AtlasRegion
+    > {
+        if self.closed {
+            throw error(1, "terminal atlas is closed");
+        }
+        let needed = self.pageBytes(width, height, colored);
+        if rinzu.bytes.length(pixels) != width * height * components(colored) {
+            throw error(1, "invalid terminal atlas pixel length");
+        }
+        switch self.reserve(width, height, colored) {
+            case Option.None: {
+                return Option<AtlasRegion>.None();
+            }
+            case Option.Some(region): {
+                var retained = false;
+                try {
+                    let stride = components(colored);
+                    let border = zeros((width + 2) * stride);
+                    let clear = zeros(stride);
+                    var rows: List<ByteArray> = [border];
+                    var y = 0;
+                    while y < height {
+                        rows = rinzu.list.append(
+                            rows,
+                            rinzu.bytes.concatAll(
+                                [clear, util.bytes(pixels, y * width * stride, (y + 1) * width * stride), clear]
+                            )
+                        );
+                        y = y + 1;
+                    }
+                    rows = rinzu.list.append(rows, border);
+                    let area = region.pixels();
+                    let uploaded = region.page.texture.write(
+                        macos.Scissor(x: area.x - 1, y: area.y - 1, width: width + 2, height: height + 2),
+                        (width + 2) * stride,
+                        rinzu.bytes.concatAll(rows)
+                    );
+                    self.uploads = self.uploads + 1;
+                    retained = true;
+                    return Option<AtlasRegion>.Some(value: region);
+                }
+                finally {
+                    if !retained {
+                        region.release();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A one-byte read is a non-mutating public SDK GPU-lease check.
+    fn assertSettled(self: Atlas) throws(Error) {
+        if self.closed {
+            throw error(1, "terminal atlas is closed");
+        }
+        for page in self.pages {
+            let checked = page.texture.readChannel(macos.Scissor(x: 0, y: 0, width: 1, height: 1), 0);
+        }
+    }
+
+    fn reset(self: Atlas) throws(Error) {
+        for page in self.pages {
+            page.close();
+        }
+        self.pages = [];
+        self.bytes = 0;
+    }
+
+    fn close(self: Atlas) throws(Error) {
+        if !self.closed {
+            self.reset();
+            self.closed = true;
+        }
+    }
+}
+
+export Atlas;
+export AtlasPage;
+export AtlasRegion;
+export zeros;

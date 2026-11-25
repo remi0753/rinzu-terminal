@@ -1,0 +1,701 @@
+import "../../../src/vt/vt.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.error;
+import rinzu.string;
+import "../../../src/vt/config.rinzu" as settings;
+import "../../../src/vt/frame.rinzu" as painting;
+import "../../../src/vt/parser.rinzu" as parsing;
+import "../../../src/vt/reflow.rinzu" as reflow;
+import "../../../src/vt/state.rinzu" as model;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/vt/view.rinzu" as view;
+import rinzu.testing;
+
+fn selectionSnapshotCopyWideGraphemeAndLogicalAnchors() throws(Error) {
+    let core = subject.Terminal.create(3, 8);
+    try {
+        core.feed(rinzu.string.encodeUtf8("a日e\u{301}👩‍💻b"));
+        let wide = core.selection(0, 2, 0, 2);
+        rinzu.testing.assertTrue(
+            wide.range.startColumn == 1
+                && wide.range.endColumn == 2
+                && wide.range.startOffset == 1
+                && wide.range.endOffset == 1,
+            "a continuation endpoint selects the whole wide cell and its anchor"
+        );
+        rinzu.testing.assertEqual<ByteArray>(core.copy(0, 2, 0, 2), rinzu.string.encodeUtf8("日"), "wide copy");
+        let reverse = core.selection(0, 5, 0, 1);
+        rinzu.testing.assertTrue(
+            reverse.range.startColumn == 1
+                && reverse.range.endColumn == 5
+                && reverse.range.startOffset == 1
+                && reverse.range.endOffset == 3,
+            "backwards endpoints normalize to whole graphemes"
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            core.copy(0, 5, 0, 1),
+            rinzu.string.encodeUtf8("日e\u{301}👩‍💻"),
+            "selection and copy share endpoints"
+        );
+        for column in [-1, 8] {
+            var rejected = false;
+            try {
+                let invalid = core.selection(0, column, 0, 0);
+            }
+            catch errors {
+                rejected = true;
+            }
+            rinzu.testing.assertTrue(rejected, "invalid selection columns are rejected");
+        }
+        var badRow = false;
+        try {
+            let invalidRow = core.selection(3, 0, 0, 0);
+        }
+        catch errors {
+            badRow = true;
+        }
+        rinzu.testing.assertTrue(badRow, "selection rows are document coordinates");
+        let before = core.frame();
+        rinzu.testing.assertTrue(
+            before.generation == wide.generation && before.revision == wide.revision,
+            "selection queries do not mutate the source epoch"
+        );
+        core.resize(2, 4);
+        let after = core.frame();
+        rinzu.testing.assertTrue(
+            after.generation != wide.generation && wide.columns == 8,
+            "owned source survives resize"
+        );
+    }
+    finally {
+        core.close();
+    }
+    let wrapped = subject.Terminal.create(2, 4);
+    try {
+        wrapped.feed(rinzu.bytes.from(b"abcdef"));
+        let range = wrapped.selection(1, 1, 0, 2);
+        rinzu.testing.assertTrue(
+            range.range.startId == range.range.endId && range.range.startOffset == 2 && range.range.endOffset == 5,
+            "soft-wrapped rows share logical grapheme anchors"
+        );
+        rinzu.testing.assertEqual<ByteArray>(wrapped.copy(1, 1, 0, 2), rinzu.bytes.from(b"cdef"), "soft wrap copy");
+        wrapped.feed(rinzu.bytes.from(b"\r\ngh\r\nij"));
+        let history = wrapped.selection(0, 0, 0, 3);
+        rinzu.testing.assertTrue(history.rows > 2 && history.range.startRow == 0, "history remains selectable");
+        rinzu.testing.assertEqual<ByteArray>(wrapped.copy(0, 0, 0, 3), rinzu.bytes.from(b"abcd"), "history copy");
+    }
+    finally {
+        wrapped.close();
+    }
+}
+
+fn searchSnapshotRangesSourceAndViewport() throws(Error) {
+    let core = subject.Terminal.create(2, 4);
+    try {
+        core.feed(rinzu.string.encodeUtf8("a日b"));
+        let source = core.search(rinzu.string.encodeUtf8("日"));
+        let frame = core.frame();
+        let first = util.get(source.matches, 0);
+        rinzu.testing.assertTrue(
+            source.generation == frame.generation
+                && source.revision == frame.revision
+                && source.columns == 4
+                && source.rows == 2
+                && !source.limitReached
+                && frame.firstRow == 0,
+            "typed results bind the current document and frame"
+        );
+        rinzu.testing.assertTrue(
+            first.startRow == 0
+                && first.startColumn == 1
+                && first.endRow == 0
+                && first.endColumn == 1
+                && first.startOffset == 1
+                && first.endOffset == 1,
+            "wide matches retain inclusive lead-column and grapheme anchors"
+        );
+        let wire = core.find(rinzu.string.encodeUtf8("日"));
+        let expected = rinzu.string.encodeUtf8(f"[[0,1,0,1,{first.startId},1,{first.endId},1]]");
+        rinzu.testing.assertEqual<ByteArray>(wire, expected, "legacy search wire bytes retain their contract");
+        core.feed(rinzu.bytes.from(b"\r\ntwo\r\nhit"));
+        let history = core.search(rinzu.bytes.from(b"a"));
+        let visible = core.frame();
+        rinzu.testing.assertTrue(
+            visible.firstRow > 0 && rinzu.list.length(history.matches) == 1,
+            "typed search includes history outside the viewport"
+        );
+        let back = core.scrollViewport(1);
+        let scrolled = core.frame();
+        rinzu.testing.assertTrue(
+            scrolled.firstRow == visible.firstRow - 1
+                && scrolled.generation == history.generation
+                && scrolled.revision == history.revision,
+            "viewport movement preserves a current content snapshot"
+        );
+        core.feed(rinzu.bytes.from(b"!"));
+        let edited = core.frame();
+        rinzu.testing.assertTrue(edited.revision != history.revision, "edits invalidate a retained search result");
+    }
+    finally {
+        core.close();
+    }
+    let dense = subject.Terminal.create(3, 128);
+    try {
+        var parts: List<ByteArray> = [];
+        var index = 0;
+        while index < 300 {
+            parts = rinzu.list.append(parts, rinzu.bytes.from(b"a"));
+            index = index + 1;
+        }
+        dense.feed(rinzu.bytes.concatAll(parts));
+        let limited = dense.search(rinzu.bytes.from(b"a"));
+        rinzu.testing.assertTrue(
+            rinzu.list.length(limited.matches) == 256 && limited.limitReached,
+            "typed result storage stops at the existing 256-match bound"
+        );
+    }
+    finally {
+        dense.close();
+    }
+}
+
+fn resizePreservesTheInsertionPointAfterAFilledLine() {
+    for output in ["ABCD", "AB日"] {
+        let terminal = subject.Terminal.create(2, 4);
+        try {
+            terminal.feed(rinzu.string.encodeUtf8(output));
+            terminal.resize(2, 6);
+            terminal.feed(rinzu.bytes.from(b"E"));
+            rinzu.testing.assertEqual<String>(
+                terminal.visibleText(),
+                f"{output}E\n",
+                "widening preserves the last cell"
+            );
+        }
+        finally {
+            terminal.close();
+        }
+    }
+    let terminal = subject.Terminal.create(2, 4);
+    try {
+        terminal.feed(rinzu.string.encodeUtf8("AB日"));
+        terminal.resize(3, 4);
+        terminal.feed(rinzu.bytes.from(b"E"));
+        rinzu.testing.assertEqual<String>(terminal.visibleText(), "AB日\nE\n", "height-only resize keeps pending wrap");
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn heightResizeDoesNotScrollMultilinePromptIntoHistory() {
+    let terminal = subject.Terminal.create(24, 40);
+    try {
+        terminal.feed(rinzu.bytes.from(b"previous output\r\nuser@host\r\n$ "));
+        let original = terminal.visibleText();
+        for rows in [8, 24, 6, 24] {
+            terminal.resize(rows, 40);
+            // zsh moves up a row and redraws its two-line prompt after SIGWINCH.
+            terminal.feed(rinzu.bytes.from(b"\r\r\x1b[A\x1b[0m\x1b[Juser@host\r\n$ "));
+            let frame = terminal.frame();
+            rinzu.testing.assertTrue(
+                frame.firstRow == 0 && frame.cursor.row == 2,
+                "height resize keeps the prompt together"
+            );
+            if rows == 24 {
+                rinzu.testing.assertEqual<String>(
+                    terminal.visibleText(),
+                    original,
+                    "redrawing keeps one copy of the prompt"
+                );
+            }
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn pixelResizeReportsOnceWithoutReflow() {
+    let terminal = subject.Terminal.create(2, 4);
+    try {
+        terminal.resizeViewport(2, 4, 32, 32);
+        terminal.feed(rinzu.bytes.from(b"\x1b[?2048h"));
+        terminal.acknowledgeReply();
+        let before = terminal.frame();
+        terminal.resizeViewport(2, 4, 64, 64);
+        let after = terminal.frame();
+        rinzu.testing.assertEqual<Int>(before.generation, after.generation, "pixel-only resize keeps the grid");
+        rinzu.testing.assertEqual<ByteArray>(
+            terminal.reply(),
+            rinzu.bytes.from(b"\x1b[48;2;4;64;64t"),
+            "pixel-only changes send the actual size"
+        );
+        terminal.acknowledgeReply();
+        terminal.resizeViewport(2, 4, 64, 64);
+        rinzu.testing.assertEqual<Int>(rinzu.bytes.length(terminal.reply()), 0, "unchanged geometry emits nothing");
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn terminalVersionUsesProductIdentity() {
+    let terminal = subject.Terminal.create(2, 4);
+    try {
+        terminal.identify("Rinzu Terminal(1.2.3)");
+        terminal.feed(rinzu.bytes.from(b"\x1b[>q"));
+        rinzu.testing.assertEqual<ByteArray>(
+            terminal.reply(),
+            rinzu.bytes.from(b"\x1bP>|Rinzu Terminal(1.2.3)\x1b\\"),
+            "terminal names its product"
+        );
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn frameDetachesWideCellsAndCursor() {
+    let terminal = subject.Terminal.create(2, 5);
+    try {
+        terminal.feed(rinzu.string.encodeUtf8("日ae\u{301}\u{1b}[1;2H"));
+        let frame = terminal.frame();
+        rinzu.testing.assertEqual<Int>(frame.bell, 0, "initial immutable frame has no bell");
+        let row = util.get(frame.rows, 0);
+        let cell = util.get(row.cells, 0);
+        let ascii = util.get(row.cells, 1);
+        let combined = util.get(row.cells, 2);
+        rinzu.testing.assertTrue(cell.column == 0 && cell.columns == 2 && cell.text == "日", "wide frame cell");
+        rinzu.testing.assertEqual<String>(ascii.text, "a", "printable ASCII frame cell");
+        rinzu.testing.assertEqual<String>(combined.text, "e\u{301}", "ASCII base retains its grapheme");
+        rinzu.testing.assertTrue(frame.cursor.column == 0 && frame.cursor.columns == 2, "cursor covers its wide cell");
+        terminal.feed(rinzu.string.encodeUtf8("X\r\nnext\r\nscroll"));
+        terminal.feed(rinzu.bytes.from(b"\x07\x1b]2;title\x07\x07"));
+        let ringing = terminal.frame();
+        rinzu.testing.assertEqual<Int>(ringing.bell, 2, "BEL controls advance presentation; OSC terminators do not");
+        terminal.resize(3, 4);
+        terminal.close();
+        let retained = util.get(row.cells, 0);
+        rinzu.testing.assertEqual<String>(retained.text, "日", "retained frame changed after mutation and close");
+        rinzu.testing.assertEqual<Int>(frame.columns, 5, "retained frame dimensions changed");
+        rinzu.testing.assertEqual<Int>(frame.bell, 0, "retained frame bell generation changed");
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn frameResolvesPaletteDefaultsAndReverse() {
+    let terminal = subject.Terminal.create(1, 5);
+    try {
+        let colors = "\u{1b}]4;1;#102030\u{7}\u{1b}]10;#112233\u{7}\u{1b}]11;#040506\u{7}";
+        terminal.feed(rinzu.string.encodeUtf8(f"{colors}\u{1b}[38;2;1;2;3;48;5;1mA\u{1b}[7mB\u{1b}[0mC"));
+        let frame = terminal.frame();
+        let row = util.get(frame.rows, 0);
+        let first = util.get(row.cells, 0);
+        let inverse = util.get(row.cells, 1);
+        let normal = util.get(row.cells, 2);
+        rinzu.testing.assertEqual<Int>(frame.foreground, 0x112233, "overlay default foreground is resolved");
+        rinzu.testing.assertTrue(
+            first.foreground == 0x010203 && first.background == 0x102030,
+            "RGB and palette frame colors"
+        );
+        rinzu.testing.assertTrue(
+            inverse.foreground == 0x102030 && inverse.background == 0x010203,
+            "inverse frame colors"
+        );
+        rinzu.testing.assertTrue(
+            normal.foreground == 0x112233 && normal.background == 0x040506,
+            "default frame colors"
+        );
+        terminal.feed(rinzu.string.encodeUtf8("\u{1b}[?5h"));
+        let reversed = terminal.frame();
+        let changed = util.get(reversed.rows, 0);
+        let changedFirst = util.get(changed.cells, 0);
+        let changedInverse = util.get(changed.cells, 1);
+        rinzu.testing.assertEqual<Int>(
+            reversed.generation,
+            frame.generation + 1,
+            "global reverse changes the resolved-color epoch"
+        );
+        rinzu.testing.assertEqual<Int>(changed.revision, row.revision, "reverse does not mutate stored row content");
+        rinzu.testing.assertEqual<Int>(reversed.background, 0x112233, "reverse default background");
+        rinzu.testing.assertEqual<Int>(reversed.foreground, 0x040506, "reverse overlay foreground");
+        rinzu.testing.assertEqual<Int>(changedFirst.foreground, 0x102030, "global reverse applies to regular cells");
+        rinzu.testing.assertEqual<Int>(changedInverse.foreground, 0x010203, "global reverse cancels cell inverse");
+        rinzu.testing.assertEqual<Int>(frame.background, 0x040506, "old frame colors changed");
+        terminal.feed(rinzu.bytes.from(b"\x1b[?5h"));
+        let repeatedReverse = terminal.frame();
+        rinzu.testing.assertEqual<Int>(
+            repeatedReverse.generation,
+            reversed.generation,
+            "repeating reverse mode is not damage"
+        );
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn frameTracksViewportAndAlternateScreen() {
+    let terminal = subject.Terminal.create(2, 4);
+    try {
+        terminal.feed(rinzu.string.encodeUtf8("one\r\ntwo\r\ntri"));
+        let back = terminal.scrollViewport(1);
+        let frame = terminal.frame();
+        rinzu.testing.assertTrue(
+            back == 1 && !frame.cursor.visible && !frame.cursor.onscreen,
+            "history viewport hides the live cursor"
+        );
+        rinzu.testing.assertEqual<String>(firstPaintText(frame), "o", "history frame row");
+        terminal.feed(rinzu.string.encodeUtf8("\u{1b}[?1049hQ"));
+        let alternate = terminal.frame();
+        rinzu.testing.assertTrue(alternate.cursor.visible, "alternate frame cursor is independent of history viewport");
+        rinzu.testing.assertEqual<String>(firstPaintText(alternate), "Q", "alternate frame row");
+        terminal.feed(rinzu.bytes.from(b"\x1b[?25l"));
+        let hidden = terminal.frame();
+        rinzu.testing.assertTrue(
+            !hidden.cursor.visible && hidden.cursor.onscreen,
+            "TUI cursor visibility does not hide its input position"
+        );
+        terminal.resize(3, 3);
+        let resized = terminal.frame();
+        rinzu.testing.assertEqual<Int>(resized.columns, 3, "resized frame columns");
+        rinzu.testing.assertEqual<String>(firstPaintText(frame), "o", "retained history frame changed");
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn firstPaintText(frame: painting.Frame) -> String {
+    let row = util.get(frame.rows, 0);
+    let cell = util.get(row.cells, 0);
+    return cell.text;
+}
+
+fn assertFreshFrame(terminal: subject.Terminal, state: model.State) {
+    let cached = terminal.frame();
+    state.primary.refreshOffsets();
+    state.alternate.refreshOffsets();
+    let fresh = painting.snapshot(state);
+    rinzu.testing.assertTrue(
+        cached.generation == fresh.generation
+            && cached.revision == fresh.revision
+            && cached.columns == fresh.columns
+            && cached.firstRow == fresh.firstRow
+            && cached.background == fresh.background
+            && cached.foreground == fresh.foreground
+            && cached.cursor == fresh.cursor
+            && cached.bell == fresh.bell
+            && cached.synchronized == fresh.synchronized,
+        "cached viewport metadata equals a fresh independent projection"
+    );
+    var index = 0;
+    for row in cached.rows {
+        let expected: painting.PaintRow = util.get(fresh.rows, index);
+        rinzu.testing.assertTrue(
+            row.id == expected.id
+                && row.offset == expected.offset
+                && row.revision == expected.revision
+                && row.cells == expected.cells,
+            "cached row colors, graphemes and logical coordinates equal a fresh projection"
+        );
+        index = index + 1;
+    }
+}
+
+fn cachedFrameMatchesFreshScrollMutationColorResizeAndReset() {
+    let terminal = subject.Terminal.create(4, 9);
+    let state = model.State.create(settings.Config.standard(4, 9));
+    let parser = parsing.Parser.create(state);
+    try {
+        for text in ["one 日", "e\u{301}👩‍💻", "\u{1b}[31;44mred", "\u{1b}[0mlast", "wrap line longer than grid"] {
+            let data = rinzu.string.encodeUtf8(f"{text}\r\n");
+            terminal.feed(data);
+            parser.feed(data);
+            assertFreshFrame(terminal, state);
+        }
+        let original = terminal.frame();
+        let originalRow = util.get(original.rows, 0);
+        let originalCells = originalRow.cells;
+        for back in [1, 2, 1, 0, 3, 0] {
+            let moved = terminal.scrollViewport(back);
+            state.history.viewport = moved;
+            assertFreshFrame(terminal, state);
+        }
+        for command in [
+            "\u{1b}[2;2HX",
+            "\u{1b}]4;1;#20a0b0\u{7}",
+            "\u{1b}]10;#fedcba\u{7}",
+            "\u{1b}[?5h",
+            "\u{1b}[?5l",
+            "\u{1b}[?1049hALT",
+            "\u{1b}[?1049l",
+            "\u{1b}[?25l\u{1b}[?2026h\u{7}",
+            "\u{1b}[?2026l"
+        ] {
+            let data = rinzu.string.encodeUtf8(command);
+            terminal.feed(data);
+            parser.feed(data);
+            assertFreshFrame(terminal, state);
+        }
+        terminal.feed(rinzu.bytes.from(b"\x1bc"));
+        parser.feed(rinzu.bytes.from(b"\x1bc"));
+        assertFreshFrame(terminal, state);
+        terminal.resize(3, 7);
+        let resized = terminal.frame();
+        rinzu.testing.assertTrue(
+            resized.columns == 7 && rinzu.list.length(resized.rows) == 3,
+            "resized cache follows the current grid"
+        );
+        terminal.close();
+        rinzu.testing.assertEqual<List<painting.PaintCell>>(
+            originalRow.cells,
+            originalCells,
+            "cached frames remain immutable after close"
+        );
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn asciiRunsMatchBytewiseVtState() throws(Error) {
+    for text in [
+        "\u{600}abcdefghijklmnopqrs\u{301}日😀\r\nmore printable ASCII",
+        "日😀日😀日\u{1b}[1;2Habcdefgh\u{1b}[2;1H日😀\u{1b}[2;1Habcdefghi",
+        "\u{1b}[?69h\u{1b}[2;8sabcdefghijklmnopqrstu\u{1b}[?7lmore text without wrap",
+        "\u{1b}[4h\u{1b}[31;44mabcdefghij\u{1b}[4l\u{1b}(0lqqqqqqqqqk\u{1b}(Babcdefghij",
+        "\u{1b}]133;A\u{7}\u{1b}[1\"qprotected text across rows\u{1b}]8;;https://example.com\u{7}hyperlink text"
+    ] {
+        let grouped = subject.Terminal.create(3, 10);
+        let bytewise = subject.Terminal.create(3, 10);
+        try {
+            let bytes = rinzu.string.encodeUtf8(text);
+            grouped.feed(bytes);
+            var index = 0;
+            while index < rinzu.bytes.length(bytes) {
+                bytewise.feed(rinzu.bytes.from([CUInt8(util.byte(bytes, index))]));
+                index = index + 1;
+            }
+            grouped.finish();
+            bytewise.finish();
+            rinzu.testing.assertEqual<ByteArray>(grouped.snapshot(), bytewise.snapshot(), text);
+        }
+        finally {
+            grouped.close();
+            bytewise.close();
+        }
+    }
+}
+
+fn fullWidthScrollPreservesPaintRevisionAndMarksWireDamage() throws(Error) {
+    let state = model.State.create(settings.Config.standard(3, 12));
+    let parser = parsing.Parser.create(state);
+    parser.feed(rinzu.bytes.from(b"one\r\ntwo\r\nthree"));
+    let before = painting.snapshot(state);
+    let moved = util.get(before.rows, 1);
+    parser.feed(rinzu.bytes.from(b"\r\n"));
+    let after = painting.cachedSnapshot(state, Option<painting.Frame>.Some(value: before));
+    let first = util.get(after.rows, 0);
+    let screen = state.screen();
+    let firstStorage = screen.row(0);
+    rinzu.testing.assertTrue(
+        after.firstRow == before.firstRow + 1
+            && first.id == moved.id
+            && first.revision == moved.revision
+            && first.cells == moved.cells,
+        "moving a whole row preserves its paint content"
+    );
+    rinzu.testing.assertTrue(firstStorage.revision > before.revision, "wire damage includes the destination row");
+}
+
+fn inputModesClipboardOptInAndRequestGenerations() {
+    let terminal = subject.Terminal.create(2, 8);
+    try {
+        let initial = terminal.inputModes();
+        rinzu.testing.assertTrue(
+            initial.kitty == 0 && initial.mouse == 0 && !initial.bracketedPaste,
+            "input starts in legacy mode"
+        );
+        terminal.feed(
+            rinzu.bytes.from(b"\x1b[?1h\x1b=\x1b[>31u\x1b[>4;2m\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?2004h")
+        );
+        let mode = terminal.inputModes();
+        rinzu.testing.assertTrue(
+            mode.applicationCursor
+                && mode.keypad
+                && mode.kitty == 31
+                && mode.modifyOtherKeys == 2
+                && mode.mouse == 1003
+                && mode.mouseEncoding == 1006
+                && mode.focus
+                && mode.bracketedPaste,
+            "parser state drives every input protocol"
+        );
+        terminal.feed(rinzu.bytes.from(b"\x1b[?1049h"));
+        let alternate = terminal.inputModes();
+        rinzu.testing.assertTrue(
+            alternate.alternate && alternate.kitty == 0 && alternate.generation != mode.generation,
+            "alternate keyboard stack has its own flags"
+        );
+        terminal.feed(rinzu.bytes.from(b"\x1b[?1049l"));
+        terminal.captureInputRequests(true);
+        terminal.feed(rinzu.bytes.from(b"\x1b]52;c;SGk=\x07\x1b]52;c;?\x1b\\"));
+        rinzu.testing.assertTrue(
+            rinzu.bytes.length(terminal.reply()) == 0,
+            "interactive clipboard query waits for application permission"
+        );
+        let before = terminal.inputModes();
+        switch terminal.request() {
+            case Option.Some(request): {
+                rinzu.testing.assertTrue(
+                    request.generation == before.generation
+                        && request.bytes == rinzu.bytes.from(b"\x01\x01\x00\x00\x34c;SGk="),
+                    "owned bounded write data and captured reset generation"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "missing clipboard request");
+            }
+        }
+        terminal.feed(rinzu.bytes.from(b"\x1bc"));
+        let reset = terminal.inputModes();
+        switch terminal.request() {
+            case Option.Some(request): {
+                rinzu.testing.assertTrue(
+                    request.generation != reset.generation,
+                    "queued request never adopts the next reset generation"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "reset preserves already queued request identity");
+            }
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn logicalAnchorOffsetsFollowErasedSoftWrappedCells() throws(Error) {
+    let core = subject.Terminal.create(2, 4);
+    try {
+        core.feed(rinzu.bytes.from(b"ABCDE"));
+        let before = core.frame();
+        let beforeRow = util.get(before.rows, 1);
+        rinzu.testing.assertEqual<Int>(beforeRow.offset, 4, "wrapped row begins after four cells");
+        core.feed(rinzu.bytes.from(b"\x1b[H\x1b[J"));
+        let cleared = core.frame();
+        let clearedRow = util.get(cleared.rows, 1);
+        rinzu.testing.assertEqual<Int>(clearedRow.offset, 1, "erased cells no longer extend the logical line");
+        core.feed(rinzu.bytes.from(b"\x1b[2;1H\n"));
+        let scrolled = core.frame();
+        let scrolledRow = util.get(scrolled.rows, 0);
+        rinzu.testing.assertEqual<Int>(scrolledRow.offset, 1, "history capture retains the logical offset at eviction");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn invalidProgressResetDoesNotEnterDesktopRequests() {
+    let terminal = subject.Terminal.create(2, 8);
+    try {
+        terminal.feed(rinzu.bytes.from(b"\x1b]9;4;0;0\x1b\\"));
+        let invalid = terminal.stats();
+        rinzu.testing.assertTrue(
+            invalid.unsupportedSequences == 1 && terminal.request() == Option<model.ProtocolRequest>.None(),
+            "Neovim progress reset with a forbidden percent is counted and has no request"
+        );
+        terminal.feed(rinzu.bytes.from(b"\x1b]9;4;0\x1b\\"));
+        let valid = terminal.stats();
+        switch terminal.request() {
+            case Option.Some(request): {
+                rinzu.testing.assertTrue(
+                    valid.unsupportedSequences == 1,
+                    "valid reset remains a bounded deferred signal"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "missing valid progress reset request");
+            }
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn displayedHistoryCopyPreservesConcealmentBudgetAndSource() {
+    let terminal = subject.Terminal.create(2, 8);
+    try {
+        terminal.feed(rinzu.bytes.from(b"\x1b[8m\xe6\x97\xa5\xf0\x9f\x98\x80\x1b[0mX\r\nsecond\r\nthird"));
+        let selection = terminal.selection(0, 0, 0, 4);
+        rinzu.testing.assertTrue(
+            terminal.copyPresented(selection, 5) == Option<ByteArray>.Some(value: rinzu.bytes.from(b"    X")),
+            "history copy exposes concealed wide cells as displayed spaces"
+        );
+        rinzu.testing.assertTrue(
+            terminal.copyPresented(selection, 4) == Option<ByteArray>.None(),
+            "copy is rejected before exceeding its byte budget"
+        );
+        terminal.feed(rinzu.bytes.from(b"!"));
+        rinzu.testing.assertTrue(
+            terminal.copyPresented(selection, 1024) == Option<ByteArray>.None(),
+            "old logical anchors cannot read a newer document"
+        );
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "selection snapshot copy wide grapheme and logical anchors",
+        selectionSnapshotCopyWideGraphemeAndLogicalAnchors
+    );
+    rinzu.testing.runCase("search snapshot ranges source and viewport", searchSnapshotRangesSourceAndViewport);
+    rinzu.testing.runCase(
+        "resize preserves the insertion point after a filled line",
+        resizePreservesTheInsertionPointAfterAFilledLine
+    );
+    rinzu.testing.runCase(
+        "height resize does not scroll multiline prompt into history",
+        heightResizeDoesNotScrollMultilinePromptIntoHistory
+    );
+    rinzu.testing.runCase("pixel resize reports once without reflow", pixelResizeReportsOnceWithoutReflow);
+    rinzu.testing.runCase("terminal version uses product identity", terminalVersionUsesProductIdentity);
+    rinzu.testing.runCase("frame detaches wide cells and cursor", frameDetachesWideCellsAndCursor);
+    rinzu.testing.runCase("frame resolves palette defaults and reverse", frameResolvesPaletteDefaultsAndReverse);
+    rinzu.testing.runCase("frame tracks viewport and alternate screen", frameTracksViewportAndAlternateScreen);
+    rinzu.testing.runCase(
+        "cached frame matches fresh scroll mutation color resize and reset",
+        cachedFrameMatchesFreshScrollMutationColorResizeAndReset
+    );
+    rinzu.testing.runCase("ascii runs match bytewise VT state", asciiRunsMatchBytewiseVtState);
+    rinzu.testing.runCase(
+        "full width scroll preserves paint revision and marks wire damage",
+        fullWidthScrollPreservesPaintRevisionAndMarksWireDamage
+    );
+    rinzu.testing.runCase(
+        "input modes clipboard opt in and request generations",
+        inputModesClipboardOptInAndRequestGenerations
+    );
+    rinzu.testing.runCase(
+        "logical anchor offsets follow erased soft wrapped cells",
+        logicalAnchorOffsetsFollowErasedSoftWrappedCells
+    );
+    rinzu.testing.runCase(
+        "invalid progress reset does not enter desktop requests",
+        invalidProgressResetDoesNotEnterDesktopRequests
+    );
+    rinzu.testing.runCase(
+        "displayed history copy preserves concealment budget and source",
+        displayedHistoryCopyPreservesConcealmentBudgetAndSource
+    );
+}

@@ -1,0 +1,38 @@
+import "renderer.rinzu" as renderer;
+import rinzu.testing;
+
+async fn main() {
+    await rinzu.testing.runAsyncCase(
+        "retained damage readback rows overlays retry and cleanup",
+        renderer.retainedDamageReadbackRowsOverlaysRetryAndCleanup
+    );
+    await rinzu.testing.runAsyncCase(
+        "search overlay readback reuse publication and cleanup",
+        renderer.searchOverlayReadbackReusePublicationAndCleanup
+    );
+    await rinzu.testing.runAsyncCase(
+        "selection overlay readback composition and cleanup",
+        renderer.selectionOverlayReadbackCompositionAndCleanup
+    );
+    await rinzu.testing.runAsyncCase(
+        "search outline readback merge contrast clip and cleanup",
+        renderer.searchOutlineReadbackMergeContrastClipAndCleanup
+    );
+    await rinzu.testing.runAsyncCase(
+        "preedit readback occlusion coretext sync and cleanup",
+        renderer.preeditReadbackOcclusionCoretextSyncAndCleanup
+    );
+    await rinzu.testing.runAsyncCase(
+        "font configuration live pixels axes rollback and cleanup",
+        renderer.fontConfigurationLivePixelsAxesRollbackAndCleanup
+    );
+    await rinzu.testing.runAsyncCase(
+        "renderer font style readback and cleanup",
+        renderer.rendererFontStyleReadbackAndCleanup
+    );
+    await rinzu.testing.runAsyncCase(
+        "renderer decoration readback and cleanup",
+        renderer.rendererDecorationReadbackAndCleanup
+    );
+    await rinzu.testing.runAsyncCase("renderer offscreen and cleanup", renderer.rendererOffscreenAndCleanup);
+}

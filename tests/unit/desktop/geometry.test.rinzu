@@ -1,0 +1,120 @@
+import "../../../src/desktop/geometry.rinzu" as subject;
+import rinzu.list;
+import rinzu.testing;
+
+fn pixelRoundingAtIntegerHalfAndExtentBoundaries() {
+    var whole = 0;
+    while whole < 65535 {
+        let value = Float(whole);
+        rinzu.testing.assertEqual<Int>(subject.ceiling(value), whole, "integral extent");
+        rinzu.testing.assertEqual<Int>(
+            subject.ceiling(value + 0.00000000001),
+            whole + 1,
+            "extent just above an integer"
+        );
+        rinzu.testing.assertEqual<Int>(
+            subject.ceiling(value + 0.99999999999),
+            whole + 1,
+            "extent just below an integer"
+        );
+        rinzu.testing.assertEqual<Int>(subject.pixel(value + 0.49999999999), whole, "pixel just below a half");
+        rinzu.testing.assertEqual<Int>(subject.pixel(value + 0.5), whole + 1, "positive half pixel");
+        rinzu.testing.assertEqual<Int>(subject.pixel(-value - 0.5), -whole - 1, "negative half pixel");
+        rinzu.testing.assertEqual<Int>(subject.pixel(value + 0.50000000001), whole + 1, "pixel just above a half");
+        whole = whole + 127;
+    }
+    rinzu.testing.assertEqual<Int>(subject.ceiling(65535.0), 65535, "maximum extent");
+    rinzu.testing.assertEqual<Int>(subject.pixel(-65534.5), -65535, "signed pixel at the extent bound");
+}
+
+fn cachedGridEdgesPreserveFractionalWideAndNewlineRectangles() {
+    let grid = subject.Grid.create(7.25, 15.5, 12.25, 0.25);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let edges = subject.Edges.create(grid, subject.maximumRows, subject.maximumColumns, scale);
+        for row in [0, 1, 63, 127] {
+            var column = 0;
+            while column <= subject.maximumColumns {
+                for width in [0, 1, 2] {
+                    if column + width <= subject.maximumColumns {
+                        let actual = edges.cell(row, column, width);
+                        let expected = grid.cell(row, column, width, scale);
+                        rinzu.testing.assertTrue(
+                            actual.x == expected.x
+                                && actual.y == expected.y
+                                && actual.width == expected.width
+                                && actual.height == expected.height,
+                            "cached geometry preserves independently rounded device edges"
+                        );
+                    }
+                }
+                column = column + 1;
+            }
+        }
+    }
+    let bounded = subject.Edges.create(grid, 1, 1, 1.0);
+    for row in [-1, 0, 1] {
+        let outside = bounded.cell(row, 0, 2);
+        let original = grid.cell(row, 0, 2, 1.0);
+        rinzu.testing.assertTrue(
+            outside.x == original.x
+                && outside.y == original.y
+                && outside.width == original.width
+                && outside.height == original.height,
+            "clipped wide spans retain the original geometry outside the cache"
+        );
+    }
+}
+
+fn asymmetricGridPaddingAffectsFitAndBothRenderedEdges() {
+    let standard = subject.Grid.standard();
+    let grid = standard.withPadding(20.0, 4.5);
+    let size = grid.fitAtScale(144.0, 145.0, 2.0);
+    let origin = grid.cell(0, 0, 1, 2.0);
+    rinzu.testing.assertTrue(size.columns == 13 && size.rows == 8, "only the configured padding limits the grid");
+    rinzu.testing.assertTrue(
+        origin.x == 40 && origin.y == 9 && grid.textBaseline(0, 2.0) == 35,
+        "cells and baseline start at the configured inset"
+    );
+}
+
+fn fractionalGridRoundsEdgesAndPreservesWideCells() {
+    let grid = subject.Grid.create(7.25, 15.5, 12.25, 0.25);
+    rinzu.testing.assertEqual<Int>(grid.x(1, 1.0), 8, "half pixel rounds up");
+    rinzu.testing.assertEqual<Int>(grid.x(2, 1.0), 15, "each grid edge rounds independently");
+    rinzu.testing.assertEqual<Int>(grid.x(3, 1.0), 22, "fractional drift is not accumulated");
+    rinzu.testing.assertEqual<Int>(grid.textBaseline(1, 2.0), 56, "baseline uses device pixels");
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        var column = 0;
+        while column < 200 {
+            let first = grid.cell(1, column, 1, scale);
+            let next = grid.cell(1, column + 1, 1, scale);
+            let wide = grid.cell(1, column, 2, scale);
+            rinzu.testing.assertTrue(first.x + first.width == next.x, "adjacent cells have no gap or overlap");
+            rinzu.testing.assertTrue(wide.width == first.width + next.width, "wide cells span both exact rectangles");
+            column = column + 1;
+        }
+    }
+    rinzu.testing.assertEqual<Int>(subject.pixel(-1.5), -2, "negative glyph overhang rounds symmetrically");
+    let standard = subject.Grid.standard();
+    let size = standard.fit(816.0, 548.0);
+    rinzu.testing.assertTrue(size.rows == 33 && size.columns == 100, "the grid uses the available pane area");
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "pixel rounding at integer half and extent boundaries",
+        pixelRoundingAtIntegerHalfAndExtentBoundaries
+    );
+    rinzu.testing.runCase(
+        "cached grid edges preserve fractional wide and newline rectangles",
+        cachedGridEdgesPreserveFractionalWideAndNewlineRectangles
+    );
+    rinzu.testing.runCase(
+        "asymmetric grid padding affects fit and both rendered edges",
+        asymmetricGridPaddingAffectsFitAndBothRenderedEdges
+    );
+    rinzu.testing.runCase(
+        "fractional grid rounds edges and preserves wide cells",
+        fractionalGridRoundsEdgesAndPreservesWideCells
+    );
+}

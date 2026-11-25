@@ -1,0 +1,468 @@
+import "../support.rinzu" as support;
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.list;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.timer;
+import rinzu_terminal.pty as pty;
+
+fn expect(ok: Bool, message: String) {
+    if !ok {
+        panic(message);
+    }
+}
+
+fn contains(value: String, fragment: String) -> Bool {
+    return rinzu.string.find(value, fragment, 0) != Option<Int>.None();
+}
+
+fn spec(executable: String, args: List<String>, home: String, cwd: String, login: Bool) -> pty.LaunchSpec {
+    return pty.LaunchSpec(
+        executable: executable,
+        arguments: args,
+        environment: [
+            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "ZDOTDIR", value: home),
+            pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin"),
+            pty.EnvEntry(name: "TERM", value: "xterm-256color"),
+            pty.EnvEntry(name: "LC_ALL", value: "C")
+        ],
+        cwd: cwd,
+        login: login,
+        rows: 24,
+        columns: 80
+    );
+}
+
+fn checkResources() {
+    let live = pty.resources();
+    expect(
+        live.sessions == 0 && live.descriptors == 0 && live.children == 0 && live.reactors == 0 && live.waits == 0,
+        "PTY resources remained live"
+    );
+}
+
+class Console {
+    const terminal: pty.Session,
+    output: String
+
+    async fn next(self: Console) -> pty.Event {
+        let event = await self.terminal.nextEvent();
+        switch event {
+            case pty.Event.Output(chunk): {
+                // These scenarios only produce ASCII. PTY consumers get raw bytes.
+                let text = rinzu.string.decodeUtf8(chunk.data);
+                self.output = f"{self.output}{text}";
+                expect(rinzu.string.length(self.output) <= 131072, "PTY test transcript overflow");
+                expect(self.terminal.acknowledge(chunk), "output ACK failed");
+                expect(!self.terminal.acknowledge(chunk), "duplicate output ACK accepted");
+            }
+            case pty.Event.Failure(issue): {
+                panic(f"PTY event failure: {issue.stage}, errno {issue.systemError}");
+            }
+            case pty.Event.Started(pid): {}
+            case pty.Event.WriteSettled(receipt): {}
+            case pty.Event.ReadEof(natural): {}
+            case pty.Event.Exited(result): {}
+            case pty.Event.End: {}
+        }
+        return event;
+    }
+
+    async fn until(self: Console, marker: String) {
+        while !contains(self.output, marker) {
+            let event = await self.next();
+            switch event {
+                case pty.Event.ReadEof(natural): {
+                    panic(f"PTY EOF before {marker}");
+                }
+                case pty.Event.End: {
+                    panic(f"PTY ended before {marker}");
+                }
+                case pty.Event.Started(pid): {}
+                case pty.Event.Output(chunk): {}
+                case pty.Event.WriteSettled(receipt): {}
+                case pty.Event.Failure(issue): {}
+                case pty.Event.Exited(result): {}
+            }
+        }
+    }
+
+    async fn send(self: Console, data: ByteArray) {
+        let admission = self.terminal.submit(data);
+        var expected = 0;
+        switch admission {
+            case pty.Admission.Accepted(sequence): {
+                expected = sequence;
+            }
+            case pty.Admission.Full: {
+                panic("PTY write queue full");
+            }
+            case pty.Admission.Unavailable: {
+                panic("PTY write unavailable");
+            }
+            case pty.Admission.InvalidSize: {
+                panic("invalid PTY write size");
+            }
+        }
+        while true {
+            let event = await self.next();
+            switch event {
+                case pty.Event.WriteSettled(receipt): {
+                    expect(
+                        receipt.sequence == expected
+                            && receipt.systemError == 0
+                            && receipt.written == receipt.requested
+                            && receipt.requested == rinzu.bytes.length(data),
+                        "PTY write receipt mismatch"
+                    );
+                    return;
+                }
+                case pty.Event.End: {
+                    panic("PTY ended before write receipt");
+                }
+                case pty.Event.Started(pid): {}
+                case pty.Event.Output(chunk): {}
+                case pty.Event.ReadEof(natural): {}
+                case pty.Event.Failure(issue): {}
+                case pty.Event.Exited(result): {}
+            }
+        }
+    }
+
+    async fn line(self: Console, command: String) {
+        await self.send(rinzu.string.encodeUtf8(f"{command}\n"));
+    }
+}
+
+async fn start(session: pty.Session) -> Int {
+    session.start();
+    session.start();
+    let event = await session.nextEvent();
+    switch event {
+        case pty.Event.Started(pid): {
+            expect(pid > 1, "invalid PTY child PID");
+            return pid;
+        }
+        case pty.Event.Failure(issue): {
+            panic(f"PTY launch failed at {issue.stage}, errno {issue.systemError}");
+        }
+        case pty.Event.Output(chunk): {
+            panic("output preceded Started");
+        }
+        case pty.Event.WriteSettled(receipt): {
+            panic("write preceded Started");
+        }
+        case pty.Event.ReadEof(natural): {
+            panic("EOF preceded Started");
+        }
+        case pty.Event.Exited(result): {
+            panic("exit preceded Started");
+        }
+        case pty.Event.End: {
+            panic("missing Started");
+        }
+    }
+    return 0;
+}
+
+async fn waitGroup(session: pty.Session, shell: Int, waitForJob: Bool) -> Int {
+    var attempts = 0;
+    while attempts < 250 {
+        let state = session.snapshot();
+        expect(state.childPid == shell, "PTY shell PID changed");
+        switch state.foregroundGroup {
+            case Option.Some(group): {
+                if (group != shell) == waitForJob {
+                    return group;
+                }
+            }
+            case Option.None: {}
+        }
+        attempts = attempts + 1;
+        await rinzu.timer.sleep(10);
+    }
+    panic("foreground process group did not change");
+    return 0;
+}
+
+async fn exitCode(console: Console, expected: Int) {
+    var eof = false;
+    var exited = false;
+    while true {
+        let event = await console.next();
+        switch event {
+            case pty.Event.ReadEof(natural): {
+                expect(!eof && natural, "PTY expected natural read EOF once");
+                eof = true;
+            }
+            case pty.Event.Exited(result): {
+                expect(eof && !exited && !result.outputTruncated, "PTY exit preceded output EOF");
+                expect(result.termination == pty.Termination.Exited(code: expected), "PTY exit code mismatch");
+                exited = true;
+            }
+            case pty.Event.Output(chunk): {
+                expect(!eof, "PTY output arrived after EOF");
+            }
+            case pty.Event.End: {
+                expect(eof && exited, "PTY did not report EOF and child exit");
+                return;
+            }
+            case pty.Event.Started(pid): {}
+            case pty.Event.WriteSettled(receipt): {}
+            case pty.Event.Failure(issue): {}
+        }
+    }
+}
+
+async fn exerciseJobs(console: Console, shell: Int) {
+    let terminal = console.terminal;
+    await console.line("/bin/sleep 30");
+    let stoppedJob = await waitGroup(terminal, shell, true);
+    await console.send(rinzu.bytes.from(b"\x1a"));
+    let afterStop = await waitGroup(terminal, shell, false);
+    await console.line(r#"jobs -l; bg %1; jobs -l; printf '\nRZ:%s\n' resumed"#);
+    await console.until("RZ:resumed");
+    expect(
+        contains(console.output, "suspended") && contains(console.output, "running"),
+        "zsh jobs did not stop and resume"
+    );
+    await console.line("fg %1");
+    let afterFg = await waitGroup(terminal, shell, true);
+    expect(afterFg == stoppedJob, "fg did not resume the same job");
+    await console.send(rinzu.bytes.from(b"\x03"));
+    let afterInterrupt = await waitGroup(terminal, shell, false);
+    await console.line(r#"printf '\nRZ:interrupt=%s\n' $?"#);
+    await console.until("RZ:interrupt=130");
+    await console.line("/bin/sleep 30");
+    let quitJob = await waitGroup(terminal, shell, true);
+    await console.send(rinzu.bytes.from(b"\x1c"));
+    let afterQuit = await waitGroup(terminal, shell, false);
+    await console.line(r#"printf '\nRZ:quit=%s\n' $?"#);
+    await console.until("RZ:quit=131");
+    await console.line("/bin/sleep 30");
+    let signaledJob = await waitGroup(terminal, shell, true);
+    terminal.signalForeground(pty.JobSignal.Interrupt());
+    let afterSignal = await waitGroup(terminal, shell, false);
+    await console.line(r#"printf '\nRZ:signal=%s\n' $?"#);
+    await console.until("RZ:signal=130");
+}
+
+async fn shell(home: String) {
+    let terminal = pty.Session.create(spec("/bin/zsh", ["-d", "-f", "-i"], home, home, true));
+    try {
+        let pid = await start(terminal);
+        let console = Console(terminal: terminal, output: "");
+        await console.line(
+            r#"unsetopt zle prompt_cr prompt_sp ignore_eof; setopt monitor; PS1=''; PS2=''; ulimit -c 0; stty -echo; printf '\nRZ:%s\n' boot"#
+        );
+        await console.until("RZ:boot");
+        await console.line(
+            r#"tty; stty size; if [[ -o login ]]; then printf '\nRZ:%s\n' login; fi; export RZ_PHASE_ONE=retained; cd -- "$HOME/sub"; printf '\nRZ:%s\n' configured"#
+        );
+        await console.until("RZ:configured");
+        expect(
+            contains(console.output, "/dev/tty")
+                && contains(console.output, "24 80")
+                && contains(console.output, "RZ:login"),
+            "initial tty, size or login flag mismatch"
+        );
+        await console.line(r#"printf '\nRZ:cwd=%s env=%s\n' "$PWD" "$RZ_PHASE_ONE""#);
+        await console.until(f"RZ:cwd={home}/sub env=retained");
+        let state = terminal.snapshot();
+        expect(
+            state.childPid == pid
+                && !state.echo
+                && state.cwdError == 0
+                && state.cwd == Option<ByteArray>.Some(value: rinzu.string.encodeUtf8(f"{home}/sub")),
+            "shell cwd/echo snapshot mismatch"
+        );
+        await console.line(r#"trap 'printf "\nRZ:%s\n" winch' WINCH; printf '\nRZ:%s\n' resize-ready"#);
+        await console.until("RZ:resize-ready");
+        terminal.resize(38, 124);
+        await console.until("RZ:winch");
+        await console.line(r#"stty size; printf '\nRZ:%s\n' resized"#);
+        await console.until("RZ:resized");
+        expect(contains(console.output, "38 124"), "resized tty reports the wrong geometry");
+        await exerciseJobs(console, pid);
+        await console.send(rinzu.bytes.from(b"\x04"));
+        await exitCode(console, 0);
+        let report = await terminal.close(200);
+        let retry = await terminal.close(0);
+        expect(report == retry && report.fault == Option<pty.Fault>.None(), "PTY close retry changed the report");
+        expect(terminal.submit(rinzu.bytes.from(b"x")) == pty.Admission.Unavailable(), "disposed PTY accepted input");
+    }
+    finally {
+        let cleaned = await terminal.close(0);
+    }
+    checkResources();
+    rinzu.stdio.writeLine("phase1 zsh=single-session tty=pass cwd/env/login=pass resize=38x124 winch=pass");
+    rinzu.stdio.writeLine("phase1 zsh ctrl-c/z/backslash/d=pass bg/fg=pass foreground-signal=pass");
+}
+
+async fn tail(home: String) {
+    let terminal = pty.Session.create(
+        spec("/bin/zsh", ["-d", "-f", "-c", "printf '%s' phase1-tail; exit 23"], home, home, false)
+    );
+    try {
+        let pid = await start(terminal);
+        let console = Console(terminal: terminal, output: "");
+        await exitCode(console, 23);
+        expect(console.output == "phase1-tail", "last readable output missing at child exit");
+    }
+    finally {
+        let cleaned = await terminal.close(0);
+    }
+    checkResources();
+}
+
+async fn startFailure(launch: pty.LaunchSpec, stage: pty.Stage) {
+    let terminal = pty.Session.create(launch);
+    try {
+        terminal.start();
+        let event = await terminal.nextEvent();
+        switch event {
+            case pty.Event.Failure(issue): {
+                expect(issue.stage == stage && issue.systemError == 2, "wrong startup failure or errno");
+            }
+            case pty.Event.Started(pid): {
+                panic("invalid spec launched");
+            }
+            case pty.Event.Output(chunk): {
+                panic("invalid spec emitted output");
+            }
+            case pty.Event.WriteSettled(receipt): {
+                panic("invalid spec accepted writes");
+            }
+            case pty.Event.ReadEof(natural): {
+                panic("startup EOF preceded failure");
+            }
+            case pty.Event.Exited(result): {
+                panic("startup exit preceded failure");
+            }
+            case pty.Event.End: {
+                panic("missing PTY startup failure");
+            }
+        }
+        let report = await terminal.close(0);
+        expect(report.exit.termination == pty.Termination.StartFailed(), "wrong startup exit status");
+        expect(
+            report.fault == Option<pty.Fault>.Some(value: pty.Fault(stage: stage, systemError: 2)),
+            "startup fault changed at close"
+        );
+    }
+    finally {
+        let cleaned = await terminal.close(0);
+    }
+    checkResources();
+}
+
+async fn closeWithWaitingReader(home: String) {
+    let terminal = pty.Session.create(spec("/bin/zsh", ["-d", "-f", "-c", "exec /bin/sleep 30"], home, home, false));
+    try {
+        let pid = await start(terminal);
+        let waiting = terminal.nextEvent();
+        try {
+            await rinzu.timer.sleep(25);
+            let live = pty.resources();
+            expect(live.waits == 1, "idle reader was not waiting on completion");
+            terminal.requestClose(100);
+        }
+        finally {
+            try {
+                terminal.requestClose(0);
+            }
+            finally {
+                let event = await waiting;
+                expect(event == pty.Event.ReadEof(natural: true), "idle reader did not settle on EOF");
+            }
+        }
+        let exit = await terminal.close(0);
+        expect(exit.exit.termination == pty.Termination.Signaled(number: 1), "idle child did not settle on HUP");
+    }
+    finally {
+        let cleaned = await terminal.close(0);
+    }
+    checkResources();
+}
+
+async fn closeDuringOutput(home: String) {
+    let launch = spec(
+        "/bin/zsh",
+        ["-d", "-f", "-c", "trap '' HUP; exec /usr/bin/head -c 104857600 /dev/zero"],
+        home,
+        home,
+        false
+    );
+    let terminal = pty.Session.create(launch);
+    try {
+        let producer = await start(terminal);
+        let event = await terminal.nextEvent();
+        switch event {
+            case pty.Event.Output(chunk): {
+                expect(
+                    rinzu.bytes.length(chunk.data) > 0
+                        && rinzu.bytes.length(chunk.data) <= pty.maxBytes
+                        && rinzu.bytes.get(chunk.data, 0) == Option<CUInt8>.Some(value: CUInt8(0)),
+                    "stress stream did not start"
+                );
+                // Keep the first credit. The producer cannot finish 100 MiB through four slots.
+            }
+            case pty.Event.Started(pid): {
+                panic("duplicate stress Started");
+            }
+            case pty.Event.WriteSettled(receipt): {
+                panic("unexpected stress write");
+            }
+            case pty.Event.ReadEof(natural): {
+                panic("stress EOF before output");
+            }
+            case pty.Event.Failure(issue): {
+                panic(f"stress failed: {issue.stage} {issue.systemError}");
+            }
+            case pty.Event.Exited(result): {
+                panic("stress exit before output");
+            }
+            case pty.Event.End: {
+                panic("no output from stress producer");
+            }
+        }
+        await rinzu.timer.sleep(25);
+        terminal.requestClose(80);
+        terminal.requestClose(0);
+        let report = await terminal.close(80);
+        expect(
+            report.exit.termination == pty.Termination.Signaled(number: 9)
+                && report.exit.outputTruncated
+                && report.fault == Option<pty.Fault>.None(),
+            "stress close did not settle after KILL"
+        );
+    }
+    finally {
+        let cleaned = await terminal.close(0);
+    }
+    checkResources();
+}
+
+async fn ptyAcceptance() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let sub = await support.command("/bin/mkdir", [f"{home}/sub"], home);
+        await shell(home);
+        await tail(home);
+        await startFailure(spec(f"{home}/missing-executable", [], home, home, false), pty.Stage.Exec());
+        await startFailure(spec("/bin/zsh", [], home, f"{home}/missing-directory", false), pty.Stage.ChildCwd());
+        await closeWithWaitingReader(home);
+        await closeDuringOutput(home);
+        checkResources();
+        rinzu.stdio.writeLine("PTY: real zsh, resize, controls, fault reporting, EOF, backpressure and cleanup");
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export ptyAcceptance;
+export Console;

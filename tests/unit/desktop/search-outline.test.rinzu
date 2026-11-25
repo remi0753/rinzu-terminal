@@ -1,0 +1,115 @@
+import "../../../src/desktop/search-outline.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import "../../../src/desktop/decoration.rinzu" as decoration;
+import "../../../src/desktop/search-overlay.rinzu" as searching;
+import rinzu.testing;
+
+fn requireLayer(value: Option<decoration.Layer>) -> decoration.Layer {
+    switch value {
+        case Option.Some(layer): {
+            return layer;
+        }
+        case Option.None: {
+            throw error(1, "missing search outline layer");
+        }
+    }
+}
+
+fn searchOutlineContrastProjectionAndOwnedGeometry() throws(Error) {
+    for background in [0x000000, 0x203040, 0x757575, 0x0000ff, 0x008000] {
+        rinzu.testing.assertEqual<Int>(
+            subject.contrast(background),
+            0xffffff,
+            "dark and saturated backgrounds use white"
+        );
+    }
+    for background in [0xffffff, 0x767676, 0xff0000, 0x00ff00, 0xffff00] {
+        rinzu.testing.assertEqual<Int>(subject.contrast(background), 0, "reference luminance threshold chooses black");
+    }
+    let core = vt.Terminal.create(2, 4);
+    let state = searching.SearchOverlay.create();
+    try {
+        core.feed(rinzu.bytes.from(b"ab\xe6\x97\xa5cd"));
+        let source = core.search(rinzu.bytes.from(b"\xe6\x97\xa5c"));
+        let published = state.publish(1, Option<vt.SearchResult>.Some(value: source), 0);
+        let frame = core.frame();
+        let coverage = state.plan(frame);
+        rinzu.testing.assertTrue(coverage.selectedCells == 3, "soft-wrap match includes the whole wide cell");
+        let grid = geometry.Grid.create(7.25, 15.5, 12.25, 0.25);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            var row = 0;
+            for start in [2, 0] {
+                var columns = 2;
+                if row == 1 {
+                    columns = 1;
+                }
+                let layer = requireLayer(
+                    subject.plan(coverage, grid, row, 4, scale, 0xffffff, Option<decoration.Layer>.None())
+                );
+                let area = grid.cell(row, 0, 4, scale);
+                let selected = grid.cell(row, start, columns, scale);
+                let thickness = util.clamp(geometry.pixel(scale), 1, util.minimum(selected.width, selected.height));
+                let pixels = layer.raster();
+                var y = 0;
+                while y < area.height {
+                    var x = 0;
+                    while x < area.width {
+                        let left = selected.x - area.x;
+                        let right = left + selected.width;
+                        let ink = x >= left
+                            && x < right
+                            && (
+                                y < thickness
+                                    || y >= area.height - thickness
+                                    || x < left + thickness
+                                    || x >= right - thickness
+                            );
+                        var expected = rinzu.bytes.from(b"\x00\x00\x00\x00");
+                        if ink {
+                            expected = rinzu.bytes.from(b"\xff\xff\xff\xff");
+                        }
+                        let offset = (y * area.width + x) * 4;
+                        rinzu.testing.assertEqual<ByteArray>(
+                            util.bytes(pixels, offset, offset + 4),
+                            expected,
+                            "independently rounded four-edge CPU oracle"
+                        );
+                        x = x + 1;
+                    }
+                    y = y + 1;
+                }
+                row = row + 1;
+            }
+        }
+        let first = requireLayer(subject.plan(coverage, grid, 0, 4, 1.0, 0xffffff, Option<decoration.Layer>.None()));
+        let old = first.raster();
+        let repeated = requireLayer(subject.plan(coverage, grid, 0, 4, 1.0, 0xffffff, Option<decoration.Layer>.None()));
+        let light = requireLayer(subject.plan(coverage, grid, 0, 4, 1.0, 0, Option<decoration.Layer>.None()));
+        rinzu.testing.assertTrue(
+            first.key == repeated.key && first.key != light.key,
+            "cache identity uses geometry and color, not text"
+        );
+        let cleared = state.publish(2, Option<vt.SearchResult>.None(), -1);
+        let empty = state.plan(frame);
+        rinzu.testing.assertTrue(
+            subject.plan(empty, grid, 0, 4, 1.0, 0, Option<decoration.Layer>.None()) == Option<decoration.Layer>.None(),
+            "clear removes the outline"
+        );
+        rinzu.testing.assertEqual<ByteArray>(first.raster(), old, "owned outline survives publication and clear");
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "search outline contrast projection and owned geometry",
+        searchOutlineContrastProjectionAndOwnedGeometry
+    );
+}

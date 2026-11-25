@@ -1,0 +1,5 @@
+native {
+    fn runReactorFixture() -> CInt symbol "rinzu_terminal_test_pty_reactor";
+}
+
+export runReactorFixture;

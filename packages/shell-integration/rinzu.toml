@@ -1,8 +1,0 @@
-[package]
-name = "rinzu_terminal.shell_integration"
-kind = "sdk"
-language = "0.5"
-entry = "src/shell.rinzu"
-
-[dependencies]
-"rinzu_terminal.pty" = { path = "../pty" }

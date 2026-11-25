@@ -1,0 +1,2720 @@
+import "../../../src/desktop/renderer.rinzu" as subject;
+import "../../../src/frame-scheduler/scheduler.rinzu" as admission;
+import "../../../src/render-preferences/preferences.rinzu" as preferences;
+import rinzu.bytes;
+import rinzu.error;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.number;
+import rinzu.stdio;
+import rinzu.string;
+import "../../../src/terminal-session/session.rinzu" as terminal;
+import "../../../src/cell-mask/mask.rinzu" as cells;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/desktop/shaping.rinzu" as shaping;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import "../../../src/desktop/glyph-cache.rinzu" as caching;
+import "../../../src/desktop/presentation.rinzu" as presentation;
+import "../../../src/desktop/presentation-clock.rinzu" as timing;
+import "../../../src/desktop/decoration.rinzu" as decoration;
+import "../../../src/desktop/paint.rinzu" as painting;
+import "../../../src/desktop/packed.rinzu" as packing;
+import "../../../src/desktop/packed-canvas.rinzu" as canvas;
+import "../../../src/desktop/font-configuration.rinzu" as configuration;
+import "../../../src/desktop/search-overlay.rinzu" as searching;
+import "../../../src/desktop/selection-overlay.rinzu" as selecting;
+import "../../../src/desktop/search-outline.rinzu" as outlining;
+import "../../../src/desktop/preedit.rinzu" as preediting;
+import "../../../src/desktop/damage.rinzu" as damage;
+import "../../../src/desktop/retained-frame.rinzu" as retention;
+import "../../../src/render-color/color.rinzu" as colors;
+import rinzu.testing;
+import "../../../src/desktop/font-style.rinzu" as fontStyle;
+
+async fn damageFrame(
+    renderer: subject.Renderer,
+    oracle: subject.Renderer,
+    core: vt.Terminal,
+    images: retention.RetainedFrame,
+    batch: packing.PackedBatch,
+    reference: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Float
+) throws(Error) -> ByteArray {
+    let updated = renderer.update(core.frame());
+    let referenceUpdated = oracle.update(core.frame());
+    let info = target.info();
+    let frame = macos.FrameInfo(
+        sequence: 1,
+        width: info.width,
+        height: info.height,
+        scale: scale,
+        time: 0.0,
+        delta: 0.0
+    );
+    switch images.prepare(info.width, info.height) {
+        case Option.Some(next): {
+            batch.reset(info.width, info.height);
+            let changed = renderer.drawRetained(frame, batch, images.previous(), next.identity());
+            if changed {
+                let rendered = await batch.renderTexture(next, subject.color(0, 0.0));
+                images.publish();
+            }
+        }
+        case Option.None: {
+            throw error(1, "damage fixture requires retained images");
+        }
+    }
+    reference.reset(info.width, info.height);
+    oracle.drawPacked(frame, reference);
+    let drawn = await reference.renderTexture(target, subject.color(0, 0.0));
+    let expected = target.read(macos.Scissor(x: 0, y: 0, width: info.width, height: info.height));
+    switch images.previous() {
+        case Option.Some(front): {
+            let actual = front.read(macos.Scissor(x: 0, y: 0, width: info.width, height: info.height));
+            rinzu.testing.assertEqual<ByteArray>(
+                actual,
+                expected,
+                "retained damage pixels equal independent full repaint"
+            );
+            return actual;
+        }
+        case Option.None: {
+            throw error(1, "damage fixture did not publish an image");
+        }
+    }
+}
+
+/// CPU color/edge vectors plus independent retained/full repaint at both scales.
+async fn preferencesScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let core = vt.Terminal.create(2, 8);
+    let renderer = subject.Renderer.create(session, device);
+    let oracle = subject.Renderer.create(session, device);
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[?25l\x1b]11;#203040\x07"));
+        let selection = core.selection(0, 1, 0, 4);
+        let selectedSearch = core.selection(0, 2, 0, 3);
+        let search = vt.SearchResult(
+            generation: selectedSearch.generation,
+            revision: selectedSearch.revision,
+            columns: selectedSearch.columns,
+            rows: selectedSearch.rows,
+            matches: [selectedSearch.range],
+            limitReached: false
+        );
+        let selected = renderer.publishSelection(1, Option<vt.SelectionSnapshot>.Some(value: selection));
+        let referenceSelected = oracle.publishSelection(1, Option<vt.SelectionSnapshot>.Some(value: selection));
+        let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: search), 0);
+        let referenceSearched = oracle.publishSearch(1, Option<vt.SearchResult>.Some(value: search), 0);
+        let canonical = core.snapshot();
+        let batch = packing.PackedBatch.create(device, 128);
+        let reference = packing.PackedBatch.create(device, 128);
+        let images = retention.RetainedFrame.create(device);
+        let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+        try {
+            var captures: List<ByteArray> = [];
+            let normal = preferences.standard();
+            let high: preferences.Preferences = { ...normal, increaseContrast = true };
+            let distinct: preferences.Preferences = {
+                ...normal,
+                differentiateWithoutColor = true
+            };
+            for style in [
+                normal,
+                high,
+                distinct,
+                {
+                    ...high,
+                    differentiateWithoutColor = true
+                },
+                normal
+            ] {
+                let changed = renderer.setPresentationPreferences(style);
+                let referenceChanged = oracle.setPresentationPreferences(style);
+                let pixels = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+                captures = rinzu.list.append(captures, pixels);
+                let grid = renderer.grid();
+                let area = grid.cell(0, 1, 1, Float(scale));
+                let expected = preferences.selection(style, 0x203040);
+                comparePacked(
+                    target.read(
+                        macos.Scissor(x: area.x + area.width / 2, y: area.y + area.height / 2, width: 1, height: 1)
+                    ),
+                    colors.bytes(expected * 256 + 255)
+                );
+                var edge = expected;
+                if preferences.selectionEdges(style) {
+                    edge = 0xffffff;
+                }
+                comparePacked(
+                    target.read(macos.Scissor(x: area.x, y: area.y + area.height / 2, width: 1, height: 1)),
+                    colors.bytes(edge * 256 + 255)
+                );
+                let searchedArea = grid.cell(0, 2, 2, Float(scale));
+                comparePacked(
+                    target.read(
+                        macos.Scissor(
+                            x: searchedArea.x,
+                            y: searchedArea.y + searchedArea.height / 2,
+                            width: 1,
+                            height: 1
+                        )
+                    ),
+                    colors.bytes(0xffffffff)
+                );
+                let prepared = renderer.prepared;
+                let unchanged = renderer.setPresentationPreferences(style);
+                let warm = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+                rinzu.testing.assertTrue(
+                    !unchanged && renderer.prepared == prepared && warm == pixels,
+                    "preference exposure reuses prepared rows and pixels"
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    core.snapshot(),
+                    canonical,
+                    "transient preferences preserve VT data"
+                );
+            }
+            for bellStyle in [high, distinct, { ...normal, reduceMotion = true }] {
+                let bellChanged = renderer.setPresentationPreferences(bellStyle);
+                let oracleBellChanged = oracle.setPresentationPreferences(bellStyle);
+                core.feed(rinzu.bytes.from(b"\x07"));
+                let bellPixels = await damageFrame(
+                    renderer,
+                    oracle,
+                    core,
+                    images,
+                    batch,
+                    reference,
+                    target,
+                    Float(scale)
+                );
+                captures = rinzu.list.append(captures, bellPixels);
+                var corner = 0x203040;
+                if !bellStyle.reduceMotion {
+                    corner = colors.blend(0xffffff, preferences.bellOpacity(bellStyle), corner);
+                    if bellStyle.differentiateWithoutColor {
+                        corner = 0xffffff;
+                    }
+                }
+                comparePacked(
+                    target.read(macos.Scissor(x: 0, y: 0, width: 1, height: 1)),
+                    colors.bytes(corner * 256 + 255)
+                );
+                if bellStyle.differentiateWithoutColor {
+                    comparePacked(
+                        target.read(macos.Scissor(x: 128, y: 64, width: 1, height: 1)),
+                        colors.bytes(0x203040ff)
+                    );
+                }
+                if bellStyle.reduceMotion {
+                    rinzu.testing.assertTrue(
+                        !renderer.presentationClock.bellActive(),
+                        "OS motion preference suppresses the visual bell"
+                    );
+                }
+            }
+            let cursorStyle = renderer.setPresentationPreferences(high);
+            let referenceCursorStyle = oracle.setPresentationPreferences(high);
+            core.feed(rinzu.bytes.from(b"\x1b[1;6H\x1b[48;2;255;255;255m \x1b[0m\x1b[1;6H\x1b[?25h\x1b[2 q"));
+            let cursorPixels = await damageFrame(
+                renderer,
+                oracle,
+                core,
+                images,
+                batch,
+                reference,
+                target,
+                Float(scale)
+            );
+            captures = rinzu.list.append(captures, cursorPixels);
+            let cursorGrid = renderer.grid();
+            let cursor = cursorGrid.cell(0, 5, 1, Float(scale));
+            comparePacked(
+                target.read(
+                    macos.Scissor(x: cursor.x + cursor.width / 2, y: cursor.y + cursor.height / 2, width: 1, height: 1)
+                ),
+                colors.bytes(0x000000ff)
+            );
+            return rinzu.bytes.concatAll(captures);
+        }
+        finally {
+            try {
+                images.close();
+            }
+            finally {
+                try {
+                    batch.destroy();
+                }
+                finally {
+                    try {
+                        reference.destroy();
+                    }
+                    finally {
+                        let targetRetired = target.destroy();
+                    }
+                }
+            }
+        }
+    }
+    finally {
+        try {
+            renderer.close();
+        }
+        finally {
+            try {
+                oracle.close();
+            }
+            finally {
+                core.close();
+            }
+        }
+    }
+}
+
+async fn damageEdits(
+    renderer: subject.Renderer,
+    oracle: subject.Renderer,
+    core: vt.Terminal,
+    images: retention.RetainedFrame,
+    batch: packing.PackedBatch,
+    reference: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Int
+) throws(Error) -> ByteArray {
+    core.feed(
+        rinzu.string.encodeUtf8(
+            "\u{1b}[?25l\u{1b}[2 qoffice ffi\r\n\u{1b}[3mItalic f\u{1b}[0m\r\n日本e\u{301}👩‍💻\r\n\u{1b}[4;58;2;0;255;0munderlined\u{1b}[0m\r\n─┼▉⣿\r\nlast row"
+        )
+    );
+    let first = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    let prepared = renderer.prepared;
+    let uploads = batch.uploads;
+    let warm = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertTrue(
+        first == warm
+            && renderer.prepared == prepared
+            && batch.uploads == uploads
+            && batch.count == 0
+            && images.updates == 1,
+        "unchanged exposure reuses the image without row building, packing or upload"
+    );
+    core.feed(rinzu.bytes.from(b"\x1b[3;2HX"));
+    let edited = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertTrue(
+        edited != first
+            && renderer.prepared == prepared + 1
+            && renderer.partialPaints == 1
+            && batch.count < reference.count,
+        "one edited row rebuilds once and packs fewer quads"
+    );
+    switch renderer.lastDamage {
+        case Option.Some(area): {
+            rinzu.testing.assertTrue(
+                area.y > 0 && area.height < 256,
+                "single-row ink excludes unchanged viewport margins"
+            );
+        }
+        case Option.None: {
+            throw error(1, "edited row has no damage");
+        }
+    }
+    core.feed(rinzu.bytes.from(b"\x1b[2;4H\x1b[?25h"));
+    let cursor = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    let beforeCursor = renderer.prepared;
+    core.feed(rinzu.bytes.from(b"\x1b[4;4H"));
+    let moved = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertTrue(
+        moved != cursor && renderer.prepared == beforeCursor + 2,
+        "cursor movement repaints both old and new rows"
+    );
+    let search = core.search(rinzu.bytes.from(b"row"));
+    let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: search), 0);
+    let oracleSearched = oracle.publishSearch(1, Option<vt.SearchResult>.Some(value: search), 0);
+    let selected = core.selection(5, 0, 5, 6);
+    let selection = renderer.publishSelection(1, Option<vt.SelectionSnapshot>.Some(value: selected));
+    let oracleSelection = oracle.publishSelection(1, Option<vt.SelectionSnapshot>.Some(value: selected));
+    let overlay = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    let marked = renderer.preparePreedit(preediting.PreeditText.create("日本e\u{301}👩‍💻─", 2, 2));
+    let oracleMarked = oracle.preparePreedit(preediting.PreeditText.create("日本e\u{301}👩‍💻─", 2, 2));
+    let composed = renderer.publishPreedit(1, Option<preediting.PreeditSnapshot>.Some(value: marked));
+    let oracleComposed = oracle.publishPreedit(1, Option<preediting.PreeditSnapshot>.Some(value: oracleMarked));
+    let composition = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    let cleared = renderer.publishPreedit(2, Option<preediting.PreeditSnapshot>.None());
+    let oracleCleared = oracle.publishPreedit(2, Option<preediting.PreeditSnapshot>.None());
+    let restored = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertEqual<ByteArray>(restored, overlay, "clear restores original ink and all overlays exactly");
+    let translucentStyle = renderer.setStyle(0.72, false);
+    let oracleTranslucentStyle = oracle.setStyle(0.72, false);
+    let translucent = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    let partial = renderer.partialPaints;
+    let translucentMark = renderer.publishPreedit(3, Option<preediting.PreeditSnapshot>.Some(value: marked));
+    let oracleTranslucentMark = oracle.publishPreedit(3, Option<preediting.PreeditSnapshot>.Some(value: oracleMarked));
+    let translucentComposition = await damageFrame(
+        renderer,
+        oracle,
+        core,
+        images,
+        batch,
+        reference,
+        target,
+        Float(scale)
+    );
+    let translucentClear = renderer.publishPreedit(4, Option<preediting.PreeditSnapshot>.None());
+    let oracleTranslucentClear = oracle.publishPreedit(4, Option<preediting.PreeditSnapshot>.None());
+    let translucentRestored = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertTrue(
+        translucent != restored
+            && translucentComposition != translucent
+            && translucentRestored == translucent
+            && renderer.partialPaints == partial + 2,
+        "marked updates and clear preserve translucent pixels using partial repaint"
+    );
+    let opaqueStyle = renderer.setStyle(1.0, false);
+    let oracleOpaqueStyle = oracle.setStyle(1.0, false);
+    return rinzu.bytes.concatAll([first, edited, moved, overlay, composition, restored]);
+}
+
+async fn damageEncodingFailure(
+    renderer: subject.Renderer,
+    oracle: subject.Renderer,
+    core: vt.Terminal,
+    images: retention.RetainedFrame,
+    batch: packing.PackedBatch,
+    reference: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Int,
+    device: macos.Device
+) throws(Error) {
+    let before = renderer.fullPaints;
+    core.feed(rinzu.bytes.from(b"\x1b[2;1HENCODE"));
+    let offered = renderer.update(core.frame());
+    let tiny = packing.PackedBatch.create(device, 1);
+    try {
+        switch images.prepare(512, 256) {
+            case Option.Some(next): {
+                tiny.reset(512, 256);
+                var rejected = false;
+                try {
+                    let prepared = renderer.drawRetained(
+                        macos.FrameInfo(
+                            sequence: 3,
+                            width: 512,
+                            height: 256,
+                            scale: Float(scale),
+                            time: 0.0,
+                            delta: 0.0
+                        ),
+                        tiny,
+                        images.previous(),
+                        next.identity()
+                    );
+                }
+                catch errors {
+                    rejected = true;
+                }
+                rinzu.testing.assertTrue(
+                    rejected && tiny.count == 1,
+                    "capacity failure occurs after row adoption and the retained copy quad"
+                );
+            }
+            case Option.None: {
+                throw error(1, "missing encoding-failure target");
+            }
+        }
+    }
+    finally {
+        tiny.destroy();
+    }
+    let recovered = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertEqual<Int>(
+        renderer.fullPaints,
+        before + 1,
+        "failed CPU packing cannot suppress the next full repaint"
+    );
+}
+
+async fn damageRecovery(
+    renderer: subject.Renderer,
+    oracle: subject.Renderer,
+    core: vt.Terminal,
+    images: retention.RetainedFrame,
+    batch: packing.PackedBatch,
+    reference: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Int,
+    device: macos.Device
+) throws(Error) -> ByteArray {
+    let restored = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    let updates = images.updates;
+    core.feed(rinzu.bytes.from(b"\x1b[?2026h\x1b[1;1HPENDING"));
+    let held = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertTrue(
+        held == restored && images.updates == updates,
+        "synchronized unpublished output cannot damage retained pixels"
+    );
+    core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+    let released = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    let beforeBell = renderer.fullPaints;
+    core.feed(rinzu.bytes.from(b"\x07"));
+    let bell = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertTrue(
+        bell != released && renderer.fullPaints == beforeBell + 1,
+        "bell onset damages the full image including margins"
+    );
+    let reduced = renderer.presentationClock.reduceMotion(true, rinzu.io.monotonicMillis());
+    let oracleReduced = oracle.presentationClock.reduceMotion(true, rinzu.io.monotonicMillis());
+    let unlit = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertEqual<ByteArray>(unlit, released, "bell removal restores the full image without accumulation");
+    core.feed(rinzu.bytes.from(b"\x1b]4;1;#00ff00\x07\x1b[1;1H\x1b[31mR\x1b[0m"));
+    let palette = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    await damageEncodingFailure(renderer, oracle, core, images, batch, reference, target, scale, device);
+    let beforeRetry = renderer.fullPaints;
+    switch images.prepare(512, 256) {
+        case Option.Some(unpublished): {
+            core.feed(rinzu.bytes.from(b"\x1b[2;1HFAIL"));
+            let offered = renderer.update(core.frame());
+            batch.reset(512, 256);
+            let preparedOnly = renderer.drawRetained(
+                macos.FrameInfo(sequence: 2, width: 512, height: 256, scale: Float(scale), time: 0.0, delta: 0.0),
+                batch,
+                images.previous(),
+                unpublished.identity()
+            );
+            rinzu.testing.assertTrue(preparedOnly, "the failed-attempt fixture prepares changed CPU paint");
+            // Simulate failure before physical publication: never render/publish.
+        }
+        case Option.None: {
+            throw error(1, "missing retained retry target");
+        }
+    }
+    let retried = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertTrue(
+        renderer.fullPaints == beforeRetry + 1,
+        "an unpublished attempt forces a full retry instead of copying stale pixels"
+    );
+    let hidden = renderer.visibility(false, true);
+    renderer.releaseHiddenFrame();
+    images.release();
+    let glyphCache = renderer.cache();
+    rinzu.testing.assertTrue(
+        images.bytes == 0 && glyphCache.pinnedCount() == 0,
+        "hidden images and frame pins retire after settlement"
+    );
+    let visible = renderer.visibility(true, true);
+    let resumed = await damageFrame(renderer, oracle, core, images, batch, reference, target, Float(scale));
+    rinzu.testing.assertEqual<ByteArray>(resumed, retried, "resume reconstructs the exact latest image");
+    let tooLarge = images.prepare(8193, 1);
+    switch tooLarge {
+        case Option.Some(unexpectedLarge): {
+            throw error(1, "oversized retained image was allocated");
+        }
+        case Option.None: {}
+    }
+    rinzu.testing.assertTrue(images.bytes == 0, "unsupported texture extents fall back without allocation");
+    let tooManyPixels = images.prepare(4096, 4096);
+    switch tooManyPixels {
+        case Option.Some(unexpectedBudget): {
+            throw error(1, "over-budget retained image was allocated");
+        }
+        case Option.None: {}
+    }
+    rinzu.testing.assertTrue(images.bytes == 0, "64 MiB pair budget selects direct rendering");
+    return rinzu.bytes.concatAll([released, palette, retried, resumed]);
+}
+
+async fn damageReverse(
+    renderer: subject.Renderer,
+    oracle: subject.Renderer,
+    core: vt.Terminal,
+    images: retention.RetainedFrame,
+    batch: packing.PackedBatch,
+    reference: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Float
+) throws(Error) -> ByteArray {
+    core.feed(rinzu.bytes.from(b"\x1b]10;#203040\x07\x1b]11;#203040\x07\x1b[1;1H\x1b[31;44mR\x1b[0m"));
+    let normal = await damageFrame(renderer, oracle, core, images, batch, reference, target, scale);
+    let before = core.frame();
+    let full = renderer.fullPaints;
+    core.feed(rinzu.bytes.from(b"\x1b[?5h"));
+    let after = core.frame();
+    let inverted = await damageFrame(renderer, oracle, core, images, batch, reference, target, scale);
+    rinzu.testing.assertTrue(
+        before.background == after.background
+            && before.foreground == after.foreground
+            && after.generation == before.generation + 1,
+        "reverse invalidates resolved colors even with identical defaults"
+    );
+    rinzu.testing.assertTrue(
+        inverted != normal && renderer.fullPaints == full + 1,
+        "custom cell colors repaint through the global reverse epoch"
+    );
+    let updates = images.updates;
+    core.feed(rinzu.bytes.from(b"\x1b[?5h"));
+    let repeated = await damageFrame(renderer, oracle, core, images, batch, reference, target, scale);
+    rinzu.testing.assertTrue(
+        repeated == inverted && images.updates == updates,
+        "repeated reverse mode reuses the image"
+    );
+    core.feed(rinzu.bytes.from(b"\x1b[?5l\x1b]10;#ffffff\x07"));
+    return rinzu.bytes.concat(normal, inverted);
+}
+
+async fn damageGenerations(
+    renderer: subject.Renderer,
+    oracle: subject.Renderer,
+    core: vt.Terminal,
+    images: retention.RetainedFrame,
+    batch: packing.PackedBatch,
+    reference: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Int,
+    device: macos.Device
+) throws(Error) -> ByteArray {
+    let fractionalScale = Float(scale) + 0.25;
+    let fractional = await damageFrame(renderer, oracle, core, images, batch, reference, target, fractionalScale);
+    let beforeFont = renderer.fullPaints;
+    let settings = renderer.configuration();
+    let reloaded = renderer.configureFont(settings, true, fn (grid: geometry.Grid) {});
+    let oracleReloaded = oracle.configureFont(settings, true, fn (grid: geometry.Grid) {});
+    let forced = await damageFrame(renderer, oracle, core, images, batch, reference, target, fractionalScale);
+    rinzu.testing.assertTrue(
+        forced == fractional && renderer.fullPaints == beforeFont + 1,
+        "font reload rebuilds every row while preserving exact pixels"
+    );
+    let inverse = await damageReverse(renderer, oracle, core, images, batch, reference, target, fractionalScale);
+    core.resize(5, 17);
+    let resized = await damageFrame(renderer, oracle, core, images, batch, reference, target, fractionalScale);
+    let differentTarget = device.texture2D(480, 240, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+    try {
+        let changedExtent = await damageFrame(
+            renderer,
+            oracle,
+            core,
+            images,
+            batch,
+            reference,
+            differentTarget,
+            fractionalScale
+        );
+        rinzu.testing.assertEqual<Int>(
+            images.bytes,
+            480 * 240 * 8,
+            "physical resize replaces both retained textures within budget"
+        );
+    }
+    finally {
+        let releasedExtent = differentTarget.destroy();
+    }
+    core.feed(rinzu.bytes.from(b"\x1b[?25l\x1b[2J\x1b[H\x1b[5mBLINK\x1b[25m"));
+    let blinking = await damageFrame(renderer, oracle, core, images, batch, reference, target, fractionalScale);
+    let beforeBlink = renderer.prepared;
+    let tick = util.maximum(renderer.presentationClock.nextDeadline(), oracle.presentationClock.nextDeadline());
+    rinzu.testing.assertTrue(tick > 0, "text-only blinking schedules a phase change");
+    let advanced = renderer.presentationClock.advance(tick);
+    let oracleAdvanced = oracle.presentationClock.advance(tick);
+    let off = await damageFrame(renderer, oracle, core, images, batch, reference, target, fractionalScale);
+    rinzu.testing.assertTrue(
+        off != blinking && renderer.prepared == beforeBlink + 1,
+        "text blink rebuilds only its one affected row at fractional scale"
+    );
+    return rinzu.bytes.concatAll([fractional, forced, inverse, blinking, off]);
+}
+
+async fn damageScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = subject.Renderer.configured(session, device, "Menlo", 13.0, true);
+    try {
+        let oracle = subject.Renderer.configured(session, device, "Menlo", 13.0, true);
+        try {
+            let core = vt.Terminal.create(6, 16);
+            let images = retention.RetainedFrame.create(device);
+            try {
+                let batch = packing.PackedBatch.create(device, 1024);
+                try {
+                    let reference = packing.PackedBatch.create(device, 1024);
+                    try {
+                        let target = device.texture2D(512, 256, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+                        try {
+                            let edits = await damageEdits(
+                                renderer,
+                                oracle,
+                                core,
+                                images,
+                                batch,
+                                reference,
+                                target,
+                                scale
+                            );
+                            let recovery = await damageRecovery(
+                                renderer,
+                                oracle,
+                                core,
+                                images,
+                                batch,
+                                reference,
+                                target,
+                                scale,
+                                device
+                            );
+                            let generations = await damageGenerations(
+                                renderer,
+                                oracle,
+                                core,
+                                images,
+                                batch,
+                                reference,
+                                target,
+                                scale,
+                                device
+                            );
+                            return rinzu.bytes.concatAll([edits, recovery, generations]);
+                        }
+                        finally {
+                            let retired = target.destroy();
+                        }
+                    }
+                    finally {
+                        reference.destroy();
+                    }
+                }
+                finally {
+                    batch.destroy();
+                }
+            }
+            finally {
+                try {
+                    images.close();
+                }
+                finally {
+                    core.close();
+                }
+            }
+        }
+        finally {
+            oracle.close();
+        }
+    }
+    finally {
+        renderer.close();
+    }
+}
+
+async fn retainedDamageReadbackRowsOverlaysRetryAndCleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let one = await damageScene(session, device, 1);
+        let two = await damageScene(session, device, 2);
+        rinzu.testing.assertTrue(
+            rinzu.bytes.length(one) == 16 * 512 * 256 * 4 && rinzu.bytes.length(two) == rinzu.bytes.length(one),
+            "both scales cover sixteen retained states"
+        );
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.textures == 0
+            && stats.buffers == 0
+            && stats.commands == 0
+            && stats.textLayouts == 0,
+        "all damage render resources retire"
+    );
+}
+
+async fn scrollFrames(
+    renderer: subject.Renderer,
+    oracle: subject.Renderer,
+    core: vt.Terminal,
+    images: retention.RetainedFrame,
+    batch: packing.PackedBatch,
+    reference: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Float,
+    generation: Int
+) throws(Error) -> ByteArray {
+    var captures: List<ByteArray> = [];
+    let reused = renderer.reused;
+    for back in [0, 1, 2, 3, 2, 1, 0, 5, 4, 5, 0] {
+        let moved = core.scrollViewport(back);
+        let frame = core.frame();
+        let shown = renderer.reveal(frame);
+        let referenceShown = oracle.reveal(frame);
+        let pixels = await damageFrame(renderer, oracle, core, images, batch, reference, target, scale);
+        captures = rinzu.list.append(captures, pixels);
+    }
+    rinzu.testing.assertTrue(renderer.reused > reused, "overlapping scrolled rows reuse immutable paint commands");
+    let back = core.scrollViewport(5);
+    let visible = core.frame();
+    let selection = core.selection(visible.firstRow + 1, 1, visible.firstRow + 2, 9);
+    let selected = renderer.publishSelection(generation, Option<vt.SelectionSnapshot>.Some(value: selection));
+    let referenceSelected = oracle.publishSelection(generation, Option<vt.SelectionSnapshot>.Some(value: selection));
+    let matches = core.search(rinzu.string.encodeUtf8("日"));
+    let searched = renderer.publishSearch(generation, Option<vt.SearchResult>.Some(value: matches), 0);
+    let referenceSearched = oracle.publishSearch(generation, Option<vt.SearchResult>.Some(value: matches), 0);
+    for offset in [5, 4, 3, 4, 5] {
+        let shifted = core.scrollViewport(offset);
+        let overlaid = core.frame();
+        let revealed = renderer.reveal(overlaid);
+        let referenceRevealed = oracle.reveal(overlaid);
+        let painted = await damageFrame(renderer, oracle, core, images, batch, reference, target, scale);
+        captures = rinzu.list.append(captures, painted);
+    }
+    return rinzu.bytes.concatAll(captures);
+}
+
+/// Retained row translations must equal fresh complete repaint, including
+/// fractional cell edges, font baselines, synthetic masks and moving overlays.
+async fn scrollScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = subject.Renderer.configured(session, device, "Menlo", 13.0, true);
+    let oracle = subject.Renderer.configured(session, device, "Menlo", 13.0, true);
+    let core = vt.Terminal.create(5, 28);
+    let images = retention.RetainedFrame.create(device);
+    let batch = packing.PackedBatch.create(device, 1024);
+    let reference = packing.PackedBatch.create(device, 1024);
+    let target = device.texture2D(512, 256, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[?25l"));
+        var line = 0;
+        while line < 40 {
+            var style = "";
+            if line % 3 == 1 {
+                style = "\u{1b}[31;44m";
+            }
+            if line % 3 == 2 {
+                style = "\u{1b}[3;4;9m";
+            }
+            core.feed(rinzu.string.encodeUtf8(f"{style}{line} jg 日e\u{301}👩‍💻─┼▉\u{1b}[0m\r\n"));
+            line = line + 1;
+        }
+        let integer = await scrollFrames(renderer, oracle, core, images, batch, reference, target, Float(scale), 1);
+        let cleared = renderer.publishSelection(2, Option<vt.SelectionSnapshot>.None());
+        let referenceCleared = oracle.publishSelection(2, Option<vt.SelectionSnapshot>.None());
+        let searchCleared = renderer.publishSearch(2, Option<vt.SearchResult>.None(), -1);
+        let referenceSearchCleared = oracle.publishSearch(2, Option<vt.SearchResult>.None(), -1);
+        let fractional = await scrollFrames(
+            renderer,
+            oracle,
+            core,
+            images,
+            batch,
+            reference,
+            target,
+            Float(scale) + 0.25,
+            3
+        );
+        return rinzu.bytes.concat(integer, fractional);
+    }
+    finally {
+        let targetRetired = target.destroy();
+        reference.destroy();
+        batch.destroy();
+        images.close();
+        core.close();
+        oracle.close();
+        renderer.close();
+    }
+}
+
+fn variableConfiguration(session: macos.Session) throws(Error) -> configuration.FontConfiguration {
+    let catalog = session.fontCatalog();
+    for face in catalog.faces {
+        let font = session.font(face.postscriptName, 13.0, false);
+        try {
+            let info = font.info();
+            var axes: List<configuration.FontAxisSetting> = [];
+            for axis in info.axes {
+                if axis.maximum > axis.minimum && rinzu.list.length(axes) < 2 {
+                    axes = rinzu.list.append(
+                        axes,
+                        {
+                            identifier = axis.identifier,
+                            value = axis.minimum + (axis.maximum - axis.minimum) * 0.75
+                        }
+                    );
+                }
+            }
+            if rinzu.list.length(axes) != 0 {
+                return {
+                    name = face.postscriptName,
+                    size = 13.0,
+                    ligatures = false,
+                    axes = axes
+                };
+            }
+        }
+        finally {
+            let retired = font.destroy();
+        }
+    }
+    throw error(1, "the font-configuration fixture requires an installed variable face");
+}
+
+async fn configurationFrame(
+    renderer: subject.Renderer,
+    batch: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Int
+) throws(Error) -> ByteArray {
+    batch.reset(512, 256);
+    renderer.drawPacked(
+        macos.FrameInfo(sequence: 1, width: 512, height: 256, scale: Float(scale), time: 0.0, delta: 0.0),
+        batch
+    );
+    let drawn = await batch.renderTexture(target, subject.color(0, 1.0));
+    return target.read(macos.Scissor(x: 0, y: 0, width: 512, height: 256));
+}
+
+async fn searchOverlayFrame(
+    renderer: subject.Renderer,
+    batch: packing.PackedBatch,
+    target: macos.Texture,
+    scale: Int
+) throws(Error) -> ByteArray {
+    batch.reset(256, 128);
+    renderer.drawPacked(
+        macos.FrameInfo(sequence: 1, width: 256, height: 128, scale: Float(scale), time: 0.0, delta: 0.0),
+        batch
+    );
+    let drawn = await batch.renderTexture(target, subject.color(0, 1.0));
+    return target.read(macos.Scissor(x: 0, y: 0, width: 256, height: 128));
+}
+
+async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = subject.Renderer.create(session, device);
+    let cache = renderer.cache();
+    let shapes = renderer.shapes();
+    let grid = renderer.grid();
+    let core = vt.Terminal.create(3, 12);
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}\u{1b}[?25l   X\r\nbanana日\r\noffice ffi"));
+        let initial = renderer.update(core.frame());
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                let baseline = await searchOverlayFrame(renderer, batch, target, scale);
+                let rasterized = cache.rasterized;
+                let shaped = shapes.shaped;
+                let stats = macos.statistics();
+                let source = core.search(rinzu.bytes.from(b" "));
+                let canonical = core.snapshot();
+                let published = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: source), 1);
+                rinzu.testing.assertTrue(
+                    published && renderer.selectedSearchMatch() == 1,
+                    "overlay-only publication requests a frame"
+                );
+                let highlighted = await searchOverlayFrame(renderer, batch, target, scale);
+                let highlightedStats = macos.statistics();
+                rinzu.testing.assertTrue(
+                    highlighted != baseline,
+                    "search fills change pixels without changing terminal data"
+                );
+                var column = 0;
+                for expected in [
+                    rinzu.bytes.from(b"\x94\x7a\x41\xff"),
+                    rinzu.bytes.from(b"\xc2\x7c\x2b\xff"),
+                    rinzu.bytes.from(b"\x94\x7a\x41\xff")
+                ] {
+                    let area = grid.cell(0, column, 1, Float(scale));
+                    let actual = target.read(
+                        macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height)
+                    );
+                    var offset = 0;
+                    while offset < rinzu.bytes.length(actual) {
+                        var pixel = expected;
+                        let x = offset / 4 % area.width;
+                        let y = offset / 4 / area.width;
+                        if column == 1
+                            && (x < scale || x >= area.width - scale || y < scale || y >= area.height - scale) {
+                            pixel = rinzu.bytes.from(b"\xff\xff\xff\xff");
+                        }
+                        rinzu.testing.assertEqual<ByteArray>(
+                            util.bytes(actual, offset, offset + 4),
+                            pixel,
+                            "blank search fill and selected outline match an independent byte oracle"
+                        );
+                        offset = offset + 4;
+                    }
+                    column = column + 1;
+                }
+                let warm = await searchOverlayFrame(renderer, batch, target, scale);
+                let warmStats = macos.statistics();
+                rinzu.testing.assertEqual<ByteArray>(warm, highlighted, "warm search pixels are byte identical");
+                rinzu.testing.assertTrue(
+                    cache.rasterized == rasterized + 1
+                        && shapes.shaped == shaped
+                        && warmStats.textures == highlightedStats.textures
+                        && warmStats.textureBytes == highlightedStats.textureBytes,
+                    "one row outline is rasterized once; warm search does not shape or allocate textures"
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    core.snapshot(),
+                    canonical,
+                    "overlays do not mutate canonical VT state"
+                );
+                let entry = shapes.get("X", 0);
+                try {
+                    let key = shaping.rasterKey(entry.value, 0, 1);
+                    let raster = cache.styledFragment(key, entry.layout, 0, 1, 0);
+                    rinzu.testing.assertEqual<Int>(
+                        cache.rasterized,
+                        rasterized + 1,
+                        "the lease fixture uses an existing glyph"
+                    );
+                    let command = device.command();
+                    try {
+                        let began = command.beginRenderTexture(target, subject.color(0, 1.0));
+                        let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                        let submitted = batch.data();
+                        let selected = renderer.publishSearch(2, Option<vt.SearchResult>.Some(value: source), 0);
+                        rinzu.testing.assertTrue(selected, "search state can change while an old atlas is GPU-leased");
+                        rinzu.testing.assertEqual<ByteArray>(
+                            batch.data(),
+                            submitted,
+                            "publication leaves the old packed frame owned and unchanged"
+                        );
+                    }
+                    finally {
+                        try {
+                            let abandoned = command.abandon();
+                        }
+                        finally {
+                            let destroyed = command.destroy();
+                        }
+                    }
+                }
+                finally {
+                    entry.release();
+                }
+                let selectedPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    selectedPixels != highlighted,
+                    "the selected result changes without additional PTY output"
+                );
+                let cleared = renderer.publishSearch(3, Option<vt.SearchResult>.None(), -1);
+                let restored = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(restored, baseline, "clear restores the exact original frame");
+                let republished = renderer.publishSearch(4, Option<vt.SearchResult>.Some(value: source), 1);
+                core.feed(rinzu.bytes.from(b"\x1b[?2026hZ"));
+                let held = renderer.update(core.frame());
+                let heldPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(!held, "pending synchronized text does not change a search projection");
+                rinzu.testing.assertEqual<ByteArray>(
+                    heldPixels,
+                    highlighted,
+                    "search stays bound to the published synchronized frame"
+                );
+                core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+                let released = renderer.update(core.frame());
+                let stalePlan = renderer.searchPlan();
+                rinzu.testing.assertTrue(
+                    released && stalePlan.cells == 0,
+                    "publishing edited content invalidates old ranges"
+                );
+                let stale = await searchOverlayFrame(renderer, batch, target, scale);
+                let fresh = core.search(rinzu.bytes.from(b" "));
+                let refreshed = renderer.publishSearch(5, Option<vt.SearchResult>.Some(value: fresh), 1);
+                let refreshedPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(refreshedPixels != stale, "a refreshed result paints current content");
+                return rinzu.bytes.concatAll([baseline, highlighted, selectedPixels, stale, refreshedPixels]);
+            }
+            finally {
+                let retiredTarget = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        core.close();
+        renderer.close();
+    }
+}
+
+async fn searchOverlayReadbackReusePublicationAndCleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await searchOverlayScene(session, device, 1);
+        let second = await searchOverlayScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "search overlays leave no native or GPU resources"
+    );
+}
+
+/// Shared selection/search composition and ownership contract at 1x and 2x.
+async fn selectionOverlayScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = subject.Renderer.create(session, device);
+    let cache = renderer.cache();
+    let shapes = renderer.shapes();
+    let grid = renderer.grid();
+    let core = vt.Terminal.create(3, 12);
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}\u{1b}[?25l   X\r\nbanana日\r\noffice ffi"));
+        let initial = renderer.update(core.frame());
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                let baseline = await searchOverlayFrame(renderer, batch, target, scale);
+                let baselineQuads = batch.count;
+                let canonical = core.snapshot();
+                let rasterized = cache.rasterized;
+                let shaped = shapes.shaped;
+                let stats = macos.statistics();
+                let source = core.selection(0, 0, 0, 2);
+                let published = renderer.publishSelection(1, Option<vt.SelectionSnapshot>.Some(value: source));
+                rinzu.testing.assertTrue(published, "selection-only publication requests a frame");
+                let selected = await searchOverlayFrame(renderer, batch, target, scale);
+                let area = grid.cell(0, 0, 3, Float(scale));
+                let actual = target.read(macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height));
+                var offset = 0;
+                while offset < rinzu.bytes.length(actual) {
+                    rinzu.testing.assertEqual<ByteArray>(
+                        util.bytes(actual, offset, offset + 4),
+                        rinzu.bytes.from(b"\x34\x62\x99\xff"),
+                        "every blank selection pixel matches independent source-over bytes"
+                    );
+                    offset = offset + 4;
+                }
+                rinzu.testing.assertTrue(
+                    batch.count == baselineQuads + 3,
+                    "selection uses one existing background slot per cell"
+                );
+                let matches = core.search(rinzu.bytes.from(b" "));
+                let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: matches), 1);
+                let overlap = await searchOverlayFrame(renderer, batch, target, scale);
+                let overlapStats = macos.statistics();
+                var column = 0;
+                for expected in [rinzu.bytes.from(b"\x97\x8b\x85\xff"), rinzu.bytes.from(b"\xc4\x88\x6c\xff")] {
+                    let cellArea = grid.cell(0, column, 1, Float(scale));
+                    let pixels = target.read(
+                        macos.Scissor(x: cellArea.x, y: cellArea.y, width: cellArea.width, height: cellArea.height)
+                    );
+                    var pixel = 0;
+                    while pixel < rinzu.bytes.length(pixels) {
+                        var expectedPixel = expected;
+                        let x = pixel / 4 % cellArea.width;
+                        let y = pixel / 4 / cellArea.width;
+                        if column == 1
+                            && (x < scale || x >= cellArea.width - scale || y < scale || y >= cellArea.height - scale) {
+                            expectedPixel = rinzu.bytes.from(b"\xff\xff\xff\xff");
+                        }
+                        rinzu.testing.assertEqual<ByteArray>(
+                            util.bytes(pixels, pixel, pixel + 4),
+                            expectedPixel,
+                            "search fill paints above selection and the outline above both"
+                        );
+                        pixel = pixel + 4;
+                    }
+                    column = column + 1;
+                }
+                let warm = await searchOverlayFrame(renderer, batch, target, scale);
+                let warmStats = macos.statistics();
+                rinzu.testing.assertTrue(
+                    warm == overlap
+                        && shaped == shapes.shaped
+                        && rasterized + 1 == cache.rasterized
+                        && overlapStats.textures == warmStats.textures
+                        && overlapStats.textureBytes == warmStats.textureBytes,
+                    "selection/search composition reuses shapes and its one outlined row"
+                );
+                let removedSearch = renderer.publishSearch(2, Option<vt.SearchResult>.None(), -1);
+                let narrow = core.selection(0, 1, 0, 1);
+                let entry = shapes.get("X", 0);
+                try {
+                    let raster = cache.styledFragment(shaping.rasterKey(entry.value, 0, 1), entry.layout, 0, 1, 0);
+                    let command = device.command();
+                    try {
+                        let began = command.beginRenderTexture(target, subject.color(0, 1.0));
+                        let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                        let previous = batch.data();
+                        let changed = renderer.publishSelection(2, Option<vt.SelectionSnapshot>.Some(value: narrow));
+                        rinzu.testing.assertTrue(
+                            changed && previous == batch.data(),
+                            "selection publication preserves a GPU-leased packed frame"
+                        );
+                    }
+                    finally {
+                        try {
+                            let abandoned = command.abandon();
+                        }
+                        finally {
+                            let destroyed = command.destroy();
+                        }
+                    }
+                }
+                finally {
+                    entry.release();
+                }
+                let changedPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(changedPixels != selected, "selection changes without terminal output");
+                let clear = renderer.publishSelection(3, Option<vt.SelectionSnapshot>.None());
+                let cleared = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    cleared == baseline && canonical == core.snapshot(),
+                    "clear restores exact pixels and canonical text stays unchanged"
+                );
+                let restored = renderer.publishSelection(4, Option<vt.SelectionSnapshot>.Some(value: source));
+                core.feed(rinzu.bytes.from(b"\x1b[?2026hZ"));
+                let held = renderer.update(core.frame());
+                let heldPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    !held && heldPixels == selected,
+                    "selection follows the published synchronized frame"
+                );
+                core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+                let released = renderer.update(core.frame());
+                let stalePlan = renderer.selectionPlan();
+                rinzu.testing.assertTrue(
+                    released && stalePlan.cells == 0,
+                    "edited publication hides old selection coordinates"
+                );
+                let stale = await searchOverlayFrame(renderer, batch, target, scale);
+                let staleQuads = batch.count;
+                let current = core.selection(0, 0, 0, 2);
+                let refreshed = renderer.publishSelection(5, Option<vt.SelectionSnapshot>.Some(value: current));
+                let fresh = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    fresh != stale && batch.count == staleQuads + 3,
+                    "fresh selection uses the existing background slots"
+                );
+                return rinzu.bytes.concatAll([baseline, selected, overlap, changedPixels, cleared, stale, fresh]);
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        core.close();
+        renderer.close();
+    }
+}
+
+async fn selectionOverlayReadbackCompositionAndCleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await selectionOverlayScene(session, device, 1);
+        let second = await selectionOverlayScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "selection overlays leave no native or GPU resources"
+    );
+}
+
+fn outlineSource(core: vt.Terminal) -> vt.SearchResult {
+    let source = core.selection(0, 0, 1, 1);
+    return vt.SearchResult(
+        generation: source.generation,
+        revision: source.revision,
+        columns: source.columns,
+        rows: source.rows,
+        matches: [source.range],
+        limitReached: false
+    );
+}
+
+/// Two decorated rows share one selected wide/multiline result. Compare opaque
+/// outline edges independently of glyphs and exercise dark/light/clipped frames.
+async fn searchOutlineScene(session: macos.Session, device: macos.Device, scale: Int) -> ByteArray {
+    let renderer = subject.Renderer.create(session, device);
+    let cache = renderer.cache();
+    let shapes = renderer.shapes();
+    let grid = renderer.grid();
+    let core = vt.Terminal.create(2, 8);
+    try {
+        core.feed(
+            rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}\u{1b}[?25l\u{1b}[4;58;2;0;255;0m  X\r\n日e\u{301}\u{1b}[0m")
+        );
+        let offered = renderer.update(core.frame());
+        let source = outlineSource(core);
+        let normal = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: source), -1);
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                let darkNormal = await searchOverlayFrame(renderer, batch, target, scale);
+                let original = core.snapshot();
+                let quads = batch.count;
+                let rasterized = cache.rasterized;
+                let shaped = shapes.shaped;
+                let selected = renderer.publishSearch(2, Option<vt.SearchResult>.Some(value: source), 0);
+                let darkSelected = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    batch.count == quads && cache.rasterized == rasterized + 2 && shapes.shaped == shaped,
+                    "outlines merge into the two SGR row slots without reshaping glyphs"
+                );
+                let darkWarm = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    darkWarm == darkSelected && cache.rasterized == rasterized + 2,
+                    "combined row pixels are cached and byte exact"
+                );
+                core.feed(rinzu.bytes.from(b"\x1b]11;#ffffff\x07"));
+                let changedBackground = renderer.update(core.frame());
+                let lightBaseline = await searchOverlayFrame(renderer, batch, target, scale);
+                let fresh = outlineSource(core);
+                let light = renderer.publishSearch(3, Option<vt.SearchResult>.Some(value: fresh), 0);
+                let lightSelected = await searchOverlayFrame(renderer, batch, target, scale);
+                for tone in [0, 1] {
+                    var pixels = darkSelected;
+                    var ink = rinzu.bytes.from(b"\xff\xff\xff\xff");
+                    if tone == 1 {
+                        pixels = lightSelected;
+                        ink = rinzu.bytes.from(b"\x00\x00\x00\xff");
+                    }
+                    var row = 0;
+                    for columns in [8, 2] {
+                        let area = grid.cell(row, 0, columns, Float(scale));
+                        var y = 0;
+                        while y < area.height {
+                            var x = 0;
+                            while x < area.width {
+                                if x < scale || x >= area.width - scale || y < scale || y >= area.height - scale {
+                                    let offset = ((area.y + y) * 256 + area.x + x) * 4;
+                                    rinzu.testing.assertEqual<ByteArray>(
+                                        util.bytes(pixels, offset, offset + 4),
+                                        ink,
+                                        "every wide/multiline outline pixel is opaque and above glyphs/SGR"
+                                    );
+                                }
+                                x = x + 1;
+                            }
+                            y = y + 1;
+                        }
+                        row = row + 1;
+                    }
+                }
+                let clippedArea = grid.cell(0, 0, 1, Float(scale));
+                batch.reset(256, 128);
+                let clip = macos.Scissor(x: clippedArea.x + 1, y: clippedArea.y, width: 13, height: 11);
+                batch.setClip(clip);
+                renderer.drawPacked(
+                    macos.FrameInfo(sequence: 1, width: 256, height: 128, scale: Float(scale), time: 0.0, delta: 0.0),
+                    batch
+                );
+                let clippedDraw = await batch.renderTexture(target, subject.color(0, 1.0));
+                let clipped = target.read(macos.Scissor(x: 0, y: 0, width: 256, height: 128));
+                var offset = 0;
+                while offset < rinzu.bytes.length(clipped) {
+                    let x = offset / 4 % 256;
+                    let y = offset / 4 / 256;
+                    var expected = rinzu.bytes.from(b"\x00\x00\x00\xff");
+                    if x >= clip.x && x < clip.x + clip.width && y >= clip.y && y < clip.y + clip.height {
+                        expected = util.bytes(lightSelected, offset, offset + 4);
+                    }
+                    rinzu.testing.assertEqual<ByteArray>(
+                        util.bytes(clipped, offset, offset + 4),
+                        expected,
+                        "clipping crops the row without inventing new edges"
+                    );
+                    offset = offset + 4;
+                }
+                let currentFrame = core.frame();
+                let row = util.get(currentFrame.rows, 0);
+                let book = renderer.fonts();
+                let regular = book.font(0);
+                let face = regular.metrics();
+                let decorated = decoration.plan(
+                    grid,
+                    0,
+                    8,
+                    Float(scale),
+                    face.underlinePosition,
+                    face.underlineThickness,
+                    row.cells,
+                    true,
+                    currentFrame.cursor,
+                    false
+                );
+                switch outlining.plan(renderer.searchPlan(), grid, 0, 8, Float(scale), 0, decorated) {
+                    case Option.Some(layer): {
+                        let beforeLease = cache.rasterized;
+                        let raster = cache.decoration(layer);
+                        rinzu.testing.assertEqual<Int>(
+                            cache.rasterized,
+                            beforeLease,
+                            "the lease uses the existing combined row"
+                        );
+                        let command = device.command();
+                        try {
+                            let began = command.beginRenderTexture(target, subject.color(0, 1.0));
+                            let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                            let owned = batch.data();
+                            let unpublished = renderer.publishSearch(4, Option<vt.SearchResult>.Some(value: fresh), -1);
+                            rinzu.testing.assertTrue(
+                                unpublished && owned == batch.data(),
+                                "publication preserves GPU-leased outlined records"
+                            );
+                        }
+                        finally {
+                            try {
+                                let abandoned = command.abandon();
+                            }
+                            finally {
+                                let destroyed = command.destroy();
+                            }
+                        }
+                    }
+                    case Option.None: {
+                        throw error(1, "missing outlined GPU lease fixture");
+                    }
+                }
+                let clear = renderer.publishSearch(5, Option<vt.SearchResult>.None(), -1);
+                let cleared = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(
+                    cleared,
+                    lightBaseline,
+                    "clear restores SGR and the light background exactly"
+                );
+                return rinzu.bytes.concatAll([darkNormal, darkSelected, lightSelected, clipped, cleared]);
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        core.close();
+        renderer.close();
+    }
+}
+
+async fn searchOutlineReadbackMergeContrastClipAndCleanup() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await searchOutlineScene(session, device, 1);
+        let second = await searchOutlineScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "search outline rows leave zero native/GPU resources"
+    );
+}
+
+fn assertPreeditSpaces(renderer: subject.Renderer, target: macos.Texture, scale: Int) {
+    let plan = renderer.preeditPlan();
+    switch plan.frame {
+        case Option.Some(frame): {
+            let grid = renderer.grid();
+            let book = renderer.fonts();
+            let regular = book.font(0);
+            let metrics = regular.metrics();
+            let row = util.get(frame.rows, 0);
+            switch decoration.plan(
+                grid,
+                0,
+                8,
+                Float(scale),
+                metrics.underlinePosition,
+                metrics.underlineThickness,
+                row.cells,
+                true,
+                frame.cursor,
+                true
+            ) {
+                case Option.Some(layer): {
+                    for column in [0, 1] {
+                        let area = grid.cell(0, column, 1, Float(scale));
+                        let pixels = target.read(
+                            macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height)
+                        );
+                        var offset = 0;
+                        while offset < rinzu.bytes.length(pixels) {
+                            var expected = rinzu.bytes.from(b"\x20\x30\x40\xff");
+                            if column == 1 {
+                                expected = rinzu.bytes.from(b"\x39\x6e\xab\xff");
+                            }
+                            let y = offset / 4 / area.width;
+                            if y >= layer.underline && y < layer.underline + layer.thickness {
+                                expected = rinzu.bytes.from(b"\x11\x22\x33\xff");
+                            }
+                            rinzu.testing.assertEqual<ByteArray>(
+                                util.bytes(pixels, offset, offset + 4),
+                                expected,
+                                "every marked space pixel matches default/selected/underline bytes and hides search edges"
+                            );
+                            offset = offset + 4;
+                        }
+                    }
+                }
+                case Option.None: {
+                    throw error(1, "missing marked underline");
+                }
+            }
+            let caret = plan.caret(grid, Float(scale));
+            let ink = target.read(macos.Scissor(x: caret.x, y: caret.y, width: caret.width, height: caret.height));
+            var index = 0;
+            while index < rinzu.bytes.length(ink) {
+                rinzu.testing.assertEqual<ByteArray>(
+                    util.bytes(ink, index, index + 4),
+                    rinzu.bytes.from(b"\x11\x22\x33\xff"),
+                    "steady caret uses default foreground instead of the terminal's custom cursor color"
+                );
+                index = index + 4;
+            }
+        }
+        case Option.None: {
+            throw error(1, "missing marked frame");
+        }
+    }
+}
+
+fn preeditLease(
+    renderer: subject.Renderer,
+    device: macos.Device,
+    target: macos.Texture,
+    batch: packing.PackedBatch,
+    scale: Int
+) {
+    let plan = renderer.preeditPlan();
+    switch plan.frame {
+        case Option.Some(frame): {
+            let grid = renderer.grid();
+            let book = renderer.fonts();
+            let regular = book.font(0);
+            let metrics = regular.metrics();
+            let row = util.get(frame.rows, 0);
+            let base = decoration.plan(
+                grid,
+                0,
+                8,
+                Float(scale),
+                metrics.underlinePosition,
+                metrics.underlineThickness,
+                row.cells,
+                true,
+                frame.cursor,
+                true
+            );
+            switch outlining.plan(
+                renderer.searchPlan(),
+                grid,
+                0,
+                8,
+                Float(scale),
+                outlining.contrast(frame.background),
+                base
+            ) {
+                case Option.Some(layer): {
+                    let covered = layer.occlude(0, grid.x(6, Float(scale)) - grid.x(0, Float(scale)));
+                    let cache = renderer.cache();
+                    let before = cache.rasterized;
+                    let raster = cache.decoration(covered);
+                    rinzu.testing.assertEqual<Int>(cache.rasterized, before, "lease reuses the marked row image");
+                    let command = device.command();
+                    try {
+                        let began = command.beginRenderTexture(target, subject.color(0, 1.0));
+                        let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                        let owned = batch.data();
+                        let cleared = renderer.publishPreedit(3, Option<preediting.PreeditSnapshot>.None());
+                        rinzu.testing.assertTrue(
+                            cleared && owned == batch.data(),
+                            "clear leaves GPU-leased marked records owned"
+                        );
+                    }
+                    finally {
+                        try {
+                            let abandoned = command.abandon();
+                        }
+                        finally {
+                            let destroyed = command.destroy();
+                        }
+                    }
+                }
+                case Option.None: {
+                    throw error(1, "missing marked lease row");
+                }
+            }
+        }
+        case Option.None: {
+            throw error(1, "missing marked lease frame");
+        }
+    }
+}
+
+async fn preeditScene(session: macos.Session, device: macos.Device, scale: Int) -> ByteArray {
+    let renderer = subject.Renderer.create(session, device);
+    let core = vt.Terminal.create(3, 8);
+    let cache = renderer.cache();
+    let shapes = renderer.shapes();
+    try {
+        core.feed(
+            rinzu.string.encodeUtf8(
+                "\u{1b}]10;#112233\u{7}\u{1b}]11;#203040\u{7}\u{1b}]12;#ff0000\u{7}\u{1b}[2 q日AB\r\nCDEFG\r\nx\u{1b}[H"
+            )
+        );
+        let offered = renderer.update(core.frame());
+        let canonical = core.snapshot();
+        let matches = core.search(rinzu.string.encodeUtf8("日"));
+        let searched = renderer.publishSearch(1, Option<vt.SearchResult>.Some(value: matches), 0);
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(256, 128, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                let baseline = await searchOverlayFrame(renderer, batch, target, scale);
+                let source = renderer.preparePreedit(preediting.PreeditText.create("  ", 1, 1));
+                let published = renderer.publishPreedit(1, Option<preediting.PreeditSnapshot>.Some(value: source));
+                let marked = await searchOverlayFrame(renderer, batch, target, scale);
+                assertPreeditSpaces(renderer, target, scale);
+                let rasterized = cache.rasterized;
+                let shaped = shapes.shaped;
+                let stats = macos.statistics();
+                let warm = await searchOverlayFrame(renderer, batch, target, scale);
+                let warmStats = macos.statistics();
+                rinzu.testing.assertTrue(
+                    marked == warm
+                        && rasterized == cache.rasterized
+                        && shaped == shapes.shaped
+                        && stats.textures == warmStats.textures
+                        && stats.textureBytes == warmStats.textureBytes,
+                    "warm marked text reuses projection, shapes, raster and atlas allocation"
+                );
+                rinzu.testing.assertTrue(
+                    !renderer.waiting(),
+                    "steady marked caret creates no blink/presentation timer"
+                );
+                let multilingual = renderer.preparePreedit(preediting.PreeditText.create("日e\u{301}👩‍💻─", 1, 2));
+                let changed = renderer.publishPreedit(2, Option<preediting.PreeditSnapshot>.Some(value: multilingual));
+                let multilingualPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                let plan = renderer.preeditPlan();
+                switch plan.frame {
+                    case Option.Some(frame): {
+                        let row = util.get(frame.rows, 0);
+                        for span in shaping.spans(row.cells, frame.cursor, 0) {
+                            let first = util.get(span.cells, 0);
+                            if util.has(first.cell.attrs, preediting.marked) {
+                                rinzu.testing.assertTrue(
+                                    !span.synthetic,
+                                    "even narrow preedit box drawing remains CoreText-owned"
+                                );
+                            }
+                        }
+                    }
+                    case Option.None: {
+                        throw error(1, "missing multilingual marked frame");
+                    }
+                }
+                rinzu.testing.assertTrue(
+                    batch.count <= 54 && core.snapshot() == canonical,
+                    "marked replacements preserve the existing two-quads-per-cell/one-row bound and VT state"
+                );
+                preeditLease(renderer, device, target, batch, scale);
+                let clear = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(
+                    clear,
+                    baseline,
+                    "clear restores exact original glyphs, cursor and search outline"
+                );
+                let restored = renderer.publishPreedit(4, Option<preediting.PreeditSnapshot>.Some(value: source));
+                core.feed(rinzu.bytes.from(b"\x1b[?2026hZ"));
+                let held = renderer.update(core.frame());
+                let heldPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(
+                    !held && heldPixels == marked,
+                    "preedit stays bound to the published synchronized frame"
+                );
+                core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+                let released = renderer.update(core.frame());
+                let stale = renderer.preeditPlan();
+                rinzu.testing.assertTrue(
+                    released && stale.frame == Option<vt.Frame>.None(),
+                    "released output invalidates old marked text"
+                );
+                let stalePixels = await searchOverlayFrame(renderer, batch, target, scale);
+                let fresh = renderer.preparePreedit(preediting.PreeditText.create("  ", 0, 2));
+                let refreshed = renderer.publishPreedit(5, Option<preediting.PreeditSnapshot>.Some(value: fresh));
+                let refreshedPixels = await searchOverlayFrame(renderer, batch, target, scale);
+                return rinzu.bytes.concatAll(
+                    [baseline, marked, multilingualPixels, clear, stalePixels, refreshedPixels]
+                );
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        core.close();
+        renderer.close();
+    }
+}
+
+async fn preeditReadbackOcclusionCoretextSyncAndCleanup() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await preeditScene(session, device, 1);
+        let second = await preeditScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "marked text retires all native/GPU resources"
+    );
+}
+
+class FontApplicationProbe {
+    called: Bool
+}
+
+/// Shared lifecycle and pixel contract for unit, JIT and relocated-AOT verification.
+async fn fontConfigurationScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = subject.Renderer.create(session, device);
+    try {
+        let core = vt.Terminal.create(3, 12);
+        core.feed(
+            rinzu.string.encodeUtf8(
+                "\u{1b}]10;#ffffff\u{7}\u{1b}]11;#000000\u{7}\u{1b}[?25lMfi 日😀\r\n\u{1b}[1mg\u{1b}[3mg\u{1b}[1mg\u{1b}[0m"
+            )
+        );
+        let changed = renderer.update(core.frame());
+        let batch = packing.PackedBatch.create(device, 128);
+        try {
+            let target = device.texture2D(512, 256, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                let baseline = await configurationFrame(renderer, batch, target, scale);
+                let originalCache = renderer.cache();
+                let originalShapes = renderer.shapes();
+                let originalBook = renderer.fonts();
+                let originalGrid = renderer.grid();
+                let originalWidth = originalGrid.width;
+                let custom: configuration.FontConfiguration = {
+                    name = "Monaco",
+                    size = 18.0,
+                    ligatures = false,
+                    axes = []
+                };
+                let installed = renderer.configureFont(
+                    custom,
+                    false,
+                    fn (grid: geometry.Grid) {
+                        let size = grid.fit(720.0, 468.0);
+                        rinzu.testing.assertTrue(size.rows >= 1, "a candidate supplies usable geometry");
+                    }
+                );
+                let installedGrid = renderer.grid();
+                rinzu.testing.assertTrue(
+                    installed && renderer.fontGeneration == 1 && installedGrid.width != originalWidth,
+                    "font adoption replaces measured geometry and increments its generation"
+                );
+                rinzu.testing.assertTrue(
+                    originalCache.bytes == 0 && originalCache.pinnedCount() == 0 && originalShapes.bytes == 0,
+                    "old pinned rasters, atlas pages and shapes retire before old fonts"
+                );
+                var bookRetired = false;
+                try {
+                    let font = originalBook.font(0);
+                }
+                catch errors {
+                    bookRetired = true;
+                }
+                rinzu.testing.assertTrue(bookRetired, "previous font handles cannot be reused");
+                let current = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertTrue(current != baseline, "a live font change affects rendered pixels");
+                var activeCache = renderer.cache();
+                var activeShapes = renderer.shapes();
+                let rasterized = activeCache.rasterized;
+                let shaped = activeShapes.shaped;
+                let warm = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(warm, current, "a configured warm frame is stable");
+                rinzu.testing.assertTrue(
+                    activeCache.rasterized == rasterized && activeShapes.shaped == shaped,
+                    "a configured warm frame reuses both caches"
+                );
+                let before = macos.statistics();
+                let application = FontApplicationProbe(called: false);
+                var rejected = false;
+                try {
+                    let axisFailure = renderer.configureFont(
+                        {
+                            name = "Monaco",
+                            size = 18.0,
+                            ligatures = false,
+                            axes = [{ identifier = 0, value = 0.0 }]
+                        },
+                        false,
+                        fn (grid: geometry.Grid) {
+                            application.called = true;
+                        }
+                    );
+                }
+                catch errors {
+                    rejected = true;
+                }
+                rinzu.testing.assertTrue(
+                    rejected
+                        && !application.called
+                        && renderer.fontGeneration == 1
+                        && configuration.equal(renderer.configuration(), custom),
+                    "an unavailable axis leaves the active owner unchanged"
+                );
+                rejected = false;
+                try {
+                    let geometryFailure = renderer.configureFont(
+                        configuration.defaults(),
+                        false,
+                        fn (grid: geometry.Grid) {
+                            throw error(1, "fixture rejects candidate geometry");
+                        }
+                    );
+                }
+                catch errors {
+                    rejected = true;
+                }
+                let after = macos.statistics();
+                rinzu.testing.assertTrue(
+                    rejected
+                        && renderer.fontGeneration == 1
+                        && after.fonts == before.fonts
+                        && after.textLayouts == before.textLayouts
+                        && after.textures == before.textures,
+                    "rejected geometry retires the candidate without changing native resources"
+                );
+                let unchanged = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(unchanged, current, "failed changes preserve pixels and caches");
+                let same = renderer.configureFont(
+                    custom,
+                    false,
+                    fn (grid: geometry.Grid) {
+                        throw error(1, "identical settings must not apply geometry");
+                    }
+                );
+                rinzu.testing.assertTrue(!same && renderer.fontGeneration == 1, "identical settings are a no-op");
+                let reloaded = renderer.configureFont(custom, true, fn (grid: geometry.Grid) {});
+                activeCache = renderer.cache();
+                activeShapes = renderer.shapes();
+                rinzu.testing.assertTrue(
+                    reloaded && renderer.fontGeneration == 2 && activeCache.bytes == 0 && activeShapes.bytes == 0,
+                    "explicit reload replaces the font generation even for equal settings"
+                );
+                let recovered = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(recovered, current, "reload fully reconstructs identical content");
+                let variable = variableConfiguration(session);
+                let varied = renderer.configureFont(variable, false, fn (grid: geometry.Grid) {});
+                let variableBook = renderer.fonts();
+                for info in variableBook.infos {
+                    for wanted in variable.axes {
+                        var found = false;
+                        for axis in info.axes {
+                            if axis.identifier == wanted.identifier {
+                                let delta = axis.value - wanted.value;
+                                found = delta >= -0.00001 && delta <= 0.00001;
+                            }
+                        }
+                        rinzu.testing.assertTrue(found, "every selected style preserves explicit variation values");
+                    }
+                }
+                let variablePixels = await configurationFrame(renderer, batch, target, scale);
+                let variableWarm = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(
+                    variablePixels,
+                    variableWarm,
+                    "variable-face warm pixels are stable"
+                );
+                let restored = renderer.configureFont(configuration.defaults(), false, fn (grid: geometry.Grid) {});
+                let final = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(
+                    final,
+                    baseline,
+                    "restoring the font restores exact original pixels"
+                );
+                let latestCache = renderer.cache();
+                let raster = latestCache.get("M", false);
+                let command = device.command();
+                try {
+                    let began = command.beginRenderTexture(target, subject.color(0, 1.0));
+                    let leased = command.setFragmentTexture(0, raster.region.page.texture);
+                    rejected = false;
+                    application.called = false;
+                    try {
+                        let leaseFailure = renderer.configureFont(
+                            custom,
+                            false,
+                            fn (grid: geometry.Grid) {
+                                application.called = true;
+                            }
+                        );
+                    }
+                    catch errors {
+                        rejected = true;
+                    }
+                    rinzu.testing.assertTrue(
+                        rejected
+                            && !application.called
+                            && renderer.fontGeneration == 4
+                            && configuration.equal(renderer.configuration(), configuration.defaults()),
+                        "an encoding GPU lease rejects replacement without partial retirement"
+                    );
+                }
+                finally {
+                    try {
+                        let abandoned = command.abandon();
+                    }
+                    finally {
+                        let destroyed = command.destroy();
+                    }
+                }
+                let intact = await configurationFrame(renderer, batch, target, scale);
+                rinzu.testing.assertEqual<ByteArray>(intact, baseline, "lease rejection preserves the active atlas");
+                return rinzu.bytes.concatAll([baseline, current, variablePixels]);
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        renderer.close();
+    }
+}
+
+async fn fontConfigurationLivePixelsAxesRollbackAndCleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let first = await fontConfigurationScene(session, device, 1);
+        let second = await fontConfigurationScene(session, device, 2);
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.buffers == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "font generations leave no native or GPU resources"
+    );
+}
+
+/// Shared by the unit gate and the JIT/relocated-AOT readback corpus.
+async fn decorationScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let core = vt.Terminal.create(2, 12);
+    let renderer = subject.Renderer.create(session, device);
+    let fontCache = renderer.cache();
+    let shapeCache = renderer.shapes();
+    let fontBook = renderer.fonts();
+    let fontGrid = renderer.grid();
+    try {
+        core.feed(
+            rinzu.string.encodeUtf8(
+                "\u{1b}[?25l\u{1b}[38;2;255;0;0;58;2;0;255;0;53;9m\u{1b}[4:1m  \u{1b}[4:2m  \u{1b}[4:3m  \u{1b}[4:4m  \u{1b}[4:5m  \r\n\u{1b}[2;4:2m  \u{1b}[8m  \u{1b}[28;5m  \u{1b}[0m"
+            )
+        );
+        let frame = core.frame();
+        let changed = renderer.update(frame);
+        let batch = device.batch2D(128);
+        try {
+            let width = 256;
+            let height = 96;
+            let target = device.texture2D(width, height, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                var first = rinzu.bytes.from(b"");
+                var rasterized = 0;
+                var shaped = 0;
+                var iteration = 0;
+                while iteration < 2 {
+                    batch.reset(width, height);
+                    renderer.draw(
+                        macos.Frame2D(
+                            info: macos.FrameInfo(
+                                sequence: iteration + 1,
+                                width: width,
+                                height: height,
+                                scale: Float(scale),
+                                time: 0.0,
+                                delta: 0.0
+                            ),
+                            batch: batch,
+                            width: Float(width) / Float(scale),
+                            height: Float(height) / Float(scale)
+                        )
+                    );
+                    let drawn = await batch.renderTexture(target, subject.color(0, 1.0));
+                    let actual = target.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
+                    if iteration == 0 {
+                        first = actual;
+                        rasterized = fontCache.rasterized;
+                        shaped = shapeCache.shaped;
+                        let regular = fontBook.font(0);
+                        let face = regular.metrics();
+                        var row = 0;
+                        while row < 2 {
+                            let paintRow = util.get(frame.rows, row);
+                            switch decoration.plan(
+                                fontGrid,
+                                row,
+                                frame.columns,
+                                Float(scale),
+                                face.underlinePosition,
+                                face.underlineThickness,
+                                paintRow.cells,
+                                true,
+                                frame.cursor,
+                                false
+                            ) {
+                                case Option.Some(layer): {
+                                    let pixels = layer.raster();
+                                    let area = fontGrid.cell(row, 0, frame.columns, Float(scale));
+                                    let readback = target.read(
+                                        macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height)
+                                    );
+                                    var offset = 0;
+                                    var ink = false;
+                                    while offset < rinzu.bytes.length(pixels) {
+                                        var channel = 0;
+                                        while channel < 3 {
+                                            let composite = colors.over(colors.word(pixels, offset), 0x000000ff, 255);
+                                            let expected = composite / util.get([16777216, 65536, 256], channel) % 256;
+                                            rinzu.testing.assertEqual<Int>(
+                                                util.byte(readback, offset + channel),
+                                                expected,
+                                                "decoration Metal pixels match the linear-light CPU row over black"
+                                            );
+                                            ink = ink || expected != 0;
+                                            channel = channel + 1;
+                                        }
+                                        rinzu.testing.assertEqual<Int>(
+                                            util.byte(readback, offset + 3),
+                                            255,
+                                            "opaque final target alpha"
+                                        );
+                                        offset = offset + 4;
+                                    }
+                                    rinzu.testing.assertTrue(
+                                        ink,
+                                        "both ordinary and faint decoration rows contain ink"
+                                    );
+                                }
+                                case Option.None: {
+                                    throw error(1, "missing parsed decoration row");
+                                }
+                            }
+                            row = row + 1;
+                        }
+                    }
+                    else {
+                        rinzu.testing.assertEqual<ByteArray>(actual, first, "warm decoration frame is byte identical");
+                        rinzu.testing.assertTrue(
+                            fontCache.rasterized == rasterized && shapeCache.shaped == shaped,
+                            "decoration frames reuse glyph, shape and row rasters"
+                        );
+                    }
+                    iteration = iteration + 1;
+                }
+                let packed = packing.PackedBatch.create(device, 128);
+                try {
+                    let packedRasterized = fontCache.rasterized;
+                    let packedShaped = shapeCache.shaped;
+                    var compact = rinzu.bytes.from(b"");
+                    var pass = 0;
+                    while pass < 2 {
+                        packed.reset(width, height);
+                        renderer.drawPacked(
+                            macos.FrameInfo(
+                                sequence: pass + 1,
+                                width: width,
+                                height: height,
+                                scale: Float(scale),
+                                time: 0.0,
+                                delta: 0.0
+                            ),
+                            packed
+                        );
+                        let packedRendered = await packed.renderTexture(target, subject.color(0, 1.0));
+                        let packedPixels = target.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
+                        if pass == 0 {
+                            compact = packedPixels;
+                            comparePacked(packedPixels, first);
+                        }
+                        else {
+                            rinzu.testing.assertEqual<ByteArray>(
+                                packedPixels,
+                                compact,
+                                "packed decoration warm pixels are identical"
+                            );
+                        }
+                        rinzu.testing.assertTrue(
+                            fontCache.rasterized == packedRasterized && shapeCache.shaped == packedShaped,
+                            "switching paint backends preserves warm shape and raster identity"
+                        );
+                        pass = pass + 1;
+                    }
+                    return compact;
+                }
+                finally {
+                    packed.destroy();
+                }
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        renderer.close();
+        core.close();
+    }
+}
+
+/// Single-face font, actual missing styles, native color fallback and CPU/Metal placement.
+async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int) throws(Error) -> ByteArray {
+    let renderer = subject.Renderer.configured(session, device, "Monaco", 18.0, true);
+    let fontCache = renderer.cache();
+    let shapeCache = renderer.shapes();
+    let fontBook = renderer.fonts();
+    let fontGrid = renderer.grid();
+    let core = vt.Terminal.create(6, 8);
+    try {
+        rinzu.testing.assertTrue(fontBook.missing(5) != 0, "Monaco exercises an unavailable real style");
+        core.feed(
+            rinzu.string.encodeUtf8(
+                "\u{1b}]10;#ffffff\u{7}\u{1b}]11;#000000\u{7}\u{1b}[?25lg\r\n\u{1b}[1mg\r\n\u{1b}[0;3mg\r\n\u{1b}[1mg\r\n\u{1b}[2m日 \u{1b}[0m😀"
+            )
+        );
+        let frame = core.frame();
+        let firstRow = util.get(frame.rows, 0);
+        let firstCell = util.get(firstRow.cells, 0);
+        rinzu.testing.assertTrue(
+            frame.background == 0 && firstCell.foreground == 0xffffff,
+            "CPU placement oracle uses white coverage over black"
+        );
+        let offered = renderer.update(frame);
+        let batch = packing.PackedBatch.create(device, 256);
+        try {
+            let target = device.texture2D(512, 512, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                var first = rinzu.bytes.from(b"");
+                var rasterized = 0;
+                var shaped = 0;
+                var pass = 0;
+                while pass < 2 {
+                    batch.reset(512, 512);
+                    renderer.drawPacked(
+                        macos.FrameInfo(
+                            sequence: pass + 1,
+                            width: 512,
+                            height: 512,
+                            scale: Float(scale),
+                            time: 0.0,
+                            delta: 0.0
+                        ),
+                        batch
+                    );
+                    let rendered = await batch.renderTexture(target, subject.color(0, 1.0));
+                    let actual = target.read(macos.Scissor(x: 0, y: 0, width: 512, height: 512));
+                    if pass == 0 {
+                        first = actual;
+                        rasterized = fontCache.rasterized;
+                        shaped = shapeCache.shaped;
+                        var row = 0;
+                        for attrs in [0, 1, 4, 5] {
+                            let entry = shapeCache.get("g", attrs);
+                            try {
+                                let flags = shaping.synthesis(entry.value, 0, 1, attrs);
+                                let layout = entry.layout.fragment(0, 1);
+                                try {
+                                    let metrics = layout.metrics();
+                                    let width = geometry.ceiling(metrics.rasterWidth * Float(scale));
+                                    let height = geometry.ceiling(metrics.rasterHeight * Float(scale));
+                                    let source = device.rasterText(layout, Float(scale));
+                                    try {
+                                        let coverage = source.readChannel(
+                                            macos.Scissor(x: 0, y: 0, width: width, height: height),
+                                            3
+                                        );
+                                        let plan = fontStyle.plan(
+                                            width,
+                                            height,
+                                            geometry.pixel((metrics.baseline - metrics.top) * Float(scale)),
+                                            flags,
+                                            Float(scale)
+                                        );
+                                        let expected = fontStyle.raster(plan, coverage);
+                                        var encoded: List<CUInt8> = [];
+                                        var coverageIndex = 0;
+                                        while coverageIndex < rinzu.bytes.length(expected) {
+                                            let composite = colors.over(
+                                                0xffffffff,
+                                                0x000000ff,
+                                                util.byte(expected, coverageIndex)
+                                            );
+                                            encoded = rinzu.list.append(encoded, CUInt8(composite / 256 % 256));
+                                            coverageIndex = coverageIndex + 1;
+                                        }
+                                        let x = geometry.pixel(
+                                            Float(fontGrid.x(0, Float(scale))) + metrics.left * Float(scale)
+                                        ) + plan.left;
+                                        let y = geometry.pixel(
+                                            Float(fontGrid.textBaseline(row, Float(scale))) + (
+                                                metrics.top - metrics.baseline
+                                            ) * Float(scale)
+                                        );
+                                        comparePacked(
+                                            target.readChannel(
+                                                macos.Scissor(x: x, y: y, width: plan.width, height: plan.height),
+                                                0
+                                            ),
+                                            rinzu.bytes.from(encoded)
+                                        );
+                                    }
+                                    finally {
+                                        let sourceRetired = source.destroy();
+                                    }
+                                }
+                                finally {
+                                    let fragmentRetired = layout.destroy();
+                                }
+                            }
+                            finally {
+                                entry.release();
+                            }
+                            row = row + 1;
+                        }
+                        let plain = shapeCache.get("g", 0);
+                        try {
+                            let key = shaping.rasterKey(plain.value, 0, 1);
+                            let regular = fontCache.styledFragment(key, plain.layout, 0, 1, 0);
+                            let bold = fontCache.styledFragment(key, plain.layout, 0, 1, 1);
+                            rinzu.testing.assertTrue(
+                                regular.serial != bold.serial && bold.region.width == regular.region.width + scale,
+                                "missing-style rasters have separate cache identity and scale-aware bounds"
+                            );
+                        }
+                        finally {
+                            plain.release();
+                        }
+                        let emoji = shapeCache.get("😀", 5);
+                        try {
+                            let emojiFlags = shaping.synthesis(emoji.value, 0, 2, 5);
+                            rinzu.testing.assertEqual<Int>(emojiFlags, 0, "native color fallback is never synthesized");
+                            let emojiKey = shaping.rasterKey(emoji.value, 0, 2);
+                            let colorRaster = fontCache.styledFragment(emojiKey, emoji.layout, 0, 2, emojiFlags);
+                            rinzu.testing.assertTrue(
+                                colorRaster.colored && colorRaster.metrics.offsetX == 0,
+                                "emoji keeps its intrinsic RGBA and original bearing"
+                            );
+                        }
+                        finally {
+                            emoji.release();
+                        }
+                        // Explicitly forcing a missing bold trait may create one additional
+                        // fixture entry on systems that provide a native bold Monaco face.
+                        rinzu.testing.assertTrue(
+                            fontCache.rasterized <= rasterized + 1 && shapeCache.shaped <= shaped + 1,
+                            "placement checks reuse rendered rasters apart from the explicit identity fixture"
+                        );
+                        rasterized = fontCache.rasterized;
+                        shaped = shapeCache.shaped;
+                    }
+                    else {
+                        rinzu.testing.assertEqual<ByteArray>(
+                            actual,
+                            first,
+                            "warm missing-style frame is byte identical"
+                        );
+                        rinzu.testing.assertTrue(
+                            fontCache.rasterized == rasterized && shapeCache.shaped == shaped,
+                            "warm synthetic styles reuse shaping, transformed coverage and atlas slots"
+                        );
+                    }
+                    pass = pass + 1;
+                }
+                return first;
+            }
+            finally {
+                let targetRetired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        renderer.close();
+        core.close();
+    }
+}
+
+async fn rendererFontStyleReadbackAndCleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        for scale in [1, 2] {
+            let pixels = await fontStyleScene(session, device, scale);
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textures == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "synthetic font scenes retire after GPU settlement"
+    );
+}
+
+async fn rendererDecorationReadbackAndCleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        for scale in [1, 2] {
+            let pixels = await decorationScene(session, device, scale);
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.textures == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textureBytes == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "decoration resources retire completely"
+    );
+}
+
+fn comparePacked(actual: ByteArray, expected: ByteArray) throws(Error) {
+    rinzu.testing.assertEqual<Int>(rinzu.bytes.length(actual), rinzu.bytes.length(expected), "packed readback extent");
+    var offset = 0;
+    while offset < rinzu.bytes.length(actual) {
+        let delta = util.byte(actual, offset) - util.byte(expected, offset);
+        rinzu.testing.assertTrue(delta >= -1 && delta <= 1, "packed and legacy pixels agree within one channel");
+        offset = offset + 1;
+    }
+}
+
+async fn verifyPresentationPixels(session: macos.Session, device: macos.Device) {
+    let core = vt.Terminal.create(1, 2);
+    let renderer = subject.Renderer.create(session, device);
+    let fontCache = renderer.cache();
+    let shapeCache = renderer.shapes();
+    let fontBook = renderer.fonts();
+    let fontGrid = renderer.grid();
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}[5;38;2;255;0;0;48;2;0;0;255m█\u{1b}[0m\u{1b}[1 q"));
+        let changed = renderer.update(core.frame());
+        let initial = rinzu.io.monotonicMillis();
+        let batch = device.batch2D(16);
+        try {
+            let target = device.texture2D(64, 64, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                var scale = 1;
+                while scale <= 2 {
+                    let now = initial + scale * 1000;
+                    let paused = renderer.presentationClock.visibility(false, true, now);
+                    let resumed = renderer.presentationClock.visibility(true, true, now);
+                    var phase = 0;
+                    while phase < 4 {
+                        if phase == 1 {
+                            let advanced = renderer.presentationClock.advance(now + 500);
+                        }
+                        else if phase == 2 {
+                            core.feed(rinzu.bytes.from(b"\x07"));
+                            renderer.presentationClock.synchronize(core.frame(), now + 501);
+                        }
+                        else if phase == 3 {
+                            let settled = renderer.presentationClock.advance(now + 601);
+                        }
+                        batch.reset(64, 64);
+                        renderer.draw(
+                            macos.Frame2D(
+                                info: macos.FrameInfo(
+                                    sequence: phase + 1,
+                                    width: 64,
+                                    height: 64,
+                                    scale: Float(scale),
+                                    time: 0.0,
+                                    delta: 0.0
+                                ),
+                                batch: batch,
+                                width: 64.0 / Float(scale),
+                                height: 64.0 / Float(scale)
+                            )
+                        );
+                        let rendered = await batch.renderTexture(target, subject.color(0, 1.0));
+                        let cell = fontGrid.cell(0, 0, 1, Float(scale));
+                        let cursor = fontGrid.cell(0, 1, 1, Float(scale));
+                        if phase == 0 || phase == 1 || phase == 3 {
+                            var expected = rinzu.bytes.from(b"\x00\x00\xff\xff");
+                            var cursorExpected = rinzu.bytes.from(b"\x00\x00\x00\xff");
+                            if phase == 0 {
+                                expected = rinzu.bytes.from(b"\xff\x00\x00\xff");
+                                cursorExpected = rinzu.bytes.from(b"\xe5\xe5\xe5\xff");
+                            }
+                            rinzu.testing.assertEqual<ByteArray>(
+                                target.read(macos.Scissor(x: cell.x, y: cell.y, width: 1, height: 1)),
+                                expected,
+                                "blink hides foreground while preserving the cell background at both scales"
+                            );
+                            rinzu.testing.assertEqual<ByteArray>(
+                                target.read(macos.Scissor(x: cursor.x, y: cursor.y, width: 1, height: 1)),
+                                cursorExpected,
+                                "cursor pixels follow the presentation phase"
+                            );
+                        }
+                        let corner = target.read(macos.Scissor(x: 0, y: 0, width: 1, height: 1));
+                        var overlay = rinzu.bytes.from(b"\x00\x00\x00\xff");
+                        if phase == 2 {
+                            overlay = rinzu.bytes.from(b"\x78\x78\x78\xff");
+                        }
+                        rinzu.testing.assertEqual<ByteArray>(corner, overlay, "bell is a transient final overlay");
+                        phase = phase + 1;
+                    }
+                    rinzu.testing.assertEqual<Int>(
+                        fontCache.rasterized,
+                        scale,
+                        "presentation-only frames reuse the existing raster"
+                    );
+                    scale = scale + 1;
+                }
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        renderer.close();
+        core.close();
+    }
+}
+
+async fn rendererOffscreenAndCleanup() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let renderer = subject.Renderer.create(session, device);
+        let fontCache = renderer.cache();
+        let shapeCache = renderer.shapes();
+        let fontBook = renderer.fonts();
+        let fontGrid = renderer.grid();
+        try {
+            let batch = device.batch2D(32);
+            try {
+                let target = device.texture2D(128, 64, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+                try {
+                    let frame = terminal.Frame(
+                        generation: 1,
+                        revision: 1,
+                        columns: 7,
+                        firstRow: 0,
+                        rows: [
+                            terminal.PaintRow(
+                                id: 1,
+                                offset: 0,
+                                revision: 1,
+                                cells: [
+                                    {
+                                        column = 0,
+                                        columns = 1,
+                                        text = "",
+                                        foreground = 0xffffff,
+                                        background = 0xff0000,
+                                        underline = 0xffffff,
+                                        attrs = 0
+                                    },
+                                    {
+                                        column = 1,
+                                        columns = 2,
+                                        text = "日",
+                                        foreground = 0xffffff,
+                                        background = 0,
+                                        underline = 0xffffff,
+                                        attrs = 1
+                                    },
+                                    {
+                                        column = 4,
+                                        columns = 2,
+                                        text = "😀",
+                                        foreground = 0xff0000,
+                                        background = 0,
+                                        underline = 0xffffff,
+                                        attrs = 0
+                                    },
+                                    {
+                                        column = 6,
+                                        columns = 1,
+                                        text = "█",
+                                        foreground = 0x00ffff,
+                                        background = 0,
+                                        underline = 0xffffff,
+                                        attrs = 0
+                                    }
+                                ]
+                            )
+                        ],
+                        background: 0,
+                        foreground: 0xffffff,
+                        synchronized: false,
+                        bell: 0,
+                        cursor: {
+                            row = 0,
+                            column = 3,
+                            columns = 1,
+                            shape = 0,
+                            visible = true,
+                            onscreen = true,
+                            blink = false,
+                            color = 0x00ff00
+                        }
+                    );
+                    var iteration = 0;
+                    var firstPixels = rinzu.bytes.from(b"");
+                    while iteration < 3 {
+                        var scale = 1;
+                        if iteration == 2 {
+                            scale = 2;
+                        }
+                        batch.reset(128, 64);
+                        batch.setTransform(macos.scale2D(Float(scale), Float(scale)));
+                        let changed = renderer.update(frame);
+                        renderer.draw(
+                            macos.Frame2D(
+                                info: macos.FrameInfo(
+                                    sequence: iteration + 1,
+                                    width: 128,
+                                    height: 64,
+                                    scale: Float(scale),
+                                    time: 0.0,
+                                    delta: 0.0
+                                ),
+                                batch: batch,
+                                width: 128.0 / Float(scale),
+                                height: 64.0 / Float(scale)
+                            )
+                        );
+                        let drawn = await batch.renderTexture(target, subject.color(0, 1.0));
+                        let pixels = target.read(macos.Scissor(x: 0, y: 0, width: 128, height: 64));
+                        if iteration == 0 {
+                            firstPixels = pixels;
+                        }
+                        else if iteration == 1 {
+                            rinzu.testing.assertEqual<ByteArray>(
+                                pixels,
+                                firstPixels,
+                                "warm cached frame is byte-identical"
+                            );
+                            rinzu.testing.assertEqual<Int>(
+                                fontCache.rasterized,
+                                3,
+                                "unchanged text is not rasterized again"
+                            );
+                        }
+                        else {
+                            rinzu.testing.assertTrue(
+                                fontCache.rasterized == 6 && fontCache.generation == 2,
+                                "retina frame uses a fresh scale generation"
+                            );
+                        }
+                        let background = target.read(macos.Scissor(x: 6 * scale, y: 6 * scale, width: 1, height: 1));
+                        let cursor = target.read(
+                            macos.Scissor(
+                                x: fontGrid.x(3, Float(scale)),
+                                y: fontGrid.y(0, Float(scale)),
+                                width: 1,
+                                height: 1
+                            )
+                        );
+                        rinzu.testing.assertEqual<ByteArray>(
+                            background,
+                            rinzu.bytes.from(b"\xff\x00\x00\xff"),
+                            "cell background readback"
+                        );
+                        rinzu.testing.assertEqual<ByteArray>(
+                            cursor,
+                            rinzu.bytes.from(b"\x00\xff\x00\xff"),
+                            "cursor readback"
+                        );
+                        let glyph = target.read(
+                            macos.Scissor(
+                                x: fontGrid.x(1, Float(scale)),
+                                y: fontGrid.y(0, Float(scale)),
+                                width: fontGrid.x(3, Float(scale)) - fontGrid.x(1, Float(scale)),
+                                height: fontGrid.y(1, Float(scale)) - fontGrid.y(0, Float(scale))
+                            )
+                        );
+                        var ink = false;
+                        var pixel = 0;
+                        while pixel < rinzu.bytes.length(glyph) {
+                            if rinzu.bytes.get(glyph, pixel) != Option<CUInt8>.Some(value: CUInt8(0)) {
+                                ink = true;
+                            }
+                            pixel = pixel + 4;
+                        }
+                        rinzu.testing.assertTrue(ink, "Unicode glyph readback is empty");
+                        let emoji = target.read(
+                            macos.Scissor(
+                                x: fontGrid.x(4, Float(scale)),
+                                y: fontGrid.y(0, Float(scale)),
+                                width: fontGrid.x(6, Float(scale)) - fontGrid.x(4, Float(scale)),
+                                height: fontGrid.y(1, Float(scale)) - fontGrid.y(0, Float(scale))
+                            )
+                        );
+                        var naturalColor = false;
+                        var colorOffset = 0;
+                        while colorOffset < rinzu.bytes.length(emoji) {
+                            let green = rinzu.bytes.get(emoji, colorOffset + 1);
+                            if green != Option<CUInt8>.Some(value: CUInt8(0))
+                                && green != rinzu.bytes.get(emoji, colorOffset + 2) {
+                                naturalColor = true;
+                            }
+                            colorOffset = colorOffset + 4;
+                        }
+                        rinzu.testing.assertTrue(naturalColor, "color emoji was incorrectly tinted red");
+                        rinzu.testing.assertEqual<ByteArray>(
+                            target.read(
+                                macos.Scissor(
+                                    x: fontGrid.x(6, Float(scale)),
+                                    y: fontGrid.y(0, Float(scale)),
+                                    width: 1,
+                                    height: 1
+                                )
+                            ),
+                            rinzu.bytes.from(b"\x00\xff\xff\xff"),
+                            "synthetic full block covers the exact cell edge"
+                        );
+                        iteration = iteration + 1;
+                    }
+                }
+                finally {
+                    let released = target.destroy();
+                }
+            }
+            finally {
+                batch.destroy();
+            }
+        }
+        finally {
+            renderer.close();
+        }
+        await verifyPresentationPixels(session, device);
+    }
+    catch [problem: Error, ...rest] {
+        let context = rinzu.error.context(problem);
+        let status = rinzu.error.nativeStatus(problem);
+        rinzu.stdio.writeLine(f"Renderer test: {problem.message}; {context}; {status}");
+        rethrow [problem];
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let resources = macos.statistics();
+    rinzu.testing.assertTrue(
+        resources.sessions == 0
+            && resources.commands == 0
+            && resources.bufferBytes == 0
+            && resources.textures == 0
+            && resources.fonts == 0
+            && resources.textLayouts == 0,
+        "renderer resources remained live"
+    );
+}
+
+export decorationScene;
+export fontConfigurationScene;
+export searchOverlayScene;
+export selectionOverlayScene;
+export searchOutlineScene;
+export preeditScene;
+export damageScene;
+export scrollScene;
+export fontStyleScene;
+export preferencesScene;
+export retainedDamageReadbackRowsOverlaysRetryAndCleanup;
+export searchOverlayReadbackReusePublicationAndCleanup;
+export selectionOverlayReadbackCompositionAndCleanup;
+export searchOutlineReadbackMergeContrastClipAndCleanup;
+export preeditReadbackOcclusionCoretextSyncAndCleanup;
+export fontConfigurationLivePixelsAxesRollbackAndCleanup;
+export rendererFontStyleReadbackAndCleanup;
+export rendererDecorationReadbackAndCleanup;
+export rendererOffscreenAndCleanup;

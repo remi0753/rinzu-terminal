@@ -1,0 +1,428 @@
+import "../../../src/desktop/decoration.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import rinzu.testing;
+
+fn requireLayer(layer: Option<subject.Layer>) -> subject.Layer {
+    switch layer {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "missing test decoration layer");
+        }
+    }
+}
+
+fn alphaRow(layer: subject.Layer, pixels: ByteArray, y: Int) -> ByteArray {
+    var row: List<CUInt8> = [];
+    var x = 0;
+    while x < layer.width {
+        row = rinzu.list.append(row, CUInt8(util.byte(pixels, (y * layer.width + x) * 4 + 3)));
+        x = x + 1;
+    }
+    return rinzu.bytes.from(row);
+}
+
+fn decorationPatternsAndPremultipliedColors() throws(Error) {
+    let grid = geometry.Grid.create(8.0, 16.0, 12.0, 0.0);
+    let cursor: vt.PaintCursor = {
+        row = 0,
+        column = 0,
+        columns = 1,
+        shape = 0,
+        visible = false,
+        onscreen = true,
+        blink = false,
+        color = 0
+    };
+    var cells: List<vt.PaintCell> = [];
+    var style = 1;
+    while style <= 5 {
+        cells = rinzu.list.append(
+            cells,
+            {
+                column = style - 1,
+                columns = 1,
+                text = " ",
+                foreground = 0xff0000,
+                background = 0,
+                underline = 0x00ff00,
+                attrs = style * 8
+            }
+        );
+        style = style + 1;
+    }
+    let layer = requireLayer(subject.plan(grid, 0, 5, 1.0, -1.0, 1.0, cells, true, cursor, false));
+    let pixels = layer.raster();
+    rinzu.testing.assertEqual<ByteArray>(
+        alphaRow(layer, pixels, 13),
+        rinzu.bytes.from(
+            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\xff\xff\x00\x00\xff\xff\x00\xff\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\xff\x00\x00"
+        ),
+        "single, double, curly, dotted and dashed underline shapes with continuous row phase"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        alphaRow(layer, pixels, 14),
+        rinzu.bytes.from(
+            b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+        ),
+        "curly underline has an independent lower phase"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        alphaRow(layer, pixels, 15),
+        rinzu.bytes.from(
+            b"\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+        ),
+        "double underline retains a transparent gap"
+    );
+    let marked: vt.PaintCell = {
+        ...util.get(cells, 0),
+        attrs = 8 + 512 + 1024 + 2
+    };
+    let colored = requireLayer(subject.plan(grid, 0, 1, 1.0, -1.0, 1.0, [marked], true, cursor, false));
+    let colorPixels = colored.raster();
+    rinzu.testing.assertEqual<ByteArray>(
+        util.bytes(colorPixels, 0, 4),
+        rinzu.bytes.from(b"\xff\x00\x00\x80"),
+        "faint overline retains straight foreground and opacity"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        util.bytes(colorPixels, 8 * 8 * 4, 8 * 8 * 4 + 4),
+        rinzu.bytes.from(b"\xff\x00\x00\x80"),
+        "strike uses foreground independently of underline color"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        util.bytes(colorPixels, 13 * 8 * 4, 13 * 8 * 4 + 4),
+        rinzu.bytes.from(b"\x00\xff\x00\x80"),
+        "SGR 58 uses its resolved color and faint alpha"
+    );
+    let changedText = requireLayer(
+        subject.plan(grid, 0, 1, 1.0, -1.0, 1.0, [{ ...marked, text = "日" }], true, cursor, false)
+    );
+    rinzu.testing.assertEqual<String>(changedText.key, colored.key, "glyph text does not invalidate decoration pixels");
+}
+
+fn decorationVisibilityFractionalEdgesAndBounds() throws(Error) {
+    let grid = geometry.Grid.create(7.25, 15.5, 12.25, 0.25);
+    let cursor: vt.PaintCursor = {
+        row = 0,
+        column = 0,
+        columns = 2,
+        shape = 0,
+        visible = true,
+        onscreen = true,
+        blink = false,
+        color = 0
+    };
+    let cell: vt.PaintCell = {
+        column = 0,
+        columns = 2,
+        text = "日",
+        foreground = 0xffffff,
+        background = 0xff0000,
+        underline = 0xffffff,
+        attrs = 32 + 64
+    };
+    rinzu.testing.assertTrue(
+        subject.plan(grid, 0, 3, 1.0, -1.0, 1.0, [cell], false, cursor, false) == Option<subject.Layer>.None(),
+        "blink-off decorations do not allocate a layer"
+    );
+    rinzu.testing.assertTrue(
+        subject.plan(grid, 0, 3, 1.0, -1.0, 1.0, [{ ...cell, attrs = 32 + 256 }], true, cursor, false) == Option<
+            subject.Layer
+        >.None(),
+        "concealed decorations do not allocate a layer"
+    );
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let layer = requireLayer(subject.plan(grid, 0, 3, scale, -1.0, 1.0, [cell], true, cursor, false));
+        let wide = grid.cell(0, 0, 2, scale);
+        let wideMark = util.get(layer.marks, 0);
+        rinzu.testing.assertTrue(
+            layer.width == grid.x(3, scale) - grid.x(0, scale) && wideMark.width == wide.width,
+            "decorations use exact independently rounded wide-cell edges"
+        );
+        rinzu.testing.assertEqual<Int>(
+            rinzu.bytes.length(layer.raster()),
+            layer.width * layer.height * 4,
+            "row raster has a tight byte extent"
+        );
+    }
+    let tiny = requireLayer(
+        subject.plan(
+            geometry.Grid.create(1.0, 1.0, 1.0, 0.0),
+            0,
+            1,
+            1.0,
+            -1.0,
+            9.0,
+            [
+                {
+                    ...cell,
+                    columns = 1,
+                    attrs = 16 + 512 + 1024
+                }
+            ],
+            true,
+            cursor,
+            false
+        )
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        tiny.raster(),
+        rinzu.bytes.from(b"\xff\xff\xff\xff"),
+        "tiny cells clip overlapping lines without growing the raster"
+    );
+    let inverted = requireLayer(subject.plan(grid, 0, 3, 1.0, -1.0, 1.0, [cell], true, cursor, true));
+    let invertedMark = util.get(inverted.marks, 0);
+    rinzu.testing.assertTrue(
+        invertedMark.foreground == cell.background && invertedMark.underline == cell.background,
+        "block cursor uses the cell's resolved background for default-colored decoration"
+    );
+    var rejected = false;
+    try {
+        let invalid = subject.plan(
+            geometry.Grid.create(512.0, 16.0, 12.0, 0.0),
+            0,
+            9,
+            1.0,
+            -1.0,
+            1.0,
+            [{ ...cell, columns = 1 }],
+            true,
+            cursor,
+            false
+        );
+    }
+    catch [problem: Error, ...rest] {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "oversized decorated rows fail before pixel materialization");
+}
+
+fn decorationOutlineCompositionEdgesAndBounds() throws(Error) {
+    let cursor: vt.PaintCursor = {
+        row = 0,
+        column = 0,
+        columns = 1,
+        shape = 0,
+        visible = false,
+        onscreen = true,
+        blink = false,
+        color = 0
+    };
+    let grid = geometry.Grid.create(4.0, 5.0, 4.0, 0.0);
+    let cells: List<vt.PaintCell> = [
+        {
+            column = 0,
+            columns = 2,
+            text = " ",
+            foreground = 0xff0000,
+            background = 0,
+            underline = 0x00ff00,
+            attrs = 8 + 512 + 1024 + 2
+        }
+    ];
+    let base = requireLayer(subject.plan(grid, 0, 2, 1.0, -1.0, 1.0, cells, true, cursor, false));
+    let before = base.raster();
+    let outline: subject.Outline = {
+        left = 1,
+        width = 6,
+        thickness = 1,
+        color = 0xffffff
+    };
+    let combined = subject.Layer.outlined(Option<subject.Layer>.Some(value: base), 8, 5, outline);
+    let pixels = combined.raster();
+    var y = 0;
+    while y < 5 {
+        var x = 0;
+        while x < 8 {
+            let offset = (y * 8 + x) * 4;
+            var expected = util.bytes(before, offset, offset + 4);
+            if x >= 1 && x < 7 && (x == 1 || x == 6 || y == 0 || y == 4) {
+                expected = rinzu.bytes.from(b"\xff\xff\xff\xff");
+            }
+            rinzu.testing.assertEqual<ByteArray>(
+                util.bytes(pixels, offset, offset + 4),
+                expected,
+                "opaque edge over premultiplied SGR, interior and outside unchanged"
+            );
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    rinzu.testing.assertEqual<ByteArray>(base.raster(), before, "composition leaves the original layer owned");
+    let doubled = subject.Layer.outlined(
+        Option<subject.Layer>.Some(value: combined),
+        8,
+        5,
+        {
+            left = 2,
+            width = 3,
+            thickness = 1,
+            color = 0x00ffff
+        }
+    );
+    let union = doubled.raster();
+    let occluded = doubled.occlude(2, 3);
+    let cut = occluded.raster();
+    var edgeRow = 0;
+    while edgeRow < 5 {
+        var edgeColumn = 0;
+        while edgeColumn < 8 {
+            let unionOffset = (edgeRow * 8 + edgeColumn) * 4;
+            var unionExpected = util.bytes(pixels, unionOffset, unionOffset + 4);
+            if edgeColumn >= 2
+                && edgeColumn < 5
+                && (edgeColumn == 2 || edgeColumn == 4 || edgeRow == 0 || edgeRow == 4) {
+                unionExpected = rinzu.bytes.from(b"\x00\xff\xff\xff");
+            }
+            rinzu.testing.assertEqual<ByteArray>(
+                util.bytes(union, unionOffset, unionOffset + 4),
+                unionExpected,
+                "selection edge and selected-search outline remain independent"
+            );
+            var occludedExpected = unionExpected;
+            if edgeColumn >= 2 && edgeColumn < 5 {
+                occludedExpected = util.bytes(before, unionOffset, unionOffset + 4);
+            }
+            rinzu.testing.assertEqual<ByteArray>(
+                util.bytes(cut, unionOffset, unionOffset + 4),
+                occludedExpected,
+                "preedit removes both outlines while preserving SGR"
+            );
+            edgeColumn = edgeColumn + 1;
+        }
+        edgeRow = edgeRow + 1;
+    }
+    var thirdRejected = false;
+    try {
+        let third = subject.Layer.outlined(Option<subject.Layer>.Some(value: doubled), 8, 5, outline);
+    }
+    catch errors {
+        thirdRejected = true;
+    }
+    rinzu.testing.assertTrue(thirdRejected, "row images admit at most two overlay outlines");
+    for width in [1, 2] {
+        let tiny = subject.Layer.outlined(
+            Option<subject.Layer>.None(),
+            width,
+            1,
+            {
+                left = 0,
+                width = width,
+                thickness = 1,
+                color = 0
+            }
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            tiny.raster(),
+            subject.repeat(rinzu.bytes.from(b"\x00\x00\x00\xff"), width),
+            "tiny overlapping edges form one opaque union"
+        );
+    }
+    for invalid in [
+        { ...outline, left = -1 },
+        { ...outline, width = 8 },
+        { ...outline, thickness = 0 },
+        { ...outline, color = -1 }
+    ] {
+        var rejected = false;
+        try {
+            let bad = subject.Layer.outlined(Option<subject.Layer>.None(), 8, 5, invalid);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid outline fails before raster allocation");
+    }
+    var oversized = false;
+    try {
+        let tooLarge = subject.Layer.outlined(Option<subject.Layer>.None(), 4097, 1, outline);
+    }
+    catch errors {
+        oversized = true;
+    }
+    rinzu.testing.assertTrue(oversized, "outline shares the existing row byte/extent limit");
+}
+
+fn preeditOutlineOcclusionPreservesRowInk() {
+    let base = subject.Layer(
+        key: "preedit-test",
+        width: 8,
+        height: 4,
+        thickness: 1,
+        underline: 2,
+        strike: 0,
+        overline: 0,
+        marks: [
+            {
+                left = 2,
+                width = 3,
+                style = 1,
+                strike = false,
+                overline = false,
+                foreground = 0xff0000,
+                underline = 0x00ff00,
+                alpha = 255
+            }
+        ],
+        outline: Option<subject.Outline>.None(),
+        additional: Option<subject.Outline>.None(),
+        cutLeft: 0,
+        cutRight: 0
+    );
+    let outlined = subject.Layer.outlined(
+        Option<subject.Layer>.Some(value: base),
+        8,
+        4,
+        {
+            left = 0,
+            width = 8,
+            thickness = 1,
+            color = 0xffffff
+        }
+    );
+    let covered = outlined.occlude(2, 3);
+    let original = base.raster();
+    let allEdges = outlined.raster();
+    let result = covered.raster();
+    var y = 0;
+    while y < 4 {
+        var x = 0;
+        while x < 8 {
+            let offset = (y * 8 + x) * 4;
+            var expected = util.bytes(allEdges, offset, offset + 4);
+            if x >= 2 && x < 5 {
+                expected = util.bytes(original, offset, offset + 4);
+            }
+            rinzu.testing.assertEqual<ByteArray>(
+                util.bytes(result, offset, offset + 4),
+                expected,
+                "marked region hides search edges but retains its underline"
+            );
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    rinzu.testing.assertTrue(
+        covered.key != outlined.key && base.raster() == original,
+        "occlusion identity is geometry-only and owns its input"
+    );
+}
+
+fn main() {
+    rinzu.testing.runCase("decoration patterns and premultiplied colors", decorationPatternsAndPremultipliedColors);
+    rinzu.testing.runCase(
+        "decoration visibility fractional edges and bounds",
+        decorationVisibilityFractionalEdgesAndBounds
+    );
+    rinzu.testing.runCase(
+        "decoration outline composition edges and bounds",
+        decorationOutlineCompositionEdgesAndBounds
+    );
+    rinzu.testing.runCase("preedit outline occlusion preserves row ink", preeditOutlineOcclusionPreservesRowInk);
+}

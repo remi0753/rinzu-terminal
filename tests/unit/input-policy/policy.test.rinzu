@@ -1,0 +1,111 @@
+import "../../../src/input-policy/policy.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import rinzu.testing;
+
+fn permissionAnswersCannotCrossSessionsResetsOrOperations() {
+    let owner = subject.Authority.create(1, 7, 1);
+    switch owner.begin(subject.Operation.ClipboardRead(), 1, true) {
+        case Option.Some(first): {
+            rinzu.testing.assertTrue(owner.pending(), "sheet owns one operation");
+            rinzu.testing.assertTrue(
+                owner.begin(subject.Operation.Paste(), 1, true) == Option<subject.Ticket>.None(),
+                "modal operations cannot overlap"
+            );
+            owner.reset(2);
+            switch owner.begin(subject.Operation.ClipboardWrite(), 2, true) {
+                case Option.Some(second): {
+                    rinzu.testing.assertTrue(
+                        !owner.finish(first, 2, true, true) && owner.pending(),
+                        "old answer cannot dismiss newer permission"
+                    );
+                    rinzu.testing.assertTrue(
+                        owner.finish(second, 2, true, true),
+                        "matching current permission can finish"
+                    );
+                    rinzu.testing.assertTrue(!owner.finish(second, 2, true, true), "answer is consumed once");
+                }
+                case Option.None: {
+                    rinzu.testing.assertTrue(false, "new operation");
+                }
+            }
+        }
+        case Option.None: {
+            rinzu.testing.assertTrue(false, "first operation");
+        }
+    }
+    let foreign = subject.Authority.create(2, 8, 2);
+    switch owner.begin(subject.Operation.Paste(), 2, true) {
+        case Option.Some(ticket): {
+            rinzu.testing.assertTrue(!foreign.finish(ticket, 2, true, true), "foreign owner cannot adopt a permission");
+            rinzu.testing.assertTrue(!owner.finish(ticket, 2, false, true), "lost focus rejects an approved answer");
+        }
+        case Option.None: {
+            rinzu.testing.assertTrue(false, "paste operation");
+        }
+    }
+    owner.close();
+    rinzu.testing.assertTrue(
+        owner.begin(subject.Operation.Paste(), 2, true) == Option<subject.Ticket>.None(),
+        "closed pane cannot request input"
+    );
+}
+
+fn clipboardCodecAndUrlBoundaries() {
+    let sample = rinzu.string.encodeUtf8("日😀\n");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.unbase64(subject.base64(sample)),
+        sample,
+        "UTF-8 clipboard base64 round trip"
+    );
+    let write = subject.clipboard(rinzu.bytes.from(b"c;5pel8J+YgAo="));
+    rinzu.testing.assertTrue(!write.query && write.text == "日😀\n", "OSC 52 write preserves original text");
+    let read = subject.clipboard(rinzu.bytes.from(b"c;?"));
+    rinzu.testing.assertTrue(read.query && read.text == "", "query has no clipboard value before permission");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.clipboardReply("c", "", true),
+        rinzu.bytes.from(b"\x1b]52;c;\x1b\\"),
+        "denial has no clipboard bytes"
+    );
+    for bad in ["Zh==", "Zm9=", "Zg=Z", "Zg==AAAA", "!g=="] {
+        var rejected = false;
+        try {
+            let decoded = subject.unbase64(rinzu.string.encodeUtf8(bad));
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "noncanonical or invalid base64 is rejected");
+    }
+    rinzu.testing.assertTrue(
+        subject.allowedURL("HTTPS://example.test/日本") && subject.allowedURL("mailto:reader@example.test"),
+        "explicit external schemes"
+    );
+    for bad in ["javascript:alert(1)", "file:///etc/passwd", "https:///host", "https://host\ncommand", "ssh://host"] {
+        rinzu.testing.assertTrue(!subject.allowedURL(bad), "output cannot request privileged schemes or control bytes");
+    }
+}
+
+fn delayedPermissionReportsCannotCrossReset() {
+    let reports = subject.Reports.create();
+    let old = reports.offer(1, subject.clipboardReply("c", "private", false));
+    let current = reports.offer(2, subject.clipboardReply("c", "", false));
+    rinzu.testing.assertTrue(old && current, "bounded delayed reports are retained");
+    rinzu.testing.assertEqual<ByteArray>(
+        reports.first(2),
+        rinzu.bytes.from(b"\x1b]52;c;\x07"),
+        "stale clipboard data is discarded before submission"
+    );
+    reports.accepted();
+    rinzu.testing.assertTrue(rinzu.bytes.length(reports.first(2)) == 0, "report is submitted once");
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "permission answers cannot cross sessions resets or operations",
+        permissionAnswersCannotCrossSessionsResetsOrOperations
+    );
+    rinzu.testing.runCase("clipboard codec and URL boundaries", clipboardCodecAndUrlBoundaries);
+    rinzu.testing.runCase("delayed permission reports cannot cross reset", delayedPermissionReportsCannotCrossReset);
+}

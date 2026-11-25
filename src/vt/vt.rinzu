@@ -1,0 +1,323 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.error;
+import rinzu.string;
+import "config.rinzu" as settings;
+import "frame.rinzu" as painting;
+import "parser.rinzu" as parsing;
+import "reflow.rinzu" as reflow;
+import "state.rinzu" as model;
+import "support.rinzu" as util;
+import "view.rinzu" as view;
+
+type InputModes = {
+    generation: Int,
+    applicationCursor: Bool,
+    keypad: Bool,
+    kitty: Int,
+    modifyOtherKeys: Int,
+    focus: Bool,
+    mouse: Int,
+    mouseEncoding: Int,
+    bracketedPaste: Bool,
+    alternate: Bool
+};
+
+class Engine {
+    const state: model.State,
+    const parser: parsing.Parser,
+    cachedFrame: Option<painting.Frame>,
+    cachedAlternate: Bool
+}
+
+/// A terminal is a mutable Rinzu value owned by one Domain.
+class Terminal {
+    private live: Option<Engine>
+
+    fn create(rows: Int, columns: Int) throws(Error) -> Terminal {
+        return Terminal.configured(settings.Config.standard(rows, columns));
+    }
+
+    fn configured(config: settings.Config) throws(Error) -> Terminal {
+        config.validate();
+        let state = model.State.create(config);
+        let engine = Engine(
+            state: state,
+            parser: parsing.Parser.create(state),
+            cachedFrame: Option<painting.Frame>.None(),
+            cachedAlternate: false
+        );
+        return Terminal(live: Option<Engine>.Some(value: engine));
+    }
+
+    private fn engine(self: Terminal) -> Engine {
+        switch self.live {
+            case Option.Some(engine): {
+                return engine;
+            }
+            case Option.None: {
+                throw rinzu.error.create(1, "VT terminal is closed");
+            }
+        }
+    }
+
+    private fn projection(self: Terminal) -> Engine {
+        let engine = self.engine();
+        engine.state.primary.refreshOffsets();
+        engine.state.alternate.refreshOffsets();
+        return engine;
+    }
+
+    fn feed(self: Terminal, data: ByteArray) throws(Error) {
+        let engine = self.engine();
+        engine.parser.feed(data);
+    }
+
+    fn finish(self: Terminal) throws(Error) {
+        let engine = self.engine();
+        engine.parser.finish();
+    }
+
+    fn takeSynchronizedBase(self: Terminal) -> Option<painting.Frame> {
+        let engine = self.engine();
+        return engine.parser.takeSynchronizedBase();
+    }
+
+    fn resize(self: Terminal, rows: Int, columns: Int) throws(Error) {
+        let engine = self.engine();
+        self.resizeViewport(rows, columns, engine.state.width, engine.state.height);
+    }
+
+    fn resizeViewport(self: Terminal, rows: Int, columns: Int, width: Int, height: Int) throws(Error) {
+        settings.requireSize(rows, columns);
+        settings.requirePixels(width, height);
+        let engine = self.engine();
+        let state = engine.state;
+        let reflowed = state.primary.rows != rows || state.primary.columns != columns;
+        let pixelsChanged = state.width != width || state.height != height;
+        if reflowed {
+            let primary = reflow.resize(state.primary, state.history, rows, columns);
+            let alternate = reflow.resize(state.alternate, state.history, rows, columns);
+            state.primary = primary.screen;
+            state.alternate = alternate.screen;
+            state.history = primary.history;
+            engine.parser.endSynchronizedOutput();
+            state.clock.generation = state.clock.generation + 1;
+            var y = 0;
+            while y < rows {
+                let first = state.primary.row(y);
+                let second = state.alternate.row(y);
+                first.touch(state.clock);
+                second.touch(state.clock);
+                y = y + 1;
+            }
+        }
+        state.width = width;
+        state.height = height;
+        if (reflowed || pixelsChanged) && state.mode(2048) {
+            state.sizeReply();
+        }
+    }
+
+    fn geometry(self: Terminal, width: Int, height: Int) {
+        settings.requirePixels(width, height);
+        let engine = self.engine();
+        engine.state.width = width;
+        engine.state.height = height;
+    }
+
+    fn stats(self: Terminal) -> settings.Stats {
+        let engine = self.engine();
+        return engine.state.counters.snapshot();
+    }
+
+    fn visibleText(self: Terminal) throws(Error) -> String {
+        let engine = self.engine();
+        return view.visible(engine.state);
+    }
+
+    fn frame(self: Terminal) throws(Error) -> painting.Frame {
+        let engine = self.projection();
+        if engine.cachedAlternate != engine.state.usingAlternate {
+            engine.cachedFrame = Option<painting.Frame>.None();
+        }
+        let frame = painting.cachedSnapshot(engine.state, engine.cachedFrame);
+        engine.cachedFrame = Option<painting.Frame>.Some(value: frame);
+        engine.cachedAlternate = engine.state.usingAlternate;
+        return frame;
+    }
+
+    fn applicationCursor(self: Terminal) -> Bool {
+        let engine = self.engine();
+        return engine.state.mode(1);
+    }
+
+    fn inputModes(self: Terminal) throws(Error) -> InputModes {
+        let engine = self.engine();
+        let state = engine.state;
+        let keyboard = state.keyboard();
+        let tracking = state.modeIndex(model.mouseTracking);
+        let encoding = state.modeIndex(model.mouseEncoding);
+        var mouse = 0;
+        var mouseEncoding = 0;
+        if tracking > 0 {
+            mouse = util.get(model.mouseTracking, tracking - 1);
+        }
+        if encoding > 0 {
+            mouseEncoding = util.get(model.mouseEncoding, encoding - 1);
+        }
+        return {
+            generation = state.clock.generation,
+            applicationCursor = state.mode(1),
+            keypad = state.keypad,
+            kitty = keyboard.flags,
+            modifyOtherKeys = state.modifyKeys,
+            focus = state.mode(1004),
+            mouse = mouse,
+            mouseEncoding = mouseEncoding,
+            bracketedPaste = state.mode(2004),
+            alternate = state.usingAlternate
+        };
+    }
+
+    /// Interactive consumers opt in to retaining bounded clipboard requests.
+    /// Headless parsers retain the existing denial and data-omission behavior.
+    fn captureInputRequests(self: Terminal, enabled: Bool) {
+        let engine = self.engine();
+        engine.state.captureClipboard = enabled;
+    }
+
+    fn configureColors(self: Terminal, scheme: model.ColorScheme) -> Bool {
+        if rinzu.list.length(scheme.ansi) != 16 {
+            throw rinzu.error.create(1, "a terminal color scheme requires 16 ANSI colors");
+        }
+        for color in rinzu.list.concatAll([[scheme.foreground, scheme.background, scheme.cursor], scheme.ansi]) {
+            if color < 0 || color > 0xffffff {
+                throw rinzu.error.create(1, "terminal color is outside the RGB range");
+            }
+        }
+        let engine = self.engine();
+        return engine.state.configureColors(scheme);
+    }
+
+    fn windowTitle(self: Terminal) -> Option<String> {
+        let engine = self.engine();
+        return engine.state.windowTitle.value;
+    }
+
+    fn identify(self: Terminal, identity: String) {
+        let data = rinzu.string.encodeUtf8(identity);
+        let length = rinzu.bytes.length(data);
+        if length < 1 || length > 96 || !rinzu.bytes.allIn(data, util.printableAscii()) {
+            throw rinzu.error.create(1, "invalid terminal product identity");
+        }
+        let engine = self.engine();
+        engine.state.identity = identity;
+    }
+
+    fn hyperlink(self: Terminal, row: Int, column: Int, generation: Int, revision: Int) -> Option<String> {
+        let engine = self.engine();
+        return view.hyperlink(engine.state, row, column, generation, revision);
+    }
+
+    fn snapshot(self: Terminal) throws(Error) -> ByteArray {
+        let engine = self.projection();
+        return view.snapshot(engine.state);
+    }
+
+    fn damage(self: Terminal, generation: Int, revision: Int) throws(Error) -> ByteArray {
+        let engine = self.projection();
+        return view.damage(engine.state, generation, revision);
+    }
+
+    /// Peek until the PTY accepts this frame.
+    fn reply(self: Terminal) -> ByteArray {
+        let engine = self.engine();
+        if engine.state.replies.count == 0 {
+            return rinzu.bytes.from(b"");
+        }
+        return engine.state.replies.at(0);
+    }
+
+    fn acknowledgeReply(self: Terminal) {
+        let engine = self.engine();
+        engine.state.replies.drop();
+    }
+
+    fn request(self: Terminal) -> Option<model.ProtocolRequest> {
+        let engine = self.engine();
+        if engine.state.requests.count == 0 {
+            return Option<model.ProtocolRequest>.None();
+        }
+        return Option<model.ProtocolRequest>.Some(value: engine.state.requests.at(0));
+    }
+
+    fn acknowledgeRequest(self: Terminal) {
+        let engine = self.engine();
+        engine.state.requests.drop();
+    }
+
+    fn scrollViewport(self: Terminal, rowsBack: Int) -> Int {
+        let engine = self.engine();
+        let state = engine.state;
+        if state.usingAlternate {
+            return 0;
+        }
+        state.history.viewport = util.clamp(rowsBack, 0, state.history.rows.count);
+        return state.history.viewport;
+    }
+
+    fn viewportRows(self: Terminal) -> Int {
+        let engine = self.engine();
+        return view.viewport(engine.state);
+    }
+
+    fn copy(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error) -> ByteArray {
+        let engine = self.projection();
+        return view.copy(engine.state, startRow, startColumn, endRow, endColumn);
+    }
+
+    fn copyPresented(self: Terminal, selection: painting.SelectionSnapshot, maximum: Int) throws(Error) -> Option<
+        ByteArray
+    > {
+        let engine = self.projection();
+        return view.copyPresented(engine.state, selection, maximum);
+    }
+
+    fn find(self: Terminal, query: ByteArray) throws(Error) -> ByteArray {
+        let engine = self.projection();
+        return view.find(engine.state, query);
+    }
+
+    fn search(self: Terminal, query: ByteArray) throws(Error) -> painting.SearchResult {
+        let engine = self.projection();
+        return view.searchResult(engine.state, query);
+    }
+
+    fn selection(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error)
+        -> painting.SelectionSnapshot {
+        let engine = self.projection();
+        return view.selection(engine.state, startRow, startColumn, endRow, endColumn);
+    }
+
+    fn close(self: Terminal) {
+        self.live = Option<Engine>.None();
+    }
+}
+
+export settings.Config;
+export model.ColorScheme;
+export model.defaultScheme;
+export InputModes;
+export settings.Stats;
+export model.Family;
+export model.ProtocolRequest;
+export painting.PaintCell;
+export painting.PaintRow;
+export painting.PaintCursor;
+export painting.Frame;
+export painting.SearchMatch;
+export painting.SearchResult;
+export painting.CellRange;
+export painting.SelectionSnapshot;
+export Terminal;

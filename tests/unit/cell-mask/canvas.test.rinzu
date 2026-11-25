@@ -1,0 +1,61 @@
+import "../../../src/cell-mask/canvas.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.number;
+import rinzu.testing;
+
+fn coverageRoundingPreservesHalfUpTies() {
+    rinzu.testing.assertEqual<Int>(subject.alpha(-1.0), 0, "negative coverage clips to transparent");
+    rinzu.testing.assertEqual<Int>(subject.alpha(256.0), 255, "excess coverage clips to opaque");
+    rinzu.testing.assertEqual<Int>(
+        subject.alpha(0.49999999999999994),
+        0,
+        "rounding does not add a half before truncation"
+    );
+    var value = 0;
+    while value < 255 {
+        let tie = Float(value) + 0.5;
+        rinzu.testing.assertEqual<Int>(subject.alpha(tie), value + 1, "exact half coverage rounds upward");
+        rinzu.testing.assertEqual<Int>(subject.alpha(tie - 0.000000001), value, "values below a tie stay below");
+        rinzu.testing.assertEqual<Int>(subject.alpha(tie + 0.000000001), value + 1, "values above a tie stay above");
+        value = value + 1;
+    }
+    for limit in [1, 7, 14, 15, 30, 4096] {
+        rinzu.testing.assertEqual<Int>(subject.floor(-0.5, limit), 0, "negative floor clips at the cell edge");
+        rinzu.testing.assertEqual<Int>(
+            subject.ceiling(Float(limit) + 0.5, limit),
+            limit,
+            "ceiling clips at the far edge"
+        );
+        var integer = 0;
+        while integer <= limit {
+            rinzu.testing.assertEqual<Int>(
+                subject.floor(Float(integer), limit),
+                integer,
+                "exact pixel floors are preserved"
+            );
+            rinzu.testing.assertEqual<Int>(
+                subject.ceiling(Float(integer), limit),
+                integer,
+                "exact pixel ceilings are preserved"
+            );
+            if integer < limit {
+                rinzu.testing.assertEqual<Int>(
+                    subject.floor(Float(integer) + 0.25, limit),
+                    integer,
+                    "fractional floor"
+                );
+                rinzu.testing.assertEqual<Int>(
+                    subject.ceiling(Float(integer) + 0.25, limit),
+                    integer + 1,
+                    "fractional ceiling"
+                );
+            }
+            integer = integer + 1;
+        }
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("coverage rounding preserves half up ties", coverageRoundingPreservesHalfUpTies);
+}

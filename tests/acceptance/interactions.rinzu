@@ -1,0 +1,840 @@
+import "../support.rinzu" as support;
+import "pane-fixture.rinzu" as paneFixture;
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.number;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing;
+import rinzu.timer;
+import rinzu.macos as macos;
+import "../../src/desktop/desktop.rinzu" as desktop;
+import rinzu_terminal.desktop_test as fixture;
+import rinzu_terminal.pty as pty;
+
+fn expect(value: Bool, message: String) {
+    rinzu.testing.assertTrue(value, message);
+}
+
+fn contains(pane: desktop.Pane, needle: String) -> Bool {
+    let frame = pane.frame();
+    for row in frame.rows {
+        var text = "";
+        for cell in row.cells {
+            text = f"{text}{cell.text}";
+        }
+        if rinzu.string.find(text, needle, 0) != Option<Int>.None() {
+            return true;
+        }
+    }
+    return false;
+}
+
+async fn waitText(pane: desktop.Pane, text: String) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 20000;
+    while !contains(pane, text) {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, f"interaction marker missing: {text}");
+        await rinzu.timer.sleep(10);
+    }
+}
+
+async fn ready(pane: desktop.Pane) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while true {
+        let state = pane.output.view.inputState();
+        let binding = pane.inputBinding();
+        if state.enabled && state.focused && state.epoch == binding.epoch {
+            return;
+        }
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "interaction input did not become ready");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn prompt(pane: desktop.Pane) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while true {
+        let frame = pane.frame();
+        if frame.cursor.column == 4 {
+            switch rinzu.list.get(frame.rows, frame.cursor.row) {
+                case Option.Some(row): {
+                    var text = "";
+                    for cell in row.cells {
+                        var scalar = cell.text;
+                        if scalar == "" {
+                            scalar = " ";
+                        }
+                        text = f"{text}{scalar}";
+                    }
+                    if rinzu.string.find(text, "RZ> ", 0) == Option<Int>.Some(value: 0) {
+                        return;
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "interaction shell prompt did not settle");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn keyboard(
+    pane: desktop.Pane,
+    kind: Int,
+    code: Int,
+    text: String,
+    base: String,
+    modifiers: Int,
+    repeat: Int
+) throws(Error) {
+    await ready(pane);
+    let data = rinzu.string.encodeUtf8(text);
+    let unmodified = rinzu.string.encodeUtf8(base);
+    expect(
+        fixture.keyboard(
+            kind,
+            code,
+            modifiers,
+            data,
+            rinzu.bytes.byteLength(data),
+            unmodified,
+            rinzu.bytes.byteLength(unmodified),
+            repeat
+        ) == 0,
+        "owned native keyboard event"
+    );
+}
+
+async fn line(pane: desktop.Pane, command: String) throws(Error) {
+    await prompt(pane);
+    var index = 0;
+    while index < rinzu.string.length(command) {
+        switch rinzu.string.get(command, index) {
+            case Option.Some(scalar): {
+                await keyboard(pane, 0, 0, scalar, scalar, 0, 0);
+            }
+            case Option.None: {
+                throw error(1, "missing command scalar");
+            }
+        }
+        index = index + 1;
+        if index % 16 == 0 {
+            let drainDeadline = rinzu.io.monotonicMillis() + 15000;
+            while fixture.inputQueue() > 0 {
+                expect(rinzu.io.monotonicMillis() < drainDeadline, "interaction injection queue did not drain");
+                await rinzu.timer.sleep(5);
+            }
+        }
+    }
+    await keyboard(pane, 0, 36, "\r", "\r", 0, 0);
+}
+
+async fn beginRead(pane: desktop.Pane, marker: String, mode: String, count: Int) throws(Error) {
+    await line(
+        pane,
+        f"stty -icanon -echo min 1 time 0; printf '{mode}PH5:%s-READY\\n' '{marker}'; dd bs=1 count={count} of=\"$HOME/{marker}.bin\" 2>/dev/null; printf '\\033[=0u\\033[>4;0m\\033[?1000;1002;1003;1006;1016;1004;2004l'; stty sane; printf 'PH5:%s-DONE\\n' '{marker}'"
+    );
+    await waitText(pane, f"PH5:{marker}-READY");
+    await ready(pane);
+}
+
+async fn endRead(pane: desktop.Pane, marker: String, expected: ByteArray, home: String) throws(Error) {
+    await waitText(pane, f"PH5:{marker}-DONE");
+    let actual = await rinzu.io.readBytes(f"{home}/{marker}.bin", rinzu.bytes.length(expected) + 1);
+    if actual != expected {
+        rinzu.stdio.writeLine(f"PH5:BYTES:{marker}:actual={prefix(actual)};expected={prefix(expected)}");
+    }
+    expect(actual == expected, f"exact PTY interaction bytes: {marker}");
+    await ready(pane);
+}
+
+fn prefix(data: ByteArray) -> String {
+    var result = f"length={rinzu.bytes.length(data)}:";
+    var index = 0;
+    while index < rinzu.bytes.length(data) && index < 160 {
+        switch rinzu.bytes.get(data, index) {
+            case Option.Some(value): {
+                result = f"{result}{Int(value)},";
+            }
+            case Option.None: {}
+        }
+        index = index + 1;
+    }
+    return result;
+}
+
+async fn keys(pane: desktop.Pane, home: String) throws(Error) {
+    let kitty = rinzu.bytes.from(b"\x1b[97;1u\x1b[97;1:2u\x1b[97;1:3u\x1b[57376;1u\x1b[57376;1:3u");
+    await beginRead(pane, "KITTY", "\\033[=11u", rinzu.bytes.length(kitty));
+    await keyboard(pane, 1, 0, "", "a", 0, 0);
+    await keyboard(pane, 0, 0, "a", "a", 0, 0);
+    await keyboard(pane, 0, 0, "a", "a", 0, 1);
+    await keyboard(pane, 1, 0, "", "a", 0, 0);
+    await keyboard(pane, 1, 0, "", "a", 0, 0);
+    await keyboard(pane, 0, 105, "", "", 0, 0);
+    await keyboard(pane, 1, 105, "", "", 0, 0);
+    await endRead(pane, "KITTY", kitty, home);
+    let modified = rinzu.bytes.from(b"\x1b[27;6;97~");
+    await beginRead(pane, "MOK", "\\033[>4;2m", rinzu.bytes.length(modified));
+    await keyboard(pane, 0, 0, "A", "a", 0x60000, 0);
+    await endRead(pane, "MOK", modified, home);
+    let text = rinzu.string.encodeUtf8("¥™é😀");
+    await beginRead(pane, "TEXT", "", rinzu.bytes.length(text));
+    await keyboard(pane, 0, 93, "¥", "¥", 0, 0);
+    await keyboard(pane, 0, 19, "™", "2", 0x80000, 0);
+    let accent = rinzu.string.encodeUtf8("´");
+    let composed = rinzu.string.encodeUtf8("é");
+    expect(fixture.inputText(0, accent, rinzu.bytes.byteLength(accent), 1, 0, -1, 0) == 0, "dead-key marked callback");
+    await rinzu.timer.sleep(30);
+    expect(
+        fixture.inputText(1, composed, rinzu.bytes.byteLength(composed), 0, 0, -1, 0) == 0,
+        "dead-key composed callback"
+    );
+    let emoji = rinzu.string.encodeUtf8("😀");
+    expect(fixture.inputText(1, emoji, rinzu.bytes.byteLength(emoji), 0, 0, -1, 0) == 0, "non-key Unicode commit");
+    await endRead(pane, "TEXT", text, home);
+}
+
+fn mouse(pane: desktop.Pane, kind: Int, column: Float, row: Float, modifiers: Int) {
+    let grid = pane.grid();
+    expect(
+        fixture.pointer(
+            kind,
+            grid.inset + column * grid.width,
+            grid.verticalInset + row * grid.height,
+            0,
+            modifiers,
+            0.0,
+            0.0,
+            0,
+            0,
+            0
+        ) == 0,
+        "native pointer event"
+    );
+}
+
+async fn pointerReports(pane: desktop.Pane, home: String) throws(Error) {
+    let bytes = rinzu.bytes.from(b"\x1b[<0;2;2M\x1b[<32;3;2M\x1b[<0;3;2m\x1b[<64;3;2M");
+    await beginRead(pane, "MOUSE", "\\033[?1002;1006h", rinzu.bytes.length(bytes));
+    mouse(pane, 8, 1.5, 1.5, 0);
+    mouse(pane, 10, 2.5, 1.5, 0);
+    mouse(pane, 9, 2.5, 1.5, 0);
+    let grid = pane.grid();
+    expect(
+        fixture.pointer(11, grid.inset + 2.5 * grid.width, grid.inset + 1.5 * grid.height, 0, 0, 0.0, 1.0, 0, 0, 0)
+            == 0,
+        "native wheel event"
+    );
+    await endRead(pane, "MOUSE", bytes, home);
+    let backing = pane.output.view.convertRect(macos.Rect(x: 0.0, y: 0.0, width: 1.0, height: 1.0), 0);
+    let pixels = rinzu.bytes.from(b"\x1b[<0;13;9M\x1b[<0;13;9m");
+    await beginRead(pane, "PIXEL", "\\033[?1000;1016h", rinzu.bytes.length(pixels));
+    for kind in [8, 9] {
+        expect(
+            fixture.pointer(
+                kind,
+                grid.inset + 12.25 / backing.width,
+                grid.inset + 8.75 / backing.height,
+                0,
+                0,
+                0.0,
+                0.0,
+                0,
+                0,
+                0
+            ) == 0,
+            "fractional physical pixel input"
+        );
+    }
+    await endRead(pane, "PIXEL", pixels, home);
+}
+
+fn glyph(pane: desktop.Pane, text: String) -> { column: Int, row: Int } {
+    let frame = pane.frame();
+    var found: { column: Int, row: Int } = { column = -1, row = -1 };
+    var y = 0;
+    for row in frame.rows {
+        for cell in row.cells {
+            if cell.text == text {
+                found = { column = cell.column, row = y };
+            }
+        }
+        y = y + 1;
+    }
+    expect(found.row >= 0, f"missing visible glyph {text}");
+    return found;
+}
+
+async fn presented(pane: desktop.Pane) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while true {
+        let latest = pane.frame();
+        switch pane.presentedFrame() {
+            case Option.Some(frame): {
+                if frame.generation == latest.generation
+                    && frame.revision == latest.revision
+                    && frame.firstRow == latest.firstRow {
+                    return;
+                }
+            }
+            case Option.None: {}
+        }
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "interaction frame did not reach the display");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn selectionAndLinks(pane: desktop.Pane) throws(Error) {
+    await line(pane, "printf '\\nRINZU-TEST:%s\\n' '日😀X'");
+    await waitText(pane, "RINZU-TEST:日😀X");
+    await prompt(pane);
+    await presented(pane);
+    let at = glyph(pane, "日");
+    let selection = pane.selectionGeneration();
+    mouse(pane, 8, Float(at.column) + 1.2, Float(at.row) + 0.5, 0);
+    mouse(pane, 10, Float(at.column) + 3.2, Float(at.row) + 0.5, 0);
+    mouse(pane, 9, Float(at.column) + 3.2, Float(at.row) + 0.5, 0);
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while pane.selectionGeneration() <= selection {
+        expect(rinzu.io.monotonicMillis() < deadline, "wide pointer selection did not publish");
+        await rinzu.timer.sleep(5);
+    }
+    expect(fixture.interaction(20) == 0, "real Edit/Copy menu action");
+    while pane.scope.session.clipboardText() != "日😀" {
+        expect(rinzu.io.monotonicMillis() < deadline, "wide pointer copy was not grapheme complete");
+        await rinzu.timer.sleep(5);
+    }
+    let cleared = pane.clearSelection();
+    await line(pane, "printf '\\033]8;;https://example.com/rinzu-test\\007Ω\\033]8;;\\007\\nPH5:%s\\n' LINK");
+    await waitText(pane, "PH5:LINK");
+    await prompt(pane);
+    await presented(pane);
+    let link = glyph(pane, "Ω");
+    mouse(pane, 10, Float(link.column) + 0.5, Float(link.row) + 0.5, 0);
+    let hoverDeadline = rinzu.io.monotonicMillis() + 15000;
+    while fixture.interaction(15) != 1 {
+        expect(rinzu.io.monotonicMillis() < hoverDeadline, "OSC 8 cursor hint did not update");
+        await rinzu.timer.sleep(5);
+    }
+    mouse(pane, 8, Float(link.column) + 0.5, Float(link.row) + 0.5, 0x100000);
+    mouse(pane, 9, Float(link.column) + 0.5, Float(link.row) + 0.5, 0x100000);
+    let clickDeadline = rinzu.io.monotonicMillis() + 15000;
+    while fixture.interaction(3) != 1 {
+        expect(rinzu.io.monotonicMillis() < clickDeadline, "OSC 8 click did not reach the OS adapter");
+        await rinzu.timer.sleep(5);
+    }
+    expect(fixture.interaction(4) == 1, "OSC 8 retained the exact URL");
+    await line(pane, "printf '\\033]8;;file:///private/tmp/rinzu-test\\007Ψ\\033]8;;\\007\\nPH5:%s\\n' DENIED-LINK");
+    await waitText(pane, "PH5:DENIED-LINK");
+    await prompt(pane);
+    await presented(pane);
+    let denied = glyph(pane, "Ψ");
+    mouse(pane, 8, Float(denied.column) + 0.5, Float(denied.row) + 0.5, 0x100000);
+    mouse(pane, 9, Float(denied.column) + 0.5, Float(denied.row) + 0.5, 0x100000);
+    await rinzu.timer.sleep(50);
+    expect(fixture.interaction(3) == 1, "disallowed URL did not reach the OS adapter");
+}
+
+async fn sheet(pane: desktop.Pane) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while !pane.modalActive() || fixture.interaction(10) != 1 {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "input confirmation sheet did not appear");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+class FocusOwner {
+    const session: pty.Session,
+    done: Bool,
+    failed: Bool
+}
+
+async fn focusProcess(path: String) -> Int {
+    var text = "";
+    try {
+        text = await rinzu.io.readText(path, 32);
+    }
+    catch problems {
+        return 0;
+    }
+    let pid = rinzu.number.parseInt(text);
+    expect(pid > 1, "invalid focus helper process ID");
+    return pid;
+}
+
+fn focusArguments(root: String, usePath: Bool) -> List<String> {
+    let entry = f"{root}/tests/acceptance/focus-helper.test.rinzu";
+    let arguments = ["test", entry, "--case", "return native focus to the parent test", "--timeout-ms", "600000"];
+    if usePath {
+        return rinzu.list.concatAll([["rinzu"], arguments]);
+    }
+    return arguments;
+}
+
+async fn collectFocus(state: FocusOwner) nothrow {
+    var text = "";
+    try {
+        state.session.start();
+        var ended = false;
+        while !ended {
+            switch await state.session.nextEvent() {
+                case pty.Event.Started(pid): {}
+                case pty.Event.Output(chunk): {
+                    text = f"{text}{rinzu.string.decodeUtf8(chunk.data)}";
+                    let acknowledged = state.session.acknowledge(chunk);
+                    if rinzu.string.utf8ByteLength(text) > 16384 {
+                        throw error(1, "focus fixture output exceeded its bound");
+                    }
+                }
+                case pty.Event.Exited(exit): {
+                    if exit.termination != pty.Termination.Exited(code: 0) {
+                        state.failed = true;
+                    }
+                }
+                case pty.Event.Failure(issue): {
+                    state.failed = true;
+                }
+                case pty.Event.End: {
+                    ended = true;
+                }
+                case pty.Event.ReadEof(natural): {}
+                case pty.Event.WriteSettled(receipt): {}
+            }
+        }
+    }
+    catch problems {
+        state.failed = true;
+    }
+    finally {
+        try {
+            let closed = await state.session.close(250);
+        }
+        catch closeProblems {
+            state.failed = true;
+        }
+        if state.failed {
+            try {
+                rinzu.stdio.writeLine(f"PH5:FOCUS-ERROR:{text}");
+            }
+            catch reportProblems {}
+        }
+        state.done = true;
+    }
+}
+
+async fn focusAway(pane: desktop.Pane, home: String, tool: String) throws(Error) -> FocusOwner {
+    let root = support.resourceRoot();
+    let ready = f"{home}/focus-{rinzu.io.monotonicMillis()}.pid";
+    var environment: List<pty.EnvEntry> = [
+        pty.EnvEntry(name: "HOME", value: rinzu.process.setting("HOME", home)),
+        pty.EnvEntry(name: "RINZU_TERMINAL_RESOURCE_ROOT", value: root),
+        pty.EnvEntry(name: "TMPDIR", value: home),
+        pty.EnvEntry(name: "PATH", value: rinzu.process.setting("PATH", "/usr/bin:/bin")),
+        pty.EnvEntry(name: "LANG", value: "en_US.UTF-8"),
+        pty.EnvEntry(name: "RINZU_PHASE5_FOCUS_PARENT", value: f"{rinzu.process.identifier()}"),
+        pty.EnvEntry(name: "RINZU_TERMINAL_FOCUS_READY", value: ready)
+    ];
+    for name in ["RINZU_CACHE_DIR", "XDG_CACHE_HOME", "RINZU_TOOLCHAIN_ROOT"] {
+        switch rinzu.process.environment(name) {
+            case Option.Some(value): {
+                environment = rinzu.list.append(environment, pty.EnvEntry(name: name, value: value));
+            }
+            case Option.None: {}
+        }
+    }
+    var executable = tool;
+    if executable == "" {
+        executable = "/usr/bin/env";
+    }
+    let session = pty.Session.create(
+        pty.LaunchSpec(
+            executable: executable,
+            arguments: focusArguments(root, tool == ""),
+            environment: environment,
+            cwd: root,
+            login: false,
+            rows: 24,
+            columns: 80
+        )
+    );
+    let state = FocusOwner(session: session, done: false, failed: false);
+    let collecting = pane.scope.start(
+        async fn (job: macos.UiJob) {
+            await collectFocus(state);
+        }
+    );
+    var transferred = false;
+    try {
+        let startupDeadline = rinzu.io.monotonicMillis() + 600000;
+        var pid = await focusProcess(ready);
+        while pid == 0 {
+            expect(
+                !state.done && !state.failed && rinzu.io.monotonicMillis() < startupDeadline,
+                "focus fixture did not start"
+            );
+            await rinzu.timer.sleep(5);
+            pid = await focusProcess(ready);
+        }
+        expect(fixture.transferFocus(pid) == 0, "yield to the owned focus fixture");
+        let deadline = rinzu.io.monotonicMillis() + 15000;
+        while fixture.interaction(7) != 0 {
+            expect(
+                !state.done && !state.failed && rinzu.io.monotonicMillis() < deadline,
+                "application did not actually lose activation"
+            );
+            await rinzu.timer.sleep(5);
+        }
+        transferred = true;
+        return state;
+    }
+    finally {
+        if !transferred {
+            let closed = await session.close(250);
+        }
+    }
+}
+
+async fn focusBack(pane: desktop.Pane, state: FocusOwner) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while !state.done {
+        if rinzu.io.monotonicMillis() >= deadline {
+            let closed = await state.session.close(250);
+            throw error(1, "focus fixture did not finish");
+        }
+        await rinzu.timer.sleep(5);
+    }
+    expect(!state.failed && fixture.interaction(6) == 0, "owned fixture returned activation");
+    await ready(pane);
+}
+
+class PasteResult {
+    done: Bool,
+    accepted: Bool
+}
+
+fn startPaste(pane: desktop.Pane, text: String) -> PasteResult {
+    let result = PasteResult(done: false, accepted: false);
+    let started = pane.scope.start(
+        async fn (job: macos.UiJob) {
+            result.accepted = await pane.pasteText(text);
+            result.done = true;
+        }
+    );
+    return result;
+}
+
+async fn pasteResult(pane: desktop.Pane, result: PasteResult) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 20000;
+    while !result.done || pane.inputStreamActive() || pane.ptyWritesPending() > 0 {
+        expect(!pane.ended && rinzu.io.monotonicMillis() < deadline, "paste did not settle");
+        await rinzu.timer.sleep(5);
+    }
+}
+
+async fn paste(pane: desktop.Pane, home: String) throws(Error) {
+    let before = pane.ptyWrittenBytes();
+    let cancelled = startPaste(pane, "cancel\n");
+    await sheet(pane);
+    pane.submit(rinzu.bytes.from(b"blocked"));
+    await rinzu.timer.sleep(100);
+    expect(pane.ptyWrittenBytes() == before && pane.ptyWritesPending() == 0, "modal PTY write is zero");
+    expect(fixture.interaction(11) == 0, "cancel risky paste");
+    await pasteResult(pane, cancelled);
+    expect(!cancelled.accepted && pane.ptyWrittenBytes() == before, "cancelled paste submits no bytes");
+    await ready(pane);
+    var block = "";
+    var index = 0;
+    while index < 1024 {
+        block = f"{block}x";
+        index = index + 1;
+    }
+    var parts: List<ByteArray> = [];
+    var part = 0;
+    while part < 96 {
+        parts = rinzu.list.append(parts, rinzu.string.encodeUtf8(block));
+        part = part + 1;
+    }
+    let body = rinzu.bytes.concatAll(parts);
+    let expected = rinzu.bytes.concatAll([rinzu.bytes.from(b"\x1b[200~"), body, rinzu.bytes.from(b"\x1b[201~")]);
+    await line(
+        pane,
+        f"stty -icanon -echo min 1 time 0; printf '\\033[?2004hPH5:%s-READY\\n' PASTE; dd bs=1 count=6 of=\"$HOME/paste.bin\" 2>/dev/null; printf '\\033[6n'; dd bs=1 count={rinzu.bytes.length(expected)-6} 2>/dev/null >>\"$HOME/paste.bin\"; reply=; for ((i=0;i<32;i++)); do IFS= read -r -k1 ch; reply+=$ch; [[ $ch != R ]] || break; done; printf %s \"$reply\" >\"$HOME/paste-reply.bin\"; printf '\\033[?2004l'; stty sane; printf 'PH5:%s-DONE\\n' PASTE"
+    );
+    await waitText(pane, "PH5:PASTE-READY");
+    let allowed = startPaste(pane, rinzu.string.decodeUtf8(body));
+    await sheet(pane);
+    let held = pane.ptyWrittenBytes();
+    await rinzu.timer.sleep(100);
+    expect(pane.ptyWrittenBytes() == held && pane.ptyWritesPending() == 0, "large paste sheet holds PTY writes");
+    expect(fixture.interaction(12) == 0, "approve large paste");
+    await pasteResult(pane, allowed);
+    await waitText(pane, "PH5:PASTE-DONE");
+    let captured = await rinzu.io.readBytes(f"{home}/paste.bin", rinzu.bytes.length(expected) + 1);
+    expect(captured == expected && allowed.accepted, "large paste has one pair of brackets and no interleaved reply");
+    let reply = await rinzu.io.readBytes(f"{home}/paste-reply.bin", 64);
+    expect(rinzu.bytes.get(reply, 0) == Option<CUInt8>.Some(value: 27), "generated reply follows the paste stream");
+}
+
+async fn clipboardQuery(pane: desktop.Pane, marker: String, echo: Bool, expected: ByteArray) throws(Error) {
+    var echoMode = "-echo";
+    if echo {
+        echoMode = "echo";
+    }
+    await line(
+        pane,
+        f"stty -icanon {echoMode} echoctl min 1 time 0; printf '\\033]52;c;?\\007PH5:%s-READY\\n' '{marker}'; IFS= read -r -k {rinzu.bytes.length(expected)} value; printf %s \"$value\" >\"$HOME/{marker}.bin\"; stty sane; printf 'PH5:%s-DONE\\n' '{marker}'"
+    );
+    await waitText(pane, f"PH5:{marker}-READY");
+}
+
+async fn clipboard(pane: desktop.Pane, home: String, tool: String) throws(Error) {
+    let seeded = pane.scope.session.setClipboardText("RINZU-TEST:private");
+    let empty = rinzu.bytes.from(b"\x1b]52;c;\x07");
+    let deniedReads = fixture.interaction(1);
+    await clipboardQuery(pane, "DENY", true, empty);
+    await sheet(pane);
+    let written = pane.ptyWrittenBytes();
+    await rinzu.timer.sleep(100);
+    expect(pane.ptyWrittenBytes() == written, "clipboard sheet holds generated replies");
+    expect(fixture.interaction(11) == 0, "deny OSC 52 query");
+    await endRead(pane, "DENY", empty, home);
+    expect(fixture.interaction(1) == deniedReads, "denied OSC 52 never reads clipboard content");
+    let approved = rinzu.bytes.from(b"\x1b]52;c;UklOWlUtVEVTVDpwcml2YXRl\x07");
+    await clipboardQuery(pane, "ALLOW", true, approved);
+    await sheet(pane);
+    expect(fixture.interaction(12) == 0, "allow OSC 52 query");
+    await endRead(pane, "ALLOW", approved, home);
+    expect(fixture.interaction(1) == deniedReads + 1, "approved query reads clipboard once");
+    await clipboardQuery(pane, "ECHO", false, empty);
+    await endRead(pane, "ECHO", empty, home);
+    expect(
+        fixture.interaction(10) == 0 && fixture.interaction(1) == deniedReads + 1,
+        "echo-off query is denied before reading or prompting"
+    );
+    await clipboardQuery(pane, "BLUR", true, empty);
+    await sheet(pane);
+    let inactive = await focusAway(pane, home, tool);
+    try {
+        await waitText(pane, "PH5:BLUR-DONE");
+    }
+    finally {
+        await focusBack(pane, inactive);
+    }
+    let blurred = await rinzu.io.readBytes(f"{home}/BLUR.bin", 9);
+    expect(
+        blurred == empty && fixture.interaction(1) == deniedReads + 1,
+        "application deactivation revokes permission without reading clipboard"
+    );
+}
+
+async fn ordinaryPaste(pane: desktop.Pane, home: String) throws(Error) {
+    let seeded = pane.scope.session.setClipboardText("menu-paste");
+    let reads = fixture.interaction(1);
+    await line(
+        pane,
+        "stty -echo; printf 'PH5:%s-READY\\n' SIMPLE; IFS= read -r value; printf %s \"$value\" >\"$HOME/SIMPLE.bin\"; stty sane; printf 'PH5:%s-DONE\\n' SIMPLE"
+    );
+    await waitText(pane, "PH5:SIMPLE-READY");
+    expect(fixture.interaction(21) == 0, "real Edit/Paste menu action");
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while fixture.interaction(1) == reads {
+        expect(rinzu.io.monotonicMillis() < deadline, "menu paste did not read its private pasteboard");
+        await rinzu.timer.sleep(5);
+    }
+    await keyboard(pane, 0, 9, "v", "v", 0x100000, 0);
+    while fixture.interaction(1) < reads + 2 {
+        expect(rinzu.io.monotonicMillis() < deadline, "Command-V did not read its private pasteboard");
+        await rinzu.timer.sleep(5);
+    }
+    await keyboard(pane, 0, 36, "\r", "\r", 0, 0);
+    await endRead(pane, "SIMPLE", rinzu.bytes.from(b"menu-pastemenu-paste"), home);
+    expect(
+        fixture.interaction(1) == reads + 2 && fixture.interaction(10) == 0,
+        "each explicit paste is delivered once without an unnecessary sheet"
+    );
+}
+
+async fn clipboardWriteAndReset(pane: desktop.Pane, home: String) throws(Error) {
+    let before = fixture.interaction(2);
+    rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-write-cancel");
+    await line(pane, "printf '\\033]52;c;UklOWlUtVEVTVDpyZXBsYWNlZA==\\007PH5:WRITE-CANCEL\\n'");
+    await sheet(pane);
+    expect(fixture.interaction(2) == before, "clipboard write waits for approval");
+    expect(fixture.interaction(11) == 0, "cancel OSC 52 write");
+    await ready(pane);
+    expect(fixture.interaction(2) == before, "cancelled OSC 52 write has no side effect");
+    rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-write-allow");
+    await line(pane, "printf '\\033]52;c;UklOWlUtVEVTVDpyZXBsYWNlZA==\\007PH5:WRITE-ALLOW\\n'");
+    await sheet(pane);
+    expect(fixture.interaction(12) == 0, "allow OSC 52 write");
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while fixture.interaction(2) == before {
+        expect(rinzu.io.monotonicMillis() < deadline, "approved OSC 52 write did not complete");
+        await rinzu.timer.sleep(5);
+    }
+    expect(
+        fixture.interaction(2) == before + 1 && pane.scope.session.clipboardText() == "RINZU-TEST:replaced",
+        "approved clipboard write is exact and occurs once"
+    );
+    await ready(pane);
+    let reads = fixture.interaction(1);
+    rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-reset-pending");
+    await line(
+        pane,
+        "stty -icanon echo echoctl min 1 time 0; (sleep 1; printf '\\033cPH5:%s\\n' RESET) & printf '\\033]52;c;?\\007'; IFS= read -r -k8 value; printf %s \"$value\" >\"$HOME/RESET.bin\"; stty sane; printf 'PH5:%s-DONE\\n' RESET"
+    );
+    await sheet(pane);
+    await waitText(pane, "PH5:RESET");
+    expect(fixture.interaction(12) == 0, "answer the now-stale clipboard sheet");
+    await ready(pane);
+    var sent = 0;
+    while sent < 8 {
+        await keyboard(pane, 0, 0, "q", "q", 0, 0);
+        sent = sent + 1;
+    }
+    await endRead(pane, "RESET", rinzu.bytes.from(b"qqqqqqqq"), home);
+    expect(fixture.interaction(1) == reads, "a reset revokes the old clipboard answer without reading");
+}
+
+async fn historyAndFocus(pane: desktop.Pane, home: String, tool: String) throws(Error) {
+    await line(
+        pane,
+        "printf '\\033[8mHISTORY-%s\\033[0m\\n' PRIVATE; for ((i=0;i<80;i++)); do printf 'HISTORY-%s\\n' $i; done; printf 'PH5:%s-READY\\n' HISTORY"
+    );
+    await waitText(pane, "PH5:HISTORY-READY");
+    await prompt(pane);
+    let hidden = pane.search("HISTORY-PRIVATE", -1);
+    switch rinzu.list.get(hidden.matches, 0) {
+        case Option.Some(range): {
+            let currentHistory = pane.frame();
+            expect(range.endRow < currentHistory.firstRow, "copy source lies outside the visible AX document");
+            let selectedHistory = pane.select(range.startRow, range.startColumn, range.endRow, range.endColumn);
+            expect(
+                pane.copySelection() && pane.scope.session.clipboardText() == "               ",
+                "offscreen history copy preserves concealment through the bounded path"
+            );
+        }
+        case Option.None: {
+            expect(false, "missing concealed history selection");
+        }
+    }
+    let clipboardSelectionCleared = pane.clearSelection();
+    let clipboardSearchCleared = pane.clearSearch();
+    let bottom = pane.frame();
+    let grid = pane.grid();
+    var count = 0;
+    while count < 4 {
+        var phase = 4;
+        if count == 0 {
+            phase = 1;
+        }
+        if count == 3 {
+            phase = 8;
+        }
+        expect(
+            fixture.pointer(
+                11,
+                grid.inset + grid.width,
+                grid.inset + grid.height,
+                0,
+                0,
+                0.0,
+                grid.height / 4.0,
+                phase,
+                0,
+                1
+            ) == 0,
+            "precision scroll packet"
+        );
+        count = count + 1;
+    }
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while true {
+        let current = pane.frame();
+        if current.firstRow < bottom.firstRow {
+            break;
+        }
+        expect(rinzu.io.monotonicMillis() < deadline, "precision deltas did not accumulate into history scrolling");
+        await rinzu.timer.sleep(5);
+    }
+    let beforeDrag = pane.frame();
+    mouse(pane, 8, 1.5, 1.5, 0);
+    mouse(pane, 10, 2.5, -1.0, 0);
+    await rinzu.timer.sleep(140);
+    mouse(pane, 9, 2.5, -1.0, 0);
+    await rinzu.timer.sleep(30);
+    let afterDrag = pane.frame();
+    expect(afterDrag.firstRow < beforeDrag.firstRow, "outside drag auto-scrolls history");
+    let cleared = pane.clearSelection();
+    let restored = pane.scrollHistory(-10000);
+    await ready(pane);
+    let focus = rinzu.bytes.from(b"\x1b[O\x1b[I");
+    await beginRead(pane, "FOCUS", "\\033[?1004h", rinzu.bytes.length(focus));
+    let inactive = await focusAway(pane, home, tool);
+    await focusBack(pane, inactive);
+    await endRead(pane, "FOCUS", focus, home);
+}
+
+async fn run(pane: desktop.Pane, home: String, tool: String) throws(Error) {
+    await ready(pane);
+    expect(fixture.interaction(0) == 0, "install private pasteboard and URL observations");
+    try {
+        await keys(pane, home);
+        rinzu.stdio.writeLine("PH5:INTERACTION:keys");
+        await pointerReports(pane, home);
+        rinzu.stdio.writeLine("PH5:INTERACTION:pointer-reports");
+        await selectionAndLinks(pane);
+        rinzu.stdio.writeLine("PH5:INTERACTION:selection-links");
+        await ordinaryPaste(pane, home);
+        rinzu.stdio.writeLine("PH5:INTERACTION:ordinary-paste");
+        await paste(pane, home);
+        rinzu.stdio.writeLine("PH5:INTERACTION:bounded-paste");
+        await clipboard(pane, home, tool);
+        rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-read");
+        await clipboardWriteAndReset(pane, home);
+        rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-reset");
+        await historyAndFocus(pane, home, tool);
+        rinzu.stdio.writeLine("PH5:INTERACTION:history-focus");
+    }
+    finally {
+        expect(fixture.interaction(30) == 0, "release private OS test state");
+    }
+}
+
+async fn prepareClose(pane: desktop.Pane) throws(Error) {
+    let pending = startPaste(pane, "close\n");
+    await sheet(pane);
+    expect(!pending.done, "risky paste remains pending until approval or scope close");
+}
+
+async fn exercise() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        await paneFixture.run(
+            scratch.path,
+            async fn (pane: desktop.Pane) {
+                await paneFixture.boot(pane);
+                await waitText(pane, "PH3:READY");
+                await run(pane, scratch.path, rinzu.process.setting("RINZU_TERMINAL_TEST_RINZU", ""));
+                await prepareClose(pane);
+                expect(
+                    fixture.quitProposal() == 0,
+                    "owned Quit delegate proposal while an input confirmation is pending"
+                );
+                let deadline = rinzu.io.monotonicMillis() + 5000;
+                while !pane.scope.isStopping() {
+                    expect(rinzu.io.monotonicMillis() < deadline, "Quit proposal did not stop the pane");
+                    await rinzu.timer.sleep(5);
+                }
+            }
+        );
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export exercise;

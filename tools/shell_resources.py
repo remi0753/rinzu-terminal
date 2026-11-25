@@ -17,7 +17,7 @@ FILES = (
     "shell-integration/nushell/rinzu-terminal.nu",
     "terminfo/rinzu-terminal.terminfo",
 )
-TARGET = ROOT / "packages/shell-integration/src/resources.rinzu"
+TARGET = ROOT / "src/shell-integration/resources.rinzu"
 
 
 def generated():
@@ -49,9 +49,9 @@ def main():
     if args.check:
         import re
 
-        assert re.sub(r"\s+", "", TARGET.read_text()) == re.sub(
-            r"\s+", "", expected
-        ), "shell resource inventory is stale"
+        assert re.sub(r"\s+", "", TARGET.read_text()) == re.sub(r"\s+", "", expected), (
+            "shell resource inventory is stale"
+        )
     else:
         TARGET.write_text(expected)
 

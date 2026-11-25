@@ -1,0 +1,166 @@
+import "../../../src/desktop/selection-overlay.rinzu" as subject;
+import "../../../src/render-preferences/preferences.rinzu" as preferences;
+import "../../../src/render-color/color.rinzu" as color;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import rinzu.testing;
+
+fn selectionOverlayProjectionHistoryWideAndStale() throws(Error) {
+    let core = vt.Terminal.create(3, 8);
+    let state = subject.SelectionOverlay.create();
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}]11;#203040\u{7}abcd\r\na日e\u{301}"));
+        let source = core.selection(1, 2, 0, 2);
+        let published = state.publish(1, Option<vt.SelectionSnapshot>.Some(value: source));
+        let frame = core.frame();
+        let plan = state.plan(frame);
+        rinzu.testing.assertTrue(published && plan.cells == 9, "backward selection spans rows and wide cells");
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(plan.rows, 0),
+            rinzu.bytes.from(b"\x00\x00\x01\x01\x01\x01\x01\x01"),
+            "first row mask"
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            util.get(plan.rows, 1),
+            rinzu.bytes.from(b"\x01\x01\x01\x00\x00\x00\x00\x00"),
+            "wide endpoint mask"
+        );
+        let row = util.get(frame.rows, 0);
+        rinzu.testing.assertEqual<Int>(plan.background(0, util.get(row.cells, 2)), 0x346299, "selection tint oracle");
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, util.get(row.cells, 0)),
+            0x203040,
+            "outside selection unchanged"
+        );
+        let builds = state.plans;
+        let warm = state.plan(frame);
+        rinzu.testing.assertTrue(warm.key == plan.key && builds == state.plans, "warm projection is reused");
+        core.feed(rinzu.bytes.from(b"\x1b[?47h"));
+        let alternate = core.frame();
+        let stale = state.plan(alternate);
+        rinzu.testing.assertTrue(
+            alternate.generation != frame.generation && alternate.revision == frame.revision && stale.cells == 0,
+            "alternate screen generation invalidates a selection without a content revision change"
+        );
+        rinzu.testing.assertEqual<Int>(util.byte(util.get(plan.rows, 1), 2), 1, "old mask remains owned");
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+    let history = vt.Terminal.create(2, 4);
+    let viewport = subject.SelectionOverlay.create();
+    try {
+        history.feed(rinzu.bytes.from(b"a\r\nb\r\nc"));
+        let historySource = history.selection(0, 0, 0, 0);
+        let historyPublished = viewport.publish(1, Option<vt.SelectionSnapshot>.Some(value: historySource));
+        let hidden = viewport.plan(history.frame());
+        rinzu.testing.assertTrue(hidden.cells == 0, "offscreen selection has no visible coverage");
+        let scrolled = history.scrollViewport(1);
+        let visible = viewport.plan(history.frame());
+        rinzu.testing.assertTrue(
+            visible.cells == 1 && historySource.range.startRow == 0,
+            "scroll reprojects immutable document coordinates"
+        );
+        history.feed(rinzu.bytes.from(b"Z"));
+        let edited = viewport.plan(history.frame());
+        rinzu.testing.assertTrue(edited.cells == 0, "new output hides stale coordinates");
+    }
+    finally {
+        viewport.close();
+        history.close();
+    }
+}
+
+fn selectionOverlayPublicationBoundariesAndOwnedMasks() throws(Error) {
+    let core = vt.Terminal.create(128, 255);
+    let state = subject.SelectionOverlay.create();
+    try {
+        let source = core.selection(0, 0, 127, 254);
+        let frame = core.frame();
+        let first = state.publish(1, Option<vt.SelectionSnapshot>.Some(value: source));
+        let plan = state.plan(frame);
+        rinzu.testing.assertTrue(
+            plan.cells == 32640 && rinzu.list.length(plan.rows) == 128,
+            "maximum coverage is 32,640 bytes"
+        );
+        let repeated = state.publish(1, Option<vt.SelectionSnapshot>.Some(value: source));
+        let newer = state.publish(2, Option<vt.SelectionSnapshot>.Some(value: source));
+        let same = state.plan(frame);
+        rinzu.testing.assertTrue(
+            !repeated && !newer && same.key == plan.key && state.generation == 2,
+            "semantic repeats are idempotent"
+        );
+        var conflict = false;
+        try {
+            let bad = state.publish(2, Option<vt.SelectionSnapshot>.None());
+        }
+        catch errors {
+            conflict = true;
+        }
+        var older = false;
+        try {
+            let regressed = state.publish(1, Option<vt.SelectionSnapshot>.None());
+        }
+        catch errors {
+            older = true;
+        }
+        let invalid = vt.SelectionSnapshot(
+            generation: source.generation,
+            revision: source.revision,
+            columns: 255,
+            rows: 128,
+            range: { ...source.range, endColumn = 255 }
+        );
+        var rejected = false;
+        try {
+            let outside = state.publish(3, Option<vt.SelectionSnapshot>.Some(value: invalid));
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(
+            conflict && older && rejected && state.generation == 2,
+            "rejections preserve publication state"
+        );
+        let cleared = state.publish(3, Option<vt.SelectionSnapshot>.None());
+        let empty = state.plan(frame);
+        rinzu.testing.assertTrue(
+            cleared && empty.cells == 0 && rinzu.list.length(empty.rows) == 0,
+            "clear retires masks"
+        );
+        rinzu.testing.assertEqual<Int>(
+            util.byte(util.get(plan.rows, 127), 254),
+            1,
+            "clear never mutates caller-owned masks"
+        );
+        state.close();
+        var closed = false;
+        try {
+            let afterClose = state.publish(4, Option<vt.SelectionSnapshot>.None());
+        }
+        catch errors {
+            closed = true;
+        }
+        rinzu.testing.assertTrue(closed, "closed publishers reject further input");
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "selection overlay projection history wide and stale",
+        selectionOverlayProjectionHistoryWideAndStale
+    );
+    rinzu.testing.runCase(
+        "selection overlay publication boundaries and owned masks",
+        selectionOverlayPublicationBoundariesAndOwnedMasks
+    );
+}

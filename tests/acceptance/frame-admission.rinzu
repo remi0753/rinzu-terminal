@@ -1,0 +1,337 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing;
+import rinzu.timer;
+import "../../src/desktop/desktop.rinzu" as desktop;
+import "../../src/vt/vt.rinzu" as vt;
+
+class Load {
+    enabled: Bool,
+    finished: Bool,
+    updates: Int
+}
+
+fn expect(ok: Bool, message: String) {
+    rinzu.testing.assertTrue(ok, message);
+}
+
+fn change(renderer: desktop.Renderer, canvas: desktop.PackedCanvas, core: vt.Terminal, serial: Int) throws(Error) {
+    var text = "\u{1b}[H\u{1b}[41m \u{1b}[0m";
+    if serial % 2 == 0 {
+        text = "\u{1b}[H\u{1b}[44m \u{1b}[0m";
+    }
+    core.feed(rinzu.string.encodeUtf8(text));
+    let updated = renderer.update(core.frame());
+    let requested = canvas.invalidate();
+}
+
+fn red(canvas: desktop.PackedCanvas, renderer: desktop.Renderer) throws(Error) -> Int {
+    switch canvas.readback() {
+        case Option.Some(bytes): {
+            let extent = canvas.view.drawableSize();
+            let frame = canvas.view.frame();
+            let grid = renderer.grid();
+            let cell = grid.cell(0, 0, 1, extent.width / frame.width);
+            switch rinzu.bytes.get(bytes, ((cell.y + 1) * Int(extent.width) + cell.x + 1) * 4) {
+                case Option.Some(value): {
+                    return Int(value);
+                }
+                case Option.None: {
+                    throw error(1, "canvas sample is outside its image");
+                }
+            }
+        }
+        case Option.None: {
+            return -1;
+        }
+    }
+}
+
+async fn sample(
+    scope: macos.UiScope,
+    first: desktop.PackedCanvas,
+    renderer: desktop.Renderer,
+    canvas: desktop.PackedCanvas,
+    core: vt.Terminal,
+    serial: Int
+) throws(Error) -> Int {
+    let before = canvas.frames;
+    let started = rinzu.io.monotonicMillis();
+    change(renderer, canvas, core, serial);
+    await waitColor(scope, first, renderer, canvas, serial, before);
+    return rinzu.io.monotonicMillis() - started;
+}
+
+async fn waitColor(
+    scope: macos.UiScope,
+    first: desktop.PackedCanvas,
+    renderer: desktop.Renderer,
+    canvas: desktop.PackedCanvas,
+    serial: Int,
+    before: Int
+) throws(Error) {
+    let started = rinzu.io.monotonicMillis();
+    var seen = before;
+    while true {
+        expect(!scope.isStopping() && rinzu.io.monotonicMillis() - started < 15000, "cold pane was starved");
+        expect(!(first.drawing && canvas.drawing), "shared admission allowed two physical frames");
+        let scheduled = canvas.scheduling();
+        expect(scheduled.active <= 1 && scheduled.queued <= 2, "frame admission exceeded its bounds");
+        if canvas.frames > seen && !canvas.drawing {
+            seen = canvas.frames;
+            let value = red(canvas, renderer);
+            if (serial % 2 == 0 && value == 0) || (serial % 2 == 1 && value == 205) {
+                return;
+            }
+        }
+        await rinzu.timer.sleep(1);
+    }
+}
+
+async fn load(
+    job: macos.UiJob,
+    state: Load,
+    renderer: desktop.Renderer,
+    canvas: desktop.PackedCanvas,
+    core: vt.Terminal
+) throws(Error) {
+    while !job.isStopping() && !state.finished {
+        if state.enabled {
+            state.updates = state.updates + 1;
+            change(renderer, canvas, core, state.updates);
+        }
+        await rinzu.timer.sleep(1);
+    }
+}
+
+async fn settle(scope: macos.UiScope, first: desktop.PackedCanvas, second: desktop.PackedCanvas) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while first.drawing || second.drawing {
+        expect(!scope.isStopping() && rinzu.io.monotonicMillis() < deadline, "physical frames did not settle");
+        await rinzu.timer.sleep(1);
+    }
+}
+
+async fn cadence(scope: macos.UiScope, first: desktop.PackedCanvas) throws(Error) {
+    let animating = first.clock.setAnimating(true);
+    try {
+        var seen = first.frames;
+        var previous = 0.0;
+        var count = 0;
+        let deadline = rinzu.io.monotonicMillis() + 30000;
+        while count < 120 {
+            expect(
+                !scope.isStopping() && rinzu.io.monotonicMillis() < deadline,
+                "display-paced product frames did not complete"
+            );
+            if first.frames != seen {
+                expect(first.frames == seen + 1, "cadence observer missed a frame");
+                seen = first.frames;
+                if previous != 0.0 {
+                    let delta = first.lastTime - previous;
+                    rinzu.stdio.writeLine(f"FRAME-CADENCE:{delta}:{first.paintMillis}:{first.gpuMillis}");
+                    count = count + 1;
+                }
+                previous = first.lastTime;
+            }
+            await rinzu.timer.sleep(1);
+        }
+        let timing = first.clock.timing();
+        rinzu.stdio.writeLine(f"FRAME-SOURCE:{timing.source}:{timing.maximumFPS}:{timing.period}");
+    }
+    finally {
+        let stopped = first.clock.setAnimating(false);
+    }
+}
+
+async fn drive(
+    scope: macos.UiScope,
+    state: Load,
+    hot: desktop.Renderer,
+    first: desktop.PackedCanvas,
+    hotCore: vt.Terminal,
+    cold: desktop.Renderer,
+    second: desktop.PackedCanvas,
+    coldCore: vt.Terminal
+) throws(Error) {
+    var serial = 1;
+    while serial <= 20 {
+        let elapsed = await sample(scope, first, cold, second, coldCore, serial);
+        rinzu.stdio.writeLine(f"FRAME-LATENCY:baseline:{elapsed}");
+        serial = serial + 1;
+    }
+    let beforeHot = first.frames;
+    state.enabled = true;
+    try {
+        while serial <= 60 {
+            let busyElapsed = await sample(scope, first, cold, second, coldCore, serial);
+            rinzu.stdio.writeLine(f"FRAME-LATENCY:busy:{busyElapsed}");
+            serial = serial + 1;
+        }
+    }
+    finally {
+        state.enabled = false;
+    }
+    expect(first.frames > beforeHot && state.updates >= 40, "hot and cold panes must both progress");
+    await cadence(scope, first);
+    await rinzu.timer.sleep(150);
+    await settle(scope, first, second);
+    let idleFirst = first.clock.statistics();
+    let idleSecond = second.clock.statistics();
+    await rinzu.timer.sleep(250);
+    let idleAfterFirst = first.clock.statistics();
+    let idleAfterSecond = second.clock.statistics();
+    let idleNative = macos.statistics();
+    expect(
+        idleFirst.ticks == idleAfterFirst.ticks
+            && idleSecond.ticks == idleAfterSecond.ticks
+            && idleNative.frameTimers == 0,
+        "idle canvases must stop their display links"
+    );
+    let hidden = scope.window.hide();
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while true {
+        let firstState = first.clock.statistics();
+        let secondState = second.clock.statistics();
+        if !firstState.visible && !secondState.visible {
+            break;
+        }
+        expect(rinzu.io.monotonicMillis() < deadline, "hidden surface visibility did not propagate");
+        await rinzu.timer.sleep(5);
+    }
+    await settle(scope, first, second);
+    let hiddenHot = hot.visibility(false, false);
+    let hiddenCold = cold.visibility(false, false);
+    hot.releaseHiddenFrame();
+    cold.releaseHiddenFrame();
+    let hiddenFrames = first.frames + second.frames;
+    change(hot, first, hotCore, 101);
+    change(cold, second, coldCore, 101);
+    let canonical = coldCore.snapshot();
+    await rinzu.timer.sleep(250);
+    let scheduled = second.scheduling();
+    let hiddenStats = macos.statistics();
+    let hotCache = hot.cache();
+    let coldCache = cold.cache();
+    expect(
+        first.frames + second.frames == hiddenFrames
+            && hiddenStats.frameTimers == 0
+            && scheduled.active == 0
+            && scheduled.queued == 0
+            && first.retainedBytes() == 0
+            && second.retainedBytes() == 0
+            && hotCache.pinnedCount() == 0
+            && coldCache.pinnedCount() == 0
+            && !hot.waiting()
+            && !cold.waiting(),
+        "hidden canvases retain no frame, image, pin, timer or deadline"
+    );
+    let resumeFrames = second.frames;
+    let shown = scope.window.show();
+    let visibleHot = hot.visibility(true, true);
+    let visibleCold = cold.visibility(true, true);
+    let hotRequested = first.invalidate();
+    let coldRequested = second.invalidate();
+    await waitColor(scope, first, cold, second, 101, resumeFrames);
+    rinzu.testing.assertEqual<ByteArray>(coldCore.snapshot(), canonical, "hide/resume does not mutate terminal state");
+    rinzu.stdio.writeLine(f"FRAME-ADMISSION:fair:bounded:idle:hidden:resumed:{state.updates}");
+    state.finished = true;
+    scope.requestStop();
+}
+
+async fn canvases(
+    scope: macos.UiScope,
+    device: macos.Device,
+    hot: desktop.Renderer,
+    cold: desktop.Renderer,
+    hotCore: vt.Terminal,
+    coldCore: vt.Terminal
+) throws(Error) {
+    hotCore.feed(rinzu.bytes.from(b"\x1b[?25lHOT"));
+    coldCore.feed(rinzu.bytes.from(b"\x1b[?25lCOLD"));
+    let hotUpdated = hot.update(hotCore.frame());
+    let coldUpdated = cold.update(coldCore.frame());
+    let scheduler = desktop.Scheduler.create(scope.windowId);
+    let first = hot.canvasScheduled(scope, macos.Rect(x: 0.0, y: 0.0, width: 320.0, height: 180.0), scheduler);
+    let second = cold.canvasScheduled(scope, macos.Rect(x: 320.0, y: 0.0, width: 320.0, height: 180.0), scheduler);
+    let state = Load(enabled: false, finished: false, updates: 0);
+    let producer = scope.start(
+        async fn (job: macos.UiJob) {
+            await load(job, state, hot, first, hotCore);
+        }
+    );
+    let observer = scope.start(
+        async fn (job: macos.UiJob) {
+            await drive(scope, state, hot, first, hotCore, cold, second, coldCore);
+        }
+    );
+    try {
+        await scope.dispatch(async fn (owner: macos.UiScope, event: macos.UiEvent) {});
+    }
+    finally {
+        scope.requestStop();
+        let joined = await scope.join();
+        scheduler.close();
+    }
+}
+
+async fn body(app: macos.UiApplication) throws(Error) {
+    let scope = app.primary;
+    let device = scope.session.device();
+    let hot = desktop.Renderer.create(scope.session, device);
+    try {
+        let cold = desktop.Renderer.create(scope.session, device);
+        try {
+            let hotCore = vt.Terminal.create(2, 20);
+            try {
+                let coldCore = vt.Terminal.create(2, 20);
+                try {
+                    await canvases(scope, device, hot, cold, hotCore, coldCore);
+                }
+                finally {
+                    coldCore.close();
+                }
+            }
+            finally {
+                hotCore.close();
+            }
+        }
+        finally {
+            cold.close();
+        }
+    }
+    finally {
+        hot.close();
+    }
+}
+
+async fn frameAdmissionAcceptance() {
+    try {
+        let ran = await macos.application("Rinzu frame admission", 640.0, 180.0, body);
+        let stats = macos.statistics();
+        expect(
+            stats.sessions == 0
+                && stats.devices == 0
+                && stats.frameClocks == 0
+                && stats.frameTimers == 0
+                && stats.frameWaiters == 0
+                && stats.commands == 0
+                && stats.textures == 0
+                && stats.bufferBytes == 0
+                && stats.fonts == 0
+                && stats.pipelines == 0
+                && stats.samplers == 0,
+            "frame admission native resources retire"
+        );
+        rinzu.stdio.writeLine("FRAME-ADMISSION:resources=0");
+    }
+    catch [problem: Error, ...rest] {
+        panic(f"Frame admission: {problem.message}");
+    }
+}
+
+export frameAdmissionAcceptance;

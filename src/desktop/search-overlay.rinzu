@@ -1,0 +1,429 @@
+import "../render-preferences/preferences.rinzu" as preferences;
+import "../render-color/color.rinzu" as color;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.number;
+import rinzu.string;
+import "../vt/vt.rinzu" as vt;
+import "../vt/support.rinzu" as util;
+import "geometry.rinzu" as geometry;
+
+fn blend(source: Int, alpha: Int, destination: Int) -> Int {
+    return color.blend(source, alpha, destination);
+}
+
+/// Coverage flags are immutable and independent of font metrics or GPU resources.
+type SearchSpan = { start: Int, end: Int };
+
+class SearchPlan {
+    const key: String,
+    const rows: List<ByteArray>,
+    const cells: Int,
+    const selectedCells: Int,
+    const selectedSpans: List<Option<SearchSpan>>,
+    private const presentation: preferences.Preferences,
+    private const baseBackground: Int,
+    private const normalBackground: Int,
+    private const selectedBackground: Int,
+    private const overlapBackground: Int
+
+    fn empty() -> SearchPlan {
+        return SearchPlan(
+            key: "clear",
+            rows: [],
+            cells: 0,
+            selectedCells: 0,
+            selectedSpans: [],
+            presentation: preferences.standard(),
+            baseBackground: 0,
+            normalBackground: 0,
+            selectedBackground: 0,
+            overlapBackground: 0
+        );
+    }
+
+    fn create(key: String, rows: List<ByteArray>, cells: Int, selectedCells: Int, background: Int) -> SearchPlan {
+        if cells < 1
+            || cells > 32640
+            || selectedCells < 0
+            || selectedCells > cells
+            || rinzu.list.length(rows) < 1
+            || rinzu.list.length(rows) > geometry.maximumRows
+            || background < 0
+            || background > 0xffffff {
+            throw error(1, "invalid search plan bounds");
+        }
+        let normal = blend(0xf5c542, 80, background);
+        var spans: List<Option<SearchSpan>> = [];
+        for mask in rows {
+            var start = -1;
+            var end = -1;
+            if selectedCells != 0 {
+                var column = 0;
+                while column < rinzu.bytes.length(mask) {
+                    if util.byte(mask, column) >= 2 {
+                        if start == -1 {
+                            start = column;
+                        }
+                        else if end != column {
+                            throw error(1, "selected search coverage is not contiguous");
+                        }
+                        end = column + 1;
+                    }
+                    column = column + 1;
+                }
+            }
+            var span = Option<SearchSpan>.None();
+            if start != -1 {
+                span = Option<SearchSpan>.Some(value: { start = start, end = end });
+            }
+            spans = rinzu.list.append(spans, span);
+        }
+        return SearchPlan(
+            key: key,
+            rows: rows,
+            cells: cells,
+            selectedCells: selectedCells,
+            selectedSpans: spans,
+            presentation: preferences.standard(),
+            baseBackground: background,
+            normalBackground: normal,
+            selectedBackground: blend(0xffa000, 136, background),
+            overlapBackground: blend(0xffa000, 136, normal)
+        );
+    }
+
+    fn presented(self: SearchPlan, settings: preferences.Preferences) throws(Error) -> SearchPlan {
+        if self.cells == 0 || self.presentation.increaseContrast == settings.increaseContrast {
+            return self;
+        }
+        let normal = preferences.search(settings, self.baseBackground, false);
+        return SearchPlan(
+            key: f"{self.key}|contrast:{settings.increaseContrast}",
+            rows: self.rows,
+            cells: self.cells,
+            selectedCells: self.selectedCells,
+            selectedSpans: self.selectedSpans,
+            presentation: settings,
+            baseBackground: self.baseBackground,
+            normalBackground: normal,
+            selectedBackground: preferences.search(settings, self.baseBackground, true),
+            overlapBackground: preferences.search(settings, normal, true)
+        );
+    }
+
+    fn flags(self: SearchPlan, row: Int, cell: vt.PaintCell) -> Int {
+        if self.cells == 0 {
+            return 0;
+        }
+        let mask = util.get(self.rows, row);
+        if cell.column < 0 || cell.columns < 1 || cell.column + cell.columns > rinzu.bytes.length(mask) {
+            throw error(1, "search cell exceeds projected columns");
+        }
+        var flags = 0;
+        var column = cell.column;
+        while column < cell.column + cell.columns {
+            flags = rinzu.number.bitOr(flags, util.byte(mask, column));
+            column = column + 1;
+        }
+        return flags;
+    }
+
+    /// Fold fills into the existing opaque background quad. No glyph, shape,
+    /// atlas entry or separate overlay record is created for a search mark.
+    fn background(self: SearchPlan, row: Int, cell: vt.PaintCell) -> Int {
+        return self.over(row, cell, cell.background);
+    }
+
+    /// Search fills are above the selection fill, below glyphs and decorations.
+    fn over(self: SearchPlan, row: Int, cell: vt.PaintCell, background: Int) -> Int {
+        let flags = self.flags(row, cell);
+        if flags == 0 {
+            return background;
+        }
+        if background == self.baseBackground {
+            if flags == 1 {
+                return self.normalBackground;
+            }
+            if flags == 2 {
+                return self.selectedBackground;
+            }
+            return self.overlapBackground;
+        }
+        var result = background;
+        if flags % 2 != 0 {
+            result = preferences.search(self.presentation, result, false);
+        }
+        if flags >= 2 {
+            result = preferences.search(self.presentation, result, true);
+        }
+        return result;
+    }
+}
+
+fn identity(result: Option<vt.SearchResult>, selected: Int) throws(Error) -> String {
+    switch result {
+        case Option.None: {
+            if selected != -1 {
+                throw error(1, "cleared search retains a selected match");
+            }
+            return "none";
+        }
+        case Option.Some(source): {
+            let count = rinzu.list.length(source.matches);
+            if source.generation < 0
+                || source.revision < 0
+                || source.rows < 1
+                || source.columns < 1
+                || source.columns > 1024
+                || count > 256
+                || selected < -1
+                || selected >= count {
+                throw error(1, "invalid search result bounds");
+            }
+            var parts: List<ByteArray> = [
+                rinzu.string.encodeUtf8(
+                    f"{source.generation}:{source.revision}:{source.rows}:{source.columns}:{selected}:{source.limitReached}"
+                )
+            ];
+            for match in source.matches {
+                if match.startRow < 0
+                    || match.endRow < match.startRow
+                    || match.endRow >= source.rows
+                    || match.startColumn < 0
+                    || match.startColumn >= source.columns
+                    || match.endColumn < 0
+                    || match.endColumn >= source.columns
+                    || (match.startRow == match.endRow && match.startColumn > match.endColumn)
+                    || match.startId < 0
+                    || match.endId < 0
+                    || match.startOffset < 0
+                    || match.endOffset < 0 {
+                    throw error(1, "invalid search match range");
+                }
+                parts = rinzu.list.append(
+                    parts,
+                    rinzu.string.encodeUtf8(
+                        f";{match.startRow},{match.startColumn},{match.endRow},{match.endColumn},{match.startId},{match.startOffset},{match.endId},{match.endOffset}"
+                    )
+                );
+            }
+            return rinzu.string.decodeUtf8(rinzu.bytes.concatAll(parts));
+        }
+    }
+}
+
+/// Content-free monotonic publication. A source is usable only while its VT
+/// generation/revision/columns still match the published terminal frame.
+class SearchOverlay {
+    private source: Option<vt.SearchResult>,
+    private selected: Int,
+    private signature: String,
+    private paintRevision: Int,
+    private cachedKey: String,
+    private cached: SearchPlan,
+    private closed: Bool,
+    private const events: util.Slots<Int>,
+    generation: Int,
+    plans: Int,
+    hits: Int
+
+    fn create() -> SearchOverlay {
+        return SearchOverlay(
+            source: Option<vt.SearchResult>.None(),
+            selected: -1,
+            signature: "none",
+            paintRevision: 0,
+            cachedKey: "",
+            cached: SearchPlan.empty(),
+            closed: false,
+            events: util.Slots<Int>.create(
+                geometry.maximumColumns + 1,
+                fn (index: Int) -> Int {
+                    return 0;
+                }
+            ),
+            generation: 0,
+            plans: 0,
+            hits: 0
+        );
+    }
+
+    fn result(self: SearchOverlay) -> Option<vt.SearchResult> {
+        return self.source;
+    }
+
+    fn selectedIndex(self: SearchOverlay) -> Int {
+        return self.selected;
+    }
+
+    fn publish(self: SearchOverlay, generation: Int, result: Option<vt.SearchResult>, selected: Int) throws(Error)
+        -> Bool {
+        if self.closed {
+            throw error(1, "search overlay is closed");
+        }
+        if generation < 1 || generation < self.generation {
+            throw error(1, "search publication generation regressed");
+        }
+        let signature = identity(result, selected);
+        if generation == self.generation {
+            if signature != self.signature {
+                throw error(1, "search publication generation conflicts");
+            }
+            return false;
+        }
+        self.generation = generation;
+        if signature == self.signature {
+            return false;
+        }
+        self.source = result;
+        self.selected = selected;
+        self.signature = signature;
+        self.paintRevision = self.paintRevision + 1;
+        self.cachedKey = "";
+        return true;
+    }
+
+    fn plan(self: SearchOverlay, frame: vt.Frame) throws(Error) -> SearchPlan {
+        if self.closed {
+            throw error(1, "search overlay is closed");
+        }
+        switch self.source {
+            case Option.Some(source): {
+                if source.generation == frame.generation
+                    && source.revision == frame.revision
+                    && source.columns == frame.columns
+                    && frame.firstRow >= 0
+                    && frame.firstRow + rinzu.list.length(frame.rows) <= source.rows
+                    && rinzu.list.length(source.matches) != 0 {
+                    let key =
+                        f"{self.paintRevision}:{frame.generation}:{frame.revision}:{frame.firstRow}:{rinzu.list.length(frame.rows)}:{frame.columns}:{frame.background}";
+                    if key == self.cachedKey {
+                        self.hits = self.hits + 1;
+                        return self.cached;
+                    }
+                    let plan = self.build(frame, source, key);
+                    self.cached = plan;
+                    self.cachedKey = key;
+                    self.plans = self.plans + 1;
+                    return plan;
+                }
+            }
+            case Option.None: {}
+        }
+        if self.cachedKey != "clear" {
+            self.cached = SearchPlan.empty();
+            self.cachedKey = "clear";
+        }
+        self.hits = self.hits + 1;
+        return self.cached;
+    }
+
+    private fn build(self: SearchOverlay, frame: vt.Frame, source: vt.SearchResult, key: String) throws(Error)
+        -> SearchPlan {
+        if frame.columns < 1
+            || frame.columns > geometry.maximumColumns
+            || rinzu.list.length(frame.rows) < 1
+            || rinzu.list.length(frame.rows) > geometry.maximumRows {
+            throw error(1, "search viewport exceeds renderer bounds");
+        }
+        var masks: List<ByteArray> = [];
+        var total = 0;
+        var selectedTotal = 0;
+        var y = 0;
+        for row in frame.rows {
+            var x = 0;
+            while x <= frame.columns {
+                self.events.put(x, 0);
+                x = x + 1;
+            }
+            let documentRow = frame.firstRow + y;
+            var selectedLeft = -1;
+            var selectedRight = -1;
+            var index = 0;
+            for match in source.matches {
+                if match.startRow <= documentRow && documentRow <= match.endRow {
+                    var left = 0;
+                    var right = frame.columns;
+                    if documentRow == match.startRow {
+                        left = match.startColumn;
+                    }
+                    if documentRow == match.endRow {
+                        right = match.endColumn + 1;
+                    }
+                    if index == self.selected {
+                        selectedLeft = left;
+                        selectedRight = right;
+                    }
+                    else {
+                        self.events.put(left, self.events.at(left) + 1);
+                        self.events.put(right, self.events.at(right) - 1);
+                    }
+                }
+                index = index + 1;
+            }
+            var raw: List<Int> = [];
+            var active = 0;
+            x = 0;
+            while x < frame.columns {
+                active = active + self.events.at(x);
+                var columnFlags = 0;
+                if active != 0 {
+                    columnFlags = 1;
+                }
+                if selectedLeft <= x && x < selectedRight {
+                    columnFlags = columnFlags + 2;
+                }
+                raw = rinzu.list.append(raw, columnFlags);
+                x = x + 1;
+            }
+            var mask: List<CUInt8> = [];
+            x = 0;
+            for cell in row.cells {
+                if cell.column != x || cell.columns < 1 || x + cell.columns > frame.columns {
+                    throw error(1, "search projection requires canonical cells");
+                }
+                var cellFlags = 0;
+                var column = x;
+                while column < x + cell.columns {
+                    cellFlags = rinzu.number.bitOr(cellFlags, util.get(raw, column));
+                    column = column + 1;
+                }
+                var offset = 0;
+                while offset < cell.columns {
+                    mask = rinzu.list.append(mask, CUInt8(cellFlags));
+                    if cellFlags != 0 {
+                        total = total + 1;
+                    }
+                    if cellFlags >= 2 {
+                        selectedTotal = selectedTotal + 1;
+                    }
+                    offset = offset + 1;
+                }
+                x = x + cell.columns;
+            }
+            if x != frame.columns {
+                throw error(1, "search projection has incomplete cells");
+            }
+            masks = rinzu.list.append(masks, rinzu.bytes.from(mask));
+            y = y + 1;
+        }
+        if total == 0 {
+            return SearchPlan.empty();
+        }
+        return SearchPlan.create(key, masks, total, selectedTotal, frame.background);
+    }
+
+    fn close(self: SearchOverlay) {
+        self.closed = true;
+        self.source = Option<vt.SearchResult>.None();
+        self.selected = -1;
+        self.signature = "none";
+        self.cachedKey = "clear";
+        self.cached = SearchPlan.empty();
+    }
+}
+
+export SearchPlan;
+export SearchSpan;
+export SearchOverlay;

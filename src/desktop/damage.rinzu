@@ -1,0 +1,136 @@
+import rinzu.bytes;
+import rinzu.number;
+import "../vt/vt.rinzu" as vt;
+import "../vt/support.rinzu" as util;
+import "geometry.rinzu" as geometry;
+import "paint.rinzu" as painting;
+import "glyph-cache.rinzu" as caching;
+
+/// One full-width band bounds both old and new ink. Disjoint edits may merge;
+/// no quad is duplicated and all passes keep their original global paint order.
+class Damage {
+    const width: Int,
+    const height: Int,
+    private top: Int,
+    private bottom: Int
+
+    fn create(width: Int, height: Int) throws(Error) -> Damage {
+        if !util.between(width, 1, 32768) || !util.between(height, 1, 32768) {
+            throw error(1, "invalid terminal damage extent");
+        }
+        return Damage(width: width, height: height, top: height, bottom: 0);
+    }
+
+    fn add(self: Damage, top: Int, bottom: Int) {
+        let clippedTop = util.clamp(top, 0, self.height);
+        let clippedBottom = util.clamp(bottom, 0, self.height);
+        if clippedBottom > clippedTop {
+            self.top = util.minimum(self.top, clippedTop);
+            self.bottom = util.maximum(self.bottom, clippedBottom);
+        }
+    }
+
+    fn full(self: Damage) {
+        self.top = 0;
+        self.bottom = self.height;
+    }
+
+    fn area(self: Damage) -> Option<geometry.Pixels> {
+        if self.bottom <= self.top {
+            return Option<geometry.Pixels>.None();
+        }
+        return Option<geometry.Pixels>.Some(
+            value: {
+                x = 0,
+                y = self.top,
+                width = self.width,
+                height = self.bottom - self.top
+            }
+        );
+    }
+}
+
+/// At most 128 immutable row snapshots. Atlas references are checked and pinned
+/// again after begin; an evicted or frame-local raster makes its row rebuild.
+class RowPaint {
+    const source: vt.PaintRow,
+    const search: ByteArray,
+    const selection: ByteArray,
+    const preedit: String,
+    const cursor: String,
+    const textOn: Bool,
+    const hasBlink: Bool,
+    const area: geometry.Pixels,
+    const backgrounds: painting.Record,
+    const glyphs: painting.Record,
+    const markedBackgrounds: painting.Record,
+    const markedGlyphs: painting.Record,
+    const decorations: painting.Record
+
+    fn moved(self: RowPaint, source: vt.PaintRow, area: geometry.Pixels, baseline: Int) -> Option<RowPaint> {
+        let cell = area.y - self.area.y;
+        let height = area.height - self.area.height;
+        // Row-layer images depend on both rounded cell height and baseline.
+        // Grid-aligned glyph bitmaps must be rasterized at a changed height.
+        if (self.decorations.count != 0 && (height != 0 || cell != baseline))
+            || (height != 0 && (self.glyphs.gridAligned || self.markedGlyphs.gridAligned)) {
+            return Option<RowPaint>.None();
+        }
+        return Option<RowPaint>.Some(
+            value: RowPaint(
+                source: source,
+                search: self.search,
+                selection: self.selection,
+                preedit: self.preedit,
+                cursor: self.cursor,
+                textOn: self.textOn,
+                hasBlink: self.hasBlink,
+                area: area,
+                backgrounds: self.backgrounds.moved(cell, cell, height),
+                glyphs: self.glyphs.moved(cell, baseline, 0),
+                markedBackgrounds: self.markedBackgrounds.moved(cell, cell, height),
+                markedGlyphs: self.markedGlyphs.moved(cell, baseline, 0),
+                decorations: self.decorations.moved(cell, cell, 0)
+            )
+        );
+    }
+
+    fn matches(
+        self: RowPaint,
+        row: vt.PaintRow,
+        search: ByteArray,
+        selection: ByteArray,
+        preedit: String,
+        cursor: String,
+        textOn: Bool
+    ) -> Bool {
+        return self.source.id == row.id
+            && self.source.offset == row.offset
+            && self.source.revision == row.revision
+            && self.search == search
+            && self.selection == selection
+            && self.preedit == preedit
+            && self.cursor == cursor
+            && (!self.hasBlink || self.textOn == textOn);
+    }
+
+    fn pin(self: RowPaint, cache: caching.GlyphCache) throws(Error) -> Bool {
+        return self.backgrounds.pin(cache)
+            && self.glyphs.pin(cache)
+            && self.markedBackgrounds.pin(cache)
+            && self.markedGlyphs.pin(cache)
+            && self.decorations.pin(cache);
+    }
+
+    fn include(self: RowPaint, damage: Damage) throws(Error) {
+        damage.add(self.area.y, self.area.y + self.area.height);
+        for commands in [self.backgrounds, self.glyphs, self.markedBackgrounds, self.markedGlyphs, self.decorations] {
+            if commands.count != 0 {
+                damage.add(commands.top, commands.bottom);
+            }
+        }
+    }
+}
+
+export Damage;
+export RowPaint;

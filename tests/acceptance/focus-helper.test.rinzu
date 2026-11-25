@@ -1,0 +1,68 @@
+// A separate owned app makes activation loss observable without using user apps.
+import rinzu.json;
+import rinzu.io;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing as testing;
+import rinzu.timer;
+import rinzu_terminal.desktop_test as fixture;
+
+async fn screen(app: macos.UiApplication) throws(Error) {
+    let parent: Int = rinzu.json.parseWithTy(
+        rinzu.string.encodeUtf8(rinzu.process.setting("RINZU_PHASE5_FOCUS_PARENT", "0"))
+    );
+    let ready = rinzu.process.setting("RINZU_TERMINAL_FOCUS_READY", "");
+    await app.primary.dispatch(
+        async fn (scope: macos.UiScope, event: macos.UiEvent) {
+            if event.kind == macos.eventStarted {
+                let published = await rinzu.io.replaceText(ready, f"{rinzu.process.identifier()}");
+                let returning = scope.start(
+                    async fn (job: macos.UiJob) {
+                        await rinzu.timer.sleep(2000);
+                        let transferred = fixture.transferFocus(parent);
+                        if transferred != 0 {
+                            throw error(1, "focus helper could not return activation");
+                        }
+                        job.requestStop();
+                    }
+                );
+            }
+            else if event.kind == macos.eventCloseRequested || event.kind == macos.eventQuitRequested {
+                scope.requestStop();
+            }
+        }
+    );
+}
+
+async fn run() {
+    try {
+        let ran = await macos.applicationWithSignals("Rinzu Focus Fixture", 240.0, 120.0, screen);
+        let resources = macos.statistics();
+        if resources.sessions != 0
+            || resources.windows != 0
+            || resources.views != 0
+            || resources.devices != 0
+            || resources.commands != 0
+            || resources.bufferBytes != 0
+            || resources.textures != 0
+            || resources.fonts != 0
+            || resources.textLayouts != 0
+            || resources.frameClocks != 0
+            || resources.frameTimers != 0
+            || resources.frameWaiters != 0 {
+            throw error(1, "focus fixture native resources remained live");
+        }
+        rinzu.stdio.writeLine("PH5:FOCUS-HELPER:DONE:resources=0");
+    }
+    catch problems {
+        panic(f"Focus fixture: {problems}");
+    }
+}
+
+async fn main() {
+    if rinzu.process.setting("RINZU_TERMINAL_FOCUS_READY", "") != "" {
+        await testing.runAsyncCase("return native focus to the parent test", run);
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "rinzu_terminal_pty_native_tests"
+kind = "sdk"
+language = "0.5"
+entry = "src/pty_native.rinzu"
+
+[toolchain]
+version = "0.4.0"
+
+[native.platform.macos]
+sources = ["pty_test.c"]

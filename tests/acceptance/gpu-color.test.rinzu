@@ -1,0 +1,6 @@
+import "gpu-color.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("match GPU color and P3 output at two backing scales", cases.gpuColorAcceptance);
+}

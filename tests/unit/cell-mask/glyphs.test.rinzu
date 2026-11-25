@@ -1,0 +1,41 @@
+import "../../../src/cell-mask/glyphs.rinzu" as subject;
+import rinzu.list;
+import rinzu.number;
+import rinzu.bytes;
+import "../../../src/cell-mask/canvas.rinzu" as draw;
+import rinzu.testing;
+
+fn brailleCompositionMatchesRectangleGeometry() {
+    let grids: List<{ width: Int, height: Int }> = [
+        { width = 1, height = 1 },
+        { width = 1, height = 15 },
+        { width = 2, height = 4 },
+        { width = 3, height = 5 },
+        { width = 3, height = 7 },
+        { width = 4, height = 8 },
+        { width = 5, height = 9 },
+        { width = 6, height = 11 },
+        { width = 7, height = 15 },
+        { width = 8, height = 16 },
+        { width = 9, height = 17 },
+        { width = 10, height = 18 }
+    ];
+    for grid in grids {
+        var scalar = 0x2800;
+        while scalar <= 0x28ff {
+            let canvas = draw.create(grid.width, grid.height, 1);
+            subject.braille(canvas, scalar);
+            rinzu.testing.assertEqual<ByteArray>(
+                subject.brailleBytes(scalar, grid.width, grid.height),
+                draw.bytes(canvas),
+                "direct Braille rows preserve all dot combinations, margins and tiny grids"
+            );
+            scalar = scalar + 1;
+        }
+    }
+}
+
+// Packed two-bit up/right/down/left styles: none, light, heavy, double.
+fn main() {
+    rinzu.testing.runCase("braille composition matches rectangle geometry", brailleCompositionMatchesRectangleGeometry);
+}

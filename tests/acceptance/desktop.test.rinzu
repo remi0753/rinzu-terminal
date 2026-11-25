@@ -1,0 +1,17 @@
+import "desktop.rinzu" as cases;
+import rinzu.testing as testing;
+import rinzu.process;
+
+async fn main() {
+    await testing.runAsyncCase("close the terminal after native input and rendering", cases.desktopAcceptance);
+    await testing.runAsyncCase("quit the terminal and release resources", cases.desktopQuitAcceptance);
+    await testing.runAsyncCase("cancel startup before late input can be accepted", cases.desktopCancelStartAcceptance);
+    if rinzu.process.setting("RINZU_TERMINAL_TEST_IME", "0") == "1" {
+        await testing.runAsyncCase(
+            "compose Japanese with injected AppKit keys",
+            async fn () {
+                await cases.run("close", true);
+            }
+        );
+    }
+}

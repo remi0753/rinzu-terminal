@@ -1,0 +1,87 @@
+import "../../../src/workspace/settings.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.json;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.number;
+import rinzu.process;
+import rinzu.string;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/workspace/actions.rinzu" as actions;
+import "../../../src/workspace/settings-text.rinzu" as configText;
+import "../../../src/desktop/font.rinzu" as fonts;
+import rinzu.testing;
+
+fn settingsTextAppearanceAndComments() throws(Error) {
+    let path = "test.conf";
+    let source = r##"# A theme with its own palette.
+theme = dark
+font-family = "Mono #2" # A quoted hash remains in the value
+font-size = 16.5
+font-ligatures = false
+font-synthetic-style = deny
+palette-background = #abcdef # full opacity is optional
+dark-palette-background = #131920
+palette-10 = "#123456"
+background-opacity = .75
+window-width = 900
+window-height = 580
+window-padding-horizontal = 23
+window-padding-vertical = 9.5
+"##;
+    var config = subject.defaults();
+    for entry in configText.assignments(source, path) {
+        config = subject.applyLine(config, entry, path);
+    }
+    rinzu.testing.assertTrue(config.appearance == macos.themeDark, "theme selection");
+    rinzu.testing.assertTrue(
+        config.font.name == "Mono #2" && config.font.size == 16.5 && !config.font.ligatures && !config.syntheticStyle,
+        "font and style"
+    );
+    rinzu.testing.assertTrue(
+        config.dark.background == 0x131920
+            && config.light.background == 0xabcdef
+            && rinzu.list.get(config.dark.ansi, 10) == Option<Int>.Some(value: 0x123456)
+            && config.opacity == 0.75,
+        "shared and appearance-specific palettes and opacity"
+    );
+    rinzu.testing.assertTrue(
+        config.width == 900 && config.height == 580 && config.paddingX == 23.0 && config.paddingY == 9.5,
+        "window geometry"
+    );
+    rinzu.testing.assertTrue(
+        configText.assignments(subject.emptyDocument, path) == [],
+        "opening the sample leaves defaults and includes intact"
+    );
+}
+
+fn settingsTextErrorsReportTheLine() throws(Error) {
+    let base = subject.defaults();
+    for value in [
+        "background-opacity = 1.01",
+        "window-padding-horizontal = -1",
+        "palette-16 = #123456",
+        "font-size = nope",
+        "restore = yes",
+        "theme dark",
+        "font-family = \"missing end quote",
+        "unknown-setting = true"
+    ] {
+        var rejected = false;
+        try {
+            for entry in configText.assignments(f"# A comment\r\n{value}", "bad.conf") {
+                let saved = subject.applyLine(base, entry, "bad.conf");
+            }
+        }
+        catch [problem: Error, ...rest] {
+            rejected = rinzu.string.find(problem.message, "bad.conf:2:", 0) == Option<Int>.Some(value: 0);
+        }
+        rinzu.testing.assertTrue(rejected, f"invalid assignment with line diagnostic: {value}");
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("settings text appearance and comments", settingsTextAppearanceAndComments);
+    rinzu.testing.runCase("settings text errors report the line", settingsTextErrorsReportTheLine);
+}

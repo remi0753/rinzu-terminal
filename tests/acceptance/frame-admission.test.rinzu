@@ -1,0 +1,6 @@
+import "frame-admission.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("bound frame admission and retire scheduled work", cases.frameAdmissionAcceptance);
+}

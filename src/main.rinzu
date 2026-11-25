@@ -1,5 +1,5 @@
 import rinzu.error;
-import rinzu_terminal.workspace as workspace;
+import "workspace/workspace.rinzu" as workspace;
 
 async fn main() {
     try {

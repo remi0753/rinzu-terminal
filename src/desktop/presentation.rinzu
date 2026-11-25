@@ -1,0 +1,144 @@
+import rinzu.list;
+import "../terminal-session/session.rinzu" as terminal;
+import "../vt/vt.rinzu" as vt;
+import rinzu.bytes;
+import "../vt/support.rinzu" as util;
+
+fn same(a: terminal.Frame, b: terminal.Frame) -> Bool {
+    if a.generation != b.generation
+        || a.columns != b.columns
+        || a.firstRow != b.firstRow
+        || a.background != b.background
+        || a.foreground != b.foreground
+        || a.bell != b.bell
+        || a.cursor != b.cursor
+        || rinzu.list.length(a.rows) != rinzu.list.length(b.rows) {
+        return false;
+    }
+    var index = 0;
+    for row in a.rows {
+        let previous = util.get(b.rows, index);
+        if row.id != previous.id || row.offset != previous.offset || row.revision != previous.revision {
+            return false;
+        }
+        index = index + 1;
+    }
+    return true;
+}
+
+/// Keep synchronized output atomic, with a bounded hold even if the peer stalls.
+/// Metadata-only output does not request another physical frame.
+class Presentation {
+    private current: Option<terminal.Frame>,
+    private pending: Option<terminal.Frame>,
+    private deadline: Int,
+    private expired: Bool,
+    commits: Int,
+    suppressed: Int
+
+    fn create() -> Presentation {
+        return Presentation(
+            current: Option<terminal.Frame>.None(),
+            pending: Option<terminal.Frame>.None(),
+            deadline: 0,
+            expired: false,
+            commits: 0,
+            suppressed: 0
+        );
+    }
+
+    fn frame(self: Presentation) -> Option<terminal.Frame> {
+        return self.current;
+    }
+
+    fn waiting(self: Presentation) -> Bool {
+        return self.pending != Option<terminal.Frame>.None();
+    }
+
+    fn nextDeadline(self: Presentation) -> Int {
+        if self.waiting() {
+            return self.deadline;
+        }
+        return 0;
+    }
+
+    private fn publish(self: Presentation, frame: terminal.Frame) -> Bool {
+        var changed = true;
+        switch self.current {
+            case Option.Some(previous): {
+                changed = !same(frame, previous);
+            }
+            case Option.None: {}
+        }
+        self.current = Option<terminal.Frame>.Some(value: frame);
+        if changed {
+            self.commits = self.commits + 1;
+        }
+        else {
+            self.suppressed = self.suppressed + 1;
+        }
+        return changed;
+    }
+
+    fn offer(self: Presentation, frame: terminal.Frame, now: Int) -> Bool {
+        if frame.synchronized && !self.expired {
+            if !self.waiting() {
+                self.deadline = now + 1000;
+            }
+            self.pending = Option<terminal.Frame>.Some(value: frame);
+            return self.flush(now);
+        }
+        self.pending = Option<terminal.Frame>.None();
+        if !frame.synchronized {
+            self.expired = false;
+        }
+        return self.publish(frame);
+    }
+
+    fn offerWithBase(self: Presentation, frame: terminal.Frame, base: Option<terminal.Frame>, now: Int) -> Bool {
+        if frame.synchronized {
+            switch base {
+                case Option.Some(completed): {
+                    self.pending = Option<terminal.Frame>.None();
+                    self.expired = false;
+                    let completedChanged = self.publish(completed);
+                    let changed = self.offer(frame, now);
+                    return changed || completedChanged;
+                }
+                case Option.None: {}
+            }
+        }
+        return self.offer(frame, now);
+    }
+
+    /// Explicit viewport navigation ends the current hold, like its timeout.
+    fn reveal(self: Presentation, frame: terminal.Frame) -> Bool {
+        self.pending = Option<terminal.Frame>.None();
+        self.expired = frame.synchronized;
+        return self.publish(frame);
+    }
+
+    fn flush(self: Presentation, now: Int) -> Bool {
+        if now < self.deadline {
+            return false;
+        }
+        switch self.pending {
+            case Option.Some(frame): {
+                self.pending = Option<terminal.Frame>.None();
+                self.expired = true;
+                return self.publish(frame);
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    fn close(self: Presentation) {
+        self.current = Option<terminal.Frame>.None();
+        self.pending = Option<terminal.Frame>.None();
+    }
+}
+
+export Presentation;
+export same;

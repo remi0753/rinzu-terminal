@@ -1,0 +1,79 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.option;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.testing;
+
+let blockSize = 65536;
+
+async fn block(file: rinzu.io.File) -> ByteArray {
+    var buffer = rinzu.bytes.from(b"");
+    while rinzu.bytes.length(buffer) < blockSize {
+        let next = await rinzu.io.read(file, blockSize - rinzu.bytes.length(buffer));
+        if next.eof {
+            return buffer;
+        }
+        buffer = rinzu.bytes.concat(buffer, next.data);
+    }
+    return buffer;
+}
+
+async fn compare(jit: rinzu.io.File, aot: rinzu.io.File) -> Int {
+    var offset = 0;
+    while true {
+        let left = await block(jit);
+        let right = await block(aot);
+        rinzu.testing.assertTrue(left == right, f"snapshot data differs in the block at byte {offset}");
+        let length = rinzu.bytes.length(left);
+        if length == 0 {
+            return offset;
+        }
+        offset = offset + length;
+    }
+    throw error(1, "snapshot comparison ended before EOF");
+}
+
+async fn paths(jitPath: String, aotPath: String) -> Int {
+    let jit = await rinzu.io.openRead(jitPath);
+    try {
+        let aot = await rinzu.io.openRead(aotPath);
+        try {
+            return await compare(jit, aot);
+        }
+        finally {
+            let aotClosed = await rinzu.io.close(aot);
+        }
+    }
+    finally {
+        let jitClosed = await rinzu.io.close(jit);
+    }
+}
+
+async fn main() {
+    try {
+        let args = rinzu.process.arguments();
+        if rinzu.list.length(args) != 2 {
+            panic("usage: rinzu run tests/compare.rinzu -- JIT_CAPTURE AOT_CAPTURE");
+        }
+        let jit = rinzu.option.getOrElse<String>(
+            rinzu.list.get(args, 0),
+            fn () -> String {
+                return "";
+            }
+        );
+        let aot = rinzu.option.getOrElse<String>(
+            rinzu.list.get(args, 1),
+            fn () -> String {
+                return "";
+            }
+        );
+        let count = await paths(jit, aot);
+        rinzu.testing.assertTrue(count > 0, "snapshot captures are empty");
+        rinzu.stdio.writeLine(f"PASS: {count} snapshot bytes match");
+    }
+    catch [problem: Error, ...rest] {
+        panic(f"snapshot comparison: {problem.message}");
+    }
+}

@@ -1,0 +1,98 @@
+import "../../../src/desktop/input.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.map;
+import rinzu.number;
+import rinzu.string;
+import "../../../src/vt/support.rinzu" as util;
+import rinzu.testing;
+
+fn keyboardModesAndControls() {
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(0, "a", 0, false), rinzu.bytes.from(b"a"), "ASCII");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(0, "\u{3}", subject.control, false),
+        rinzu.bytes.from(b"\x03"),
+        "Ctrl-C"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(0, "\u{0}", subject.control, false),
+        rinzu.bytes.from(b"\x00"),
+        "Ctrl-Space"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(0, "日😀", 0, false),
+        rinzu.string.encodeUtf8("日😀"),
+        "Unicode text"
+    );
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(36, "\n", 0, false), rinzu.bytes.from(b"\r"), "Return");
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(51, "\u{8}", 0, false), rinzu.bytes.from(b"\x7f"), "Backspace");
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(126, "", 0, false), rinzu.bytes.from(b"\x1b[A"), "normal Up");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(126, "", 0, true),
+        rinzu.bytes.from(b"\x1bOA"),
+        "application Up"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(123, "", subject.shift + subject.control, true),
+        rinzu.bytes.from(b"\x1b[1;6D"),
+        "modified Left"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(115, "", 0, true),
+        rinzu.bytes.from(b"\x1bOH"),
+        "application Home"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(117, "", subject.option, false),
+        rinzu.bytes.from(b"\x1b[3;3~"),
+        "modified Delete"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(48, "", subject.shift, false),
+        rinzu.bytes.from(b"\x1b[Z"),
+        "backtab"
+    );
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(122, "", 0, false), rinzu.bytes.from(b"\x1bOP"), "F1");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(0, "q", subject.command, false),
+        rinzu.bytes.from(b""),
+        "Command belongs to AppKit"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(0, "\u{f735}", 0, false),
+        rinzu.bytes.from(b""),
+        "unhandled function key"
+    );
+}
+
+fn inputQueuePreservesUnacceptedFramesAndBounds() {
+    let queue = subject.Queue.bounded(2, 4);
+    let a = rinzu.bytes.from(b"ab");
+    let b = rinzu.bytes.from(b"cd");
+    rinzu.testing.assertTrue(queue.append(a) && queue.append(b), "queue accepts bounded frames");
+    rinzu.testing.assertTrue(!queue.append(a) && queue.bytes() == 4, "full queue rejects without mutation");
+    rinzu.testing.assertEqual<ByteArray>(queue.first(), a, "unaccepted head remains first");
+    rinzu.testing.assertEqual<ByteArray>(queue.first(), a, "backpressure preserves head");
+    queue.accepted();
+    rinzu.testing.assertTrue(queue.append(a), "acceptance releases capacity");
+    rinzu.testing.assertEqual<ByteArray>(queue.first(), b, "FIFO after refill");
+    queue.accepted();
+    rinzu.testing.assertEqual<ByteArray>(queue.first(), a, "wrapped queue remains ordered");
+    queue.clear();
+    rinzu.testing.assertTrue(
+        queue.count() == 0 && queue.bytes() == 0 && queue.append(b),
+        "authority revocation releases unsubmitted data without closing the queue"
+    );
+    queue.close();
+    rinzu.testing.assertTrue(
+        queue.count() == 0 && queue.bytes() == 0 && !queue.append(b),
+        "close stops admission and releases frames"
+    );
+}
+
+fn main() {
+    rinzu.testing.runCase("keyboard modes and controls", keyboardModesAndControls);
+    rinzu.testing.runCase(
+        "input queue preserves unaccepted frames and bounds",
+        inputQueuePreservesUnacceptedFramesAndBounds
+    );
+}

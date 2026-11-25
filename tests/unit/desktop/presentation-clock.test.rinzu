@@ -1,0 +1,154 @@
+import "../../../src/desktop/presentation-clock.rinzu" as subject;
+import rinzu.number;
+import rinzu.bytes;
+import "../../../src/terminal-session/session.rinzu" as terminal;
+import "../../../src/vt/vt.rinzu" as vt;
+import rinzu.testing;
+
+fn presentationDeadlinesBlinkBellPauseAndResume() {
+    let core = vt.Terminal.create(2, 8);
+    let clock = subject.PresentationClock.create();
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[1 q\x1b[5mA"));
+        clock.synchronize(core.frame(), 10);
+        rinzu.testing.assertTrue(clock.cursorDrawn() && clock.textDrawn(), "blink starts visible");
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 510, "cursor and text share their first deadline");
+        rinzu.testing.assertTrue(!clock.advance(509), "no frame before the deadline");
+        rinzu.testing.assertTrue(
+            clock.advance(510) && !clock.cursorDrawn() && !clock.textDrawn(),
+            "both blink phases turn off"
+        );
+        core.feed(rinzu.bytes.from(b"\x07"));
+        clock.synchronize(core.frame(), 520);
+        rinzu.testing.assertTrue(clock.bellActive(), "BEL is presentation damage without a row edit");
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 620, "bell can preempt the blink deadline");
+        clock.synchronize(core.frame(), 600);
+        rinzu.testing.assertTrue(clock.advance(620) && !clock.bellActive(), "repeated snapshots do not extend a bell");
+        rinzu.testing.assertTrue(
+            clock.advance(5000) && clock.cursorDrawn() && clock.textDrawn(),
+            "late tick advances once without catch-up bursts"
+        );
+        let paused = clock.visibility(false, true, 5001);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "hidden presentation owns no deadline");
+        core.feed(rinzu.bytes.from(b"\x07\x07"));
+        clock.synchronize(core.frame(), 5100);
+        rinzu.testing.assertTrue(
+            !clock.advance(6000) && !clock.bellActive(),
+            "hidden bells are consumed without replay"
+        );
+        let resumed = clock.visibility(true, true, 6100);
+        rinzu.testing.assertTrue(
+            clock.cursorDrawn() && clock.textDrawn() && !clock.bellActive(),
+            "resume starts a visible phase"
+        );
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 6600, "resume has a fresh deadline");
+        let inactive = clock.visibility(true, false, 6200);
+        rinzu.testing.assertTrue(!clock.cursorDrawn(), "inactive panes have no cursor");
+        core.feed(rinzu.bytes.from(b"\r\x1b[25mA\x1b[2 q"));
+        clock.synchronize(core.frame(), 6300);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "steady inactive content needs no timer");
+        let active = clock.visibility(true, true, 6400);
+        rinzu.testing.assertTrue(clock.cursorDrawn(), "steady cursor is restored on activation");
+        let reduced = clock.reduceMotion(true, 6500);
+        core.feed(rinzu.bytes.from(b"\x07"));
+        clock.synchronize(core.frame(), 6600);
+        rinzu.testing.assertTrue(
+            !clock.bellActive() && clock.nextDeadline() == 0,
+            "reduced motion suppresses bell animation"
+        );
+        let normal = clock.reduceMotion(false, 6700);
+        clock.synchronize(core.frame(), 6800);
+        rinzu.testing.assertTrue(!clock.bellActive(), "changing preferences does not replay bells");
+        var rejected = false;
+        try {
+            let regressed = clock.advance(6799);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "regressing time is rejected");
+        clock.close();
+        rinzu.testing.assertTrue(
+            !clock.cursorDrawn() && clock.nextDeadline() == 0,
+            "close clears all presentation work"
+        );
+    }
+    finally {
+        clock.close();
+        core.close();
+    }
+}
+
+fn decorationOnlyBlinkDeadlines() throws(Error) {
+    let core = vt.Terminal.create(1, 4);
+    let clock = subject.PresentationClock.create();
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[?25l\x1b[5m "));
+        clock.synchronize(core.frame(), 0);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "plain blinking spaces do not schedule invisible work");
+        core.feed(rinzu.bytes.from(b"\r\x1b[4m "));
+        clock.synchronize(core.frame(), 1);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 501, "decorated spaces own a text blink deadline");
+        rinzu.testing.assertTrue(clock.advance(501) && !clock.textDrawn(), "a decoration-only frame enters blink-off");
+        core.feed(rinzu.bytes.from(b"\r\x1b[8m "));
+        clock.synchronize(core.frame(), 502);
+        rinzu.testing.assertTrue(
+            clock.nextDeadline() == 0 && clock.textDrawn(),
+            "concealed decorations retire the text deadline"
+        );
+        core.feed(rinzu.bytes.from(b"\r\x1b[0;5;9m "));
+        clock.synchronize(core.frame(), 503);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 1003, "strike on a space also blinks");
+        let paused = clock.visibility(false, true, 504);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "hidden decoration has no deadline");
+        let resumed = clock.visibility(true, true, 505);
+        rinzu.testing.assertTrue(
+            clock.nextDeadline() == 1005 && clock.textDrawn(),
+            "decoration resumes with a fresh visible phase"
+        );
+        core.feed(rinzu.bytes.from(b"\r\x1b[0;5;53m "));
+        clock.synchronize(core.frame(), 506);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 1005, "overline preserves an active text phase");
+        core.feed(rinzu.bytes.from(b"\x1b[0m\x1b[2K"));
+        clock.synchronize(core.frame(), 507);
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "clearing the last decoration retires the deadline");
+    }
+    finally {
+        clock.close();
+        core.close();
+    }
+}
+
+fn presentationDeadlineSaturatesWithoutOverflow() {
+    let core = vt.Terminal.create(1, 2);
+    let clock = subject.PresentationClock.create();
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[1 q\x07"));
+        clock.synchronize(core.frame(), subject.maximumTime - 1);
+        rinzu.testing.assertEqual<Int>(
+            clock.nextDeadline(),
+            subject.maximumTime,
+            "deadline saturates at the signed bound"
+        );
+        let advanced = clock.advance(subject.maximumTime);
+        rinzu.testing.assertTrue(advanced && !clock.bellActive(), "the final representable tick settles the bell");
+        rinzu.testing.assertEqual<Int>(clock.nextDeadline(), 0, "no deadline can be armed beyond the time domain");
+        rinzu.testing.assertTrue(!clock.advance(subject.maximumTime), "the maximum tick does not spin");
+    }
+    finally {
+        clock.close();
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "presentation deadlines blink bell pause and resume",
+        presentationDeadlinesBlinkBellPauseAndResume
+    );
+    rinzu.testing.runCase("decoration only blink deadlines", decorationOnlyBlinkDeadlines);
+    rinzu.testing.runCase(
+        "presentation deadline saturates without overflow",
+        presentationDeadlineSaturatesWithoutOverflow
+    );
+}

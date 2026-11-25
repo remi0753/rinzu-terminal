@@ -1,0 +1,150 @@
+import rinzu.bytes;
+import rinzu.list;
+import "../vt/support.rinzu" as util;
+import "geometry.rinzu" as geometry;
+
+/// Device-pixel placement stays separate from CoreText's unrounded bearings.
+type Plan = {
+    sourceWidth: Int,
+    width: Int,
+    height: Int,
+    baseline: Int,
+    bold: Int,
+    italic: Bool,
+    left: Int
+};
+
+// A right slant of 1/5, evaluated at pixel centers, with signed half-away ties.
+fn shift(baseline: Int, row: Int) -> Int {
+    let value = (baseline - row) * 2 - 1;
+    if value < 0 {
+        return -((-value + 5) / 10);
+    }
+    return (value + 5) / 10;
+}
+
+fn plan(width: Int, height: Int, baseline: Int, flags: Int, scale: Float) throws(Error) -> Plan {
+    if !util.between(width, 1, 4096)
+        || !util.between(height, 1, 4096)
+        || !util.between(baseline, -65535, 65535)
+        || !util.between(flags, 0, 3)
+        || !(scale >= 0.25 && scale <= 4.0) {
+        throw error(1, "invalid terminal font synthesis geometry");
+    }
+    var bold = 0;
+    if flags % 2 == 1 {
+        bold = geometry.ceiling(scale);
+    }
+    let italic = flags >= 2;
+    var left = 0;
+    var right = 0;
+    if italic {
+        left = shift(baseline, height - 1);
+        right = shift(baseline, 0);
+    }
+    let output = width + right - left + bold;
+    if output > 4096 || output * height > 4194304 {
+        throw error(1, "terminal font synthesis exceeds raster limit");
+    }
+    return {
+        sourceWidth = width,
+        width = output,
+        height = height,
+        baseline = baseline,
+        bold = bold,
+        italic = italic,
+        left = left
+    };
+}
+
+fn zeros(length: Int) -> ByteArray {
+    var block = rinzu.bytes.from(b"\x00");
+    var remaining = length;
+    var parts: List<ByteArray> = [];
+    while remaining > 0 {
+        if remaining % 2 == 1 {
+            parts = rinzu.list.append(parts, block);
+        }
+        remaining = remaining / 2;
+        if remaining > 0 {
+            block = rinzu.bytes.concat(block, block);
+        }
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+fn boldRow(source: ByteArray, amount: Int) throws(Error) -> ByteArray {
+    if amount == 0 {
+        return source;
+    }
+    let width = rinzu.bytes.length(source);
+    var result: List<CUInt8> = [];
+    var x = 0;
+    while x < width + amount {
+        var alpha = 0;
+        var offset = 0;
+        // amount is at most four device pixels, independent of glyph size.
+        while offset <= amount {
+            let index = x - offset;
+            if index >= 0 && index < width {
+                alpha = util.maximum(alpha, util.byte(source, index));
+            }
+            offset = offset + 1;
+        }
+        result = rinzu.list.append(result, CUInt8(alpha));
+        x = x + 1;
+    }
+    return rinzu.bytes.from(result);
+}
+
+/// White coverage only. Intrinsic RGBA/color glyphs retain their original pixels.
+fn raster(value: Plan, source: ByteArray) throws(Error) -> ByteArray {
+    if !util.between(value.sourceWidth, 1, 4096)
+        || !util.between(value.height, 1, 4096)
+        || !util.between(value.baseline, -65535, 65535)
+        || !util.between(value.bold, 0, 4) {
+        throw error(1, "invalid terminal font synthesis plan");
+    }
+    var low = 0;
+    var high = 0;
+    if value.italic {
+        low = shift(value.baseline, value.height - 1);
+        high = shift(value.baseline, 0);
+    }
+    if value.left != low
+        || value.width != value.sourceWidth + high - low + value.bold
+        || value.width > 4096
+        || value.width * value.height > 4194304
+        || rinzu.bytes.length(source) != value.sourceWidth * value.height {
+        throw error(1, "invalid terminal font synthesis coverage");
+    }
+    if value.bold == 0 && !value.italic {
+        return source;
+    }
+    let padding = zeros(value.width);
+    var rows: List<ByteArray> = [];
+    var y = 0;
+    while y < value.height {
+        let row = boldRow(util.bytes(source, y * value.sourceWidth, (y + 1) * value.sourceWidth), value.bold);
+        var offset = -value.left;
+        if value.italic {
+            offset = shift(value.baseline, y) - value.left;
+        }
+        rows = rinzu.list.append(
+            rows,
+            rinzu.bytes.concatAll(
+                [
+                    util.bytes(padding, 0, offset),
+                    row,
+                    util.bytes(padding, 0, value.width - offset - rinzu.bytes.length(row))
+                ]
+            )
+        );
+        y = y + 1;
+    }
+    return rinzu.bytes.concatAll(rows);
+}
+
+export Plan;
+export plan;
+export raster;

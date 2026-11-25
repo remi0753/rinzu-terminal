@@ -1,0 +1,6 @@
+import "cell-mask.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("rasterize all 434 cell masks across sizes", cases.cellMaskAcceptance);
+}

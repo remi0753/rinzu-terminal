@@ -1,0 +1,32 @@
+import "shell.rinzu" as cases;
+import rinzu.testing as testing;
+import rinzu.process;
+
+async fn main() {
+    await testing.runAsyncCase("check shell startup policy and terminfo resources", cases.shellStartupPolicy);
+    await testing.runAsyncCase("preserve real zsh startup and history", cases.realZshStartup);
+    for shell in [
+        {
+            name = "bash",
+            setting = "RINZU_TERMINAL_TEST_BASH"
+        },
+        {
+            name = "fish",
+            setting = "RINZU_TERMINAL_TEST_FISH"
+        },
+        {
+            name = "nu",
+            setting = "RINZU_TERMINAL_TEST_NU"
+        }
+    ] {
+        let executable = rinzu.process.setting(shell.setting, "");
+        if executable != "" {
+            await testing.runAsyncCase(
+                f"preserve {shell.name} startup and shell integration",
+                async fn () {
+                    await cases.otherShell(shell.name, executable);
+                }
+            );
+        }
+    }
+}

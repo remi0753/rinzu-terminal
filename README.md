@@ -6,7 +6,7 @@ login shell in each pane and supports multiple windows, native tabs, and splits.
 ## Requirements
 
 Use Apple Silicon macOS 14 or later, Xcode, and a Rinzu v0.4.0 toolchain
-built from source with `rinzu.bytes.packInt64LE` support.
+built from source with `rinzu.bytes.packInt64LE` and file test discovery.
 
 This development checkout uses the adjacent `../../rinzuModules/rinzu-macos`
 source checkout, based on SDK v0.3.0, with the window management, text key
@@ -72,6 +72,19 @@ open "build/Rinzu Terminal.app"
 ```
 
 Use a fresh output path for each bundle build.
+
+## Test
+
+Run the tests from the repository root with the Rinzu toolchain.
+
+```sh
+rinzu test ./tests --timeout-ms 600000
+rinzu test ./tests --list
+rinzu test ./tests/unit/vt/vt.test.rinzu --case 'terminal version uses product identity'
+rinzu test ./packages/pty/tests/native/tests
+```
+
+See [Testing](docs/testing.md) for acceptance cases, optional checks, and snapshot captures.
 
 ## License notices
 

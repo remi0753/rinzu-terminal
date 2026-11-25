@@ -1,0 +1,618 @@
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.map;
+import rinzu.number;
+import rinzu.string;
+import "../text-input/input.rinzu" as editing;
+import "../input-protocols/input.rinzu" as protocols;
+import "../vt/vt.rinzu" as vt;
+import "../vt/support.rinzu" as util;
+import "geometry.rinzu" as geometry;
+import "preedit.rinzu" as preedit;
+import "text-document.rinzu" as document;
+
+enum Ingress {
+    Accepted,
+    Stale,
+    Overflow
+}
+
+type ProjectionMeta = {
+    nativeRevision: Int,
+    generation: Int,
+    revision: Int,
+    columns: Int,
+    firstRow: Int,
+    width: Float,
+    height: Float,
+    inset: Float,
+    verticalInset: Float,
+    scale: Float
+};
+
+fn replacement(packet: macos.InputPacket, current: Option<editing.Composition>) -> String {
+    if packet.replacementStart < 0 {
+        return packet.text;
+    }
+    let location = packet.replacementStart - packet.rangeBase;
+    switch current {
+        case Option.Some(value): {
+            return editing.replaceComposition(value.text, location, packet.replacementLength, packet.text);
+        }
+        case Option.None: {
+            if location == 0 && packet.replacementLength == 0 {
+                return packet.text;
+            }
+            throw error(1, "replacement is outside owned composition");
+        }
+    }
+}
+
+fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: protocols.Modes) -> Option<
+    editing.Event
+> {
+    let composing = current != Option<editing.Composition>.None();
+    // Some input methods leave marked text active after Escape. A plain Escape
+    // cancels the terminal's composition, including inserts owned by that key.
+    if packet.keyCode == 53
+        && packet.keyType == 10
+        && rinzu.number.bitAnd(packet.modifiers, 0x1e0000) == 0
+        && ((packet.kind == 1 && composing) || (packet.kind == 4 && (composing || util.has(packet.flags, 4)))) {
+        return Option<editing.Event>.Some(value: editing.Event.Cancel());
+    }
+    if packet.kind == 3 {
+        var location = packet.selectionStart;
+        if packet.replacementStart >= 0 {
+            location = location + packet.replacementStart - packet.rangeBase;
+        }
+        return Option<editing.Event>.Some(
+            value: editing.Event.Preedit(
+                value: editing.Composition.create(replacement(packet, current), location, packet.selectionLength)
+            )
+        );
+    }
+    if packet.kind == 4 {
+        // Physical layout commits supply associated text for progressive key
+        // protocols. IME, dead-key, Hex Input and non-key inserts stay commits.
+        if (mode.kitty != 0 || mode.modifyOtherKeys != 0 || mode.keypad)
+            && packet.keyType == 10
+            && !util.has(packet.flags, 4)
+            && !composing
+            && rinzu.string.utf8ByteLength(packet.text) <= 256
+            && rinzu.string.utf8ByteLength(packet.unmodified) <= 256
+            && rinzu.string.find(packet.source, "com.apple.keylayout.", 0) == Option<Int>.Some(value: 0)
+            && rinzu.string.find(packet.source, "UnicodeHexInput", 0) == Option<Int>.None() {
+            return Option<editing.Event>.Some(
+                value: editing.Event.Key(
+                    value: {
+                        code = packet.keyCode,
+                        text = packet.text,
+                        modifiers = packet.modifiers,
+                        repeated = util.has(packet.flags, 1),
+                        released = false,
+                        owner = editing.KeyOwner.Terminal()
+                    }
+                )
+            );
+        }
+        return Option<editing.Event>.Some(value: editing.Event.Commit(text: replacement(packet, current)));
+    }
+    if packet.kind == 5 || ((packet.kind == 1 || packet.kind == 6) && packet.command == "cancelOperation:") {
+        return Option<editing.Event>.Some(value: editing.Event.Cancel());
+    }
+    if packet.kind == 7 {
+        return Option<editing.Event>.Some(value: editing.Event.Overflow());
+    }
+    if packet.kind == 14 && util.has(mode.kitty, 8) {
+        // Device-side modifier bits distinguish left/right even when another
+        // key still keeps the aggregate modifier set.
+        let masks: Map<Int, Int> = {
+            56: 2, 60: 4, 59: 1, 62: 8192, 55: 8, 54: 16, 58: 32, 61: 64
+        };
+        switch rinzu.map.get(masks, packet.keyCode) {
+            case Option.Some(mask): {
+                return Option<editing.Event>.Some(
+                    value: editing.Event.Key(
+                        value: {
+                            code = packet.keyCode,
+                            text = "",
+                            modifiers = packet.modifiers,
+                            repeated = false,
+                            released = !util.has(packet.modifiers, mask),
+                            owner = editing.KeyOwner.Terminal()
+                        }
+                    )
+                );
+            }
+            case Option.None: {}
+        }
+    }
+    var code = packet.keyCode;
+    if packet.kind == 6 {
+        let commands: Map<String, Int> = {
+            "insertNewline:":
+                36,
+            "insertTab:":
+                48,
+            "insertBacktab:":
+                48,
+            "deleteBackward:":
+                51,
+            "deleteForward:":
+                117,
+            "moveLeft:":
+                123,
+            "moveRight:":
+                124,
+            "moveUp:":
+                126,
+            "moveDown:":
+                125,
+            "moveToBeginningOfLine:":
+                115,
+            "moveToEndOfLine:":
+                119,
+            "cancelOperation:":
+                53
+        };
+        switch rinzu.map.get(commands, packet.command) {
+            case Option.Some(value): {
+                code = value;
+            }
+            case Option.None: {
+                return Option<editing.Event>.None();
+            }
+        }
+    }
+    if packet.kind == 1 || packet.kind == 2 || packet.kind == 6 {
+        var owner = editing.KeyOwner.Terminal();
+        if rinzu.number.bitAnd(packet.modifiers, 0x100000) != 0 {
+            owner = editing.KeyOwner.Menu();
+        }
+        else if rinzu.number.bitAnd(packet.flags, 2) != 0 {
+            owner = editing.KeyOwner.TextSystem();
+        }
+        var modifiers = packet.modifiers;
+        if packet.command == "insertBacktab:" {
+            modifiers = rinzu.number.bitOr(modifiers, 0x20000);
+        }
+        return Option<editing.Event>.Some(
+            value: editing.Event.Key(
+                value: {
+                    code = code,
+                    text = packet.text,
+                    modifiers = modifiers,
+                    repeated = rinzu.number.bitAnd(packet.flags, 1) != 0,
+                    released = packet.kind == 2,
+                    owner = owner
+                }
+            )
+        );
+    }
+    return Option<editing.Event>.None();
+}
+
+class NativeInput {
+    const view: macos.View,
+    private const pending: util.Ring<macos.UiEvent>,
+    private bytes: Int,
+    private seen: Int,
+    private acknowledged: Int,
+    private revision: Int,
+    private key: String,
+    private edgeKey: String,
+    private edges: Option<geometry.Edges>,
+    private projected: Option<document.Document>,
+    private marked: Bool,
+    private sourceFrame: Option<vt.Frame>,
+    private const gridCache: document.GridCache,
+    private const projections: util.Ring<ProjectionMeta>,
+    draining: Bool
+
+    fn create(view: macos.View) throws(Error) -> NativeInput {
+        return NativeInput(
+            view: view,
+            pending: util.Ring<macos.UiEvent>.create(256),
+            bytes: 0,
+            seen: 0,
+            acknowledged: 0,
+            revision: 0,
+            key: "",
+            edgeKey: "",
+            edges: Option<geometry.Edges>.None(),
+            projected: Option<document.Document>.None(),
+            marked: false,
+            sourceFrame: Option<vt.Frame>.None(),
+            gridCache: document.GridCache.create(),
+            projections: util.Ring<ProjectionMeta>.create(64),
+            draining: false
+        );
+    }
+
+    fn offer(self: NativeInput, event: macos.UiEvent) throws(Error) -> Ingress {
+        if event.kind != macos.eventInput || event.viewId != self.view.identity() {
+            throw error(1, "foreign native input packet");
+        }
+        if event.sequence <= self.seen {
+            return Ingress.Stale();
+        }
+        let length = Int(rinzu.string.utf8ByteLength(event.text));
+        if length > 4194304 - self.bytes || !self.pending.push(event) {
+            return Ingress.Overflow();
+        }
+        self.bytes = self.bytes + length;
+        self.seen = event.sequence;
+        return Ingress.Accepted();
+    }
+
+    fn count(self: NativeInput) -> Int {
+        return self.pending.count;
+    }
+
+    fn focused(self: NativeInput) throws(Error) -> Bool {
+        if self.revision == 0 {
+            return false;
+        }
+        let state = self.view.inputState();
+        return state.focused;
+    }
+
+    fn close(self: NativeInput) throws(Error) {
+        self.revoke(0);
+        if self.revision != 0 {
+            let detached = self.view.detachInput();
+            self.revision = 0;
+        }
+    }
+
+    fn first(self: NativeInput) -> macos.UiEvent {
+        return self.pending.at(0);
+    }
+
+    fn consumed(self: NativeInput) throws(Error) {
+        let event = self.first();
+        self.bytes = self.bytes - Int(rinzu.string.utf8ByteLength(event.text));
+        self.acknowledged = event.sequence;
+        self.pending.drop();
+    }
+
+    fn revoke(self: NativeInput, sequence: Int) throws(Error) {
+        self.seen = util.maximum(self.seen, sequence);
+        self.acknowledged = self.seen;
+        self.pending.clear();
+        self.bytes = 0;
+        self.key = "";
+        self.projected = Option<document.Document>.None();
+        self.marked = false;
+        self.sourceFrame = Option<vt.Frame>.None();
+        self.gridCache.clear();
+        self.projections.clear();
+    }
+
+    fn ownsProjection(self: NativeInput, packet: macos.InputPacket) -> Bool {
+        return packet.revision == self.revision && self.sourceFrame != Option<vt.Frame>.None();
+    }
+
+    fn ownsFrame(self: NativeInput, packet: macos.InputPacket, frame: vt.Frame, grid: geometry.Grid, scale: Float)
+        -> Bool {
+        var index = 0;
+        while index < self.projections.count {
+            let source = self.projections.at(index);
+            if source.nativeRevision == packet.revision {
+                return source.generation == frame.generation
+                    && source.revision == frame.revision
+                    && source.columns == frame.columns
+                    && source.firstRow == frame.firstRow
+                    && source.width == grid.width
+                    && source.height == grid.height
+                    && source.inset == grid.inset
+                    && source.verticalInset == grid.verticalInset
+                    && source.scale == scale;
+            }
+            index = index + 1;
+        }
+        return false;
+    }
+
+    private fn ownedDocument(self: NativeInput) throws(Error) -> Option<document.Document> {
+        // A compact marked snapshot still owns an IME range, so AX cannot use
+        // the backing VT cells as a reading selection until composition ends.
+        if self.marked {
+            return Option<document.Document>.None();
+        }
+        if self.projected == Option<document.Document>.None() {
+            switch self.sourceFrame {
+                case Option.Some(frame): {
+                    let value = document.bounded(
+                        frame,
+                        preedit.PreeditPlan.empty(),
+                        Option<editing.Composition>.None(),
+                        Option<vt.SelectionSnapshot>.None()
+                    );
+                    self.projected = Option<document.Document>.Some(value: value);
+                }
+                case Option.None: {}
+            }
+        }
+        return self.projected;
+    }
+
+    fn copy(self: NativeInput, selection: vt.SelectionSnapshot) throws(Error) -> Option<String> {
+        switch self.ownedDocument() {
+            case Option.Some(value): {
+                return document.selectionText(value, selection);
+            }
+            case Option.None: {
+                return Option<String>.None();
+            }
+        }
+    }
+
+    fn selectAll(self: NativeInput) throws(Error) -> Option<vt.SelectionSnapshot> {
+        switch self.ownedDocument() {
+            case Option.Some(value): {
+                if value.limited {
+                    return Option<vt.SelectionSnapshot>.None();
+                }
+                switch value.cellRange(0, document.units(value.text)) {
+                    case Option.Some(range): {
+                        let frame = value.frame;
+                        return Option<vt.SelectionSnapshot>.Some(
+                            value: vt.SelectionSnapshot(
+                                generation: frame.generation,
+                                revision: frame.revision,
+                                columns: frame.columns,
+                                rows: frame.firstRow + rinzu.list.length(frame.rows),
+                                range: range
+                            )
+                        );
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<vt.SelectionSnapshot>.None();
+    }
+
+    fn selection(self: NativeInput, packet: macos.InputPacket) throws(Error) -> Option<vt.SelectionSnapshot> {
+        if packet.revision != self.revision {
+            return Option<vt.SelectionSnapshot>.None();
+        }
+        switch self.ownedDocument() {
+            case Option.Some(value): {
+                if value.limited {
+                    return Option<vt.SelectionSnapshot>.None();
+                }
+                switch value.cellRange(packet.selectionStart, packet.selectionLength) {
+                    case Option.Some(range): {
+                        let frame = value.frame;
+                        return Option<vt.SelectionSnapshot>.Some(
+                            value: vt.SelectionSnapshot(
+                                generation: frame.generation,
+                                revision: frame.revision,
+                                columns: frame.columns,
+                                rows: frame.firstRow + rinzu.list.length(frame.rows),
+                                range: range
+                            )
+                        );
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<vt.SelectionSnapshot>.None();
+    }
+
+    private fn deviceEdges(self: NativeInput, frame: vt.Frame, grid: geometry.Grid, scale: Float) -> geometry.Edges {
+        let rowCount = rinzu.list.length(frame.rows);
+        let key = f"{rowCount}:{frame.columns}:{grid.width}:{grid.height}:{grid.inset}:{grid.verticalInset}:{scale}";
+        if key != self.edgeKey {
+            self.edges = Option<geometry.Edges>.Some(
+                value: geometry.Edges.create(grid, rowCount, frame.columns, scale)
+            );
+            self.edgeKey = key;
+        }
+        switch self.edges {
+            case Option.Some(value): {
+                return value;
+            }
+            case Option.None: {
+                throw error(1, "input grid edges are unavailable");
+            }
+        }
+    }
+
+    fn publish(
+        self: NativeInput,
+        binding: editing.Binding,
+        frame: vt.Frame,
+        grid: geometry.Grid,
+        plan: preedit.PreeditPlan,
+        composition: Option<editing.Composition>,
+        enabled: Bool,
+        focused: Bool,
+        selection: Option<vt.SelectionSnapshot>,
+        selectionGeneration: Int,
+        fontGeneration: Int,
+        mode: protocols.Modes
+    ) throws(Error) {
+        let backing = self.view.convertRect(macos.Rect(x: 0.0, y: 0.0, width: 1.0, height: 1.0), 0);
+        let scale = backing.width;
+        if !(scale > 0.0 && scale <= 8.0) {
+            throw error(1, "invalid input backing scale");
+        }
+        let key =
+            f"{binding.epoch}:{enabled}:{focused}:{frame.generation}:{frame.revision}:{frame.firstRow}:{frame.cursor.row}:{frame.cursor.column}:{fontGeneration}:{scale}:{plan.key}:{selectionGeneration}:{mode.kitty}:{mode.modifyOtherKeys}:{mode.keypad}";
+        if key == self.key {
+            let acknowledged = self.view.acknowledgeInput(binding.epoch, self.acknowledged);
+            return;
+        }
+        let compact = self.gridCache.project(frame, plan, composition, selection);
+        var projected = Option<document.Document>.None();
+        if compact == Option<document.GridDocument>.None() {
+            projected = Option<document.Document>.Some(value: document.bounded(frame, plan, composition, selection));
+        }
+        let deviceGrid = self.deviceEdges(frame, grid, scale);
+        var caret = deviceGrid.cell(frame.cursor.row, frame.cursor.column, 1);
+        caret = {
+            ...caret,
+            width = util.minimum(caret.width, util.maximum(1, geometry.pixel(scale)))
+        };
+        var text = "";
+        var selectedStart = 0;
+        var selectedLength = 0;
+        var markedStart = -1;
+        var markedLength = 0;
+        var inputStart = 0;
+        var inputLength = 0;
+        switch compact {
+            case Option.Some(value): {
+                text = value.text;
+                selectedStart = value.selectedStart;
+                selectedLength = value.selectedLength;
+                markedStart = value.markedStart;
+                markedLength = value.markedLength;
+                inputStart = value.cursor;
+            }
+            case Option.None: {}
+        }
+        var spans: List<macos.InputSpan> = [];
+        switch projected {
+            case Option.Some(value): {
+                text = value.text;
+                selectedStart = value.selectedStart;
+                selectedLength = value.selectedLength;
+                markedStart = value.markedStart;
+                markedLength = value.markedLength;
+                inputStart = value.cursor;
+                spans = rinzu.list.map(
+                    value.clusters,
+                    fn (item: document.Cluster) -> macos.InputSpan {
+                        let rect = deviceGrid.cell(item.row, item.column, item.columns);
+                        return {
+                            start = item.start,
+                            length = item.length,
+                            x = Float(rect.x) / scale,
+                            y = Float(rect.y) / scale,
+                            width = Float(rect.width) / scale,
+                            height = Float(rect.height) / scale,
+                            line = item.row
+                        };
+                    }
+                );
+            }
+            case Option.None: {}
+        }
+        if markedStart >= 0 {
+            inputStart = selectedStart;
+            inputLength = selectedLength;
+            caret = plan.caret(grid, scale);
+        }
+        if self.revision == 9223372036854775807 {
+            throw error(1, "input snapshot revision exhausted");
+        }
+        let next = self.revision + 1;
+        let snapshot: macos.InputSnapshot = {
+            epoch = binding.epoch,
+            revision = next,
+            ack = self.acknowledged,
+            text = text,
+            selectedStart = selectedStart,
+            selectedLength = selectedLength,
+            inputStart = inputStart,
+            inputLength = inputLength,
+            markedStart = markedStart,
+            markedLength = markedLength,
+            caretX = Float(caret.x) / scale,
+            caretY = Float(caret.y) / scale,
+            caretWidth = Float(caret.width) / scale,
+            caretHeight = Float(caret.height) / scale,
+            spans = spans,
+            enabled = enabled,
+            focused = focused,
+            raw = false,
+            rawModifiers = 0x140000,
+            rawCodes = [
+                36,
+                48,
+                51,
+                53,
+                76,
+                123,
+                124,
+                125,
+                126,
+                115,
+                119,
+                114,
+                117,
+                116,
+                121,
+                122,
+                120,
+                99,
+                118,
+                96,
+                97,
+                98,
+                100,
+                101,
+                109,
+                103,
+                111,
+                105,
+                107,
+                113,
+                106,
+                64,
+                79,
+                80,
+                90
+            ]
+        };
+        switch compact {
+            case Option.Some(value): {
+                let published = self.view.publishGridInput(
+                    snapshot,
+                    {
+                        xEdges = deviceGrid.horizontal,
+                        yEdges = deviceGrid.vertical,
+                        scale = scale,
+                        lines = value.lines
+                    }
+                );
+            }
+            case Option.None: {
+                let published = self.view.publishInput(snapshot);
+            }
+        }
+        self.revision = next;
+        self.key = key;
+        self.projected = projected;
+        self.marked = markedStart >= 0;
+        self.sourceFrame = Option<vt.Frame>.Some(value: frame);
+        if self.projections.count == self.projections.capacity {
+            self.projections.drop();
+        }
+        let remembered = self.projections.push(
+            {
+                nativeRevision = next,
+                generation = frame.generation,
+                revision = frame.revision,
+                columns = frame.columns,
+                firstRow = frame.firstRow,
+                width = grid.width,
+                height = grid.height,
+                inset = grid.inset,
+                verticalInset = grid.verticalInset,
+                scale = scale
+            }
+        );
+    }
+}
+
+export Ingress;
+export NativeInput;
+export edit;

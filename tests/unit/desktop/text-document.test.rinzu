@@ -1,0 +1,302 @@
+import "../../../src/desktop/text-document.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import "../../../src/text-input/input.rinzu" as editing;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/preedit.rinzu" as preedit;
+import rinzu.testing;
+
+fn assertGridDocument(
+    cache: subject.GridCache,
+    frame: vt.Frame,
+    plan: preedit.PreeditPlan,
+    composition: Option<editing.Composition>,
+    selection: Option<vt.SelectionSnapshot>
+) throws(Error) {
+    let ordinary = subject.bounded(frame, plan, composition, selection);
+    switch cache.project(frame, plan, composition, selection) {
+        case Option.Some(compact): {
+            rinzu.testing.assertTrue(
+                compact.text == ordinary.text
+                    && compact.cursor == ordinary.cursor
+                    && compact.selectedStart == ordinary.selectedStart
+                    && compact.selectedLength == ordinary.selectedLength
+                    && compact.markedStart == ordinary.markedStart
+                    && compact.markedLength == ordinary.markedLength,
+                "text, UTF-16 insertion, selected range and mark are identical"
+            );
+            var row = 0;
+            var start = 0;
+            var ordinal = 0;
+            for line in compact.lines {
+                var column = 0;
+                var index = 0;
+                while index < rinzu.bytes.length(line) {
+                    let length = util.byte(line, index);
+                    let columns = util.byte(line, index + 1);
+                    let expected = util.get(ordinary.clusters, ordinal);
+                    rinzu.testing.assertTrue(
+                        expected.row == row
+                            && expected.column == column
+                            && expected.start == start
+                            && expected.length == length
+                            && expected.columns == columns,
+                        "each grid cluster agrees with the explicit span"
+                    );
+                    start = start + length;
+                    column = column + columns;
+                    ordinal = ordinal + 1;
+                    index = index + 2;
+                }
+                row = row + 1;
+            }
+            rinzu.testing.assertEqual<Int>(ordinal, rinzu.list.length(ordinary.clusters), "every cluster is present");
+        }
+        case Option.None: {
+            throw error(1, "expected a compact grid document");
+        }
+    }
+}
+
+fn gridDocumentMatchesExplicitSpansAfterScrollAndEdits() throws(Error) {
+    let terminal = vt.Terminal.create(3, 8);
+    let cache = subject.GridCache.create();
+    try {
+        terminal.feed(rinzu.string.encodeUtf8("abc日😀12e\u{301}\r\n\u{1b}[8m秘密\u{1b}[0m\r\nlast"));
+        let none = Option<vt.SelectionSnapshot>.None();
+        let noPlan = preedit.PreeditPlan.empty();
+        let noMark = Option<editing.Composition>.None();
+        let range = terminal.selection(0, 4, 2, 3);
+        let selection = Option<vt.SelectionSnapshot>.Some(value: range);
+        assertGridDocument(cache, terminal.frame(), noPlan, noMark, none);
+        for rows in [1, 2, 0] {
+            let moved = terminal.scrollViewport(rows);
+            assertGridDocument(cache, terminal.frame(), noPlan, noMark, selection);
+        }
+        terminal.feed(rinzu.string.encodeUtf8("\u{1b}[2;2H界\u{1b}[3;1HZ"));
+        assertGridDocument(cache, terminal.frame(), noPlan, noMark, selection);
+        terminal.resize(4, 6);
+        assertGridDocument(cache, terminal.frame(), noPlan, noMark, none);
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn visibleDocumentUtf16ConcealmentAndWideSelection() {
+    let terminal = vt.Terminal.create(2, 8);
+    try {
+        terminal.feed(rinzu.string.encodeUtf8("A日😀\u{1b}[8m秘密\u{1b}[0m"));
+        let frame = terminal.frame();
+        let selection = terminal.selection(0, 2, 0, 4);
+        let doc = subject.project(
+            frame,
+            preedit.PreeditPlan.empty(),
+            Option<editing.Composition>.None(),
+            Option<vt.SelectionSnapshot>.Some(value: selection)
+        );
+        rinzu.testing.assertTrue(
+            rinzu.string.find(doc.text, "秘密", 0) == Option<Int>.None(),
+            "concealed text is not exposed"
+        );
+        rinzu.testing.assertTrue(
+            doc.selectedStart == 1 && doc.selectedLength == 3,
+            "CJK continuation and emoji use full UTF-16 clusters"
+        );
+        rinzu.testing.assertEqual<Option<String>>(
+            subject.selectionText(doc, selection),
+            Option<String>.Some(value: "日😀"),
+            "copy uses the same wide selection as AX"
+        );
+        switch doc.cellRange(2, 2) {
+            case Option.Some(range): {
+                rinzu.testing.assertTrue(
+                    range.startColumn == 3 && range.endColumn == 4,
+                    "AX range maps emoji to both canonical cells"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "AX emoji range");
+            }
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
+fn visibleDocumentWrapGapHiddenCursorAndLimit() {
+    let core = vt.Terminal.create(2, 4);
+    let overlay = preedit.PreeditOverlay.create();
+    let cache = subject.GridCache.create();
+    let noSelection = Option<vt.SelectionSnapshot>.None();
+    try {
+        core.feed(rinzu.string.encodeUtf8("ABCD\r\nEFGH\u{1b}[1;4H\u{1b}[?25l"));
+        let frame = core.frame();
+        let value = editing.Composition.create("日😀", 1, 0);
+        let published = overlay.publish(
+            1,
+            Option<preedit.PreeditSnapshot>.Some(
+                value: preedit.PreeditSnapshot.create(frame, preedit.PreeditText.create(value.text, 1, 0))
+            )
+        );
+        let plan = overlay.plan(frame);
+        let mark = Option<editing.Composition>.Some(value: value);
+        let doc = subject.project(frame, plan, mark, noSelection);
+        assertGridDocument(cache, frame, plan, mark, noSelection);
+        let readRange = Option<vt.SelectionSnapshot>.Some(value: core.selection(0, 0, 0, 2));
+        let reselected = editing.Composition.create("日😀", 1, 2);
+        let updated = overlay.publish(
+            2,
+            Option<preedit.PreeditSnapshot>.Some(
+                value: preedit.PreeditSnapshot.create(frame, preedit.PreeditText.create(reselected.text, 1, 2))
+            )
+        );
+        assertGridDocument(
+            cache,
+            frame,
+            overlay.plan(frame),
+            Option<editing.Composition>.Some(value: reselected),
+            readRange
+        );
+        assertGridDocument(cache, frame, preedit.PreeditPlan.empty(), Option<editing.Composition>.None(), readRange);
+        rinzu.testing.assertTrue(
+            !frame.cursor.visible && frame.cursor.onscreen && published,
+            "a TUI-hidden cursor still has an input insertion point"
+        );
+        rinzu.testing.assertTrue(
+            doc.text == "ABC日😀"
+                && doc.markedStart == 3
+                && doc.markedLength == 3
+                && doc.selectedStart == 4
+                && rinzu.list.length(doc.clusters) == 5,
+            "wrapped preedit has one UTF-16 range and no stray canonical gap character"
+        );
+        switch plan.frame {
+            case Option.Some(composed): {
+                let first = util.get(composed.rows, 0);
+                let gap = util.get(first.cells, 3);
+                rinzu.testing.assertTrue(gap.text == " " && gap.column == 3, "the drawn wrap gap is cleared too");
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "missing marked frame");
+            }
+        }
+        var repeated = "\u{301}";
+        var index = 0;
+        while index < 5 {
+            repeated = f"{repeated}{repeated}";
+            index = index + 1;
+        }
+        repeated = f"e{repeated}";
+        var cells: List<vt.PaintCell> = [];
+        var column = 0;
+        while column < 255 {
+            cells = rinzu.list.append(
+                cells,
+                {
+                    column = column,
+                    columns = 1,
+                    text = repeated,
+                    foreground = 0xffffff,
+                    background = 0,
+                    underline = 0,
+                    attrs = 0
+                }
+            );
+            column = column + 1;
+        }
+        var rows: List<vt.PaintRow> = [];
+        var count = 0;
+        // Maximum viewport geometry with legal combining clusters exceeds the
+        // projection byte budget without allocating native text or GPU data.
+        while count < 128 {
+            rows = rinzu.list.append(rows, vt.PaintRow(id: count + 1, offset: 0, revision: 1, cells: cells));
+            count = count + 1;
+        }
+        let large = vt.Frame(
+            generation: 1,
+            revision: 1,
+            columns: 255,
+            firstRow: 0,
+            rows: rows,
+            background: 0,
+            foreground: 0xffffff,
+            synchronized: false,
+            bell: 0,
+            cursor: {
+                ...frame.cursor,
+                row = 0,
+                column = 0
+            }
+        );
+        let limitedDoc = subject.bounded(
+            large,
+            preedit.PreeditPlan.empty(),
+            Option<editing.Composition>.None(),
+            Option<vt.SelectionSnapshot>.None()
+        );
+        rinzu.testing.assertTrue(
+            limitedDoc.limited && limitedDoc.text == "" && limitedDoc.frame == large,
+            "oversized AX text leaves a bounded input-capable fallback"
+        );
+        core.feed(rinzu.string.encodeUtf8("\u{1b}c日AB\u{1b}[H"));
+        let narrowFrame = core.frame();
+        let narrowValue = editing.Composition.create("a", 1, 0);
+        let narrowPublished = overlay.publish(
+            3,
+            Option<preedit.PreeditSnapshot>.Some(
+                value: preedit.PreeditSnapshot.create(narrowFrame, preedit.PreeditText.create("a", 1, 0))
+            )
+        );
+        let narrowPlan = overlay.plan(narrowFrame);
+        let narrowMark = Option<editing.Composition>.Some(value: narrowValue);
+        let narrow = subject.project(narrowFrame, narrowPlan, narrowMark, noSelection);
+        assertGridDocument(cache, narrowFrame, narrowPlan, narrowMark, noSelection);
+        rinzu.testing.assertTrue(
+            narrowPublished && rinzu.string.find(narrow.text, "a AB", 0) == Option<Int>.Some(value: 0),
+            "the exposed remainder of an overwritten wide cell is a real blank in both projections"
+        );
+        core.feed(rinzu.string.encodeUtf8("\u{1b}[2;3H"));
+        let clippedFrame = core.frame();
+        let clippedValue = editing.Composition.create("日本語", 3, 0);
+        let clippedPublished = overlay.publish(
+            4,
+            Option<preedit.PreeditSnapshot>.Some(
+                value: preedit.PreeditSnapshot.create(clippedFrame, preedit.PreeditText.create(clippedValue.text, 3, 0))
+            )
+        );
+        let clippedPlan = overlay.plan(clippedFrame);
+        let clippedMark = Option<editing.Composition>.Some(value: clippedValue);
+        let clipped = subject.bounded(clippedFrame, clippedPlan, clippedMark, noSelection);
+        rinzu.testing.assertTrue(
+            clippedPublished
+                && clippedPlan.clipped
+                && cache.project(clippedFrame, clippedPlan, clippedMark, noSelection) == Option<subject.GridDocument>
+                .None()
+                && clipped.markedLength == 3,
+            "clipped geometry still publishes the full marked text through explicit spans"
+        );
+    }
+    finally {
+        overlay.close();
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "grid document matches explicit spans after scroll and edits",
+        gridDocumentMatchesExplicitSpansAfterScrollAndEdits
+    );
+    rinzu.testing.runCase(
+        "visible document UTF-16 concealment and wide selection",
+        visibleDocumentUtf16ConcealmentAndWideSelection
+    );
+    rinzu.testing.runCase(
+        "visible document wrap gap hidden cursor and limit",
+        visibleDocumentWrapGapHiddenCursorAndLimit
+    );
+}

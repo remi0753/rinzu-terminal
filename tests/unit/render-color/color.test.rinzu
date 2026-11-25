@@ -1,0 +1,95 @@
+import "../../../src/render-color/color.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import "../../../src/render-color/transfer.rinzu" as transfer;
+import rinzu.testing;
+
+fn colorVectorsTransferAndLinearComposition() {
+    rinzu.testing.assertEqual<Int>(
+        subject.canonical(0x12345678, subject.Space.Srgb()),
+        0x12345678,
+        "sRGB admission is exact"
+    );
+    rinzu.testing.assertEqual<Int>(
+        subject.canonical(0x8080807f, subject.Space.DisplayP3()),
+        0x8080807f,
+        "D65 neutral gray preserves alpha"
+    );
+    rinzu.testing.assertEqual<Int>(
+        subject.canonical(0xff80005a, subject.Space.DisplayP3()),
+        0xff77005a,
+        "reviewed P3 orange vector"
+    );
+    rinzu.testing.assertEqual<Int>(
+        subject.canonical(0x00ff00a5, subject.Space.DisplayP3()),
+        0x00ff00a5,
+        "P3 green clips without changing alpha"
+    );
+    rinzu.testing.assertEqual<Int>(
+        subject.blend(0xffffff, 128, 0),
+        0xbcbcbc,
+        "half white is linear-light 188 rather than encoded 128"
+    );
+    rinzu.testing.assertEqual<Int>(
+        subject.over(0xff000080, 0x0000ff80, 255),
+        0xd5009cc0,
+        "straight-alpha source-over unpremultiplies before encoding"
+    );
+    var channel = 0;
+    while channel <= 255 {
+        rinzu.testing.assertEqual<Int>(
+            subject.encode(subject.linear(channel), 1),
+            channel,
+            "every transfer byte round-trips"
+        );
+        channel = channel + 1;
+    }
+}
+
+fn nativePremultiplicationAndCanonicalBitmapBounds() {
+    var alpha = 0;
+    while alpha <= 255 {
+        var channel = 0;
+        while channel <= alpha {
+            let value = channel * 0x01010100 + alpha;
+            rinzu.testing.assertEqual<Int>(
+                subject.premultiply(subject.straight(value)),
+                value,
+                "all valid premultiplied byte pairs round-trip"
+            );
+            channel = channel + 1;
+        }
+        alpha = alpha + 1;
+    }
+    let source = rinzu.bytes.from(b"\xff\x80\x00\x11\x5a\x80\x80\x80\x22\x6b");
+    let image = subject.Image.admit(1, 2, 5, source, subject.Space.DisplayP3(), false);
+    rinzu.testing.assertEqual<ByteArray>(
+        image.rgba,
+        rinzu.bytes.from(b"\xff\x77\x00\x11\x5a\x80\x80\x80\x22\x6b"),
+        "P3 rows preserve padding and alpha"
+    );
+    var rejected = false;
+    try {
+        let invalid = subject.Image.admit(1, 2, 4, source, subject.Space.Srgb(), false);
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "wrong bitmap extent is rejected");
+    rejected = false;
+    try {
+        let invalidColor = subject.straight(0xff000080);
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "non-premultiplied native bytes cannot be silently admitted");
+}
+
+fn main() {
+    rinzu.testing.runCase("color vectors transfer and linear composition", colorVectorsTransferAndLinearComposition);
+    rinzu.testing.runCase(
+        "native premultiplication and canonical bitmap bounds",
+        nativePremultiplicationAndCanonicalBitmapBounds
+    );
+}

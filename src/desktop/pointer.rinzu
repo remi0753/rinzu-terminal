@@ -1,0 +1,284 @@
+import rinzu.bytes;
+import rinzu.list;
+import "../input-protocols/input.rinzu" as protocols;
+import "../vt/vt.rinzu" as vt;
+import "../vt/support.rinzu" as util;
+import "geometry.rinzu" as geometry;
+
+type Hit = {
+    row: Int,
+    column: Int,
+    pixelX: Int,
+    pixelY: Int,
+    inside: Bool,
+    direction: Int
+};
+
+type Point = {
+    row: Int,
+    column: Int,
+    columns: Int,
+    id: Int,
+    offset: Int,
+    generation: Int,
+    revision: Int
+};
+
+fn coordinate(position: Float, inset: Float, unit: Float, count: Int, scale: Float) -> Int {
+    var lower = 0;
+    var upper = count;
+    while upper - lower > 1 {
+        let middle = (upper + lower) / 2;
+        if position >= Float(geometry.pixel((inset + Float(middle) * unit) * scale)) {
+            lower = middle;
+        }
+        else {
+            upper = middle;
+        }
+    }
+    return lower;
+}
+
+fn physicalPixel(point: Float, first: Int, last: Int) -> Int {
+    if point <= Float(first) {
+        return 1;
+    }
+    if point >= Float(last) {
+        return last - first;
+    }
+    let offset = point - Float(first);
+    let upper = geometry.ceiling(offset);
+    return upper + util.bit(Float(upper) == offset);
+}
+
+fn hit(frame: vt.Frame, grid: geometry.Grid, x: Float, y: Float, scale: Float) -> Hit {
+    if !(x >= -1000000.0 && x <= 1000000.0 && y >= -1000000.0 && y <= 1000000.0) {
+        throw error(1, "invalid terminal pointer coordinates");
+    }
+    if !(scale >= 0.25 && scale <= 8.0) {
+        throw error(1, "invalid pointer backing scale");
+    }
+    let deviceX = x * scale;
+    let deviceY = y * scale;
+    let rows = rinzu.list.length(frame.rows);
+    let left = grid.x(0, scale);
+    let right = grid.x(frame.columns, scale);
+    let top = grid.y(0, scale);
+    let bottom = grid.y(rows, scale);
+    var direction = 0;
+    if deviceY < Float(top) {
+        direction = 1;
+    }
+    if deviceY >= Float(bottom) {
+        direction = -1;
+    }
+    let column = coordinate(deviceX, grid.inset, grid.width, frame.columns, scale);
+    let row = coordinate(deviceY, grid.verticalInset, grid.height, rows, scale);
+    return {
+        row = row,
+        column = column,
+        pixelX = physicalPixel(deviceX, left, right),
+        pixelY = physicalPixel(deviceY, top, bottom),
+        inside = deviceX >= Float(left) && deviceX < Float(right) && deviceY >= Float(top) && deviceY < Float(bottom),
+        direction = direction
+    };
+}
+
+fn point(frame: vt.Frame, hit: Hit) -> Point {
+    let row = util.get(frame.rows, hit.row);
+    var offset = row.offset;
+    for cell in row.cells {
+        if hit.column >= cell.column && hit.column < cell.column + cell.columns {
+            return {
+                row = frame.firstRow + hit.row,
+                column = cell.column,
+                columns = cell.columns,
+                id = row.id,
+                offset = offset,
+                generation = frame.generation,
+                revision = frame.revision
+            };
+        }
+        offset = offset + 1;
+    }
+    throw error(1, "pointer has no canonical cell");
+}
+
+fn selection(frame: vt.Frame, a: Point, b: Point) -> vt.SelectionSnapshot {
+    var first = a;
+    var last = b;
+    if a.row > b.row || (a.row == b.row && a.column > b.column) {
+        first = b;
+        last = a;
+    }
+    return vt.SelectionSnapshot(
+        generation: frame.generation,
+        revision: frame.revision,
+        columns: frame.columns,
+        rows: util.maximum(frame.firstRow + rinzu.list.length(frame.rows), last.row + 1),
+        range: {
+            startRow = first.row,
+            startColumn = first.column,
+            endRow = last.row,
+            endColumn = last.column + last.columns - 1,
+            startId = first.id,
+            startOffset = first.offset,
+            endId = last.id,
+            endOffset = last.offset
+        }
+    );
+}
+
+class Pointer {
+    private anchor: Option<Point>,
+    private x: Float,
+    private y: Float,
+    private scale: Float,
+    private direction: Int,
+    private cursor: Int,
+    private moved: Bool,
+    scheduled: Bool
+
+    fn create() -> Pointer {
+        return Pointer(
+            anchor: Option<Point>.None(),
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+            direction: 0,
+            cursor: -1,
+            moved: false,
+            scheduled: false
+        );
+    }
+
+    fn reset(self: Pointer) {
+        self.anchor = Option<Point>.None();
+        self.direction = 0;
+        self.moved = false;
+    }
+
+    fn setScale(self: Pointer, scale: Float) {
+        if self.scale != scale {
+            self.reset();
+            self.scale = scale;
+        }
+    }
+
+    fn begin(self: Pointer, frame: vt.Frame, grid: geometry.Grid, x: Float, y: Float) -> Bool {
+        let location = hit(frame, grid, x, y, self.scale);
+        self.reset();
+        if !location.inside {
+            return false;
+        }
+        self.anchor = Option<Point>.Some(value: point(frame, location));
+        self.x = x;
+        self.y = y;
+        return true;
+    }
+
+    fn dragging(self: Pointer) -> Bool {
+        return self.anchor != Option<Point>.None();
+    }
+
+    fn scrolling(self: Pointer) -> Int {
+        return self.direction;
+    }
+
+    fn cursorHint(self: Pointer, value: Int) -> Bool {
+        if value == self.cursor {
+            return false;
+        }
+        self.cursor = value;
+        return true;
+    }
+
+    fn extend(self: Pointer, frame: vt.Frame, grid: geometry.Grid, x: Float, y: Float) -> Option<vt.SelectionSnapshot> {
+        switch self.anchor {
+            case Option.Some(anchor): {
+                if anchor.generation != frame.generation || anchor.revision != frame.revision {
+                    self.reset();
+                    return Option<vt.SelectionSnapshot>.None();
+                }
+                let location = hit(frame, grid, x, y, self.scale);
+                self.moved = true;
+                self.x = x;
+                self.y = y;
+                self.direction = location.direction;
+                return Option<vt.SelectionSnapshot>.Some(value: selection(frame, anchor, point(frame, location)));
+            }
+            case Option.None: {
+                return Option<vt.SelectionSnapshot>.None();
+            }
+        }
+    }
+
+    fn tick(self: Pointer, frame: vt.Frame, grid: geometry.Grid) -> Option<vt.SelectionSnapshot> {
+        return self.extend(frame, grid, self.x, self.y);
+    }
+
+    fn finish(self: Pointer, frame: vt.Frame, grid: geometry.Grid, x: Float, y: Float) -> Option<vt.SelectionSnapshot> {
+        var result = Option<vt.SelectionSnapshot>.None();
+        if self.moved {
+            result = self.extend(frame, grid, x, y);
+        }
+        self.reset();
+        return result;
+    }
+}
+
+fn report(kind: Int, button: Int, buttons: Int, modifiers: Int, location: Hit, mode: protocols.Modes) -> ByteArray {
+    if !location.inside && kind != 9 {
+        return rinzu.bytes.from(b"");
+    }
+    return protocols.mouse(
+        {
+            kind = kind,
+            button = button,
+            buttons = buttons,
+            modifiers = modifiers,
+            column = location.column + 1,
+            row = location.row + 1,
+            pixelX = location.pixelX,
+            pixelY = location.pixelY
+        },
+        mode
+    );
+}
+
+fn wheel(steps: { x: Int, y: Int }, modifiers: Int, location: Hit, mode: protocols.Modes) -> ByteArray {
+    var parts: List<ByteArray> = [];
+    var vertical = steps.y;
+    var horizontal = steps.x;
+    while vertical != 0 {
+        var button = 64;
+        if vertical < 0 {
+            button = 65;
+            vertical = vertical + 1;
+        }
+        else {
+            vertical = vertical - 1;
+        }
+        parts = rinzu.list.append(parts, report(8, button, 0, modifiers, location, mode));
+    }
+    while horizontal != 0 {
+        var horizontalButton = 66;
+        if horizontal < 0 {
+            horizontalButton = 67;
+            horizontal = horizontal + 1;
+        }
+        else {
+            horizontal = horizontal - 1;
+        }
+        parts = rinzu.list.append(parts, report(8, horizontalButton, 0, modifiers, location, mode));
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+export Hit;
+export Point;
+export Pointer;
+export hit;
+export point;
+export report;
+export wheel;

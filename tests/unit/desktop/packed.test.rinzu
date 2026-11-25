@@ -1,0 +1,575 @@
+import "../../../src/desktop/packed.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.error as err;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.number;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import "../../../src/desktop/atlas.rinzu" as atlas;
+import rinzu.testing;
+
+fn packedWireByteOrderBoundsAndAlpha() throws(Error) {
+    let area: geometry.Pixels = {
+        x = -1,
+        y = 2,
+        width = 3,
+        height = 4
+    };
+    let source: geometry.Pixels = {
+        x = 5,
+        y = 6,
+        width = 7,
+        height = 8
+    };
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.pack([subject.encode(area, source, 0x112233, 0.5, 9, 10)]),
+        rinzu.bytes.from(
+            b"\xff\xff\xff\xff\x02\x00\x00\x00\x03\x00\x00\x00\x04\x00\x00\x00\x05\x00\x06\x00\x07\x00\x08\x00\x80\x33\x22\x11\x09\x00\x0a\x00"
+        ),
+        "signed device origins, unsigned atlas bounds, RGBA and viewport have fixed little-endian offsets"
+    );
+    let boundary = subject.pack(
+        [
+            subject.encode(
+                {
+                    x = -65535,
+                    y = 65535,
+                    width = 65535,
+                    height = 65535
+                },
+                {
+                    x = 65535,
+                    y = 65535,
+                    width = 65535,
+                    height = 65535
+                },
+                0xffffff,
+                0.0,
+                32768,
+                32768
+            )
+        ]
+    );
+    rinzu.testing.assertEqual<Int>(
+        rinzu.bytes.length(boundary),
+        subject.stride,
+        "legal extrema keep one 32-byte record"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        util.bytes(boundary, 28, 32),
+        rinzu.bytes.from(b"\x00\x80\x00\x80"),
+        "viewport halves retain their unsigned high bits"
+    );
+    for bad in [{ ...area, x = -65536 }, { ...area, width = 0 }, { ...area, height = 65536 }] {
+        var rejected = false;
+        try {
+            let bytes = subject.encode(bad, source, 0xffffff, 1.0, 9, 10);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid geometry is rejected before storage mutation");
+    }
+    for alpha in [-0.1, 1.1] {
+        var rejected = false;
+        try {
+            let bytes = subject.encode(area, source, 0xffffff, alpha, 9, 10);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "out-of-range alpha is rejected");
+    }
+}
+
+fn legacyScene(batch: macos.Batch2D, mask: atlas.AtlasRegion, colored: atlas.AtlasRegion) throws(Error) {
+    batch.reset(8, 8);
+    batch.setFilter(macos.filterNearest);
+    batch.fillRect(
+        macos.Rect(x: 0.0, y: 0.0, width: 8.0, height: 8.0),
+        macos.Color(red: 17.0 / 255.0, green: 34.0 / 255.0, blue: 51.0 / 255.0, alpha: 1.0)
+    );
+    batch.imageRegion(
+        mask.page.texture,
+        macos.Rect(x: -1.0, y: 0.0, width: 4.0, height: 4.0),
+        mask.uv(),
+        macos.Color(red: 1.0, green: 0.0, blue: 1.0, alpha: 1.0)
+    );
+    batch.imageRegion(
+        colored.page.texture,
+        macos.Rect(x: 2.0, y: 1.0, width: 4.0, height: 4.0),
+        colored.uv(),
+        macos.Color(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.5)
+    );
+    batch.setClip(macos.Scissor(x: 4, y: 0, width: 4, height: 8));
+    batch.fillRect(
+        macos.Rect(x: 0.0, y: 0.0, width: 8.0, height: 8.0),
+        macos.Color(red: 0.0, green: 1.0, blue: 1.0, alpha: 0.5)
+    );
+    batch.setClip(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
+    batch.fillRect(
+        macos.Rect(x: 7.0, y: 7.0, width: 1.0, height: 1.0),
+        macos.Color(red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0)
+    );
+}
+
+fn compactScene(batch: subject.PackedBatch, mask: atlas.AtlasRegion, colored: atlas.AtlasRegion) throws(Error) {
+    batch.reset(8, 8);
+    batch.fill(
+        {
+            x = 0,
+            y = 0,
+            width = 8,
+            height = 8
+        },
+        0x112233,
+        1.0
+    );
+    batch.image(
+        mask,
+        {
+            x = -1,
+            y = 0,
+            width = 4,
+            height = 4
+        },
+        0xff00ff,
+        1.0
+    );
+    batch.image(
+        colored,
+        {
+            x = 2,
+            y = 1,
+            width = 4,
+            height = 4
+        },
+        0xffffff,
+        0.5
+    );
+    batch.setClip(macos.Scissor(x: 4, y: 0, width: 4, height: 8));
+    batch.fill(
+        {
+            x = 0,
+            y = 0,
+            width = 8,
+            height = 8
+        },
+        0x00ffff,
+        0.5
+    );
+    batch.setClip(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
+    batch.fill(
+        {
+            x = 7,
+            y = 7,
+            width = 1,
+            height = 1
+        },
+        0xff0000,
+        1.0
+    );
+}
+
+fn required(region: Option<atlas.AtlasRegion>) throws(Error) -> atlas.AtlasRegion {
+    switch region {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "missing packed test atlas region");
+        }
+    }
+}
+
+async fn packedGpuParityLeasesCapacityAndCleanup() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let storage = atlas.Atlas.create(device, 8, 320);
+        try {
+            let mask = required(storage.upload(2, 2, false, rinzu.bytes.from(b"\xff\x80\x00\x40")));
+            let colored = required(
+                storage.upload(
+                    2,
+                    2,
+                    true,
+                    rinzu.bytes.from(b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\x40\x20\x00\x80")
+                )
+            );
+            let legacy = device.batch2D(8);
+            try {
+                let batch = subject.PackedBatch.create(device, 8);
+                try {
+                    for format in [macos.pixelRGBA8, macos.pixelBGRA8] {
+                        let target = device.texture2D(8, 8, format, macos.textureRenderTarget);
+                        try {
+                            let clear = macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0);
+                            legacyScene(legacy, mask, colored);
+                            let old = await legacy.renderTexture(target, clear);
+                            let expected = target.read(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
+                            compactScene(batch, mask, colored);
+                            let owned = batch.data();
+                            rinzu.testing.assertTrue(
+                                batch.count == 5 && rinzu.bytes.length(owned) == 160 && batch.drawCallCount() == 5,
+                                "clip changes and texture order retain independent spans and 32-byte records"
+                            );
+                            let drawn = await batch.renderTexture(target, clear);
+                            let actual = target.read(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
+                            var offset = 0;
+                            while offset < rinzu.bytes.length(actual) {
+                                let delta = util.byte(actual, offset) - util.byte(expected, offset);
+                                rinzu.testing.assertTrue(
+                                    delta >= -1 && delta <= 1,
+                                    "RGBA/BGRA, R8/color, negative origin, clipping and overlap match legacy Metal within one channel"
+                                );
+                                offset = offset + 1;
+                            }
+                            let warm = await batch.renderTexture(target, clear);
+                            rinzu.testing.assertEqual<ByteArray>(
+                                target.read(macos.Scissor(x: 0, y: 0, width: 8, height: 8)),
+                                actual,
+                                "unchanged packed stream renders byte-identically"
+                            );
+                            let command = device.command();
+                            try {
+                                await subject.settle(command);
+                                let begun = command.beginRenderTexture(target, clear);
+                                let encoded = batch.encode(command, format);
+                                var resetRejected = false;
+                                var destroyRejected = false;
+                                try {
+                                    batch.reset(8, 8);
+                                }
+                                catch [problem: Error, ...rest] {
+                                    resetRejected = true;
+                                }
+                                try {
+                                    batch.destroy();
+                                }
+                                catch [problem: Error, ...rest] {
+                                    destroyRejected = true;
+                                }
+                                rinzu.testing.assertTrue(
+                                    resetRejected && destroyRejected && batch.count == 5,
+                                    "physical GPU leases reject reset and destruction without changing the stream"
+                                );
+                                await subject.settle(command);
+                                let again = command.beginRenderTexture(target, clear);
+                                let reencoded = batch.encode(command, format);
+                                let committed = command.commit();
+                                await subject.settle(command);
+                            }
+                            finally {
+                                let commandRetired = command.destroy();
+                            }
+                            batch.reset(8, 8);
+                            rinzu.testing.assertEqual<Int>(
+                                rinzu.bytes.length(owned),
+                                160,
+                                "a recorded snapshot stays owned across reset"
+                            );
+                            var index = 0;
+                            while index < 8 {
+                                batch.fill(
+                                    {
+                                        x = index,
+                                        y = 0,
+                                        width = 1,
+                                        height = 1
+                                    },
+                                    index,
+                                    1.0
+                                );
+                                index = index + 1;
+                            }
+                            var rejected = false;
+                            try {
+                                batch.fill(
+                                    {
+                                        x = 0,
+                                        y = 0,
+                                        width = 1,
+                                        height = 1
+                                    },
+                                    0,
+                                    1.0
+                                );
+                            }
+                            catch [problem: Error, ...rest] {
+                                rejected = true;
+                            }
+                            rinzu.testing.assertTrue(
+                                rejected && batch.count == 8 && rinzu.bytes.length(batch.data()) == 256,
+                                "capacity rejection preserves all admitted instances"
+                            );
+                        }
+                        finally {
+                            let targetRetired = target.destroy();
+                        }
+                    }
+                    let source = device.texture2D(
+                        2,
+                        1,
+                        macos.pixelRGBA8Srgb,
+                        macos.textureRenderTarget + macos.textureSampled
+                    );
+                    try {
+                        let composited = device.texture2D(2, 1, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+                        try {
+                            let clear = macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0);
+                            let region = macos.Scissor(x: 0, y: 0, width: 2, height: 1);
+                            batch.reset(2, 1);
+                            batch.fill(
+                                {
+                                    x = 0,
+                                    y = 0,
+                                    width = 2,
+                                    height = 1
+                                },
+                                0xffffff,
+                                0.5
+                            );
+                            batch.fill(
+                                {
+                                    x = 1,
+                                    y = 0,
+                                    width = 1,
+                                    height = 1
+                                },
+                                0x00ff00,
+                                1.0
+                            );
+                            let backgroundDraw = await batch.renderTexture(source, clear);
+                            let expected = source.read(region);
+                            rinzu.testing.assertTrue(
+                                util.byte(expected, 3) == 128 && util.byte(expected, 7) == 255,
+                                "clear pixels retain background alpha while an explicit fill is opaque"
+                            );
+                            batch.reset(2, 1);
+                            batch.texture(source, 2, 1);
+                            let copied = await batch.renderTexture(composited, clear);
+                            rinzu.testing.assertEqual<ByteArray>(
+                                composited.read(region),
+                                expected,
+                                "presenting a retained image applies its alpha once"
+                            );
+                        }
+                        finally {
+                            let compositedReleased = composited.destroy();
+                        }
+                    }
+                    finally {
+                        let sourceReleased = source.destroy();
+                    }
+                }
+                finally {
+                    batch.destroy();
+                    batch.destroy();
+                }
+            }
+            finally {
+                legacy.destroy();
+            }
+        }
+        finally {
+            storage.close();
+        }
+        let before = macos.statistics();
+        let maximum = subject.PackedBatch.create(device, 65536);
+        try {
+            let allocated = macos.statistics();
+            rinzu.testing.assertEqual<Int>(
+                allocated.bufferBytes - before.bufferBytes,
+                2097152,
+                "maximum stream allocates 2 MiB rather than six expanded vertices per quad"
+            );
+            maximum.reset(256, 256);
+            var index = 0;
+            while index < 65536 {
+                maximum.fill(
+                    {
+                        x = index % 256,
+                        y = index / 256,
+                        width = 1,
+                        height = 1
+                    },
+                    index,
+                    1.0
+                );
+                index = index + 1;
+            }
+            rinzu.testing.assertTrue(
+                maximum.count == 65536 && rinzu.bytes.length(maximum.data()) == 2097152 && maximum.drawCallCount() == 1,
+                "maximum stream is bounded and one ordered span"
+            );
+            let target = device.texture2D(256, 256, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                let rendered = await maximum.renderTexture(
+                    target,
+                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    target.read(macos.Scissor(x: 255, y: 255, width: 1, height: 1)),
+                    rinzu.bytes.from(b"\x00\xff\xff\xff"),
+                    "the final instance expands from its global vertex ID without reading beyond the stream"
+                );
+            }
+            finally {
+                let retired = target.destroy();
+            }
+        }
+        finally {
+            maximum.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let remaining = macos.statistics();
+    rinzu.testing.assertTrue(
+        remaining.sessions == 0
+            && remaining.textures == 0
+            && remaining.bufferBytes == 0
+            && remaining.commands == 0
+            && remaining.pipelines == 0
+            && remaining.samplers == 0,
+        "packed resources retire after GPU settlement"
+    );
+}
+
+async fn packedBlockBoundariesKeepOrderAndCoalescing() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let batch = subject.PackedBatch.create(device, 132);
+        try {
+            let target = device.texture2D(2, 65, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                batch.reset(2, 65);
+                rinzu.testing.assertTrue(
+                    rinzu.bytes.length(batch.data()) == 0 && batch.drawCallCount() == 0,
+                    "an empty blocked stream has an owned empty snapshot"
+                );
+                var expected: List<ByteArray> = [];
+                var snapshots: List<ByteArray> = [];
+                var index = 0;
+                while index < 130 {
+                    let area: geometry.Pixels = {
+                        x = index % 2,
+                        y = index / 2,
+                        width = 1,
+                        height = 1
+                    };
+                    batch.setClip(macos.Scissor(x: index % 2, y: 0, width: 1, height: 65));
+                    batch.fill(area, 0x120000 + index, 1.0);
+                    if index == 63 || index == 127 {
+                        // The last span has just moved into a completed block.
+                        batch.fill(area, 0x120000 + index, 1.0);
+                    }
+                    if index == 0
+                        || index == 62
+                        || index == 63
+                        || index == 64
+                        || index == 126
+                        || index == 127
+                        || index == 128
+                        || index == 129 {
+                        let saved = batch.data();
+                        rinzu.testing.assertEqual<Int>(
+                            rinzu.bytes.length(saved),
+                            batch.count * subject.stride,
+                            "partial and completed record blocks materialize the exact admitted extent"
+                        );
+                        snapshots = rinzu.list.append(snapshots, saved);
+                    }
+                    expected = rinzu.list.append(
+                        expected,
+                        rinzu.bytes.from([CUInt8(0x12), CUInt8(0), CUInt8(index), CUInt8(255)])
+                    );
+                    index = index + 1;
+                }
+                rinzu.testing.assertTrue(
+                    batch.count == 132 && batch.drawCallCount() == 130,
+                    "two completed span blocks preserve coalescing at both boundaries"
+                );
+                let rendered = await batch.renderTexture(
+                    target,
+                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    target.read(macos.Scissor(x: 0, y: 0, width: 2, height: 65)),
+                    rinzu.bytes.concatAll(expected),
+                    "every pixel keeps its record offset, clip and paint order across blocks"
+                );
+                batch.reset(2, 65);
+                for savedFrame in snapshots {
+                    rinzu.testing.assertTrue(
+                        rinzu.bytes.length(savedFrame) >= subject.stride,
+                        "all prefix snapshots survive later appends, block sealing and reset"
+                    );
+                    rinzu.testing.assertEqual<ByteArray>(
+                        util.bytes(savedFrame, 24, 28),
+                        rinzu.bytes.from(b"\xff\x00\x00\x12"),
+                        "prefix bytes remain immutable"
+                    );
+                }
+                batch.fill(
+                    {
+                        x = 1,
+                        y = 64,
+                        width = 1,
+                        height = 1
+                    },
+                    0xffffff,
+                    1.0
+                );
+                let cleared = await batch.renderTexture(
+                    target,
+                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                );
+                rinzu.testing.assertTrue(
+                    batch.count == 1 && batch.drawCallCount() == 1,
+                    "reset retires both completed and pending span blocks"
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    target.read(macos.Scissor(x: 0, y: 0, width: 1, height: 1)),
+                    rinzu.bytes.from(b"\x00\x00\x00\xff"),
+                    "no old draw survives reset"
+                );
+            }
+            finally {
+                let retiredTarget = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let remaining = macos.statistics();
+    rinzu.testing.assertTrue(
+        remaining.sessions == 0
+            && remaining.bufferBytes == 0
+            && remaining.textures == 0
+            && remaining.commands == 0
+            && remaining.pipelines == 0
+            && remaining.samplers == 0,
+        "blocked stream resources retire completely"
+    );
+}
+
+async fn main() {
+    rinzu.testing.runCase("packed wire byte order bounds and alpha", packedWireByteOrderBoundsAndAlpha);
+    await rinzu.testing.runAsyncCase(
+        "packed GPU parity leases capacity and cleanup",
+        packedGpuParityLeasesCapacityAndCleanup
+    );
+    await rinzu.testing.runAsyncCase(
+        "packed block boundaries keep order and coalescing",
+        packedBlockBoundariesKeepOrderAndCoalescing
+    );
+}

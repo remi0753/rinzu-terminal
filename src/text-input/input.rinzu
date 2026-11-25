@@ -1,0 +1,339 @@
+import rinzu.bytes;
+import rinzu.string;
+
+let maximumBytes = 65536;
+
+type Binding = { owner: Int, epoch: Int };
+
+enum KeyOwner {
+    Terminal,
+    TextSystem,
+    Menu
+}
+
+type Key = {
+    code: Int,
+    text: String,
+    modifiers: Int,
+    repeated: Bool,
+    released: Bool,
+    owner: KeyOwner
+};
+
+/// UTF-16 selection over an owned String, bounded by the PTY frame budget.
+/// Only the factory can construct a validated composition. Continuation bytes
+/// need no decoding: String.encodeUtf8 already guarantees valid scalar values.
+class Composition {
+    const text: String,
+    const selectionLocation: Int,
+    const selectionLength: Int,
+    const utf16Length: Int,
+    private const validated: Bool
+
+    fn create(text: String, location: Int, length: Int) -> Composition {
+        let data = rinzu.string.encodeUtf8(text);
+        let bytes = rinzu.bytes.length(data);
+        if bytes > maximumBytes || location < 0 || length < 0 || location > maximumBytes || length > maximumBytes {
+            throw error(1, "invalid text-input composition bounds");
+        }
+        var units = 0;
+        var index = 0;
+        while index < bytes {
+            switch rinzu.bytes.get(data, index) {
+                case Option.Some(value): {
+                    let byte = Int(value);
+                    if byte < 128 || byte >= 192 {
+                        if byte >= 240 {
+                            if location == units + 1 || location + length == units + 1 {
+                                throw error(1, "text-input selection splits a surrogate pair");
+                            }
+                            units = units + 1;
+                        }
+                        units = units + 1;
+                    }
+                }
+                case Option.None: {
+                    throw error(1, "missing text-input byte");
+                }
+            }
+            index = index + 1;
+        }
+        if location > units || length > units - location {
+            throw error(1, "text-input selection exceeds its UTF-16 text");
+        }
+        return Composition(
+            text: text,
+            selectionLocation: location,
+            selectionLength: length,
+            utf16Length: units,
+            validated: true
+        );
+    }
+}
+
+enum Event {
+    Key(value: Key),
+    Preedit(value: Composition),
+    Commit(text: String),
+    Cancel,
+    Overflow
+}
+
+fn byteBoundary(data: ByteArray, units: Int) -> Int {
+    var index = 0;
+    var offset = 0;
+    while offset < units {
+        switch rinzu.bytes.get(data, index) {
+            case Option.Some(value): {
+                let byte = Int(value);
+                if byte < 128 {
+                    index = index + 1;
+                }
+                else if byte < 224 {
+                    index = index + 2;
+                }
+                else if byte < 240 {
+                    index = index + 3;
+                }
+                else {
+                    index = index + 4;
+                    offset = offset + 1;
+                }
+                offset = offset + 1;
+            }
+            case Option.None: {
+                throw error(1, "UTF-16 boundary exceeds text");
+            }
+        }
+    }
+    if offset != units {
+        throw error(1, "UTF-16 boundary splits a surrogate pair");
+    }
+    return index;
+}
+
+/// Replacement is restricted to owned composition storage. It never edits a VT
+/// document or generates deletion bytes for already committed terminal text.
+fn replaceComposition(original: String, location: Int, length: Int, replacement: String) -> String {
+    let validated = Composition.create(original, location, length);
+    let data = rinzu.string.encodeUtf8(original);
+    let first = byteBoundary(data, location);
+    let last = byteBoundary(data, location + length);
+    let inserted = rinzu.string.encodeUtf8(replacement);
+    if rinzu.bytes.length(data) - (last - first) + rinzu.bytes.length(inserted) > maximumBytes {
+        throw error(1, "text replacement exceeds the input frame budget");
+    }
+    switch rinzu.bytes.slice(data, 0, first) {
+        case Option.Some(prefix): {
+            switch rinzu.bytes.slice(data, last, rinzu.bytes.length(data)) {
+                case Option.Some(suffix): {
+                    return rinzu.string.decodeUtf8(rinzu.bytes.concatAll([prefix, inserted, suffix]));
+                }
+                case Option.None: {
+                    throw error(1, "invalid replacement suffix");
+                }
+            }
+        }
+        case Option.None: {
+            throw error(1, "invalid replacement prefix");
+        }
+    }
+}
+
+enum Disposition {
+    Stale,
+    Closed,
+    Blocked,
+    Menu,
+    Suppressed,
+    KeyUp,
+    RawKey,
+    Preedit,
+    Committed,
+    Cancelled,
+    OverflowReset,
+    Full
+}
+
+/// One Main-owned delivery stream per pane/session. Bindings are captured by
+/// the producer, before dispatch; revoked bindings cannot adopt the next epoch.
+/// The callback must return false without effects when admission is full, and
+/// must not await or reenter the authority. Flush admitted PTY data afterwards.
+class Authority {
+    private const owner: Int,
+    private epoch: Int,
+    private last: Int,
+    private composition: Bool,
+    private enabled: Bool,
+    private closed: Bool,
+    private delivering: Bool,
+    private reportReleases: Bool
+
+    fn create(owner: Int) -> Authority {
+        if owner < 1 {
+            throw error(1, "text input requires a stable owner");
+        }
+        return Authority(
+            owner: owner,
+            epoch: 1,
+            last: 0,
+            composition: false,
+            enabled: true,
+            closed: false,
+            delivering: false,
+            reportReleases: false
+        );
+    }
+
+    fn binding(self: Authority) -> Binding {
+        return {
+            owner = self.owner,
+            epoch = self.epoch
+        };
+    }
+
+    fn sequence(self: Authority) -> Int {
+        return self.last;
+    }
+
+    fn composing(self: Authority) -> Bool {
+        return self.composition;
+    }
+
+    fn acceptsInput(self: Authority) -> Bool {
+        return self.enabled && !self.closed;
+    }
+
+    fn releaseReports(self: Authority, enabled: Bool) {
+        self.requireIdle();
+        self.reportReleases = enabled;
+    }
+
+    private fn requireIdle(self: Authority) {
+        if self.delivering {
+            throw error(1, "text-input delivery cannot reenter its owner");
+        }
+    }
+
+    fn reset(self: Authority) {
+        self.requireIdle();
+        if self.closed {
+            return;
+        }
+        if self.epoch == 9223372036854775807 {
+            throw error(1, "text-input epoch exhausted");
+        }
+        self.epoch = self.epoch + 1;
+        self.last = 0;
+        self.composition = false;
+    }
+
+    fn setEnabled(self: Authority, enabled: Bool) -> Bool {
+        self.requireIdle();
+        if self.closed || self.enabled == enabled {
+            return false;
+        }
+        self.reset();
+        self.enabled = enabled;
+        return true;
+    }
+
+    fn close(self: Authority) {
+        self.requireIdle();
+        self.closed = true;
+        self.composition = false;
+    }
+
+    fn route(self: Authority, binding: Binding, sequence: Int, event: Event, deliver: fn (Event) -> Bool)
+        -> Disposition {
+        self.requireIdle();
+        if self.closed {
+            return Disposition.Closed();
+        }
+        if binding.owner != self.owner || binding.epoch < 1 || binding.epoch > self.epoch || sequence < 1 {
+            throw error(1, "invalid text-input binding or sequence");
+        }
+        if binding.epoch != self.epoch || sequence <= self.last {
+            return Disposition.Stale();
+        }
+        if !self.enabled {
+            self.last = sequence;
+            return Disposition.Blocked();
+        }
+        var result = Disposition.Cancelled();
+        var composing = self.composition;
+        var reset = false;
+        switch event {
+            case Event.Key(key): {
+                if key.code < 0
+                    || key.code > 65535
+                    || key.modifiers < 0
+                    || rinzu.bytes.length(rinzu.string.encodeUtf8(key.text)) > maximumBytes {
+                    throw error(1, "invalid text-input key bounds");
+                }
+                if key.owner == KeyOwner.Menu() {
+                    self.last = sequence;
+                    return Disposition.Menu();
+                }
+                if key.owner == KeyOwner.TextSystem() || self.composition {
+                    self.last = sequence;
+                    return Disposition.Suppressed();
+                }
+                if key.released && !self.reportReleases {
+                    self.last = sequence;
+                    return Disposition.KeyUp();
+                }
+                result = Disposition.RawKey();
+            }
+            case Event.Preedit(value): {
+                result = Disposition.Preedit();
+                composing = true;
+            }
+            case Event.Commit(text): {
+                if rinzu.bytes.length(rinzu.string.encodeUtf8(text)) > maximumBytes {
+                    throw error(1, "text-input commit exceeds the input frame budget");
+                }
+                result = Disposition.Committed();
+                composing = false;
+            }
+            case Event.Cancel: {
+                composing = false;
+            }
+            case Event.Overflow: {
+                if self.epoch == 9223372036854775807 {
+                    throw error(1, "text-input epoch exhausted");
+                }
+                result = Disposition.OverflowReset();
+                composing = false;
+                reset = true;
+            }
+        }
+        var accepted = false;
+        try {
+            self.delivering = true;
+            accepted = deliver(event);
+        }
+        finally {
+            self.delivering = false;
+        }
+        if !accepted {
+            return Disposition.Full();
+        }
+        self.last = sequence;
+        self.composition = composing;
+        if reset {
+            self.reset();
+        }
+        return result;
+    }
+}
+
+export maximumBytes;
+export Binding;
+export KeyOwner;
+export Key;
+export Composition;
+export replaceComposition;
+export Event;
+export Disposition;
+export Authority;

@@ -1,0 +1,181 @@
+import "../../../src/desktop/glyph-cache.rinzu" as subject;
+import "../../../src/render-color/color.rinzu" as color;
+import rinzu.bytes;
+import rinzu.map;
+import rinzu.macos as macos;
+import rinzu.string;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import "../../../src/desktop/atlas.rinzu" as storage;
+import "../../../src/desktop/decoration.rinzu" as decoration;
+import "../../../src/desktop/font-style.rinzu" as fontStyle;
+import "../../../src/desktop/shaping.rinzu" as shaping;
+import "../../../src/cell-mask/mask.rinzu" as cells;
+import rinzu.testing;
+
+fn identity(raster: subject.Raster) -> Int {
+    return raster.serial;
+}
+
+async fn glyphCachePressurePinsScaleAndCleanup() {
+    rinzu.testing.assertTrue(
+        subject.coverageOnly(rinzu.bytes.from(b"\xff\xff\xff\xff\x80\x80\x80\x80\x00\x00\x00\x00")),
+        "premultiplied white coverage can use R8"
+    );
+    rinzu.testing.assertTrue(
+        !subject.coverageOnly(rinzu.bytes.from(b"\x40\x40\x40\xff"))
+            && !subject.coverageOnly(rinzu.bytes.from(b"\xff\x00\x00\xff")),
+        "intrinsic grayscale and chromatic color pixels retain RGBA"
+    );
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let font = session.font("Menlo", 13.0, false);
+        try {
+            let cache = subject.GlyphCache.bounded(device, font, font, 2, 4194304, 4194304);
+            try {
+                cache.begin(1.0);
+                let a = identity(cache.get("A", false));
+                let b = identity(cache.get("B", false));
+                let c = identity(cache.get("C", false));
+                let aRaster = cache.get("A", false);
+                let bRaster = cache.get("B", false);
+                let cRaster = cache.get("C", false);
+                let aRegion = aRaster.region;
+                let bRegion = bRaster.region;
+                let cRegion = cRaster.region;
+                let aPixels = aRegion.page.texture.read(aRegion.pixels());
+                rinzu.testing.assertTrue(
+                    aRegion.page.texture.identity() == bRegion.page.texture.identity()
+                        && aRegion.slot != bRegion.slot
+                        && cRegion.page.texture.identity() != aRegion.page.texture.identity(),
+                    "persistent glyphs share an atlas while pinned overflow uses a separate page"
+                );
+                let afterUpload = macos.statistics();
+                rinzu.testing.assertEqual<Int>(afterUpload.textLayouts, 0, "raster layouts retire after atlas upload");
+                rinzu.testing.assertTrue(
+                    cache.transientBytes > 0,
+                    "all pinned cache entries spill into bounded frame storage"
+                );
+                rinzu.testing.assertTrue(
+                    identity(cache.get("A", false)) == a
+                        && identity(cache.get("B", false)) == b
+                        && identity(cache.get("C", false)) == c,
+                    "pressure cannot evict current-frame glyphs"
+                );
+                cache.releaseFrame();
+                cache.releaseFrame();
+                rinzu.testing.assertTrue(
+                    cache.transientBytes == 0 && cache.pinnedCount() == 0,
+                    "a settled hidden frame retires overflow and pins without another draw"
+                );
+                var pausedRejected = false;
+                try {
+                    let paused = cache.get("A", false);
+                }
+                catch [problem: Error, ...rest] {
+                    pausedRejected = true;
+                }
+                rinzu.testing.assertTrue(pausedRejected, "paused frames cannot acquire new pins");
+                cache.begin(1.0);
+                rinzu.testing.assertTrue(
+                    cache.pin(aRaster) && !cache.pin(cRaster),
+                    "prepared persistent rasters re-pin while retired overflow is rejected"
+                );
+                rinzu.testing.assertEqual<Int>(identity(cache.get("A", false)), a, "warm frame reuses its raster");
+                let replaced = identity(cache.get("C", false));
+                rinzu.testing.assertTrue(replaced != c && cache.evicted == 1, "unpinned old entries can be evicted");
+                rinzu.testing.assertTrue(
+                    !cache.pin(bRaster) && !cache.pin(cRaster),
+                    "old serials cannot re-pin evicted or reused slots"
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    aRegion.page.texture.read(aRegion.pixels()),
+                    aPixels,
+                    "eviction and slot reuse preserve the current frame's pinned pixels"
+                );
+                rinzu.testing.assertEqual<Int>(
+                    identity(cache.get("A", false)),
+                    a,
+                    "newly pinned glyph survives LRU eviction"
+                );
+                cache.begin(2.0);
+                rinzu.testing.assertTrue(!cache.pin(aRaster), "scale retirement invalidates every prepared raster");
+                let retina = identity(cache.get("A", false));
+                rinzu.testing.assertTrue(
+                    retina != a && cache.generation == 2 && cache.rasterized == 5,
+                    "backing scale invalidates cached rasters once"
+                );
+                let emoji = cache.get("😀", false);
+                rinzu.testing.assertTrue(emoji.colored, "emoji retains its native color pixels");
+                let mask = cache.cell(0x2500, 7, 15, 1);
+                let maskInfo = mask.region.page.texture.info();
+                rinzu.testing.assertTrue(
+                    mask.gridAligned
+                        && !mask.colored
+                        && mask.bytes == 105
+                        && maskInfo.format == macos.pixelAlpha8
+                        && maskInfo.bytes == 262144,
+                    "synthetic geometry occupies one-byte atlas storage"
+                );
+                rinzu.testing.assertEqual<Int>(
+                    identity(cache.cell(0x2500, 7, 15, 1)),
+                    mask.serial,
+                    "exact device cell geometry reuses its raster"
+                );
+                let adjacent = cache.cell(0x2500, 8, 15, 1);
+                rinzu.testing.assertTrue(
+                    adjacent.serial != mask.serial && adjacent.region.width == 8,
+                    "fractional neighboring cells have distinct exact-width keys"
+                );
+                let fontOwned = cache.get("─", false);
+                rinzu.testing.assertTrue(
+                    !fontOwned.gridAligned && fontOwned.serial != mask.serial,
+                    "font and cell geometry use separate cache namespaces"
+                );
+            }
+            finally {
+                cache.close();
+                cache.close();
+            }
+            let before = macos.statistics();
+            let limited = subject.GlyphCache.bounded(device, font, font, 1, 1, 1);
+            try {
+                limited.begin(1.0);
+                var rejected = false;
+                try {
+                    let image = limited.get("A", false);
+                }
+                catch [problem: Error, ...rest] {
+                    rejected = true;
+                }
+                let after = macos.statistics();
+                rinzu.testing.assertTrue(
+                    rejected && after.textures == before.textures && after.textLayouts == before.textLayouts,
+                    "budget rejection releases its layout without allocating a texture"
+                );
+            }
+            finally {
+                limited.close();
+            }
+        }
+        finally {
+            let released = font.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let resources = macos.statistics();
+    rinzu.testing.assertTrue(
+        resources.sessions == 0 && resources.textures == 0 && resources.fonts == 0 && resources.textLayouts == 0,
+        "cache resources remained live"
+    );
+}
+
+async fn main() {
+    await rinzu.testing.runAsyncCase(
+        "glyph cache pressure pins scale and cleanup",
+        glyphCachePressurePinsScaleAndCleanup
+    );
+}

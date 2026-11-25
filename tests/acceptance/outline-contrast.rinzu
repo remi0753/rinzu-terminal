@@ -1,0 +1,85 @@
+import rinzu.list;
+import rinzu.testing;
+import "../../src/desktop/search-outline.rinzu" as outline;
+import "../../src/vt/support.rinzu" as values;
+
+fn srgb(component: Int) -> Float {
+    let scaled = Float(component) / 255.0;
+    if scaled <= 0.04045 {
+        return scaled / 12.92;
+    }
+    let normalized = (scaled + 0.055) / 1.055;
+    let squared = normalized * normalized;
+    // x^2.4 = x^2 times the fifth root of x^2.
+    var low = 0.0;
+    var high = 1.0;
+    var bit = 0;
+    while bit < 54 {
+        let middle = (low + high) / 2.0;
+        let square = middle * middle;
+        if square * square * middle <= squared {
+            low = middle;
+        }
+        else {
+            high = middle;
+        }
+        bit = bit + 1;
+    }
+    return squared * (low + high) / 2.0;
+}
+
+fn expectedCutoff(red: Int, green: Int, reference: List<Float>) -> Int {
+    let base = 0.2126 * values.get(reference, red) + 0.7152 * values.get(reference, green);
+    var low = 0;
+    var high = 256;
+    while low < high {
+        let blue = (low + high) / 2;
+        if base + 0.0722 * values.get(reference, blue) > 0.179 {
+            high = blue;
+        }
+        else {
+            low = blue + 1;
+        }
+    }
+    return low;
+}
+
+fn actualCutoff(red: Int, green: Int) -> Int {
+    let base = red * 65536 + green * 256;
+    var low = 0;
+    var high = 256;
+    while low < high {
+        let blue = (low + high) / 2;
+        if outline.contrast(base + blue) == 0 {
+            high = blue;
+        }
+        else {
+            low = blue + 1;
+        }
+    }
+    return low;
+}
+
+fn outlineContrastAllRgbCutoffs() {
+    var reference: List<Float> = [];
+    var component = 0;
+    while component < 256 {
+        reference = rinzu.list.append(reference, srgb(component));
+        component = component + 1;
+    }
+    var red = 0;
+    while red < 256 {
+        var green = 0;
+        while green < 256 {
+            rinzu.testing.assertEqual<Int>(
+                actualCutoff(red, green),
+                expectedCutoff(red, green, reference),
+                f"sRGB contrast cutoff for red={red}, green={green}"
+            );
+            green = green + 1;
+        }
+        red = red + 1;
+    }
+}
+
+export outlineContrastAllRgbCutoffs;

@@ -1,0 +1,588 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.number;
+
+type Point = { x: Float, y: Float };
+
+type Rectangle = {
+    left: Int,
+    top: Int,
+    right: Int,
+    bottom: Int,
+    alpha: Int
+};
+
+type Segment = {
+    x: Float,
+    y: Float,
+    vx: Float,
+    vy: Float,
+    squared: Float,
+    radius: Float,
+    left: Int,
+    top: Int,
+    right: Int,
+    bottom: Int
+};
+
+enum Shape {
+    Rect(area: Rectangle),
+    Line(segment: Segment),
+    Polygon(points: List<Point>)
+}
+
+fn minimum(a: Int, b: Int) -> Int {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn maximum(a: Int, b: Int) -> Int {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn clamp(value: Int, lower: Int, upper: Int) -> Int {
+    return minimum(maximum(value, lower), upper);
+}
+
+fn low(a: Float, b: Float) -> Float {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn high(a: Float, b: Float) -> Float {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn unit(value: Float) -> Float {
+    return low(high(value, 0.0), 1.0);
+}
+
+/// All geometry comes from validated dimensions <= 4096. Rinzu's numeric
+/// conversion requires an integral value, so use bounded integer searches.
+fn ceiling(value: Float, limit: Int) -> Int {
+    if !(value >= -16384.0 && value <= 16384.0) {
+        throw error(1, "cell geometry is out of range");
+    }
+    if value <= 0.0 {
+        return 0;
+    }
+    if value >= Float(limit) {
+        return limit;
+    }
+    var lower = 0;
+    var upper = limit;
+    while lower < upper {
+        let middle = lower + (upper - lower) / 2;
+        if Float(middle) < value {
+            lower = middle + 1;
+        }
+        else {
+            upper = middle;
+        }
+    }
+    return lower;
+}
+
+fn floor(value: Float, limit: Int) -> Int {
+    if !(value >= -16384.0 && value <= 16384.0) {
+        throw error(1, "cell geometry is out of range");
+    }
+    if value <= 0.0 {
+        return 0;
+    }
+    if value >= Float(limit) {
+        return limit;
+    }
+    var lower = 0;
+    var upper = limit;
+    while lower < upper {
+        let middle = lower + (upper - lower + 1) / 2;
+        if Float(middle) <= value {
+            lower = middle;
+        }
+        else {
+            upper = middle - 1;
+        }
+    }
+    return lower;
+}
+
+fn alpha(value: Float) -> Int {
+    if value <= 0.0 {
+        return 0;
+    }
+    if value >= 255.0 {
+        return 255;
+    }
+    // Fixed byte coverage needs eight decisions, without a loop or repeated
+    // Int-to-Float conversions. Power-of-two subtraction preserves fractions.
+    var remaining = value;
+    var rounded = 0;
+    if remaining >= 127.5 {
+        remaining = remaining - 128.0;
+        rounded = rounded + 128;
+    }
+    if remaining >= 63.5 {
+        remaining = remaining - 64.0;
+        rounded = rounded + 64;
+    }
+    if remaining >= 31.5 {
+        remaining = remaining - 32.0;
+        rounded = rounded + 32;
+    }
+    if remaining >= 15.5 {
+        remaining = remaining - 16.0;
+        rounded = rounded + 16;
+    }
+    if remaining >= 7.5 {
+        remaining = remaining - 8.0;
+        rounded = rounded + 8;
+    }
+    if remaining >= 3.5 {
+        remaining = remaining - 4.0;
+        rounded = rounded + 4;
+    }
+    if remaining >= 1.5 {
+        remaining = remaining - 2.0;
+        rounded = rounded + 2;
+    }
+    if remaining >= 0.5 {
+        rounded = rounded + 1;
+    }
+    return rounded;
+}
+
+fn at<T>(values: List<T>, index: Int) -> T {
+    switch rinzu.list.get(values, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "cell geometry index is out of range");
+        }
+    }
+}
+
+fn repeatBytes(pattern: ByteArray, count: Int) -> ByteArray {
+    var block = pattern;
+    var remaining = count;
+    var parts: List<ByteArray> = [];
+    while remaining > 0 {
+        if remaining % 2 == 1 {
+            parts = rinzu.list.append(parts, block);
+        }
+        remaining = remaining / 2;
+        if remaining > 0 {
+            block = rinzu.bytes.concat(block, block);
+        }
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+fn repeated(value: Int, length: Int) -> ByteArray {
+    return repeatBytes(rinzu.bytes.from([CUInt8(value)]), length);
+}
+
+fn integers(values: List<Int>) -> List<Int> {
+    var sorted: List<Int> = [];
+    for value in values {
+        var next: List<Int> = [];
+        var inserted = false;
+        for current in sorted {
+            if !inserted && value < current {
+                next = rinzu.list.append(next, value);
+                inserted = true;
+            }
+            next = rinzu.list.append(next, current);
+        }
+        if !inserted {
+            next = rinzu.list.append(next, value);
+        }
+        sorted = next;
+    }
+    return sorted;
+}
+
+fn cuts(values: List<Float>) -> List<Float> {
+    var sorted: List<Float> = [];
+    for value in values {
+        var next: List<Float> = [];
+        var inserted = false;
+        for current in sorted {
+            if !inserted && value < current {
+                next = rinzu.list.append(next, value);
+                inserted = true;
+            }
+            next = rinzu.list.append(next, current);
+        }
+        if !inserted {
+            next = rinzu.list.append(next, value);
+        }
+        sorted = next;
+    }
+    return sorted;
+}
+
+class Pixel {
+    value: Int
+}
+
+/// Curved/diagonal masks need mutable coverage for one row, never width*height
+/// pixel objects. No row or drawing command escapes the raster call.
+class Row {
+    private const pixels: List<Pixel>
+
+    fn create(width: Int) -> Row {
+        var pixels: List<Pixel> = [];
+        var x = 0;
+        while x < width {
+            pixels = rinzu.list.append(pixels, Pixel(value: 0));
+            x = x + 1;
+        }
+        return Row(pixels: pixels);
+    }
+
+    fn cover(self: Row, x: Int, value: Int) throws(Error) {
+        let pixel = at(self.pixels, x);
+        if value > pixel.value {
+            pixel.value = value;
+        }
+    }
+
+    fn finish(self: Row, mirrored: Bool) throws(Error) -> ByteArray {
+        var values: List<CUInt8> = [];
+        if mirrored {
+            var index = rinzu.list.length(self.pixels);
+            while index > 0 {
+                index = index - 1;
+                let pixel = at(self.pixels, index);
+                values = rinzu.list.append(values, CUInt8(pixel.value));
+                pixel.value = 0;
+            }
+        }
+        else {
+            for current in self.pixels {
+                values = rinzu.list.append(values, CUInt8(current.value));
+                current.value = 0;
+            }
+        }
+        return rinzu.bytes.from(values);
+    }
+}
+
+fn rectangleRow(width: Int, active: List<Rectangle>) throws(Error) -> ByteArray {
+    var boundaries = [0, width];
+    for rectangle in active {
+        boundaries = rinzu.list.append(boundaries, rectangle.left);
+        boundaries = rinzu.list.append(boundaries, rectangle.right);
+    }
+    let edges = integers(boundaries);
+    var left = 0;
+    var pieces: List<ByteArray> = [];
+    for right in edges {
+        if right > left {
+            var coverage = 0;
+            for rectangle in active {
+                if rectangle.left <= left && rectangle.right >= right {
+                    coverage = maximum(coverage, rectangle.alpha);
+                }
+            }
+            pieces = rinzu.list.append(pieces, repeated(coverage, right - left));
+            left = right;
+        }
+    }
+    return rinzu.bytes.concatAll(pieces);
+}
+
+fn paintLine(row: Row, y: Int, line: Segment) throws(Error) {
+    if y < line.top || y >= line.bottom {
+        return;
+    }
+    let end = line.right;
+    let originX = line.x;
+    let originY = line.y;
+    let vx = line.vx;
+    let vy = line.vy;
+    let squared = line.squared;
+    let radius = line.radius;
+    let py = Float(y) + 0.5;
+    let relativeY = py - originY;
+    var x = line.left;
+    while x < end {
+        let px = Float(x) + 0.5;
+        var t = 0.0;
+        if squared != 0.0 {
+            t = unit(((px - originX) * vx + relativeY * vy) / squared);
+        }
+        let dx = px - (originX + t * vx);
+        let dy = py - (originY + t * vy);
+        let coverage = alpha((radius + 0.5 - rinzu.number.sqrt(dx * dx + dy * dy)) * 255.0);
+        if coverage > 0 {
+            row.cover(x, coverage);
+        }
+        x = x + 1;
+    }
+}
+
+fn paintPolygon(row: Row, width: Int, y: Int, points: List<Point>) throws(Error) {
+    let sample = Float(y) + 0.5;
+    var crossings: List<Float> = [];
+    let count = rinzu.list.length(points);
+    var edge = 0;
+    while edge < count {
+        let a = at(points, edge);
+        let b = at(points, (edge + 1) % count);
+        let ay = a.y;
+        let by = b.y;
+        if (ay <= sample && sample < by) || (by <= sample && sample < ay) {
+            let ax = a.x;
+            let bx = b.x;
+            let t = (sample - ay) / (by - ay);
+            crossings = rinzu.list.append(crossings, ax + t * (bx - ax));
+        }
+        edge = edge + 1;
+    }
+    let sorted = cuts(crossings);
+    var index = 1;
+    while index < rinzu.list.length(sorted) {
+        let left = at(sorted, index - 1);
+        let right = at(sorted, index);
+        var x = floor(left, width);
+        let end = ceiling(right, width);
+        while x < end {
+            let coverage = alpha(unit(low(right, Float(x) + 1.0) - high(left, Float(x))) * 255.0);
+            if coverage > 0 {
+                row.cover(x, coverage);
+            }
+            x = x + 1;
+        }
+        index = index + 2;
+    }
+}
+
+class Canvas {
+    const width: Int,
+    const height: Int,
+    const thickness: Int,
+    private shapes: List<Shape>,
+    private rectangles: List<Rectangle>,
+    private rectangleOnly: Bool,
+    private mirrored: Bool
+
+    fn create(width: Int, height: Int, thickness: Int) -> Canvas {
+        return Canvas(
+            width: width,
+            height: height,
+            thickness: thickness,
+            shapes: [],
+            rectangles: [],
+            rectangleOnly: true,
+            mirrored: false
+        );
+    }
+
+    fn rect(self: Canvas, left: Int, top: Int, right: Int, bottom: Int, coverage: Int) throws(Error) {
+        let area: Rectangle = {
+            left = clamp(left, 0, self.width),
+            top = clamp(top, 0, self.height),
+            right = clamp(right, 0, self.width),
+            bottom = clamp(bottom, 0, self.height),
+            alpha = coverage
+        };
+        if area.left < area.right && area.top < area.bottom && coverage > 0 {
+            self.shapes = rinzu.list.append(self.shapes, Shape.Rect(area: area));
+            self.rectangles = rinzu.list.append(self.rectangles, area);
+        }
+    }
+
+    fn line(self: Canvas, x0: Float, y0: Float, x1: Float, y1: Float, thickness: Float) throws(Error) {
+        let radius = thickness / 2.0;
+        let vx = x1 - x0;
+        let vy = y1 - y0;
+        let segment: Segment = {
+            x = x0,
+            y = y0,
+            vx = vx,
+            vy = vy,
+            squared = vx * vx + vy * vy,
+            radius = radius,
+            left = floor(low(x0, x1) - radius - 1.0, self.width),
+            top = floor(low(y0, y1) - radius - 1.0, self.height),
+            right = ceiling(high(x0, x1) + radius + 1.0, self.width),
+            bottom = ceiling(high(y0, y1) + radius + 1.0, self.height)
+        };
+        self.shapes = rinzu.list.append(self.shapes, Shape.Line(segment: segment));
+        self.rectangleOnly = false;
+    }
+
+    fn polyline(self: Canvas, points: List<Point>) throws(Error) {
+        var index = 1;
+        while index < rinzu.list.length(points) {
+            let previous = at(points, index - 1);
+            let point = at(points, index);
+            self.line(previous.x, previous.y, point.x, point.y, Float(self.thickness));
+            index = index + 1;
+        }
+    }
+
+    fn polygon(self: Canvas, points: List<Point>) throws(Error) {
+        self.shapes = rinzu.list.append(self.shapes, Shape.Polygon(points: points));
+        self.rectangleOnly = false;
+    }
+
+    fn flip(self: Canvas) {
+        self.mirrored = !self.mirrored;
+    }
+
+    private fn rectanglesBytes(self: Canvas) throws(Error) -> ByteArray {
+        if rinzu.list.length(self.rectangles) == 0 {
+            return repeated(0, self.width * self.height);
+        }
+        var rectangles = self.rectangles;
+        if self.mirrored {
+            var flipped: List<Rectangle> = [];
+            for original in rectangles {
+                flipped = rinzu.list.append(
+                    flipped,
+                    {
+                        left = self.width - original.right,
+                        top = original.top,
+                        right = self.width - original.left,
+                        bottom = original.bottom,
+                        alpha = original.alpha
+                    }
+                );
+            }
+            rectangles = flipped;
+        }
+        var rows: List<ByteArray> = [];
+        var y = 0;
+        while y < self.height {
+            var active: List<Rectangle> = [];
+            var end = self.height;
+            for rectangle in rectangles {
+                if rectangle.top > y {
+                    end = minimum(end, rectangle.top);
+                }
+                if rectangle.bottom > y {
+                    end = minimum(end, rectangle.bottom);
+                }
+                if rectangle.top <= y && y < rectangle.bottom {
+                    active = rinzu.list.append(active, rectangle);
+                }
+            }
+            let bytes = rectangleRow(self.width, active);
+            // The active set can change only at a rectangle edge. Generate
+            // one immutable row for the entire band instead of rebuilding
+            // and comparing a list of rectangles at every pixel row.
+            while y < end {
+                rows = rinzu.list.append(rows, bytes);
+                y = y + 1;
+            }
+        }
+        return rinzu.bytes.concatAll(rows);
+    }
+
+    fn bytes(self: Canvas) throws(Error) -> ByteArray {
+        if self.rectangleOnly {
+            return self.rectanglesBytes();
+        }
+        let row = Row.create(self.width);
+        var rows: List<ByteArray> = [];
+        var y = 0;
+        while y < self.height {
+            for shape in self.shapes {
+                switch shape {
+                    case Shape.Rect(area): {
+                        if area.top <= y && y < area.bottom {
+                            var x = area.left;
+                            while x < area.right {
+                                row.cover(x, area.alpha);
+                                x = x + 1;
+                            }
+                        }
+                    }
+                    case Shape.Line(segment): {
+                        paintLine(row, y, segment);
+                    }
+                    case Shape.Polygon(points): {
+                        paintPolygon(row, self.width, y, points);
+                    }
+                }
+            }
+            rows = rinzu.list.append(rows, row.finish(self.mirrored));
+            y = y + 1;
+        }
+        return rinzu.bytes.concatAll(rows);
+    }
+}
+
+fn cubic(a: Point, b: Point, c: Point, d: Point, t: Float) -> Point {
+    let v = 1.0 - t;
+    return {
+        x = v * v * v * a.x + 3.0 * v * v * t * b.x + 3.0 * v * t * t * c.x + t * t * t * d.x,
+        y = v * v * v * a.y + 3.0 * v * v * t * b.y + 3.0 * v * t * t * c.y + t * t * t * d.y
+    };
+}
+
+// Keep the working canvas inside this package's implementation. Module
+// functions let consumers load the SDK without exporting its mutable owner.
+fn create(width: Int, height: Int, thickness: Int) -> Canvas {
+    return Canvas.create(width, height, thickness);
+}
+
+fn rect(canvas: Canvas, left: Int, top: Int, right: Int, bottom: Int, coverage: Int) throws(Error) {
+    canvas.rect(left, top, right, bottom, coverage);
+}
+
+fn line(canvas: Canvas, x0: Float, y0: Float, x1: Float, y1: Float, thickness: Float) throws(Error) {
+    canvas.line(x0, y0, x1, y1, thickness);
+}
+
+fn polyline(canvas: Canvas, points: List<Point>) throws(Error) {
+    canvas.polyline(points);
+}
+
+fn polygon(canvas: Canvas, points: List<Point>) throws(Error) {
+    canvas.polygon(points);
+}
+
+fn flip(canvas: Canvas) {
+    canvas.flip();
+}
+
+fn bytes(canvas: Canvas) throws(Error) -> ByteArray {
+    return canvas.bytes();
+}
+
+export Canvas;
+export Point;
+export minimum;
+export maximum;
+export clamp;
+export low;
+export high;
+export at;
+export cubic;
+export create;
+export rect;
+export line;
+export polyline;
+export polygon;
+export flip;
+export bytes;
+export repeated;
+export repeatBytes;
+export alpha;
+export ceiling;
+export floor;

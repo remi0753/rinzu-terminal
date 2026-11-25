@@ -1,8 +1,0 @@
-[package]
-name = "rinzu_terminal.input_protocols"
-kind = "sdk"
-language = "0.5"
-entry = "src/input.rinzu"
-
-[dependencies]
-"rinzu_terminal.vt" = { path = "../vt" }

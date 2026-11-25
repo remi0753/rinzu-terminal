@@ -1,0 +1,107 @@
+import "../../../src/desktop/font-style.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import rinzu.testing;
+
+fn fontStyleCoverageSlantBoldAndBaseline() throws(Error) {
+    let source = rinzu.bytes.from(b"\xff\x00\x00\x80\x40\xff");
+    let bold = subject.plan(2, 3, 2, 1, 1.0);
+    rinzu.testing.assertTrue(
+        bold.width == 3 && bold.left == 0 && bold.bold == 1,
+        "one logical pixel of bold preserves the baseline and expands the right edge"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.raster(bold, source),
+        rinzu.bytes.from(b"\xff\xff\x00\x00\x80\x80\x40\xff\xff"),
+        "horizontal max coverage preserves antialiasing and does not cross rows"
+    );
+    let column = rinzu.bytes.from(b"\x0a\x14\x1e\x28\x32\x3c");
+    let italic = subject.plan(1, 6, 3, 2, 1.0);
+    rinzu.testing.assertTrue(
+        italic.left == -1 && italic.width == 3 && italic.height == 6,
+        "italic retains all ascender and descender ink around the baseline"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.raster(italic, column),
+        rinzu.bytes.from(b"\x00\x00\x0a\x00\x14\x00\x00\x1e\x00\x00\x28\x00\x00\x32\x00\x3c\x00\x00"),
+        "signed slant ties are symmetric and coverage is copied exactly"
+    );
+    let both = subject.plan(1, 6, 3, 3, 1.0);
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.raster(both, column),
+        rinzu.bytes.from(
+            b"\x00\x00\x0a\x0a\x00\x14\x14\x00\x00\x1e\x1e\x00\x00\x28\x28\x00\x00\x32\x32\x00\x3c\x3c\x00\x00"
+        ),
+        "combined styles retain the same baseline without clipping"
+    );
+    let retina = subject.plan(2, 3, 2, 1, 2.0);
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.raster(retina, source),
+        rinzu.bytes.from(b"\xff\xff\xff\x00\x00\x80\x80\x80\x40\xff\xff\xff"),
+        "2x bold uses two device pixels while preserving original coverage"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.raster(subject.plan(2, 3, 2, 0, 1.0), source),
+        source,
+        "real styles retain unmodified source pixels"
+    );
+}
+
+fn fontStyleLimitsAndOwnedOutput() throws(Error) {
+    let badCases: List<
+        {
+            width: Int,
+            height: Int,
+            flags: Int
+        }
+    > = [
+        {
+            width = 4096,
+            height = 1,
+            flags = 1
+        },
+        {
+            width = 4096,
+            height = 4096,
+            flags = 0
+        },
+        {
+            width = 0,
+            height = 1,
+            flags = 0
+        }
+    ];
+    for invalid in badCases {
+        var rejected = false;
+        try {
+            let ignored = subject.plan(invalid.width, invalid.height, 0, invalid.flags, 1.0);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid or oversized synthesis is rejected before allocation");
+    }
+    let value = subject.plan(1, 1, 0, 3, 4.0);
+    let input = rinzu.bytes.from(b"\x80");
+    let owned = subject.raster(value, input);
+    rinzu.testing.assertTrue(
+        value.bold == 4 && rinzu.bytes.length(owned) == value.width,
+        "maximum backing scale has a bounded four-pixel bold kernel"
+    );
+    rinzu.testing.assertEqual<ByteArray>(input, rinzu.bytes.from(b"\x80"), "synthesis never mutates the source");
+    var wrongLength = false;
+    try {
+        let discarded = subject.raster(value, rinzu.bytes.from(b""));
+    }
+    catch [problem: Error, ...rest] {
+        wrongLength = true;
+    }
+    rinzu.testing.assertTrue(wrongLength, "incorrect source lengths are rejected");
+}
+
+fn main() {
+    rinzu.testing.runCase("font style coverage slant bold and baseline", fontStyleCoverageSlantBoldAndBaseline);
+    rinzu.testing.runCase("font style limits and owned output", fontStyleLimitsAndOwnedOutput);
+}

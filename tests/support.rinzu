@@ -1,0 +1,73 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.process;
+import rinzu.testing;
+import "../src/shell-integration/shell.rinzu" as shell;
+
+fn resourceRoot() -> String {
+    return rinzu.process.setting("RINZU_TERMINAL_RESOURCE_ROOT", rinzu.process.setting("PWD", "."));
+}
+
+fn temporaryRoot() -> String {
+    return rinzu.process.setting("RINZU_TEST_TMP", rinzu.process.setting("TMPDIR", "/private/tmp"));
+}
+
+async fn command(executable: String, arguments: List<String>, home: String) throws(Error) -> String {
+    let result = await shell.command(executable, arguments, home);
+    rinzu.testing.assertEqual<Int>(result.status, 0, f"fixture command {executable}: {result.output}");
+    return result.output;
+}
+
+class Scratch {
+    const path: String,
+    private const parent: String,
+
+    async fn create() throws(Error) -> Scratch {
+        let parent = temporaryRoot();
+        let path = f"{parent}/rinzu-terminal-test-{rinzu.process.identifier()}-{rinzu.io.monotonicMillis()}";
+        let created = await command("/bin/mkdir", ["-m", "700", path], parent);
+        return Scratch(path: path, parent: parent);
+    }
+
+    async fn close(self: Scratch) throws(Error) {
+        let removed = await command("/bin/rm", ["-rf", "--", self.path], self.parent);
+    }
+}
+
+async fn snapshot(label: String, data: ByteArray, expectedBytes: Int) throws(Error) {
+    let count = rinzu.bytes.length(data);
+    rinzu.testing.assertEqual<Int>(count, expectedBytes, label);
+    let directory = rinzu.process.setting("RINZU_TERMINAL_TEST_SNAPSHOT_DIR", "");
+    if directory == "" {
+        return;
+    }
+    let file = await rinzu.io.openWrite(f"{directory}/{label}.capture");
+    try {
+        var start = 0;
+        while start < count {
+            var end = start + 65536;
+            if end > count {
+                end = count;
+            }
+            switch rinzu.bytes.slice(data, start, end) {
+                case Option.Some(bytes): {
+                    let written = await rinzu.io.writeAll(file, bytes);
+                    rinzu.testing.assertEqual<Int>(written, end - start, label);
+                }
+                case Option.None: {
+                    panic("invalid snapshot slice");
+                }
+            }
+            start = end;
+        }
+    }
+    finally {
+        let closed = await rinzu.io.close(file);
+    }
+}
+
+export resourceRoot;
+export temporaryRoot;
+export command;
+export Scratch;
+export snapshot;

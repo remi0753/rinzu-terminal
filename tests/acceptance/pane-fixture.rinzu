@@ -1,0 +1,120 @@
+import "../support.rinzu" as support;
+import "../../src/desktop/desktop.rinzu" as desktop;
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.string;
+import rinzu.testing as testing;
+import rinzu.timer;
+import rinzu_terminal.desktop_test as nativeProbe;
+import rinzu_terminal.pty as pty;
+
+async fn boot(pane: desktop.Pane) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while !pane.ready || nativeProbe.focused() != 1 {
+        testing.assertTrue(
+            !pane.ended && rinzu.io.monotonicMillis() < deadline,
+            "shell and surface did not become ready"
+        );
+        await rinzu.timer.sleep(5);
+    }
+    testing.assertEqual<Int>(nativeProbe.inputSource(0), 0, "ASCII input source for fixture commands");
+    let command = "PS1='RZ> '; unset HISTFILE; bindkey '^[[3~' delete-char; printf 'PH3:%s\\n' READY\r";
+    pane.submit(rinzu.string.encodeUtf8(command));
+}
+
+async fn usePane(app: macos.UiApplication, home: String, body: fn (desktop.Pane) throws(Error) -> Future<Unit>) throws(
+    Error
+) {
+    let asset = await desktop.title(app.session, support.resourceRoot());
+    testing.assertEqual<String>(asset, "Rinzu Terminal", "terminal title resource");
+    let width = Float(desktop.windowWidth);
+    let height = Float(desktop.windowHeight);
+    let size = desktop.terminalSize(width, height);
+    let spec = pty.LaunchSpec(
+        executable: "/bin/zsh",
+        arguments: ["-d", "-f", "-i"],
+        environment: [
+            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "ZDOTDIR", value: home),
+            pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin"),
+            pty.EnvEntry(name: "TERM", value: "vt100"),
+            pty.EnvEntry(name: "LANG", value: "en_US.UTF-8")
+        ],
+        cwd: home,
+        login: false,
+        rows: size.rows,
+        columns: size.columns
+    );
+    await desktop.withPane(
+        app,
+        spec,
+        width,
+        height,
+        async fn (pane: desktop.Pane) {
+            let startup = pane.frame();
+            testing.assertTrue(
+                startup.columns > 0 && rinzu.list.length(startup.rows) > 0,
+                "valid frame before shell startup"
+            );
+            pane.redraw();
+            let started = pane.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        await body(pane);
+                    }
+                    catch problems {
+                        pane.stop();
+                        rethrow problems;
+                    }
+                }
+            );
+            await pane.dispatch();
+            testing.assertTrue(!pane.ready && pane.queuedBytes() == 0, "close stops input");
+            pane.submit(rinzu.bytes.from(b"late input"));
+            testing.assertEqual<Int>(pane.queuedBytes(), 0, "a closed pane rejects late input");
+        }
+    );
+}
+
+async fn run(home: String, body: fn (desktop.Pane) throws(Error) -> Future<Unit>) throws(Error) {
+    let ran = await macos.application(
+        "Rinzu Terminal Acceptance",
+        Float(desktop.windowWidth),
+        Float(desktop.windowHeight),
+        async fn (app: macos.UiApplication) {
+            try {
+                await usePane(app, home, body);
+            }
+            finally {
+                let restored = nativeProbe.inputSource(3);
+            }
+        }
+    );
+    let resources = macos.statistics();
+    let transport = pty.resources();
+    testing.assertTrue(
+        resources.sessions == 0
+            && resources.windows == 0
+            && resources.views == 0
+            && resources.devices == 0
+            && resources.commands == 0
+            && resources.bufferBytes == 0
+            && resources.textures == 0
+            && resources.fonts == 0
+            && resources.textLayouts == 0
+            && resources.frameClocks == 0
+            && resources.frameTimers == 0
+            && resources.frameWaiters == 0
+            && transport.sessions == 0
+            && transport.descriptors == 0
+            && transport.children == 0
+            && transport.reactors == 0
+            && transport.waits == 0,
+        "desktop and PTY resources retired"
+    );
+}
+
+export boot;
+export run;

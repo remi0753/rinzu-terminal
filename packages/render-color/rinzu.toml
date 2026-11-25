@@ -1,5 +1,0 @@
-[package]
-name = "rinzu_terminal.render_color"
-kind = "sdk"
-language = "0.5"
-entry = "src/color.rinzu"

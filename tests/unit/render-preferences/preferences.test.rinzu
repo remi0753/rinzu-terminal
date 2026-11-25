@@ -1,0 +1,81 @@
+import "../../../src/render-preferences/preferences.rinzu" as subject;
+import "../../../src/render-color/color.rinzu" as color;
+import rinzu.testing;
+
+fn accessibleFillsEdgesAndBellMatchLinearReferencePolicy() {
+    let normal = subject.standard();
+    let high: subject.Preferences = { ...normal, increaseContrast = true };
+    let distinct: subject.Preferences = {
+        ...normal,
+        differentiateWithoutColor = true
+    };
+    rinzu.testing.assertEqual<Int>(subject.selection(normal, 0x203040), 0x346299, "ordinary selection");
+    rinzu.testing.assertEqual<Int>(subject.search(normal, 0x203040, false), 0x947a41, "ordinary search");
+    rinzu.testing.assertEqual<Int>(subject.search(normal, 0x203040, true), 0xc27c2b, "ordinary selected search");
+    rinzu.testing.assertEqual<Int>(subject.selection(high, 0x203040), 0xa1a3a5, "high contrast white 88/255 selection");
+    rinzu.testing.assertEqual<Int>(
+        subject.search(high, 0x203040, false),
+        0x9a9c9f,
+        "high contrast white 80/255 search"
+    );
+    rinzu.testing.assertEqual<Int>(
+        subject.search(high, 0x203040, true),
+        0xc2c3c5,
+        "high contrast white 136/255 selected search"
+    );
+    rinzu.testing.assertTrue(
+        !subject.selectionEdges(normal) && subject.selectionEdges(high) && subject.selectionEdges(distinct),
+        "non-color selection edges"
+    );
+    rinzu.testing.assertTrue(
+        subject.bellOpacity(normal) == 48 && subject.bellOpacity(high) == 88,
+        "transient contrast bell opacity"
+    );
+    rinzu.testing.assertEqual<Int>(
+        subject.selection(distinct, 0x203040),
+        subject.selection(normal, 0x203040),
+        "non-color edges preserve configured color fills"
+    );
+}
+
+fn snapshotCoalescingFontAcknowledgmentAndLateClose() {
+    let projection = subject.Projection.create();
+    let initial = projection.offer(0, 0, subject.standard());
+    rinzu.testing.assertTrue(initial && !projection.needsFonts(), "initial owned preference snapshot");
+    let changed = projection.offer(2, 1, subject.standard());
+    rinzu.testing.assertTrue(changed && projection.needsFonts(), "font event requires adoption");
+    let adopted = projection.acknowledgeFonts(1);
+    let newer = projection.offer(4, 3, subject.standard());
+    let oldAdoption = projection.acknowledgeFonts(2);
+    rinzu.testing.assertTrue(projection.needsFonts(), "an older successful load cannot acknowledge a newer catalog");
+    let stale = projection.offer(3, 1, subject.standard());
+    rinzu.testing.assertTrue(!stale && projection.fonts() == 3, "late snapshots cannot move generations backward");
+    let reduced: subject.Preferences = {
+        ...subject.standard(),
+        reduceMotion = true
+    };
+    let sameGeneration = projection.offer(4, 3, reduced);
+    rinzu.testing.assertTrue(sameGeneration, "current preferences can update before their OS notification drains");
+    let pending = projection.needsFonts();
+    rinzu.testing.assertTrue(pending, "failed adoption leaves the observed font generation pending");
+    let settled = projection.acknowledgeFonts(3);
+    rinzu.testing.assertTrue(!projection.needsFonts(), "latest successful load settles pending work");
+    projection.close();
+    let late = projection.offer(5, 4, subject.standard());
+    let lateAdoption = projection.acknowledgeFonts(3);
+    rinzu.testing.assertTrue(
+        !late && !lateAdoption && !projection.needsFonts(),
+        "close rejects late observations and adoptions"
+    );
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "accessible fills edges and bell match linear reference policy",
+        accessibleFillsEdgesAndBellMatchLinearReferencePolicy
+    );
+    rinzu.testing.runCase(
+        "snapshot coalescing font acknowledgment and late close",
+        snapshotCoalescingFontAcknowledgmentAndLateClose
+    );
+}

@@ -1,0 +1,104 @@
+import "../../../src/desktop/presentation.rinzu" as subject;
+import rinzu.list;
+import "../../../src/terminal-session/session.rinzu" as terminal;
+import "../../../src/vt/vt.rinzu" as vt;
+import rinzu.bytes;
+import "../../../src/vt/support.rinzu" as util;
+import rinzu.testing;
+
+fn presentationDamageAndSynchronizedTimeout() {
+    let core = vt.Terminal.create(2, 8);
+    try {
+        let state = subject.Presentation.create();
+        rinzu.testing.assertTrue(state.offer(core.frame(), 10), "initial frame is published");
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 20), "unchanged frame is suppressed");
+        core.feed(rinzu.bytes.from(b"\x1b[31m"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 30), "SGR metadata without painted cells does not redraw");
+        core.feed(rinzu.bytes.from(b"\x1b[?2026hA"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 40) && state.waiting(), "synchronized output is held");
+        core.feed(rinzu.bytes.from(b"B"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 1039), "new output does not extend the first deadline");
+        rinzu.testing.assertTrue(
+            state.flush(1040) && !state.waiting(),
+            "stalled synchronized output is released at its deadline"
+        );
+        core.feed(rinzu.bytes.from(b"C"));
+        rinzu.testing.assertTrue(
+            state.offer(core.frame(), 1041),
+            "expired synchronization cannot repeatedly stall the renderer"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+        rinzu.testing.assertTrue(
+            !state.offer(core.frame(), 1042),
+            "ending synchronization without a paint change does not redraw"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?2026hD"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 1100), "the next synchronization interval is independent");
+        core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+        rinzu.testing.assertTrue(state.offer(core.frame(), 1101), "reset publishes the complete latest frame");
+        core.feed(rinzu.bytes.from(b"\x1b[1D"));
+        rinzu.testing.assertTrue(state.offer(core.frame(), 1102), "cursor-only movement redraws");
+        core.feed(rinzu.bytes.from(b"\x07"));
+        rinzu.testing.assertTrue(state.offer(core.frame(), 1102), "bell-only output is presentation damage");
+        core.feed(rinzu.bytes.from(b"\x1b]4;1;#00ff00\x07"));
+        rinzu.testing.assertTrue(
+            state.offer(core.frame(), 1103),
+            "palette generation invalidates unchanged row revisions"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?2026hE"));
+        rinzu.testing.assertTrue(!state.offer(core.frame(), 1200) && state.waiting(), "next output is held");
+        rinzu.testing.assertTrue(
+            state.reveal(core.frame()) && !state.waiting(),
+            "explicit navigation publishes the visible snapshot"
+        );
+        core.feed(rinzu.bytes.from(b"F"));
+        rinzu.testing.assertTrue(state.offer(core.frame(), 1201), "navigation releases the remainder of this hold");
+        state.close();
+        rinzu.testing.assertTrue(
+            state.frame() == Option<terminal.Frame>.None() && !state.waiting(),
+            "closing releases retained frames"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn synchronizedRestartInOneReadPublishesTheCompletedFrame() {
+    let core = vt.Terminal.create(2, 8);
+    try {
+        let state = subject.Presentation.create();
+        let initial = state.offer(core.frame(), 10);
+        core.feed(rinzu.bytes.from(b"\x1b[?2026hA"));
+        let held = state.offerWithBase(core.frame(), core.takeSynchronizedBase(), 20);
+        let expired = state.flush(1020);
+        core.feed(rinzu.bytes.from(b"B"));
+        let finished = core.frame();
+        core.feed(rinzu.bytes.from(b"\x1b[?2026l\x1b[?2026hC"));
+        let changed = state.offerWithBase(core.frame(), core.takeSynchronizedBase(), 1030);
+        rinzu.testing.assertTrue(initial && !held && expired && changed && state.waiting(), "a new hold starts");
+        switch state.frame() {
+            case Option.Some(frame): {
+                rinzu.testing.assertTrue(
+                    subject.same(frame, finished),
+                    "the intervening frame is displayed during the hold"
+                );
+            }
+            case Option.None: {
+                panic("completed frame is missing");
+            }
+        }
+        rinzu.testing.assertEqual<Int>(state.nextDeadline(), 2030, "a new hold receives its own deadline");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("presentation damage and synchronized timeout", presentationDamageAndSynchronizedTimeout);
+    rinzu.testing.runCase(
+        "synchronized restart in one read publishes the completed frame",
+        synchronizedRestartInOneReadPublishesTheCompletedFrame
+    );
+}

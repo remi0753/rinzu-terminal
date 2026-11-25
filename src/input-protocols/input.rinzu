@@ -1,0 +1,1008 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.map;
+import rinzu.number;
+import rinzu.string;
+import "../vt/vt.rinzu" as vt;
+import "../vt/unicode.rinzu" as unicode;
+import "../vt/support.rinzu" as util;
+
+type Modes = vt.InputModes;
+
+type Key = {
+    code: Int,
+    text: String,
+    unmodified: String,
+    source: String,
+    modifiers: Int,
+    repeated: Bool,
+    released: Bool
+};
+
+fn standard() -> Modes {
+    return {
+        generation = 1,
+        applicationCursor = false,
+        keypad = false,
+        kitty = 0,
+        modifyOtherKeys = 0,
+        focus = false,
+        mouse = 0,
+        mouseEncoding = 0,
+        bracketedPaste = false,
+        alternate = false
+    };
+}
+
+fn scalars(text: String) -> List<Int> {
+    let data = rinzu.string.encodeUtf8(text);
+    let decoder = unicode.Decoder.create();
+    var result: List<Int> = [];
+    var index = 0;
+    while index < rinzu.bytes.length(data) {
+        let value = decoder.add(util.byte(data, index));
+        if value >= 0 {
+            result = rinzu.list.append(result, value);
+        }
+        index = index + 1;
+    }
+    return result;
+}
+
+let ansi: Map<Int, Int> = {
+    0:
+        97,
+    1:
+        115,
+    2:
+        100,
+    3:
+        102,
+    4:
+        104,
+    5:
+        103,
+    6:
+        122,
+    7:
+        120,
+    8:
+        99,
+    9:
+        118,
+    11:
+        98,
+    12:
+        113,
+    13:
+        119,
+    14:
+        101,
+    15:
+        114,
+    16:
+        121,
+    17:
+        116,
+    18:
+        49,
+    19:
+        50,
+    20:
+        51,
+    21:
+        52,
+    22:
+        54,
+    23:
+        53,
+    24:
+        61,
+    25:
+        57,
+    26:
+        55,
+    27:
+        45,
+    28:
+        56,
+    29:
+        48,
+    30:
+        93,
+    31:
+        111,
+    32:
+        117,
+    33:
+        91,
+    34:
+        105,
+    35:
+        112,
+    37:
+        108,
+    38:
+        106,
+    39:
+        39,
+    40:
+        107,
+    41:
+        59,
+    42:
+        92,
+    43:
+        44,
+    44:
+        47,
+    45:
+        110,
+    46:
+        109,
+    47:
+        46,
+    49:
+        32,
+    50:
+        96,
+    93:
+        92,
+    94:
+        95
+};
+
+let letterKeys: Map<Int, String> = {
+    123: "D", 124: "C", 125: "B", 126: "A", 115: "H", 119: "F", 122: "P", 120: "Q", 99: "R", 118: "S"
+};
+
+let tildeKeys: Map<Int, Int> = {
+    114:
+        2,
+    117:
+        3,
+    116:
+        5,
+    121:
+        6,
+    96:
+        15,
+    97:
+        17,
+    98:
+        18,
+    100:
+        19,
+    101:
+        20,
+    109:
+        21,
+    103:
+        23,
+    111:
+        24,
+    105:
+        25,
+    107:
+        26,
+    113:
+        28,
+    106:
+        29,
+    64:
+        31,
+    79:
+        32,
+    80:
+        33,
+    90:
+        34
+};
+
+let additionalFunctions: Map<Int, Int> = {
+    105: 57376, 107: 57377, 113: 57378, 106: 57379, 64: 57380, 79: 57381, 80: 57382, 90: 57383
+};
+
+let keypadCodes: Map<Int, Int> = {
+    82:
+        57399,
+    83:
+        57400,
+    84:
+        57401,
+    85:
+        57402,
+    86:
+        57403,
+    87:
+        57404,
+    88:
+        57405,
+    89:
+        57406,
+    91:
+        57407,
+    92:
+        57408,
+    65:
+        57409,
+    75:
+        57410,
+    67:
+        57411,
+    78:
+        57412,
+    69:
+        57413,
+    76:
+        57414,
+    81:
+        57415,
+    95:
+        57416
+};
+
+let modifierCodes: Map<Int, Int> = {
+    56: 57441, 59: 57442, 58: 57443, 55: 57444, 60: 57447, 62: 57448, 61: 57449, 54: 57450, 57: 57358
+};
+
+fn modifiers(flags: Int, locks: Bool) -> Int {
+    var result = 1;
+    if util.has(flags, 0x20000) {
+        result = result + 1;
+    }
+    if util.has(flags, 0x80000) {
+        result = result + 2;
+    }
+    if util.has(flags, 0x40000) {
+        result = result + 4;
+    }
+    if util.has(flags, 0x100000) {
+        result = result + 8;
+    }
+    if locks && util.has(flags, 0x10000) {
+        result = result + 64;
+    }
+    return result;
+}
+
+fn logical(key: Key) -> Int {
+    let values = scalars(key.unmodified);
+    if rinzu.list.length(values) == 1 {
+        var value = util.get(values, 0);
+        if util.between(value, 65, 90) {
+            value = value + 32;
+        }
+        if value >= 32 && !util.between(value, 0xf700, 0xf8ff) {
+            return value;
+        }
+    }
+    switch rinzu.map.get(ansi, key.code) {
+        case Option.Some(physical): {
+            return physical;
+        }
+        case Option.None: {}
+    }
+    let actual = scalars(key.text);
+    if rinzu.list.length(actual) == 1 {
+        let scalar = util.get(actual, 0);
+        if scalar >= 32 && !util.between(scalar, 0xf700, 0xf8ff) {
+            return scalar;
+        }
+    }
+    return -1;
+}
+
+fn ctrl(value: Int) -> Int {
+    if util.between(value, 97, 122) {
+        return value - 96;
+    }
+    if value == 32 || value == 50 || value == 64 {
+        return 0;
+    }
+    if value == 51 || value == 91 {
+        return 27;
+    }
+    if value == 52 || value == 92 {
+        return 28;
+    }
+    if value == 53 || value == 93 {
+        return 29;
+    }
+    if value == 54 || value == 94 || value == 126 {
+        return 30;
+    }
+    if value == 55 || value == 47 || value == 95 {
+        return 31;
+    }
+    if value == 56 || value == 63 {
+        return 127;
+    }
+    return value;
+}
+
+fn encode(key: Key, mode: Modes) -> ByteArray {
+    if key.code < 0
+        || key.code > 65535
+        || key.modifiers < 0
+        || mode.kitty < 0
+        || mode.kitty > 31
+        || mode.modifyOtherKeys < 0
+        || mode.modifyOtherKeys > 3
+        || rinzu.string.utf8ByteLength(key.text) > 256
+        || rinzu.string.utf8ByteLength(key.unmodified) > 256 {
+        throw error(1, "invalid keyboard protocol event");
+    }
+    let all = util.has(mode.kitty, 8);
+    let events = util.has(mode.kitty, 2);
+    let disambiguate = util.has(mode.kitty, 1) || all;
+    let enhanced = disambiguate || events;
+    let modifier = modifiers(key.modifiers, all);
+    var parameter = f"{modifier}";
+    if events {
+        if key.released {
+            parameter = f"{parameter}:3";
+        }
+        else if key.repeated {
+            parameter = f"{parameter}:2";
+        }
+    }
+    if key.released && !events {
+        return rinzu.bytes.from(b"");
+    }
+    var number = logical(key);
+    var final = "u";
+    var functional = false;
+    if key.code == 36 || key.code == 76 {
+        number = 13;
+        functional = true;
+    }
+    if key.code == 48 {
+        number = 9;
+        functional = true;
+    }
+    if key.code == 51 {
+        number = 127;
+        functional = true;
+    }
+    if key.code == 53 {
+        number = 27;
+        functional = true;
+    }
+    switch rinzu.map.get(keypadCodes, key.code) {
+        case Option.Some(value): {
+            if disambiguate {
+                number = value;
+                functional = true;
+            }
+            else if mode.keypad {
+                if key.released {
+                    return rinzu.bytes.from(b"");
+                }
+                let finals: Map<Int, String> = {
+                    82:
+                        "p",
+                    83:
+                        "q",
+                    84:
+                        "r",
+                    85:
+                        "s",
+                    86:
+                        "t",
+                    87:
+                        "u",
+                    88:
+                        "v",
+                    89:
+                        "w",
+                    91:
+                        "x",
+                    92:
+                        "y",
+                    65:
+                        "n",
+                    75:
+                        "o",
+                    67:
+                        "j",
+                    78:
+                        "m",
+                    69:
+                        "k",
+                    76:
+                        "M",
+                    81:
+                        "X",
+                    95:
+                        "l"
+                };
+                switch rinzu.map.get(finals, key.code) {
+                    case Option.Some(keypadFinal): {
+                        return rinzu.string.encodeUtf8(f"\u{1b}O{keypadFinal}");
+                    }
+                    case Option.None: {}
+                }
+            }
+        }
+        case Option.None: {}
+    }
+    switch rinzu.map.get(modifierCodes, key.code) {
+        case Option.Some(value): {
+            if !all {
+                return rinzu.bytes.from(b"");
+            }
+            number = value;
+            functional = true;
+        }
+        case Option.None: {}
+    }
+    switch rinzu.map.get(letterKeys, key.code) {
+        case Option.Some(value): {
+            functional = true;
+            final = value;
+            number = 1;
+            if enhanced && key.code == 99 {
+                final = "~";
+                number = 13;
+            }
+            if !enhanced && modifier == 1 {
+                if key.code == 122 || key.code == 120 || key.code == 99 || key.code == 118 || mode.applicationCursor {
+                    if key.released {
+                        return rinzu.bytes.from(b"");
+                    }
+                    return rinzu.string.encodeUtf8(f"\u{1b}O{value}");
+                }
+            }
+        }
+        case Option.None: {}
+    }
+    switch rinzu.map.get(tildeKeys, key.code) {
+        case Option.Some(value): {
+            number = value;
+            final = "~";
+            functional = true;
+        }
+        case Option.None: {}
+    }
+    let basic = key.code == 36 || key.code == 48 || key.code == 51;
+    if enhanced {
+        switch rinzu.map.get(additionalFunctions, key.code) {
+            case Option.Some(extra): {
+                number = extra;
+                final = "u";
+                functional = true;
+            }
+            case Option.None: {}
+        }
+    }
+    let protected = basic && !all;
+    let shortcut = util.has(key.modifiers, 0x40000)
+        || util.has(key.modifiers, 0x80000)
+        || util.has(key.modifiers, 0x100000);
+    let extended = !protected && enhanced && (all || functional || (disambiguate && shortcut));
+    if key.released && !extended {
+        return rinzu.bytes.from(b"");
+    }
+    if extended {
+        if number < 0 {
+            return rinzu.bytes.from(b"");
+        }
+        var code = f"{number}";
+        if !functional && util.has(mode.kitty, 4) {
+            let shifted = scalars(key.text);
+            if util.has(key.modifiers, 0x20000) && rinzu.list.length(shifted) == 1 {
+                code = f"{code}:{util.get(shifted,0)}";
+            }
+            else {
+                code = f"{code}:";
+            }
+            switch rinzu.map.get(ansi, key.code) {
+                case Option.Some(base): {
+                    code = f"{code}:{base}";
+                }
+                case Option.None: {}
+            }
+        }
+        var associated = "";
+        if all && util.has(mode.kitty, 16) && !key.released {
+            for value in scalars(key.text) {
+                if value >= 32 && !util.between(value, 127, 159) && !util.between(value, 0xf700, 0xf8ff) {
+                    if associated != "" {
+                        associated = f"{associated}:";
+                    }
+                    associated = f"{associated}{value}";
+                }
+            }
+            if associated != "" {
+                associated = f";{associated}";
+            }
+        }
+        return rinzu.string.encodeUtf8(f"\u{1b}[{code};{parameter}{associated}{final}");
+    }
+    if !enhanced
+        && (!functional || basic || key.code == 53)
+        && number >= 0
+        && (
+            mode.modifyOtherKeys == 3
+                || (mode.modifyOtherKeys == 2 && modifier != 1)
+                || (mode.modifyOtherKeys == 1 && util.has(key.modifiers, 0x80000))
+        ) {
+        return rinzu.string.encodeUtf8(f"\u{1b}[27;{modifier};{number}~");
+    }
+    if functional {
+        if final != "u" {
+            if modifier == 1 {
+                if final == "~" {
+                    return rinzu.string.encodeUtf8(f"\u{1b}[{number}~");
+                }
+                return rinzu.string.encodeUtf8(f"\u{1b}[{final}");
+            }
+            return rinzu.string.encodeUtf8(f"\u{1b}[{number};{modifier}{final}");
+        }
+        if basic || key.code == 53 {
+            if key.code == 51 && util.has(key.modifiers, 0x40000) {
+                number = 8;
+            }
+            if key.code == 48 && util.has(key.modifiers, 0x20000) {
+                return rinzu.bytes.from(b"\x1b[Z");
+            }
+            let bytes = unicode.encode(number);
+            if util.has(key.modifiers, 0x80000) {
+                return rinzu.bytes.concat(rinzu.bytes.from(b"\x1b"), bytes);
+            }
+            return bytes;
+        }
+    }
+    if util.has(key.modifiers, 0x40000) && number >= 0 {
+        return unicode.encode(ctrl(number));
+    }
+    if number < 0 {
+        return rinzu.bytes.from(b"");
+    }
+    // Option-generated text is owned by the macOS text system in legacy mode.
+    return rinzu.string.encodeUtf8(key.text);
+}
+
+export Modes;
+export Key;
+export standard;
+export encode;
+export modifiers;
+export scalars;
+
+type Pointer = {
+    kind: Int,
+    button: Int,
+    buttons: Int,
+    modifiers: Int,
+    column: Int,
+    row: Int,
+    pixelX: Int,
+    pixelY: Int
+};
+
+fn mouse(event: Pointer, mode: Modes) -> ByteArray {
+    if mode.mouse == 0 || event.column < 1 || event.row < 1 {
+        return rinzu.bytes.from(b"");
+    }
+    let moving = event.kind == 10;
+    let release = event.kind == 9;
+    let wheel = event.button >= 64 && event.button <= 67;
+    if mode.mouse == 9 && (release || moving || wheel) {
+        return rinzu.bytes.from(b"");
+    }
+    if moving && mode.mouse != 1003 && (mode.mouse != 1002 || event.buttons == 0) {
+        return rinzu.bytes.from(b"");
+    }
+    var button = event.button;
+    if moving {
+        button = 3;
+        if util.has(event.buttons, 1) {
+            button = 0;
+        }
+        else if util.has(event.buttons, 4) {
+            button = 2;
+        }
+        else if util.has(event.buttons, 2) {
+            button = 1;
+        }
+    }
+    if !wheel {
+        if button == 1 {
+            button = 2;
+        }
+        else if button == 2 {
+            button = 1;
+        }
+        else if button >= 3 && !moving {
+            button = 128 + button - 3;
+        }
+    }
+    if button < 0 || button > 255 {
+        return rinzu.bytes.from(b"");
+    }
+    if release && mode.mouseEncoding != 1006 && mode.mouseEncoding != 1016 {
+        button = 3;
+    }
+    if moving {
+        button = button + 32;
+    }
+    if mode.mouse != 9 {
+        if util.has(event.modifiers, 0x20000) {
+            button = button + 4;
+        }
+        if util.has(event.modifiers, 0x80000) {
+            button = button + 8;
+        }
+        if util.has(event.modifiers, 0x40000) {
+            button = button + 16;
+        }
+    }
+    var x = event.column;
+    var y = event.row;
+    if mode.mouseEncoding == 1016 {
+        x = event.pixelX;
+        y = event.pixelY;
+    }
+    if mode.mouseEncoding == 1006 || mode.mouseEncoding == 1016 {
+        if x < 1 || y < 1 || x > 1000000 || y > 1000000 {
+            return rinzu.bytes.from(b"");
+        }
+        var final = "M";
+        if release {
+            final = "m";
+        }
+        return rinzu.string.encodeUtf8(f"\u{1b}[<{button};{x};{y}{final}");
+    }
+    if mode.mouseEncoding == 1015 {
+        return rinzu.string.encodeUtf8(f"\u{1b}[{button+32};{x};{y}M");
+    }
+    let limit = mode.mouseEncoding == 1005;
+    if (!limit && (x > 223 || y > 223)) || (limit && (x > 2015 || y > 2015)) {
+        return rinzu.bytes.from(b"");
+    }
+    if limit {
+        return rinzu.bytes.concatAll(
+            [rinzu.bytes.from(b"\x1b[M"), unicode.encode(button + 32), unicode.encode(x + 32), unicode.encode(y + 32)]
+        );
+    }
+    if button + 32 > 255 {
+        return rinzu.bytes.from(b"");
+    }
+    let bytes: List<CUInt8> = [CUInt8(button + 32), CUInt8(x + 32), CUInt8(y + 32)];
+    return rinzu.bytes.concat(rinzu.bytes.from(b"\x1b[M"), rinzu.bytes.from(bytes));
+}
+
+fn focus(entered: Bool, mode: Modes) -> ByteArray {
+    if !mode.focus {
+        return rinzu.bytes.from(b"");
+    }
+    if entered {
+        return rinzu.bytes.from(b"\x1b[I");
+    }
+    return rinzu.bytes.from(b"\x1b[O");
+}
+
+/// Fractions survive between precision/momentum events. Cancellation and a new
+/// physical gesture revoke their carry; ordinary wheels already supply lines.
+class Scroll {
+    private x: Float,
+    private y: Float
+
+    fn create() -> Scroll {
+        return Scroll(x: 0.0, y: 0.0);
+    }
+
+    fn copied(self: Scroll) -> Scroll {
+        return Scroll(x: self.x, y: self.y);
+    }
+
+    fn reset(self: Scroll) {
+        self.x = 0.0;
+        self.y = 0.0;
+    }
+
+    fn pending(self: Scroll) -> Bool {
+        return self.x >= 1.0 || self.x <= -1.0 || self.y >= 1.0 || self.y <= -1.0;
+    }
+
+    fn add(
+        self: Scroll,
+        x: Float,
+        y: Float,
+        precise: Bool,
+        width: Float,
+        height: Float,
+        phase: Int,
+        momentum: Int
+    ) throws(Error) -> { x: Int, y: Int } {
+        if !(
+            x >= -8192.0
+                && x <= 8192.0
+                && y >= -8192.0
+                && y <= 8192.0
+                && width >= 1.0
+                && width <= 512.0
+                && height >= 1.0
+                && height <= 1024.0
+        ) {
+            self.reset();
+            throw error(1, "invalid scroll geometry");
+        }
+        if util.has(phase, 16) || (util.has(phase, 1) && momentum == 0) {
+            self.reset();
+        }
+        if util.has(phase, 16) {
+            return { x = 0, y = 0 };
+        }
+        if precise {
+            self.x = self.x + x / width;
+            self.y = self.y + y / height;
+        }
+        else {
+            self.x = self.x + x;
+            self.y = self.y + y;
+        }
+        var horizontal = 0;
+        var vertical = 0;
+        while self.x >= 1.0 && horizontal < 32 {
+            horizontal = horizontal + 1;
+            self.x = self.x - 1.0;
+        }
+        while self.x <= -1.0 && horizontal > -32 {
+            horizontal = horizontal - 1;
+            self.x = self.x + 1.0;
+        }
+        while self.y >= 1.0 && vertical < 32 {
+            vertical = vertical + 1;
+            self.y = self.y - 1.0;
+        }
+        while self.y <= -1.0 && vertical > -32 {
+            vertical = vertical - 1;
+            self.y = self.y + 1.0;
+        }
+        return { x = horizontal, y = vertical };
+    }
+}
+
+/// A bounded paste is one ordered operation. The owner prevents other input
+/// from interleaving until the closing frame has entered the PTY FIFO.
+class Paste {
+    const generation: Int,
+    const risky: Bool,
+    const length: Int,
+    private const data: ByteArray,
+    private const bracketed: Bool,
+    private offset: Int,
+    private stage: Int
+
+    fn create(text: String, bracketed: Bool, generation: Int) throws(Error) -> Paste {
+        let length = Int(rinzu.string.utf8ByteLength(text));
+        if generation < 1 || length > 8388608 {
+            throw error(1, "paste exceeds its owned bound");
+        }
+        // The framing belongs to the terminal. Clipboard text cannot introduce
+        // a control sequence inside a bracketed paste, even after confirmation.
+        if bracketed
+            && (
+                rinzu.string.find(text, "\u{1b}", 0) != Option<Int>.None()
+                    || rinzu.string.find(text, "\u{9b}", 0) != Option<Int>.None()
+            ) {
+            throw error(1, "bracketed paste contains a terminal escape character");
+        }
+        let data = rinzu.string.encodeUtf8(text);
+        var risky = length > 8192;
+        var index = 0;
+        while !risky && index < length {
+            let value = util.byte(data, index);
+            risky = (value < 32 && value != 9)
+                || value == 127
+                || (value == 194 && index + 1 < length && util.between(util.byte(data, index + 1), 128, 159));
+            index = index + 1;
+        }
+        var stage = 1;
+        if bracketed {
+            stage = 0;
+        }
+        if length == 0 {
+            stage = 3;
+        }
+        return Paste(
+            generation: generation,
+            risky: risky,
+            length: length,
+            data: data,
+            bracketed: bracketed,
+            offset: 0,
+            stage: stage
+        );
+    }
+
+    fn encoded(data: ByteArray, generation: Int) throws(Error) -> Paste {
+        let size = rinzu.bytes.length(data);
+        if generation < 1 || size > 8388608 {
+            throw error(1, "input stream exceeds its bound");
+        }
+        var stage = 1;
+        if size == 0 {
+            stage = 3;
+        }
+        return Paste(
+            generation: generation,
+            risky: false,
+            length: size,
+            data: data,
+            bracketed: false,
+            offset: 0,
+            stage: stage
+        );
+    }
+
+    fn done(self: Paste) -> Bool {
+        return self.stage == 3;
+    }
+
+    /// No payload survives revocation. Only an admitted bracket needs closing.
+    fn cancel(self: Paste) -> ByteArray {
+        var result = rinzu.bytes.from(b"");
+        if self.bracketed && (self.stage == 1 || self.stage == 2) {
+            result = rinzu.bytes.from(b"\x1b[201~");
+        }
+        self.stage = 3;
+        return result;
+    }
+
+    fn first(self: Paste) throws(Error) -> ByteArray {
+        if self.stage == 0 {
+            return rinzu.bytes.from(b"\x1b[200~");
+        }
+        if self.stage == 2 {
+            return rinzu.bytes.from(b"\x1b[201~");
+        }
+        if self.stage == 3 {
+            return rinzu.bytes.from(b"");
+        }
+        let end = util.minimum(self.offset + 16384, self.length);
+        switch rinzu.bytes.slice(self.data, self.offset, end) {
+            case Option.Some(bytes): {
+                return bytes;
+            }
+            case Option.None: {
+                throw error(1, "invalid paste cursor");
+            }
+        }
+    }
+
+    fn accepted(self: Paste) throws(Error) {
+        if self.stage == 0 {
+            self.stage = 1;
+        }
+        else if self.stage == 1 {
+            self.offset = util.minimum(self.offset + 16384, self.length);
+            if self.offset == self.length {
+                self.stage = 3;
+                if self.bracketed {
+                    self.stage = 2;
+                }
+            }
+        }
+        else if self.stage == 2 {
+            self.stage = 3;
+        }
+        else {
+            throw error(1, "paste already finished");
+        }
+    }
+}
+
+export Pointer;
+export mouse;
+export focus;
+export Scroll;
+export Paste;
+
+/// A key release belongs only to an admitted press in this input epoch, mode
+/// and layout. Preparing bytes has no effect until the shared FIFO accepts them.
+class Keyboard {
+    private stamp: String,
+    private pressed: Map<Int, Key>
+
+    fn create() -> Keyboard {
+        return Keyboard(stamp: "", pressed: {});
+    }
+
+    fn reset(self: Keyboard) {
+        self.stamp = "";
+        self.pressed = {};
+    }
+
+    private fn synchronize(self: Keyboard, mode: Modes, epoch: Int) {
+        let stamp =
+            f"{epoch}:{mode.generation}:{mode.applicationCursor}:{mode.keypad}:{mode.kitty}:{mode.modifyOtherKeys}:{mode.alternate}";
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.pressed = {};
+        }
+    }
+
+    fn prepare(self: Keyboard, key: Key, mode: Modes, epoch: Int) throws(Error) -> ByteArray {
+        self.synchronize(mode, epoch);
+        if key.released || (key.repeated && util.has(mode.kitty, 2)) {
+            switch rinzu.map.get(self.pressed, key.code) {
+                case Option.Some(original): {
+                    if original.source != key.source {
+                        return rinzu.bytes.from(b"");
+                    }
+                    return encode(
+                        {
+                            ...original,
+                            modifiers = key.modifiers,
+                            repeated = key.repeated,
+                            released = key.released
+                        },
+                        mode
+                    );
+                }
+                case Option.None: {
+                    return rinzu.bytes.from(b"");
+                }
+            }
+        }
+        return encode(key, mode);
+    }
+
+    fn accepted(self: Keyboard, key: Key, mode: Modes, epoch: Int) throws(Error) {
+        self.synchronize(mode, epoch);
+        if key.released {
+            self.pressed = rinzu.map.remove(self.pressed, key.code);
+        }
+        else if !key.repeated && util.has(mode.kitty, 2) {
+            if rinzu.map.length(self.pressed) >= 256 {
+                self.pressed = {};
+            }
+            self.pressed = rinzu.map.insert(self.pressed, key.code, key);
+        }
+    }
+}
+
+export Keyboard;
+
+/// Associated text from an IME has no physical key identity. Keep controls out
+/// of the associated-text field; explicit control commits retain byte semantics.
+fn committed(text: String, mode: Modes) -> ByteArray {
+    let data = rinzu.string.encodeUtf8(text);
+    if rinzu.bytes.length(data) > 65536 {
+        throw error(1, "committed text exceeds its bound");
+    }
+    if !util.has(mode.kitty, 8) || !util.has(mode.kitty, 16) {
+        return data;
+    }
+    let values = scalars(text);
+    for value in values {
+        if value < 32 || util.between(value, 127, 159) {
+            return data;
+        }
+    }
+    var parts: List<ByteArray> = [];
+    var associated = "";
+    var count = 0;
+    for scalar in values {
+        if count != 0 {
+            associated = f"{associated}:";
+        }
+        associated = f"{associated}{scalar}";
+        count = count + 1;
+        if count == 64 {
+            parts = rinzu.list.append(parts, rinzu.string.encodeUtf8(f"\u{1b}[0;1;{associated}u"));
+            associated = "";
+            count = 0;
+        }
+    }
+    if count != 0 {
+        parts = rinzu.list.append(parts, rinzu.string.encodeUtf8(f"\u{1b}[0;1;{associated}u"));
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+export committed;

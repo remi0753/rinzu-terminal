@@ -1,0 +1,92 @@
+import "../../../src/desktop/native-input.rinzu" as subject;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.map;
+import rinzu.number;
+import rinzu.string;
+import "../../../src/text-input/input.rinzu" as editing;
+import "../../../src/input-protocols/input.rinzu" as protocols;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import "../../../src/desktop/preedit.rinzu" as preedit;
+import "../../../src/desktop/text-document.rinzu" as document;
+import rinzu.testing;
+
+fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
+    let terminal = vt.Terminal.create(2, 8);
+    let mode = terminal.inputModes();
+    terminal.close();
+    let escape: macos.InputPacket = {
+        version = 1,
+        kind = 1,
+        epoch = 1,
+        revision = 1,
+        rangeBase = 0,
+        keyCode = 53,
+        keyType = 10,
+        modifiers = 0,
+        flags = 0,
+        text = "\u{1b}",
+        unmodified = "\u{1b}",
+        source = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese",
+        command = "",
+        selectionStart = -1,
+        selectionLength = 0,
+        replacementStart = -1,
+        replacementLength = 0,
+        x = 0.0,
+        y = 0.0,
+        button = 0,
+        buttons = 0,
+        clicks = 0,
+        deltaX = 0.0,
+        deltaY = 0.0,
+        phase = 0,
+        momentum = 0
+    };
+    let marked = Option<editing.Composition>.Some(value: editing.Composition.create("か", 1, 0));
+    let none = Option<editing.Composition>.None();
+    let cancelled = Option<editing.Event>.Some(value: editing.Event.Cancel());
+    rinzu.testing.assertTrue(subject.edit(escape, marked, mode) == cancelled, "Escape cancels marked text");
+    rinzu.testing.assertTrue(
+        subject.edit({ ...escape, flags = 2 }, marked, mode) == cancelled,
+        "Escape still cancels if the text system handles it without unmarking"
+    );
+    let insert = {
+        ...escape,
+        kind = 4,
+        flags = 4,
+        text = "か"
+    };
+    rinzu.testing.assertTrue(subject.edit(insert, marked, mode) == cancelled, "Escape cannot commit the marked text");
+    rinzu.testing.assertTrue(
+        subject.edit({ ...insert, keyCode = 36 }, marked, mode) == Option<editing.Event>.Some(
+            value: editing.Event.Commit(text: "か")
+        ),
+        "Return still commits the marked text"
+    );
+    let raw = editing.Event.Key(
+        value: {
+            code = 53,
+            text = "\u{1b}",
+            modifiers = 0,
+            repeated = false,
+            released = false,
+            owner = editing.KeyOwner.Terminal()
+        }
+    );
+    rinzu.testing.assertTrue(
+        subject.edit(escape, none, mode) == Option<editing.Event>.Some(value: raw),
+        "idle Escape goes to the PTY"
+    );
+}
+
+/// Owned native packets wait behind a full PTY FIFO without reordering commits.
+/// The SDK has no knowledge of VT, terminal keys, permissions or this queue.
+fn main() {
+    rinzu.testing.runCase(
+        "escape cancels marked text and preserves terminal escape",
+        escapeCancelsMarkedTextAndPreservesTerminalEscape
+    );
+}

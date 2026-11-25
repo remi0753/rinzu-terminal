@@ -1,9 +1,0 @@
-[package]
-name = "rinzu_terminal.session"
-kind = "sdk"
-language = "0.5"
-entry = "src/session.rinzu"
-
-[dependencies]
-"rinzu_terminal.pty" = { path = "../pty" }
-"rinzu_terminal.vt" = { path = "../vt" }

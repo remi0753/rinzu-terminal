@@ -1,0 +1,6 @@
+import "close-sheet.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("confirm closing a pane with pending input", cases.closeSheetAcceptance);
+}

@@ -1,0 +1,219 @@
+import rinzu.number;
+import rinzu.bytes;
+import "../terminal-session/session.rinzu" as terminal;
+import "../vt/vt.rinzu" as vt;
+
+let maximumTime = 9223372036854775807;
+
+fn deadline(now: Int, duration: Int) -> Int {
+    if now == maximumTime {
+        return 0;
+    }
+    if now > maximumTime - duration {
+        return maximumTime;
+    }
+    return now + duration;
+}
+
+fn first(a: Int, b: Int) -> Int {
+    if a == 0 || (b != 0 && b < a) {
+        return b;
+    }
+    return a;
+}
+
+fn blinking(frame: terminal.Frame) -> Bool {
+    for row in frame.rows {
+        for cell in row.cells {
+            if rinzu.number.bitAnd(cell.attrs, 320) == 64
+                && ((cell.text != "" && cell.text != " ") || rinzu.number.bitAnd(cell.attrs, 1592) != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Product presentation policy, separate from the SDK's physical frame clock.
+/// No catch-up ticks or hidden bell replay; deadlines exist only for visible work.
+class PresentationClock {
+    private cursor: Option<vt.PaintCursor>,
+    private hasTextBlink: Bool,
+    private lastBell: Int,
+    private cursorDeadline: Int,
+    private textDeadline: Int,
+    private bellDeadline: Int,
+    private lastTime: Int,
+    private observed: Bool,
+    private visible: Bool,
+    private active: Bool,
+    private motionReduced: Bool,
+    private cursorOn: Bool,
+    private textOn: Bool,
+    private bellOn: Bool
+
+    fn create() -> PresentationClock {
+        return PresentationClock(
+            cursor: Option<vt.PaintCursor>.None(),
+            hasTextBlink: false,
+            lastBell: 0,
+            cursorDeadline: 0,
+            textDeadline: 0,
+            bellDeadline: 0,
+            lastTime: 0,
+            observed: false,
+            visible: true,
+            active: true,
+            motionReduced: false,
+            cursorOn: false,
+            textOn: true,
+            bellOn: false
+        );
+    }
+
+    private fn time(self: PresentationClock, now: Int) {
+        if now < 0 || (self.observed && now < self.lastTime) {
+            throw error(1, "presentation time must be monotonic");
+        }
+        self.lastTime = now;
+        self.observed = true;
+    }
+
+    fn isVisible(self: PresentationClock) -> Bool {
+        return self.visible;
+    }
+
+    fn cursorDrawn(self: PresentationClock) -> Bool {
+        return self.visible && self.active && self.cursorOn;
+    }
+
+    fn textDrawn(self: PresentationClock) -> Bool {
+        return !self.visible || self.textOn;
+    }
+
+    fn bellActive(self: PresentationClock) -> Bool {
+        return self.visible && self.bellOn;
+    }
+
+    fn nextDeadline(self: PresentationClock) -> Int {
+        if !self.visible {
+            return 0;
+        }
+        return first(first(self.cursorDeadline, self.textDeadline), self.bellDeadline);
+    }
+
+    private fn resetCursor(self: PresentationClock, now: Int) {
+        self.cursorOn = false;
+        self.cursorDeadline = 0;
+        switch self.cursor {
+            case Option.Some(cursor): {
+                if self.visible && self.active && cursor.visible {
+                    self.cursorOn = true;
+                    if cursor.blink {
+                        self.cursorDeadline = deadline(now, 500);
+                    }
+                }
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn synchronize(self: PresentationClock, frame: terminal.Frame, now: Int) throws(Error) {
+        self.time(now);
+        let cursor = Option<vt.PaintCursor>.Some(value: frame.cursor);
+        let changed = self.cursor != cursor;
+        self.cursor = cursor;
+        if changed {
+            self.resetCursor(now);
+        }
+        let textBlink = blinking(frame);
+        if textBlink != self.hasTextBlink {
+            self.hasTextBlink = textBlink;
+            self.textOn = true;
+            self.textDeadline = 0;
+            if textBlink && self.visible {
+                self.textDeadline = deadline(now, 500);
+            }
+        }
+        if frame.bell < self.lastBell {
+            throw error(1, "presentation bell generation regressed");
+        }
+        if frame.bell > self.lastBell && self.visible && !self.motionReduced {
+            self.bellOn = true;
+            self.bellDeadline = deadline(now, 100);
+        }
+        self.lastBell = frame.bell;
+    }
+
+    fn visibility(self: PresentationClock, visible: Bool, active: Bool, now: Int) throws(Error) -> Bool {
+        self.time(now);
+        if visible == self.visible && active == self.active {
+            return false;
+        }
+        let resumed = visible && !self.visible;
+        self.visible = visible;
+        self.active = active;
+        self.resetCursor(now);
+        if !visible || resumed {
+            self.bellOn = false;
+            self.bellDeadline = 0;
+            self.textOn = true;
+            self.textDeadline = 0;
+            if visible && self.hasTextBlink {
+                self.textDeadline = deadline(now, 500);
+            }
+        }
+        return true;
+    }
+
+    fn reduceMotion(self: PresentationClock, reduced: Bool, now: Int) throws(Error) -> Bool {
+        self.time(now);
+        if self.motionReduced == reduced {
+            return false;
+        }
+        self.motionReduced = reduced;
+        if reduced {
+            self.bellOn = false;
+            self.bellDeadline = 0;
+        }
+        return true;
+    }
+
+    fn advance(self: PresentationClock, now: Int) throws(Error) -> Bool {
+        self.time(now);
+        if !self.visible {
+            return false;
+        }
+        var changed = false;
+        if self.cursorDeadline != 0 && now >= self.cursorDeadline {
+            self.cursorOn = !self.cursorOn;
+            self.cursorDeadline = deadline(now, 500);
+            changed = true;
+        }
+        if self.textDeadline != 0 && now >= self.textDeadline {
+            self.textOn = !self.textOn;
+            self.textDeadline = deadline(now, 500);
+            changed = true;
+        }
+        if self.bellDeadline != 0 && now >= self.bellDeadline {
+            self.bellOn = false;
+            self.bellDeadline = 0;
+            changed = true;
+        }
+        return changed;
+    }
+
+    fn close(self: PresentationClock) {
+        self.visible = false;
+        self.cursor = Option<vt.PaintCursor>.None();
+        self.cursorOn = false;
+        self.bellOn = false;
+        self.textOn = true;
+        self.cursorDeadline = 0;
+        self.textDeadline = 0;
+        self.bellDeadline = 0;
+    }
+}
+
+export PresentationClock;
+export maximumTime;

@@ -1,8 +1,0 @@
-[package]
-name = "rinzu_terminal.vt"
-kind = "sdk"
-language = "0.5"
-entry = "src/vt.rinzu"
-
-[exports]
-modules = ["vt", "config", "parser", "screen", "semantic", "state", "support", "unicode", "wire"]

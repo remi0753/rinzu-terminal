@@ -1,0 +1,534 @@
+import "../support.rinzu" as support;
+import "../../src/shell-integration/shell.rinzu" as shell;
+import "../../src/workspace/state.rinzu" as saved;
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.number;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.timer;
+import "../../src/desktop/desktop.rinzu" as desktop;
+import rinzu_terminal.desktop_test as fixture;
+import rinzu_terminal.pty as pty;
+import "../../src/terminal-session/session.rinzu" as terminal;
+import "../../src/workspace/workspace.rinzu" as workspace;
+
+fn expect(ok: Bool, message: String) {
+    if !ok {
+        throw error(1, message);
+    }
+}
+
+fn paneAt(items: List<desktop.Pane>, index: Int) -> desktop.Pane {
+    switch rinzu.list.get(items, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "fixture index absent");
+        }
+    }
+}
+
+fn inject(operation: Int, value: Int, modifiers: Int, text: String) -> Int {
+    let bytes = rinzu.string.encodeUtf8(text);
+    return fixture.workspace(operation, value, modifiers, bytes, rinzu.bytes.byteLength(bytes));
+}
+
+fn isSet(value: Int, flag: Int) -> Bool {
+    return rinzu.number.bitAnd(value, flag) != 0;
+}
+
+fn textIn(frame: terminal.Frame, marker: String) -> Bool {
+    for row in frame.rows {
+        var text = "";
+        for cell in row.cells {
+            text = f"{text}{cell.text}";
+        }
+        if rinzu.string.find(text, marker, 0) != Option<Int>.None() {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn onScreen(pane: desktop.Pane, marker: String) -> Bool {
+    switch pane.presentedFrame() {
+        case Option.Some(frame): {
+            return textIn(frame, marker);
+        }
+        case Option.None: {
+            return false;
+        }
+    }
+}
+
+async fn waitUntil(predicate: fn () -> Bool, message: String) {
+    let deadline = rinzu.io.monotonicMillis() + 25000;
+    while !predicate() {
+        expect(rinzu.io.monotonicMillis() < deadline, message);
+        await rinzu.timer.sleep(4);
+    }
+}
+
+async fn settle(app: workspace.Workspace, name: String, tab: Int) {
+    expect(app.perform(name, tab), f"unknown action {name}");
+    await waitUntil(
+        fn () -> Bool {
+            return app.idle();
+        },
+        f"action stalled: {name}"
+    );
+}
+
+async fn active(pane: desktop.Pane) {
+    let shown = pane.scope.window.selectTab();
+    let focused = pane.output.view.focus();
+    await waitUntil(
+        fn () -> Bool {
+            return pane.inputEligible() && pane.output.frames != 0;
+        },
+        "pane focus or drawing not ready"
+    );
+}
+
+async fn cwd(pane: desktop.Pane, path: String) {
+    let bytes = rinzu.string.encodeUtf8(path);
+    await waitUntil(
+        fn () -> Bool {
+            switch pane.processSnapshot() {
+                case Option.Some(process): {
+                    return process.cwd == Option<ByteArray>.Some(value: bytes);
+                }
+                case Option.None: {
+                    return false;
+                }
+            }
+        },
+        "OS cwd not inherited"
+    );
+}
+
+async fn collectKey(pane: desktop.Pane, letter: String, marker: String, name: String) {
+    let size = pane.ptyWrittenBytes();
+    let started = rinzu.io.monotonicMillis();
+    expect(inject(1, 0, 0, letter) == 0, "native key ingress rejected");
+    let delivered = rinzu.io.monotonicMillis();
+    let deadline = started + 20000;
+    var written = -1;
+    while !onScreen(pane, marker) {
+        if written < 0 && pane.ptyWrittenBytes() > size {
+            written = rinzu.io.monotonicMillis();
+        }
+        expect(rinzu.io.monotonicMillis() < deadline, f"key not physically displayed: {name}");
+        await rinzu.timer.sleep(1);
+    }
+    if written < 0 && pane.ptyWrittenBytes() > size {
+        written = rinzu.io.monotonicMillis();
+    }
+    expect(written >= started, "PTY receipt missing");
+    let displayed = rinzu.io.monotonicMillis();
+    let line = rinzu.stdio.writeLine(f"LATENCY {name} {delivered - started} {written - started} {displayed - started}");
+}
+
+async fn performance(input: desktop.Pane, noisy: desktop.Pane) {
+    await active(input);
+    input.submit(rinzu.bytes.from(b"stty -icanon -echo; printf '\\n%s%s\\n' PH6_ LATENCY; /bin/cat; stty sane\r"));
+    await waitUntil(
+        fn () -> Bool {
+            return onScreen(input, "PH6_LATENCY");
+        },
+        "raw echo probe did not start"
+    );
+    var marker = "";
+    for letter in ["Z", "Q", "X", "V", "K", "S", "N", "T", "B", "P", "H", "M"] {
+        marker = f"{marker}{letter}";
+        await collectKey(input, letter, marker, "idle");
+    }
+    noisy.submit(
+        rinzu.bytes.from(
+            b"/usr/bin/awk 'BEGIN {print \"PH6_\" \"FLOOD\"; for(i=0;i<3200;i++) printf \"%06d abcdefghijklmnopqrstuvwxyz 0123456789\\n\",i; print \"PH6_\" \"DRAINED\"}'\r"
+        )
+    );
+    await waitUntil(
+        fn () -> Bool {
+            let frame = noisy.frame();
+            return textIn(frame, "PH6_FLOOD") || frame.firstRow > 2;
+        },
+        "second pane did not begin flooding"
+    );
+    for character in ["F", "J", "R", "D", "C", "W", "L", "G", "A", "I", "O", "U"] {
+        marker = f"{marker}{character}";
+        await collectKey(input, character, marker, "flood");
+    }
+    await waitUntil(
+        fn () -> Bool {
+            return textIn(noisy.frame(), "PH6_DRAINED");
+        },
+        "bulk PTY output did not finish"
+    );
+    input.submit(rinzu.bytes.from(b"\x03"));
+    await waitUntil(
+        fn () -> Bool {
+            switch input.processSnapshot() {
+                case Option.Some(process): {
+                    return process.foregroundGroup == Option<Int>.Some(value: process.childPid);
+                }
+                case Option.None: {
+                    return false;
+                }
+            }
+        },
+        "the foreground echo probe did not return to the shell"
+    );
+}
+
+async fn closeJob(app: workspace.Workspace, tab: Int, pane: desktop.Pane) {
+    await active(pane);
+    pane.submit(rinzu.bytes.from(b"/bin/sleep 30\r"));
+    await waitUntil(
+        fn () -> Bool {
+            switch pane.processSnapshot() {
+                case Option.Some(process): {
+                    return process.foregroundGroup != Option<Int>.None()
+                        && process.foregroundGroup != Option<Int>.Some(value: process.childPid);
+                }
+                case Option.None: {
+                    return false;
+                }
+            }
+        },
+        "foreground job did not start"
+    );
+    let before = rinzu.list.length(app.panes(tab));
+    expect(app.perform("close-pane", tab), "close action");
+    await waitUntil(
+        fn () -> Bool {
+            return inject(2, 0, 0, "") == 1;
+        },
+        "close sheet did not appear"
+    );
+    let written = pane.ptyWrittenBytes();
+    expect(inject(1, 0, 0, "x") == 0, "sheet key");
+    expect(inject(2, 1, 0, "") == 0, "cancel close sheet");
+    await waitUntil(
+        fn () -> Bool {
+            return app.idle();
+        },
+        "cancel did not settle"
+    );
+    expect(
+        rinzu.list.length(app.panes(tab)) == before && pane.ptyWrittenBytes() == written,
+        "cancel closed the pane or leaked input"
+    );
+    expect(app.perform("close-pane", tab), "repeat close action");
+    await waitUntil(
+        fn () -> Bool {
+            return inject(2, 0, 0, "") == 1;
+        },
+        "repeat close sheet"
+    );
+    expect(inject(2, 2, 0, "") == 0, "approve close sheet");
+    await waitUntil(
+        fn () -> Bool {
+            return app.idle();
+        },
+        "close did not settle"
+    );
+    expect(rinzu.list.length(app.panes(tab)) == before - 1 && pane.ended, "job close did not retire pane");
+}
+
+async fn build(app: workspace.Workspace, home: String) {
+    let tab = app.active;
+    let original = paneAt(app.panes(tab), 0);
+    await active(original);
+    original.submit(rinzu.bytes.from(b"cd \"$HOME/sub\"\r"));
+    await cwd(original, f"{home}/sub");
+    expect(inject(1, 2, macos.modifierCommand, "d") == 0, "split menu shortcut");
+    await waitUntil(
+        fn () -> Bool {
+            return rinzu.list.length(app.panes(tab)) == 2 && app.idle();
+        },
+        "split shortcut did not create a pane"
+    );
+    let right = paneAt(app.panes(tab), 1);
+    await cwd(right, f"{home}/sub");
+    await settle(app, "split-down", tab);
+    await settle(app, "focus-left", tab);
+    await settle(app, "split-down", tab);
+    expect(rinzu.list.length(app.panes(tab)) == 4, "four-pane layout");
+    let frame = original.output.view.frame();
+    expect(inject(4, 45, 0, "") == 0, "native divider drag");
+    await waitUntil(
+        fn () -> Bool {
+            let current = original.output.view.frame();
+            return current.width != frame.width;
+        },
+        "divider drag did not resize the viewport"
+    );
+    await settle(app, "equalize", tab);
+    await settle(app, "zoom-pane", tab);
+    expect(original.output.view.isHidden(), "zoom must hide all other panes");
+    await settle(app, "zoom-pane", tab);
+    expect(!original.output.view.isHidden(), "unzoom must restore panes");
+    await performance(original, right);
+    await settle(app, "new-tab", tab);
+    let other = app.active;
+    let tabPane = paneAt(app.panes(other), 0);
+    let tabs = tabPane.scope.window.tabs();
+    expect(tabs.count == 2 && tabs.selected == other, "AppKit tabs did not select the new tab");
+    await settle(app, "new-window", other);
+    expect(app.windowCount() == 2 && rinzu.list.length(app.tabIds()) == 3, "logical and native window counts");
+    let secondary = app.active;
+    let job = paneAt(app.panes(secondary), 0);
+    await active(job);
+    await settle(app, "split-right", secondary);
+    let busy = paneAt(app.panes(secondary), 1);
+    await closeJob(app, secondary, busy);
+    await settle(app, "previous-tab", other);
+    await settle(app, "save-workspace", 0);
+    let line = rinzu.stdio.writeLine("PASS:phase6:created:2-windows:3-tabs:6-panes:job-confirmation");
+    expect(app.perform("quit", 0), "quit action");
+}
+
+async fn restored(app: workspace.Workspace, home: String) {
+    expect(app.windowCount() == 2 && rinzu.list.length(app.tabIds()) == 3, "restored window and tab counts");
+    let identifiers = app.tabIds();
+    var four = 0;
+    var ids: List<Int> = [];
+    for tab in identifiers {
+        let panes = app.panes(tab);
+        if rinzu.list.length(panes) == 4 {
+            four = tab;
+        }
+        for pane in panes {
+            ids = rinzu.list.append(ids, pane.sessionId());
+        }
+    }
+    expect(four != 0 && rinzu.list.length(ids) == 6, "restored split tree");
+    let first = paneAt(app.panes(four), 0);
+    await cwd(first, f"{home}/sub");
+    await active(first);
+    let before = first.scope.window.frame();
+    await settle(app, "fullscreen", four);
+    await waitUntil(
+        fn () -> Bool {
+            return isSet(first.scope.window.state(), macos.windowFullScreen);
+        },
+        "fullscreen enter"
+    );
+    await settle(app, "fullscreen", four);
+    await waitUntil(
+        fn () -> Bool {
+            return !isSet(first.scope.window.state(), macos.windowFullScreen);
+        },
+        "fullscreen exit"
+    );
+    let after = first.scope.window.frame();
+    expect(after.width > 0.0 && before.width > 0.0, "windowed geometry");
+    for tab in identifiers {
+        if rinzu.list.length(app.panes(tab)) != 0 {
+            await settle(app, "close-window", tab);
+        }
+    }
+    expect(app.windowCount() == 0, "last window close should leave the application running");
+    expect(inject(3, 0, 0, "") == 0 && inject(3, 0, 0, "") == 0, "Dock reopen proposals");
+    await waitUntil(
+        fn () -> Bool {
+            return app.idle() && app.windowCount() != 0;
+        },
+        "Dock reopen did not settle"
+    );
+    expect(app.windowCount() == 1, "double reopen duplicated the workspace");
+    for id in app.tabIds() {
+        for pane in app.panes(id) {
+            let fresh = pane.sessionId();
+            for old in ids {
+                expect(old != fresh, "Dock reopen reused PTY ID");
+            }
+        }
+    }
+    let line = rinzu.stdio.writeLine("PASS:phase6:restored:fresh:fullscreen:double-reopen");
+    expect(app.perform("quit", 0), "quit after restore");
+}
+
+async fn recover(app: workspace.Workspace, config: String) {
+    expect(app.windowCount() == 1 && rinzu.list.length(app.tabIds()) == 1, "corrupt restore fallback");
+    let pane = paneAt(app.panes(app.active), 0);
+    await active(pane);
+    let id = pane.sessionId();
+    let previous = pane.fontConfiguration();
+    let invalid = await rinzu.io.replaceText(config, "{\"version\":1,\"wrong\":true}");
+    await settle(app, "reload-settings", 0);
+    expect(
+        pane.sessionId() == id && pane.fontConfiguration() == previous && pane.ready,
+        "failed settings reload modified session"
+    );
+    let valid = await rinzu.io.replaceText(
+        config,
+        "{\"version\":1,\"appearance\":\"light\",\"font\":{\"name\":\"Monaco\",\"size\":16,\"ligatures\":false,\"axes\":[]},\"lightPalette\":{\"background\":\"#abcdef\"}}"
+    );
+    await settle(app, "reload-settings", 0);
+    let frame = pane.frame();
+    let font = pane.fontConfiguration();
+    expect(
+        pane.sessionId() == id && frame.background == 0xabcdef && font.size == 16.0,
+        "live palette and font did not apply"
+    );
+    let line = rinzu.stdio.writeLine("PASS:phase6:corrupt-fallback:failed-reload:live-reload");
+    expect(app.perform("quit", 0), "quit after reload");
+}
+
+async fn runFixture(config: String, snapshot: String, mode: String, home: String, environment: shell.Environment) {
+    let options = macos.ApplicationOptions.create(720.0, 468.0);
+    options.window.visible = false;
+    options.signals = true;
+    options.recoverEventOverflow = true;
+    let ran = await macos.applicationWithOptions(
+        "Phase 6 Workspace Fixture",
+        options,
+        async fn (app: macos.UiApplication) {
+            await workspace.Workspace.serveWithEnvironment(
+                app,
+                ["--config", config, "--state", snapshot],
+                environment,
+                async fn (controller: workspace.Workspace) {
+                    if mode == "build" {
+                        await build(controller, home);
+                    }
+                    else if mode == "restore" {
+                        await restored(controller, home);
+                    }
+                    else {
+                        await recover(controller, config);
+                    }
+                }
+            );
+        }
+    );
+    let nativeStats = macos.statistics();
+    let transport = pty.resources();
+    expect(
+        nativeStats.windows == 0
+            && nativeStats.views == 0
+            && nativeStats.devices == 0
+            && nativeStats.commands == 0
+            && nativeStats.textures == 0
+            && nativeStats.sheets == 0
+            && transport.sessions == 0
+            && transport.children == 0
+            && transport.descriptors == 0,
+        "phase 6 resources leaked"
+    );
+    let line = rinzu.stdio.writeLine("PASS:phase6:resources=0");
+}
+
+async fn write(path: String, content: String) {
+    let written = await rinzu.io.replaceBytes(path, rinzu.string.encodeUtf8(content));
+}
+
+async fn snapshot(path: String) throws(Error) -> saved.Snapshot {
+    switch await saved.read(path) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "workspace did not save a snapshot");
+        }
+    }
+}
+
+fn checkBuilt(value: saved.Snapshot) {
+    expect(value.version == 1 && rinzu.list.length(value.windows) == 2, "two windows saved");
+    var singles = 0;
+    var splits = 0;
+    for window in value.windows {
+        for tab in window.tabs {
+            var panes = 0;
+            for node in tab.tree {
+                if node.kind == "pane" {
+                    panes = panes + 1;
+                }
+            }
+            if panes == 1 {
+                singles = singles + 1;
+            }
+            else if panes == 4 {
+                splits = splits + 1;
+            }
+            else {
+                panic("unexpected saved pane count");
+            }
+        }
+    }
+    expect(singles == 2 && splits == 1, "saved tabs retain their split layout");
+}
+
+fn offscreen(value: saved.Snapshot) -> saved.Snapshot {
+    var windows: List<saved.Window> = [];
+    for window in value.windows {
+        let placement = window.placement;
+        let frame = {
+            ...placement.frame,
+            x = placement.frame.x + 30000.0
+        };
+        let visible = {
+            ...placement.screen.visible,
+            x = placement.screen.visible.x + 30000.0
+        };
+        windows = rinzu.list.append(
+            windows,
+            {
+                ...window,
+                placement = {
+                    ...placement,
+                    frame = frame,
+                    screen = { id = 4294967295, visible = visible }
+                }
+            }
+        );
+    }
+    return { ...value, windows = windows };
+}
+
+async fn workspaceAcceptance() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let sub = await support.command("/bin/mkdir", [f"{home}/sub"], home);
+        let config = f"{home}/settings.json";
+        let state = f"{home}/workspace.json";
+        let environment: shell.Environment = [
+            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "SHELL", value: "/bin/zsh"),
+            pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin:/usr/sbin:/sbin")
+        ];
+        await write(
+            config,
+            "{\"version\":1,\"include\":[\"colors.json\"],\"appearance\":\"dark\",\"windowWidth\":930,\"windowHeight\":650}\n"
+        );
+        await write(f"{home}/colors.json", "{\"version\":1,\"darkPalette\":{\"background\":\"#131920\"}}\n");
+        await runFixture(config, state, "build", home, environment);
+        let built = await snapshot(state);
+        checkBuilt(built);
+        await write(state, saved.encode(offscreen(built)));
+        await runFixture(config, state, "restore", home, environment);
+        let restored = await snapshot(state);
+        expect(rinzu.list.length(restored.windows) == 1, "workspace saved exactly one restored window");
+        for window in restored.windows {
+            expect(
+                window.placement.screen.id != 4294967295 && window.placement.frame.x < 30000.0,
+                "unavailable display remapped"
+            );
+        }
+        await write(state, "{\"version\":1,\"windows\":[{\"invalid\":true}]}\n");
+        await runFixture(config, state, "recover", home, environment);
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export workspaceAcceptance;

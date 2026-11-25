@@ -1,0 +1,304 @@
+import "../../../src/input-protocols/input.rinzu" as subject;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.map;
+import rinzu.number;
+import rinzu.string;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/unicode.rinzu" as unicode;
+import "../../../src/vt/support.rinzu" as util;
+import rinzu.testing;
+
+fn keyboardProgressiveFlagsAndLegacyControls() {
+    let key: subject.Key = {
+        code = 0,
+        text = "A",
+        unmodified = "a",
+        source = "US",
+        modifiers = 0x60000,
+        repeated = false,
+        released = false
+    };
+    let mode = subject.standard();
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(key, mode), rinzu.bytes.from(b"\x01"), "legacy Ctrl-A");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(key, { ...mode, kitty = 1 }),
+        rinzu.bytes.from(b"\x1b[97;6u"),
+        "CSI u uses unshifted logical key"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...key, repeated = true }, { ...mode, kitty = 31 }),
+        rinzu.bytes.from(b"\x1b[97:65:97;6:2;65u"),
+        "alternate, repeat and associated text"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...key, released = true }, { ...mode, kitty = 31 }),
+        rinzu.bytes.from(b"\x1b[97:65:97;6:3u"),
+        "release has no associated text"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(key, { ...mode, modifyOtherKeys = 2 }),
+        rinzu.bytes.from(b"\x1b[27;6;97~"),
+        "modifyOtherKeys level 2"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(
+            key,
+            {
+                ...mode,
+                kitty = 4,
+                modifyOtherKeys = 2
+            }
+        ),
+        rinzu.bytes.from(b"\x1b[27;6;97~"),
+        "an alternate-key enhancement alone does not enable the Kitty protocol"
+    );
+    let enter: subject.Key = {
+        ...key,
+        code = 36,
+        text = "\r",
+        unmodified = "\r",
+        modifiers = 0,
+        released = true
+    };
+    rinzu.testing.assertEqual<Int>(
+        rinzu.bytes.length(subject.encode(enter, { ...mode, kitty = 3 })),
+        0,
+        "Enter release remains protected without report-all"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(enter, { ...mode, kitty = 11 }),
+        rinzu.bytes.from(b"\x1b[13;1:3u"),
+        "report-all includes Enter release"
+    );
+    let up: subject.Key = {
+        ...key,
+        code = 126,
+        text = "",
+        unmodified = "",
+        modifiers = 0
+    };
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(up, { ...mode, applicationCursor = true }),
+        rinzu.bytes.from(b"\x1bOA"),
+        "application cursor"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...up, released = true }, { ...mode, kitty = 3 }),
+        rinzu.bytes.from(b"\x1b[1;1:3A"),
+        "functional release"
+    );
+    let jis: subject.Key = {
+        ...key,
+        code = 93,
+        text = "¥",
+        unmodified = "¥",
+        modifiers = 0
+    };
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(jis, mode),
+        rinzu.string.encodeUtf8("¥"),
+        "JIS text is not guessed from a US physical key"
+    );
+    let tab: subject.Key = {
+        ...key,
+        code = 48,
+        text = "\t",
+        unmodified = "\t",
+        modifiers = 0x20000
+    };
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(tab, { ...mode, modifyOtherKeys = 2 }),
+        rinzu.bytes.from(b"\x1b[27;2;9~"),
+        "modifyOtherKeys applies to Shift-Tab"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(
+            up,
+            {
+                ...mode,
+                kitty = 4,
+                applicationCursor = true
+            }
+        ),
+        rinzu.bytes.from(b"\x1bOA"),
+        "alternate-key flag alone preserves legacy cursor mode"
+    );
+}
+
+fn bracketedPasteReservesControlSequenceIntroducers() {
+    for text in ["text\u{1b}", "text\u{9b}"] {
+        var rejected = false;
+        try {
+            let paste = subject.Paste.create(text, true, 1);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "control sequence introducers are reserved for paste framing");
+        let plain = subject.Paste.create(text, false, 1);
+        rinzu.testing.assertTrue(plain.risky, "unbracketed controls still require confirmation");
+    }
+    let text = "日本語\n\t😀";
+    let paste = subject.Paste.create(text, true, 1);
+    paste.accepted();
+    rinzu.testing.assertEqual<ByteArray>(
+        paste.first(),
+        rinzu.string.encodeUtf8(text),
+        "text and whitespace are preserved"
+    );
+}
+
+fn pointerEncodingsPrecisionCarryAndLargePaste() {
+    let mode = {
+        ...subject.standard(),
+        mouse = 1003,
+        mouseEncoding = 1006,
+        focus = true
+    };
+    let pointer: subject.Pointer = {
+        kind = 8,
+        button = 1,
+        buttons = 2,
+        modifiers = 0x60000,
+        column = 12,
+        row = 3,
+        pixelX = 90,
+        pixelY = 40
+    };
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.mouse(pointer, mode),
+        rinzu.bytes.from(b"\x1b[<22;12;3M"),
+        "right button plus Shift Control"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.mouse({ ...pointer, kind = 9 }, mode),
+        rinzu.bytes.from(b"\x1b[<22;12;3m"),
+        "SGR release preserves button"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.mouse({ ...pointer, modifiers = 0 }, { ...mode, mouseEncoding = 1016 }),
+        rinzu.bytes.from(b"\x1b[<2;90;40M"),
+        "pixel mouse geometry"
+    );
+    rinzu.testing.assertEqual<ByteArray>(subject.focus(false, mode), rinzu.bytes.from(b"\x1b[O"), "focus loss");
+    let scroll = subject.Scroll.create();
+    let part = scroll.add(0.0, 7.0, true, 8.0, 16.0, 1, 0);
+    let rest = scroll.add(0.0, 9.0, true, 8.0, 16.0, 4, 1);
+    rinzu.testing.assertTrue(part.y == 0 && rest.y == 1 && !scroll.pending(), "precision carries into momentum");
+    let discarded = scroll.add(0.0, 12.0, true, 8.0, 16.0, 16, 0);
+    rinzu.testing.assertTrue(discarded.y == 0 && !scroll.pending(), "cancelled scroll carries nothing");
+    var text = "日😀";
+    var index = 0;
+    while index < 14 {
+        text = f"{text}{text}";
+        index = index + 1;
+    }
+    let paste = subject.Paste.create(text, true, 9);
+    var pieces: List<ByteArray> = [];
+    while !paste.done() {
+        let first = paste.first();
+        rinzu.testing.assertTrue(
+            rinzu.bytes.length(first) <= 16384 && first == paste.first(),
+            "full FIFO can retry exact paste frame"
+        );
+        pieces = rinzu.list.append(pieces, first);
+        paste.accepted();
+    }
+    rinzu.testing.assertTrue(paste.risky && paste.length == 114688, "large paste is bounded and requires confirmation");
+    rinzu.testing.assertEqual<ByteArray>(
+        rinzu.bytes.concatAll(pieces),
+        rinzu.bytes.concatAll(
+            [rinzu.bytes.from(b"\x1b[200~"), rinzu.string.encodeUtf8(text), rinzu.bytes.from(b"\x1b[201~")]
+        ),
+        "large UTF-8 paste has one ordered bracket pair"
+    );
+}
+
+fn keyboardAdmissionReleaseEpochAndLayout() {
+    let mode = { ...subject.standard(), kitty = 11 };
+    let down: subject.Key = {
+        code = 0,
+        text = "a",
+        unmodified = "a",
+        source = "com.apple.keylayout.ABC",
+        modifiers = 0,
+        repeated = false,
+        released = false
+    };
+    let up = {
+        ...down,
+        text = "",
+        released = true
+    };
+    let keyboard = subject.Keyboard.create();
+    rinzu.testing.assertTrue(rinzu.bytes.length(keyboard.prepare(up, mode, 1)) == 0, "orphan release is suppressed");
+    let prepared = keyboard.prepare(down, mode, 1);
+    rinzu.testing.assertTrue(rinzu.bytes.length(prepared) > 0, "press has a protocol proposal");
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare(up, mode, 1)) == 0,
+        "unadmitted press cannot own release"
+    );
+    keyboard.accepted(down, mode, 1);
+    rinzu.testing.assertEqual<ByteArray>(
+        keyboard.prepare(up, mode, 1),
+        rinzu.bytes.from(b"\x1b[97;1:3u"),
+        "admitted release"
+    );
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare({ ...up, source = "JIS" }, mode, 1)) == 0,
+        "layout change cannot inherit the press"
+    );
+    keyboard.accepted(up, mode, 1);
+    rinzu.testing.assertTrue(rinzu.bytes.length(keyboard.prepare(up, mode, 1)) == 0, "release is consumed once");
+    keyboard.accepted(down, mode, 1);
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare(up, mode, 2)) == 0,
+        "focus or permission epoch revokes releases"
+    );
+    keyboard.accepted(down, mode, 2);
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare(up, { ...mode, kitty = 31 }, 2)) == 0,
+        "protocol changes revoke held keys"
+    );
+    keyboard.reset();
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(keyboard.prepare({ ...down, repeated = true }, mode, 2)) == 0,
+        "revoked repeat cannot acquire a new press"
+    );
+}
+
+fn imeAssociatedTextHasNoPhysicalKeyOrRelease() {
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.committed("日😀", { ...subject.standard(), kitty = 31 }),
+        rinzu.bytes.from(b"\x1b[0;1;26085:128512u"),
+        "pure text has key zero and owned Unicode scalars"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.committed("日😀", { ...subject.standard(), kitty = 3 }),
+        rinzu.string.encodeUtf8("日😀"),
+        "legacy text survives disambiguation-only mode"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.committed("\u{3}", { ...subject.standard(), kitty = 31 }),
+        rinzu.bytes.from(b"\x03"),
+        "control text never enters the associated field"
+    );
+}
+
+fn main() {
+    rinzu.testing.runCase("keyboard progressive flags and legacy controls", keyboardProgressiveFlagsAndLegacyControls);
+    rinzu.testing.runCase(
+        "bracketed paste reserves control sequence introducers",
+        bracketedPasteReservesControlSequenceIntroducers
+    );
+    rinzu.testing.runCase(
+        "pointer encodings precision carry and large paste",
+        pointerEncodingsPrecisionCarryAndLargePaste
+    );
+    rinzu.testing.runCase("keyboard admission release epoch and layout", keyboardAdmissionReleaseEpochAndLayout);
+    rinzu.testing.runCase(
+        "IME associated text has no physical key or release",
+        imeAssociatedTextHasNoPhysicalKeyOrRelease
+    );
+}

@@ -1,0 +1,10 @@
+import "render-recovery.rinzu" as cases;
+import rinzu.testing as testing;
+
+async fn main() {
+    await testing.runAsyncCase("recover from one GPU completion failure", cases.renderRecoveryAcceptance);
+    await testing.runAsyncCase(
+        "pause and recover after three GPU completion failures",
+        cases.renderRepeatedRecoveryAcceptance
+    );
+}

@@ -1,5 +1,0 @@
-[package]
-name = "rinzu_terminal.frame_scheduler"
-kind = "sdk"
-language = "0.5"
-entry = "src/scheduler.rinzu"

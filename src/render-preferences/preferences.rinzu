@@ -1,0 +1,130 @@
+import "../render-color/color.rinzu" as color;
+
+/// Transient presentation only. Stored VT data and configured palette are unchanged.
+type Preferences = {
+    reduceMotion: Bool,
+    increaseContrast: Bool,
+    differentiateWithoutColor: Bool
+};
+
+fn standard() -> Preferences {
+    return {
+        reduceMotion = false,
+        increaseContrast = false,
+        differentiateWithoutColor = false
+    };
+}
+
+fn selection(prefs: Preferences, background: Int) -> Int {
+    if prefs.increaseContrast {
+        return color.blend(0xffffff, 88, background);
+    }
+    return color.blend(0x4a90e2, 96, background);
+}
+
+fn search(prefs: Preferences, background: Int, selected: Bool) -> Int {
+    var alpha = 80;
+    var source = 0xf5c542;
+    if selected {
+        alpha = 136;
+        source = 0xffa000;
+    }
+    if prefs.increaseContrast {
+        source = 0xffffff;
+    }
+    return color.blend(source, alpha, background);
+}
+
+fn selectionEdges(prefs: Preferences) -> Bool {
+    return prefs.increaseContrast || prefs.differentiateWithoutColor;
+}
+
+fn bellOpacity(prefs: Preferences) -> Int {
+    if prefs.increaseContrast {
+        return 88;
+    }
+    return 48;
+}
+
+/// Coalesces owned OS snapshots independently of notification order. Successful
+/// font adoption acknowledges only its observed generation; failed loads stay pending.
+class Projection {
+    private preferences: Preferences,
+    private environmentGeneration: Int,
+    private fontGeneration: Int,
+    private appliedFontGeneration: Int,
+    private observed: Bool,
+    private closed: Bool
+
+    fn create() -> Projection {
+        return Projection(
+            preferences: standard(),
+            environmentGeneration: 0,
+            fontGeneration: 0,
+            appliedFontGeneration: 0,
+            observed: false,
+            closed: false
+        );
+    }
+
+    fn current(self: Projection) -> Preferences {
+        return self.preferences;
+    }
+
+    fn fonts(self: Projection) -> Int {
+        return self.fontGeneration;
+    }
+
+    fn generation(self: Projection) -> Int {
+        return self.environmentGeneration;
+    }
+
+    fn needsFonts(self: Projection) -> Bool {
+        return !self.closed && self.fontGeneration > self.appliedFontGeneration;
+    }
+
+    fn offer(self: Projection, generation: Int, fonts: Int, preferences: Preferences) -> Bool {
+        if self.closed {
+            return false;
+        }
+        if generation < 0 || fonts < 0 {
+            throw error(1, "invalid environment generation");
+        }
+        if self.observed && generation < self.environmentGeneration {
+            return false;
+        }
+        if fonts < self.fontGeneration {
+            throw error(1, "font generation moved backward");
+        }
+        let changed = !self.observed || self.preferences != preferences || self.fontGeneration != fonts;
+        self.observed = true;
+        self.environmentGeneration = generation;
+        self.fontGeneration = fonts;
+        self.preferences = preferences;
+        return changed;
+    }
+
+    fn acknowledgeFonts(self: Projection, fonts: Int) -> Bool {
+        if self.closed || fonts < self.appliedFontGeneration {
+            return false;
+        }
+        if fonts < 0 || fonts > self.fontGeneration {
+            throw error(1, "font generation was not observed");
+        }
+        let changed = fonts != self.appliedFontGeneration;
+        self.appliedFontGeneration = fonts;
+        return changed;
+    }
+
+    fn close(self: Projection) {
+        self.closed = true;
+    }
+}
+
+export Preferences;
+export Projection;
+export standard;
+export selection;
+export search;
+export selectionEdges;
+export bellOpacity;

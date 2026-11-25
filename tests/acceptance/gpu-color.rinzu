@@ -1,0 +1,159 @@
+import "../support.rinzu" as support;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.stdio;
+import rinzu.testing;
+import "../../src/desktop/desktop.rinzu" as desktop;
+import "../../src/render-color/color.rinzu" as color;
+
+fn region(value: Option<desktop.AtlasRegion>) -> desktop.AtlasRegion {
+    switch value {
+        case Option.Some(found): {
+            return found;
+        }
+        case Option.None: {
+            throw error(1, "GPU color fixture atlas exhausted");
+        }
+    }
+}
+
+fn component(bytes: ByteArray, index: Int) -> Int {
+    switch rinzu.bytes.get(bytes, index) {
+        case Option.Some(value): {
+            return Int(value);
+        }
+        case Option.None: {
+            throw error(1, "GPU color fixture byte missing");
+        }
+    }
+}
+
+async fn scene(device: macos.Device, scale: Int) throws(Error) {
+    let atlas = desktop.Atlas.create(device, 512, 8388608);
+    try {
+        let batch = desktop.PackedBatch.create(device, 8192);
+        try {
+            let target = device.texture2D(64 * scale, 64 * scale, macos.pixelRGBA8Srgb, macos.textureRenderTarget);
+            try {
+                batch.reset(64 * scale, 64 * scale);
+                var expected: List<Int> = [];
+                var index = 0;
+                while index < 4096 {
+                    let source = ((index * 193 + 17) % 256) * 16777216 + ((index * 97 + 53) % 256) * 65536 + (
+                        (index * 41 + 113) % 256
+                    ) * 256 + (index * 37) % 256;
+                    let canonical = color.canonical(source, color.Space.DisplayP3());
+                    let destination = ((index * 29 + 199) % 256) * 65536 + ((index * 67 + 3) % 256) * 256 + (
+                        index * 101 + 7
+                    ) % 256;
+                    let coverage = (index * 73 + index / 256) % 256;
+                    let area: desktop.Pixels = {
+                        x = index % 64 * scale,
+                        y = index / 64 * scale,
+                        width = scale,
+                        height = scale
+                    };
+                    batch.fill(area, destination, 1.0);
+                    if index % 2 == 0 {
+                        let mask = region(atlas.upload(1, 1, false, rinzu.bytes.from([CUInt8(coverage)])));
+                        batch.image(mask, area, canonical / 256, Float(canonical % 256) / 255.0);
+                    }
+                    else {
+                        let image = color.Image.admit(1, 1, 4, color.bytes(source), color.Space.DisplayP3(), false);
+                        let imageRegion = region(atlas.upload(1, 1, true, image.rgba));
+                        batch.image(imageRegion, area, 0xffffff, Float(coverage) / 255.0);
+                    }
+                    expected = rinzu.list.append(expected, color.over(canonical, destination * 256 + 255, coverage));
+                    index = index + 1;
+                }
+                let rendered = await batch.renderTexture(
+                    target,
+                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                );
+                let actual = target.read(macos.Scissor(x: 0, y: 0, width: 64 * scale, height: 64 * scale));
+                var worst = 0;
+                index = 0;
+                while index < 4096 {
+                    var oracle = 0;
+                    switch rinzu.list.get(expected, index) {
+                        case Option.Some(value): {
+                            oracle = value;
+                        }
+                        case Option.None: {
+                            throw error(1, "GPU color oracle missing");
+                        }
+                    }
+                    let bytes = color.bytes(oracle);
+                    var y = 0;
+                    while y < scale {
+                        var x = 0;
+                        while x < scale {
+                            let offset = (((index / 64 * scale + y) * 64 * scale) + index % 64 * scale + x) * 4;
+                            var channel = 0;
+                            while channel < 4 {
+                                var delta = component(actual, offset + channel) - component(bytes, channel);
+                                if delta < 0 {
+                                    delta = -delta;
+                                }
+                                if delta > worst {
+                                    worst = delta;
+                                }
+                                rinzu.testing.assertTrue(
+                                    delta <= 1,
+                                    f"sRGB GPU color {index} channel {channel}: delta {delta}"
+                                );
+                                channel = channel + 1;
+                            }
+                            x = x + 1;
+                        }
+                        y = y + 1;
+                    }
+                    index = index + 1;
+                }
+                await support.snapshot(f"gpu-color-{scale}", actual, 64 * 64 * 4 * scale * scale);
+                rinzu.stdio.writeLine(f"GPU-COLOR:{scale}x:4096:p3:mask:straight:linear:delta={worst}");
+            }
+            finally {
+                let targetRetired = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        atlas.close();
+    }
+}
+
+async fn gpuColorAcceptance() {
+    try {
+        let session = macos.open();
+        try {
+            let device = session.device();
+            await scene(device, 1);
+            await scene(device, 2);
+        }
+        finally {
+            let closed = await macos.closeOwnerSessions();
+        }
+        let stats = macos.statistics();
+        rinzu.testing.assertTrue(
+            stats.sessions == 0
+                && stats.textures == 0
+                && stats.textureBytes == 0
+                && stats.bufferBytes == 0
+                && stats.commands == 0
+                && stats.pipelines == 0
+                && stats.samplers == 0,
+            "GPU color resources retire"
+        );
+        rinzu.stdio.writeLine("GPU-COLOR:resources=0");
+    }
+    catch [problem: Error, ...rest] {
+        panic(f"GPU color acceptance: {problem.message}");
+    }
+}
+
+export gpuColorAcceptance;

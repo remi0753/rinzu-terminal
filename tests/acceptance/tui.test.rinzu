@@ -1,0 +1,27 @@
+import "tui.rinzu" as cases;
+import rinzu.testing as testing;
+import rinzu.process;
+
+async fn main() {
+    await testing.runAsyncCase("edit and write a file through Vim", cases.tuiVimAcceptance);
+    await testing.runAsyncCase("deliver ncurses key and resize through the PTY", cases.tuiNcursesAcceptance);
+    await testing.runAsyncCase("forward native PTY behavior through loopback SSH", cases.tuiSshAcceptance);
+    let neovim = rinzu.process.setting("RINZU_TERMINAL_TEST_NEOVIM", "");
+    if neovim != "" {
+        await testing.runAsyncCase(
+            "edit and write a file through Neovim",
+            async fn () {
+                await cases.neovim(neovim);
+            }
+        );
+    }
+    let tmux = rinzu.process.setting("RINZU_TERMINAL_TEST_TMUX", "");
+    if tmux != "" {
+        await testing.runAsyncCase(
+            "forward input and resize through tmux",
+            async fn () {
+                await cases.tmux(tmux);
+            }
+        );
+    }
+}

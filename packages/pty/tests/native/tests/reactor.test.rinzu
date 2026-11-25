@@ -1,0 +1,10 @@
+import rinzu.testing as testing;
+import rinzu_terminal_pty_native_tests as reactor;
+
+fn faultsAndResources() {
+    testing.assertEqual<Int>(Int(reactor.runReactorFixture()), 0, "native PTY reactor scenarios completed");
+}
+
+fn main() {
+    testing.runCase("inject native reactor faults and retire resources", faultsAndResources);
+}

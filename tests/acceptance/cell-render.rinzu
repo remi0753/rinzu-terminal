@@ -1,0 +1,152 @@
+import "../support.rinzu" as support;
+import "../unit/desktop/renderer.rinzu" as scenes;
+import rinzu.bytes;
+import "shaping-corpus.rinzu" as shaping;
+import rinzu.error as err;
+import rinzu.macos as macos;
+import rinzu.stdio;
+import rinzu.testing;
+import "../../src/cell-mask/mask.rinzu" as cells;
+import "../../src/desktop/desktop.rinzu" as desktop;
+
+async fn scene(cache: desktop.GlyphCache, batch: desktop.PackedBatch, target: macos.Texture, scale: Int) throws(Error)
+    -> ByteArray {
+    let width = 31 * 7 * scale;
+    let height = 14 * 15 * scale;
+    batch.reset(width, height);
+    cache.begin(Float(scale));
+    var scalar = 0;
+    var index = 0;
+    while scalar <= 0xe0d4 {
+        if cells.supports(scalar) {
+            let raster = cache.cell(scalar, 7 * scale, 15 * scale, scale);
+            var rgb = 0;
+            if index % 4 == 0 || index % 4 == 3 {
+                rgb = rgb + 0xff0000;
+            }
+            if index % 4 == 1 || index % 4 == 3 {
+                rgb = rgb + 0x00ff00;
+            }
+            if index % 4 == 2 || index % 4 == 3 {
+                rgb = rgb + 0x0000ff;
+            }
+            batch.image(
+                raster.region,
+                {
+                    x = index % 31 * 7 * scale,
+                    y = index / 31 * 15 * scale,
+                    width = 7 * scale,
+                    height = 15 * scale
+                },
+                rgb,
+                1.0
+            );
+            index = index + 1;
+        }
+        scalar = scalar + 1;
+    }
+    rinzu.testing.assertTrue(
+        index == 434 && batch.drawCallCount() == 1 && rinzu.bytes.length(batch.data()) == 13888,
+        "the full synthetic corpus shares one single-channel atlas span and 13,888 packed bytes"
+    );
+    let drawn = await batch.renderTexture(target, macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0));
+    return target.read(macos.Scissor(x: 0, y: 0, width: width, height: height));
+}
+
+async fn cellRenderAcceptance() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        var textScale = 1;
+        while textScale <= 2 {
+            let textPixels = await shaping.scene(session, device, textScale);
+            await support.snapshot(f"text-{textScale}", textPixels, 4 * 1024 * 512);
+            let decorationPixels = await scenes.decorationScene(session, device, textScale);
+            await support.snapshot(f"decoration-{textScale}", decorationPixels, 4 * 256 * 96);
+            let stylePixels = await scenes.fontStyleScene(session, device, textScale);
+            await support.snapshot(f"font-style-{textScale}", stylePixels, 4 * 512 * 512);
+            let configurationPixels = await scenes.fontConfigurationScene(session, device, textScale);
+            await support.snapshot(f"font-configuration-{textScale}", configurationPixels, 4 * 3 * 512 * 256);
+            let searchPixels = await scenes.searchOverlayScene(session, device, textScale);
+            await support.snapshot(f"search-{textScale}", searchPixels, 4 * 5 * 256 * 128);
+            let selectionPixels = await scenes.selectionOverlayScene(session, device, textScale);
+            await support.snapshot(f"selection-{textScale}", selectionPixels, 4 * 7 * 256 * 128);
+            let outlinePixels = await scenes.searchOutlineScene(session, device, textScale);
+            await support.snapshot(f"search-outline-{textScale}", outlinePixels, 4 * 5 * 256 * 128);
+            let preeditPixels = await scenes.preeditScene(session, device, textScale);
+            await support.snapshot(f"preedit-{textScale}", preeditPixels, 4 * 6 * 256 * 128);
+            let preferencesPixels = await scenes.preferencesScene(session, device, textScale);
+            await support.snapshot(f"preferences-{textScale}", preferencesPixels, 4 * 9 * 256 * 128);
+            let damagePixels = await scenes.damageScene(session, device, textScale);
+            await support.snapshot(f"damage-{textScale}", damagePixels, 4 * 16 * 512 * 256);
+            let scrollPixels = await scenes.scrollScene(session, device, textScale);
+            await support.snapshot(f"scroll-{textScale}", scrollPixels, 4 * 32 * 512 * 256);
+            textScale = textScale + 1;
+        }
+        let regular = session.font("Menlo", 13.0, false);
+        try {
+            let bold = session.font("Menlo", 13.0, true);
+            try {
+                let cache = desktop.GlyphCache.create(device, regular, bold);
+                try {
+                    let batch = desktop.PackedBatch.create(device, 434);
+                    try {
+                        var scale = 1;
+                        while scale <= 2 {
+                            let target = device.texture2D(
+                                31 * 7 * scale,
+                                14 * 15 * scale,
+                                macos.pixelRGBA8Srgb,
+                                macos.textureRenderTarget
+                            );
+                            try {
+                                let first = await scene(cache, batch, target, scale);
+                                let count = cache.rasterized;
+                                let warm = await scene(cache, batch, target, scale);
+                                rinzu.testing.assertEqual<ByteArray>(warm, first, "warm atlas frame is byte identical");
+                                rinzu.testing.assertTrue(
+                                    count == 434 * scale && cache.rasterized == count && cache.bytes == 262144,
+                                    "scale generations rasterize once and use a 256 KiB alpha page"
+                                );
+                                await support.snapshot(f"cells-{scale}", first, 31 * 7 * 14 * 15 * scale * scale * 4);
+                            }
+                            finally {
+                                let targetRetired = target.destroy();
+                            }
+                            scale = scale + 1;
+                        }
+                    }
+                    finally {
+                        batch.destroy();
+                    }
+                }
+                finally {
+                    cache.close();
+                }
+            }
+            finally {
+                let boldRetired = bold.destroy();
+            }
+        }
+        finally {
+            let regularRetired = regular.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.textures == 0
+            && stats.fonts == 0
+            && stats.textLayouts == 0
+            && stats.textureBytes == 0
+            && stats.bufferBytes == 0
+            && stats.commands == 0,
+        "corpus resources retired completely"
+    );
+    rinzu.stdio.writeLine("CELL-RENDER:434:1x:2x:warm:alpha8:resources=0");
+}
+
+export cellRenderAcceptance;

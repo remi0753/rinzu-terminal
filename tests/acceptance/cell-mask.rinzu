@@ -1,0 +1,140 @@
+import "../support.rinzu" as support;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.number;
+import rinzu.stdio;
+import rinzu.testing;
+import "../../src/cell-mask/mask.rinzu" as cells;
+
+type Geometry = {
+    width: Int,
+    height: Int,
+    thickness: Int
+};
+
+fn scalars() -> List<Int> {
+    var values: List<Int> = [];
+    let ranges: List<{ start: Int, end: Int }> = [
+        { start = 0x2500, end = 0x259f },
+        { start = 0x2800, end = 0x28ff },
+        { start = 0xe0b0, end = 0xe0bf }
+    ];
+    for range in ranges {
+        var code = range.start;
+        while code <= range.end {
+            values = rinzu.list.append(values, code);
+            code = code + 1;
+        }
+    }
+    values = rinzu.list.append(values, 0xe0d2);
+    return rinzu.list.append(values, 0xe0d4);
+}
+
+fn snapshot(geometry: Geometry, codes: List<Int>) throws(Error) -> ByteArray {
+    var masks: List<ByteArray> = [];
+    for code in codes {
+        let raster = cells.raster(code, geometry.width, geometry.height, geometry.thickness);
+        rinzu.testing.assertEqual<Int>(
+            rinzu.bytes.length(raster.coverage),
+            geometry.width * geometry.height,
+            "every scalar returns exactly one coverage byte per device pixel"
+        );
+        masks = rinzu.list.append(masks, raster.coverage);
+    }
+    return rinzu.bytes.concatAll(masks);
+}
+
+fn worker(code: Int) -> ByteArray {
+    try {
+        let mask = cells.raster(code, 9, 17, 1);
+        return mask.coverage;
+    }
+    catch problems {
+        return rinzu.bytes.from(b"");
+    }
+}
+
+fn maximum() {
+    let large = cells.raster(0x2588, 4096, 4096, 1);
+    rinzu.testing.assertTrue(
+        rinzu.bytes.length(large.coverage) == 16777216 && rinzu.bytes.allIn(large.coverage, rinzu.bytes.from(b"\xff")),
+        "maximum 16 MiB coverage is exact"
+    );
+}
+
+async fn cellMaskAcceptance() {
+    let codes = scalars();
+    rinzu.testing.assertEqual<Int>(rinzu.list.length(codes), 434, "all reviewed scalars are present");
+    let repetitions = 3;
+    let geometries: List<Geometry> = [
+        {
+            width = 1,
+            height = 1,
+            thickness = 1
+        },
+        {
+            width = 7,
+            height = 15,
+            thickness = 1
+        },
+        {
+            width = 14,
+            height = 30,
+            thickness = 2
+        },
+        {
+            width = 8,
+            height = 16,
+            thickness = 1
+        },
+        {
+            width = 16,
+            height = 32,
+            thickness = 2
+        },
+        {
+            width = 9,
+            height = 17,
+            thickness = 1
+        },
+        {
+            width = 18,
+            height = 34,
+            thickness = 2
+        },
+        {
+            width = 8,
+            height = 16,
+            thickness = 3
+        }
+    ];
+    maximum();
+    let firstWorker = spawn worker(0xe0b5);
+    let secondWorker = spawn worker(0x256d);
+    let first = await firstWorker;
+    let second = await secondWorker;
+    let firstExpected = cells.raster(0xe0b5, 9, 17, 1);
+    let secondExpected = cells.raster(0x256d, 9, 17, 1);
+    rinzu.testing.assertEqual<ByteArray>(first, firstExpected.coverage, "Worker output owns the same curve bytes");
+    rinzu.testing.assertEqual<ByteArray>(second, secondExpected.coverage, "concurrent masks have independent state");
+    var index = 0;
+    for geometry in geometries {
+        var output = rinzu.bytes.from(b"");
+        var repeat = 0;
+        while repeat < repetitions {
+            let actual = snapshot(geometry, codes);
+            if repeat == 0 {
+                output = actual;
+            }
+            else {
+                rinzu.testing.assertEqual<ByteArray>(actual, output, "repeated cold rasters are deterministic");
+            }
+            repeat = repeat + 1;
+        }
+        await support.snapshot(f"mask-{index}", output, 434 * geometry.width * geometry.height);
+        index = index + 1;
+    }
+    rinzu.stdio.writeLine("CELL-MASK:434:8:owned:maximum:workers");
+}
+
+export cellMaskAcceptance;

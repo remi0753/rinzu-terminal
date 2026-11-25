@@ -1,0 +1,236 @@
+import rinzu.list;
+
+let maximumPanes = 64;
+
+/// The owner is a stable, non-reused application/window identity. Tickets are
+/// scoped values; only their issuing scheduler may interpret their serial.
+type Ticket = { owner: Int, serial: Int };
+
+type Statistics = {
+    registered: Int,
+    queued: Int,
+    active: Int,
+    requests: Int,
+    coalesced: Int,
+    turns: Int
+};
+
+class Slot {
+    const serial: Int,
+    queued: Bool,
+    active: Bool,
+    closing: Bool,
+    served: Int
+}
+
+/// Main-owned FIFO admission. One pending turn per pane, one physical frame at a
+/// time. A hot pane rejoins the tail; queued cold panes keep their positions.
+class Scheduler {
+    private const owner: Int,
+    private members: List<Slot>,
+    private pending: List<Int>,
+    private current: Int,
+    private serial: Int,
+    private requests: Int,
+    private coalesced: Int,
+    private turns: Int,
+    private closed: Bool
+
+    fn create(owner: Int) -> Scheduler {
+        if owner < 1 {
+            throw error(1, "frame scheduler requires a stable owner");
+        }
+        return Scheduler(
+            owner: owner,
+            members: [],
+            pending: [],
+            current: 0,
+            serial: 0,
+            requests: 0,
+            coalesced: 0,
+            turns: 0,
+            closed: false
+        );
+    }
+
+    private fn find(self: Scheduler, ticket: Ticket) -> Option<Slot> {
+        if ticket.owner != self.owner {
+            throw error(1, "foreign frame admission ticket");
+        }
+        for slot in self.members {
+            if slot.serial == ticket.serial {
+                return Option<Slot>.Some(value: slot);
+            }
+        }
+        return Option<Slot>.None();
+    }
+
+    fn register(self: Scheduler) -> Ticket {
+        if self.closed || rinzu.list.length(self.members) >= maximumPanes || self.serial == 9223372036854775807 {
+            throw error(1, "frame scheduler admission limit");
+        }
+        self.serial = self.serial + 1;
+        let slot = Slot(serial: self.serial, queued: false, active: false, closing: false, served: 0);
+        self.members = rinzu.list.append(self.members, slot);
+        return {
+            owner = self.owner,
+            serial = slot.serial
+        };
+    }
+
+    fn request(self: Scheduler, ticket: Ticket) -> Bool {
+        switch self.find(ticket) {
+            case Option.None: {
+                return false;
+            }
+            case Option.Some(slot): {
+                if self.closed || slot.closing {
+                    return false;
+                }
+                self.requests = self.requests + 1;
+                if slot.queued {
+                    self.coalesced = self.coalesced + 1;
+                    return false;
+                }
+                slot.queued = true;
+                self.pending = rinzu.list.append(self.pending, slot.serial);
+                return true;
+            }
+        }
+    }
+
+    fn acquire(self: Scheduler, ticket: Ticket) -> Bool {
+        switch self.find(ticket) {
+            case Option.None: {
+                return false;
+            }
+            case Option.Some(slot): {
+                if self.closed || slot.closing || slot.active || !slot.queued || self.current != 0 {
+                    return false;
+                }
+                switch rinzu.list.get(self.pending, 0) {
+                    case Option.Some(first): {
+                        if first != slot.serial {
+                            return false;
+                        }
+                    }
+                    case Option.None: {
+                        throw error(1, "frame scheduler queue is inconsistent");
+                    }
+                }
+                self.pending = without(self.pending, slot.serial);
+                slot.queued = false;
+                slot.active = true;
+                self.current = slot.serial;
+                return true;
+            }
+        }
+    }
+
+    /// Release only after render's mandatory physical GPU settlement, including Error.
+    fn release(self: Scheduler, ticket: Ticket) {
+        switch self.find(ticket) {
+            case Option.None: {
+                throw error(1, "retired frame scheduler turn");
+            }
+            case Option.Some(slot): {
+                if !slot.active || self.current != slot.serial {
+                    throw error(1, "frame scheduler turn was not acquired");
+                }
+                slot.active = false;
+                slot.served = slot.served + 1;
+                self.turns = self.turns + 1;
+                self.current = 0;
+                if slot.closing {
+                    self.unregister(ticket);
+                }
+            }
+        }
+    }
+
+    /// Visibility/hold cancellation drops queued work without releasing an active lease.
+    fn cancel(self: Scheduler, ticket: Ticket) {
+        switch self.find(ticket) {
+            case Option.None: {}
+            case Option.Some(slot): {
+                if slot.queued {
+                    self.pending = without(self.pending, slot.serial);
+                    slot.queued = false;
+                }
+            }
+        }
+    }
+
+    fn unregister(self: Scheduler, ticket: Ticket) {
+        self.cancel(ticket);
+        switch self.find(ticket) {
+            case Option.None: {}
+            case Option.Some(slot): {
+                slot.closing = true;
+                if !slot.active {
+                    var retained: List<Slot> = [];
+                    for member in self.members {
+                        if member.serial != slot.serial {
+                            retained = rinzu.list.append(retained, member);
+                        }
+                    }
+                    self.members = retained;
+                }
+            }
+        }
+    }
+
+    fn served(self: Scheduler, ticket: Ticket) -> Int {
+        switch self.find(ticket) {
+            case Option.None: {
+                return 0;
+            }
+            case Option.Some(slot): {
+                return slot.served;
+            }
+        }
+    }
+
+    fn statistics(self: Scheduler) -> Statistics {
+        var active = 0;
+        if self.current != 0 {
+            active = 1;
+        }
+        return {
+            registered = rinzu.list.length(self.members),
+            queued = rinzu.list.length(self.pending),
+            active = active,
+            requests = self.requests,
+            coalesced = self.coalesced,
+            turns = self.turns
+        };
+    }
+
+    fn close(self: Scheduler) {
+        self.closed = true;
+        let members = self.members;
+        for slot in members {
+            self.unregister(
+                {
+                    owner = self.owner,
+                    serial = slot.serial
+                }
+            );
+        }
+    }
+}
+
+fn without(values: List<Int>, target: Int) -> List<Int> {
+    var result: List<Int> = [];
+    for value in values {
+        if value != target {
+            result = rinzu.list.append(result, value);
+        }
+    }
+    return result;
+}
+
+export maximumPanes;
+export Ticket;
+export Statistics;
+export Scheduler;

@@ -1,0 +1,257 @@
+import "../../../src/desktop/preedit.rinzu" as subject;
+import "../../../src/render-color/color.rinzu" as color;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import "../../../src/vt/vt.rinzu" as vt;
+import "../../../src/vt/unicode.rinzu" as unicode;
+import "../../../src/vt/support.rinzu" as util;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+import rinzu.testing;
+
+fn preeditTextUtf16ClustersControlsAndLimits() {
+    let value = subject.PreeditText.create("A日e\u{301}👩‍💻🇯🇵", 4, 5);
+    rinzu.testing.assertTrue(
+        value.utf16Length == 13 && rinzu.list.length(value.clusters) == 5,
+        "Unicode 17 graphemes retain raw UTF-16 ranges"
+    );
+    let emoji = util.get(value.clusters, 3);
+    rinzu.testing.assertTrue(emoji.start == 4 && emoji.end == 9 && emoji.columns == 2, "ZWJ emoji is atomic");
+    for location in [5, 8] {
+        var rejected = false;
+        try {
+            let invalid = subject.PreeditText.create(value.text, location, 0);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "surrogate interiors are rejected");
+    }
+    let controls = subject.PreeditText.create("\u{301}\u{1b}\n\u{2028}", 0, 0);
+    let leading = util.get(controls.clusters, 0);
+    rinzu.testing.assertTrue(
+        leading.text == "◌\u{301}" && leading.columns == 1,
+        "zero-width leading marks receive a dotted circle"
+    );
+    let escaped = util.get(controls.clusters, 1);
+    rinzu.testing.assertEqual<String>(escaped.text, "�", "control text is displayed, never parsed as VT commands");
+    var clusterText = "e";
+    var count = 0;
+    while count < 64 {
+        clusterText = f"{clusterText}\u{301}";
+        count = count + 1;
+    }
+    let bounded = subject.PreeditText.create(clusterText, 65, 0);
+    rinzu.testing.assertEqual<Int>(rinzu.list.length(bounded.clusters), 2, "source clusters split at 64 scalars");
+    var large = "a";
+    while rinzu.bytes.length(rinzu.string.encodeUtf8(large)) < 65536 {
+        large = f"{large}{large}";
+    }
+    let maximum = subject.PreeditText.create(large, 65536, 0);
+    rinzu.testing.assertTrue(
+        maximum.utf16Length == 65536 && rinzu.list.length(maximum.clusters) == 65536,
+        "64 KiB input bound is accepted"
+    );
+    var oversized = false;
+    try {
+        let tooLarge = subject.PreeditText.create(f"{large}a", 0, 0);
+    }
+    catch errors {
+        oversized = true;
+    }
+    rinzu.testing.assertTrue(oversized, "input above 64 KiB fails before segmentation");
+}
+
+fn preeditProjectionWideWrapClippingAndOwnedFrames() {
+    let core = vt.Terminal.create(2, 4);
+    let state = subject.PreeditOverlay.create();
+    try {
+        core.feed(rinzu.string.encodeUtf8("日AB\r\nC日D\u{1b}[H"));
+        let frame = core.frame();
+        let canonical = core.snapshot();
+        let source = subject.PreeditSnapshot.create(frame, subject.PreeditText.create("a日e\u{301}👩‍💻", 1, 1));
+        let published = state.publish(1, Option<subject.PreeditSnapshot>.Some(value: source));
+        let plan = state.plan(frame);
+        rinzu.testing.assertTrue(
+            published && rinzu.list.length(plan.cells) == 4 && plan.caretRow == 0 && plan.caretColumn == 3,
+            "partial grapheme selection places caret after the wide cell"
+        );
+        let first = util.get(plan.cells, 0);
+        let wide = util.get(plan.cells, 1);
+        let wrapped = util.get(plan.cells, 3);
+        rinzu.testing.assertTrue(
+            first.row == 0
+                && first.cell.column == 0
+                && wide.selected
+                && wide.cell.columns == 2
+                && wrapped.row == 1
+                && wrapped.cell.column == 0,
+            "wide/combining/ZWJ layout wraps atomically"
+        );
+        switch plan.frame {
+            case Option.Some(composed): {
+                for row in composed.rows {
+                    var column = 0;
+                    for cell in row.cells {
+                        rinzu.testing.assertEqual<Int>(cell.column, column, "composed cells remain canonical");
+                        column = column + cell.columns;
+                    }
+                    rinzu.testing.assertEqual<Int>(column, 4, "no wide continuation is stranded");
+                }
+                rinzu.testing.assertTrue(
+                    composed.cursor.shape == 2 && !composed.cursor.blink,
+                    "marked caret is a steady bar"
+                );
+            }
+            case Option.None: {
+                throw error(1, "missing composed preedit frame");
+            }
+        }
+        let builds = state.plans;
+        let warm = state.plan(frame);
+        rinzu.testing.assertTrue(
+            warm.key == plan.key && builds == state.plans,
+            "scale-independent projection is cached"
+        );
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let grid = geometry.Grid.create(7.25, 15.5, 12.25, 0.25);
+            let caret = plan.caret(grid, scale);
+            rinzu.testing.assertTrue(
+                caret.x == grid.x(3, scale) && caret.y == grid.y(0, scale) && caret.width == geometry.pixel(scale),
+                "candidate caret uses the common rounded grid"
+            );
+        }
+        let longSource = subject.PreeditSnapshot.create(frame, subject.PreeditText.create("abcdefghij", 10, 0));
+        let replaced = state.publish(2, Option<subject.PreeditSnapshot>.Some(value: longSource));
+        let clipped = state.plan(frame);
+        rinzu.testing.assertTrue(
+            clipped.clipped
+                && rinzu.list.length(clipped.cells) == 8
+                && clipped.caretRow == 1
+                && clipped.caretColumn == 3,
+            "clipped text/caret stay within the viewport"
+        );
+        rinzu.testing.assertEqual<ByteArray>(core.snapshot(), canonical, "preedit never changes canonical VT bytes");
+        let clear = state.publish(3, Option<subject.PreeditSnapshot>.None());
+        let empty = state.plan(frame);
+        rinzu.testing.assertTrue(
+            empty.frame == Option<vt.Frame>.None() && rinzu.list.length(plan.cells) == 4,
+            "clear releases current projection without mutating old ownership"
+        );
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+fn preeditPublicationStaleCursorAndClose() {
+    let core = vt.Terminal.create(1, 4);
+    let state = subject.PreeditOverlay.create();
+    try {
+        let frame = core.frame();
+        let source = subject.PreeditSnapshot.create(frame, subject.PreeditText.create("日", 1, 0));
+        let first = state.publish(1, Option<subject.PreeditSnapshot>.Some(value: source));
+        let repeat = state.publish(1, Option<subject.PreeditSnapshot>.Some(value: source));
+        let newer = state.publish(2, Option<subject.PreeditSnapshot>.Some(value: source));
+        rinzu.testing.assertTrue(
+            first && !repeat && !newer && state.generation == 2,
+            "publication is monotonic and idempotent"
+        );
+        var conflict = false;
+        try {
+            let bad = state.publish(2, Option<subject.PreeditSnapshot>.None());
+        }
+        catch errors {
+            conflict = true;
+        }
+        var older = false;
+        try {
+            let regressed = state.publish(1, Option<subject.PreeditSnapshot>.None());
+        }
+        catch errors {
+            older = true;
+        }
+        rinzu.testing.assertTrue(conflict && older && state.generation == 2, "rejections preserve current composition");
+        core.feed(rinzu.bytes.from(b"\x07"));
+        let bellFrame = core.frame();
+        let bell = state.plan(bellFrame);
+        switch bell.frame {
+            case Option.Some(composed): {
+                rinzu.testing.assertEqual<Int>(
+                    composed.bell,
+                    bellFrame.bell,
+                    "cached marked frames carry new visual bells"
+                );
+            }
+            case Option.None: {
+                throw error(1, "bell unexpectedly retired marked text");
+            }
+        }
+        core.feed(rinzu.bytes.from(b"\x1b[?2026h"));
+        let held = state.plan(core.frame());
+        core.feed(rinzu.bytes.from(b"\x1b[?2026l"));
+        let released = state.plan(core.frame());
+        rinzu.testing.assertEqual<String>(
+            held.key,
+            released.key,
+            "synchronization metadata alone is not visual damage"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[C"));
+        let moved = core.frame();
+        let stale = state.plan(moved);
+        rinzu.testing.assertTrue(
+            moved.revision == frame.revision && stale.frame == Option<vt.Frame>.None(),
+            "cursor movement invalidates the source without a content edit"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[H"));
+        let returned = state.plan(core.frame());
+        rinzu.testing.assertTrue(
+            returned.frame == Option<vt.Frame>.None(),
+            "returning cursor coordinates do not revive retired composition"
+        );
+        let sameGeneration = state.publish(2, Option<subject.PreeditSnapshot>.Some(value: source));
+        let stillRetired = state.plan(core.frame());
+        rinzu.testing.assertTrue(
+            !sameGeneration && stillRetired.frame == Option<vt.Frame>.None(),
+            "same-generation retry cannot revive retired text"
+        );
+        let renewed = state.publish(3, Option<subject.PreeditSnapshot>.Some(value: source));
+        let active = state.plan(core.frame());
+        rinzu.testing.assertTrue(
+            renewed && active.frame != Option<vt.Frame>.None(),
+            "a newer explicit publication may renew a valid anchor"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?47h"));
+        let alternate = state.plan(core.frame());
+        rinzu.testing.assertTrue(
+            alternate.frame == Option<vt.Frame>.None(),
+            "alternate-screen generation invalidates the source"
+        );
+        state.close();
+        var closed = false;
+        try {
+            let after = state.publish(4, Option<subject.PreeditSnapshot>.None());
+        }
+        catch errors {
+            closed = true;
+        }
+        rinzu.testing.assertTrue(closed, "closed preedit owner rejects publications");
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase(
+        "preedit text UTF-16 clusters controls and limits",
+        preeditTextUtf16ClustersControlsAndLimits
+    );
+    rinzu.testing.runCase(
+        "preedit projection wide wrap clipping and owned frames",
+        preeditProjectionWideWrapClippingAndOwnedFrames
+    );
+    rinzu.testing.runCase("preedit publication stale cursor and close", preeditPublicationStaleCursorAndClose);
+}
