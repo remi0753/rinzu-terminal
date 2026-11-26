@@ -44,9 +44,9 @@ fn hyperlink(state: model.State, row: Int, column: Int, generation: Int, revisio
         return Option<String>.None();
     }
     let source = documentRow(state, screen, row);
-    var cell = source.cells.at(column);
+    var cell = source.at(column);
     if grid.width(cell) == grid.continuation && column > 0 {
-        cell = source.cells.at(column - 1);
+        cell = source.at(column - 1);
     }
     if cell.link < 1 || cell.link > rinzu.list.length(state.links) {
         return Option<String>.None();
@@ -75,7 +75,7 @@ fn glyph(cell: grid.Cell) -> ByteArray {
 fn rowText(writer: wire.Writer, row: grid.Row, from: Int, end: Int) {
     var column = from;
     while column < end {
-        let cell = row.cells.at(column);
+        let cell = row.at(column);
         if grid.width(cell) != grid.continuation {
             writer.raw(glyph(cell));
         }
@@ -122,17 +122,17 @@ fn selectionRange(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> pai
     }
     let start = documentRow(state, screen, startRow);
     let end = documentRow(state, screen, endRow);
-    if startColumn > 0 && grid.width(start.cells.at(startColumn)) == grid.continuation {
+    if startColumn > 0 && grid.width(start.at(startColumn)) == grid.continuation {
         startColumn = startColumn - 1;
     }
-    if endColumn > 0 && grid.width(end.cells.at(endColumn)) == grid.continuation {
+    if endColumn > 0 && grid.width(end.at(endColumn)) == grid.continuation {
         endColumn = endColumn - 1;
     }
     return {
         startRow = startRow,
         startColumn = startColumn,
         endRow = endRow,
-        endColumn = endColumn + grid.width(end.cells.at(endColumn)) - 1,
+        endColumn = endColumn + grid.width(end.at(endColumn)) - 1,
         startId = start.id,
         startOffset = start.logicalOffset(startColumn),
         endId = end.id,
@@ -214,7 +214,7 @@ fn copyPresented(state: model.State, source: painting.SelectionSnapshot, maximum
             end = util.minimum(end, range.endColumn + 1);
         }
         while x < end {
-            let cell = row.cells.at(x);
+            let cell = row.at(x);
             let width = grid.width(cell);
             if width != grid.continuation {
                 var data = rinzu.bytes.from(b" ");
@@ -368,7 +368,7 @@ fn collectSearch(state: model.State, search: Search, writer: wire.Writer) {
         var x = 0;
         var offset = row.offset;
         while x < end && search.count < 256 {
-            let cell = row.cells.at(x);
+            let cell = row.at(x);
             if grid.width(cell) != grid.continuation {
                 let location: Location = {
                     row = y,
@@ -433,7 +433,7 @@ fn writeRow(writer: wire.Writer, row: grid.Row) {
         if x != 0 {
             writer.text(",");
         }
-        writeCell(writer, row.cells.at(x));
+        writeCell(writer, row.at(x));
         x = x + 1;
     }
     writer.text(f"],{row.columns}]");

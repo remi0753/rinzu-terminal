@@ -111,7 +111,7 @@ class Slots<T> {
     }
 }
 
-/// Grow until the configured capacity is needed and release evicted references.
+/// Grow slot storage geometrically and release evicted references.
 class Ring<T> {
     private slots: List<Slot<Option<T>>>,
     private head: Int,
@@ -134,19 +134,27 @@ class Ring<T> {
         }
     }
 
+    private fn grow(self: Ring<T>, length: Int) {
+        let size = minimum(self.capacity, maximum(1, length * 2));
+        var extra: List<Slot<Option<T>>> = [];
+        var index = length;
+        while index < size {
+            extra = rinzu.list.append(extra, Slot<Option<T>>(value: Option<T>.None()));
+            index = index + 1;
+        }
+        self.slots = rinzu.list.concatAll([self.slots, extra]);
+    }
+
     fn push(self: Ring<T>, value: T) -> Bool {
         if self.count == self.capacity {
             return false;
         }
         let index = (self.head + self.count) % self.capacity;
-        let entry = Option<T>.Some(value: value);
         if index == rinzu.list.length(self.slots) {
-            self.slots = rinzu.list.append(self.slots, Slot<Option<T>>(value: entry));
+            self.grow(index);
         }
-        else {
-            let slot = get(self.slots, index);
-            slot.value = entry;
-        }
+        let slot = get(self.slots, index);
+        slot.value = Option<T>.Some(value: value);
         self.count = self.count + 1;
         return true;
     }

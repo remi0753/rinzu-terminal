@@ -97,7 +97,7 @@ fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row, ink: Int, 
     var cells: List<PaintCell> = [];
     var x = 0;
     while x < screen.columns {
-        let cell = row.cells.at(x);
+        let cell = row.at(x);
         let columns = grid.width(cell);
         if columns != grid.continuation {
             let style = cell.style;
@@ -188,7 +188,7 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
     }
     let active = screen.row(screen.cursor.y);
     var column = screen.cursor.x;
-    if column > 0 && grid.width(active.cells.at(column)) == grid.continuation {
+    if column > 0 && grid.width(active.at(column)) == grid.continuation {
         column = column - 1;
     }
     var clear = paper;
@@ -210,7 +210,7 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
         cursor: {
             row = screen.cursor.y,
             column = column,
-            columns = grid.width(active.cells.at(column)),
+            columns = grid.width(active.at(column)),
             shape = screen.shape,
             visible = screen.visible && viewport == 0,
             onscreen = viewport == 0,

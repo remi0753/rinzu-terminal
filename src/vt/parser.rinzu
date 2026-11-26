@@ -57,6 +57,11 @@ class Parser {
     private state: Int,
     private family: Int,
     private sequence: Int,
+    // Accumulate digits here until a separator or the end of the header.
+    private parameterCount: Int,
+    // A value of -1 represents an omitted parameter.
+    private parameterValue: Int,
+    private parameterSub: Bool,
     private rejected: Bool,
     private limited: Bool,
     private malformed: Bool,
@@ -84,6 +89,9 @@ class Parser {
             state: ground,
             family: 0,
             sequence: 0,
+            parameterCount: 0,
+            parameterValue: -1,
+            parameterSub: false,
             rejected: false,
             limited: false,
             malformed: false,
@@ -113,6 +121,9 @@ class Parser {
 
     private fn resetHeader(self: Parser) {
         self.header.parameters = [];
+        self.parameterCount = 0;
+        self.parameterValue = -1;
+        self.parameterSub = false;
         self.header.intermediates = [];
         self.header.marker = 0;
         self.header.finalByte = 0;
@@ -161,15 +172,12 @@ class Parser {
         }
     }
 
-    private fn addParameter(self: Parser, sub: Bool) {
-        if self.header.count() == self.sink.limits.parameters {
-            self.limit();
-        }
-        else {
+    private fn sealParameter(self: Parser) {
+        if self.parameterCount != 0 {
             let part: model.Parameter = {
-                value = 0,
-                present = false,
-                sub = sub
+                value = util.maximum(0, self.parameterValue),
+                present = self.parameterValue >= 0,
+                sub = self.parameterSub
             };
             self.header.parameters = rinzu.list.append(self.header.parameters, part);
         }
@@ -179,20 +187,29 @@ class Parser {
         if self.rejected {
             return;
         }
-        if self.header.count() == 0 {
-            self.addParameter(false);
+        if self.parameterCount == 0 {
+            self.parameterCount = 1;
         }
         if !util.between(byte, 48, 57) {
-            self.addParameter(byte == 58);
+            if self.parameterCount == self.sink.limits.parameters {
+                self.limit();
+                return;
+            }
+            self.sealParameter();
+            self.parameterCount = self.parameterCount + 1;
+            self.parameterValue = -1;
+            self.parameterSub = byte == 58;
             return;
         }
-        let part = self.header.part(self.header.count() - 1);
-        let value = part.value * 10 + byte - 48;
+        var value = byte - 48;
+        if self.parameterValue >= 0 {
+            value = self.parameterValue * 10 + value;
+        }
         if value > self.sink.limits.numericValue {
             self.limit();
         }
         else {
-            self.header.updateLast(value);
+            self.parameterValue = value;
         }
     }
 
@@ -307,6 +324,7 @@ class Parser {
             }
         }
         else if action == csiAction && !self.rejected {
+            self.sealParameter();
             self.header.finalByte = byte;
             let mayBeginHold = byte == 104 && self.header.marker == 63 && !self.sink.mode(2026);
             commands.csi(self.sink, self.header);
@@ -343,6 +361,7 @@ class Parser {
         else if action != 0 {
             self.discard();
             if action == dcsEnter {
+                self.sealParameter();
                 self.family = model.dcsFamily;
                 self.dcs = model.Header(
                     parameters: self.header.parameters,

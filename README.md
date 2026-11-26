@@ -7,8 +7,10 @@ across windows.
 ## Requirements
 
 - Apple Silicon Mac running macOS 14 or later, with Xcode.
-- Rinzu 0.5.0 for Apple Silicon. Add the extracted toolchain's `bin/` directory
-  to your `PATH`. [Rinzu v0.5.0 release](https://github.com/remi0753/rinzu/releases/tag/v0.5.0)
+- Rinzu 0.5.0 with `rinzu.bytes.readInt64LE` (runtime and codegen revision 191
+  or later). From a Rinzu source checkout, run
+  `cargo build --locked -p rinzu-driver --bin rinzu` and add that checkout's
+  `target/debug` directory to your `PATH`.
 
 ## Run
 

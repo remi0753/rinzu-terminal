@@ -66,7 +66,8 @@ fn colorValue(header: model.Header, start: Int, end: Int, sub: Bool) -> Int {
 fn apply(state: model.State, screen: grid.Screen, header: model.Header) {
     var style = screen.cursor.style;
     let count = header.count();
-    if count == 0 {
+    var reset = count == 0;
+    if reset {
         style = grid.defaultStyle;
     }
     var index = 0;
@@ -74,6 +75,7 @@ fn apply(state: model.State, screen: grid.Screen, header: model.Header) {
         let part = header.part(index);
         let code = header.parameter(index, 0);
         index = index + 1;
+        reset = !part.sub && code == 0;
         if part.sub {
             state.unsupported();
         }
@@ -142,6 +144,8 @@ fn apply(state: model.State, screen: grid.Screen, header: model.Header) {
         }
     }
     screen.cursor.style = style;
+    // A reset proves the default rendition without comparing style records.
+    screen.cursor.styleReset = reset;
 }
 
 fn simple(state: model.State, style: grid.Style, code: Int) -> grid.Style {

@@ -54,24 +54,6 @@ class Header {
         }
         return otherwise;
     }
-
-    fn updateLast(self: Header, value: Int) {
-        let index = self.count() - 1;
-        let current = self.part(index);
-        let next: Parameter = {
-            ...current,
-            value = value,
-            present = true
-        };
-        switch rinzu.list.set(self.parameters, index, next) {
-            case Option.Some(parts): {
-                self.parameters = parts;
-            }
-            case Option.None: {
-                panic("VT parameter list is empty");
-            }
-        }
-    }
 }
 
 enum Family {

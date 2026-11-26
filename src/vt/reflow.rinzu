@@ -15,6 +15,7 @@ class Flow {
     const history: grid.History,
     const previousHistory: Int,
     const columns: Int,
+    const fill: grid.Cell,
     row: Int,
     first: Int,
     limit: Int,
@@ -49,6 +50,7 @@ class Flow {
             history: history,
             previousHistory: count,
             columns: columns,
+            fill: grid.blank(0),
             row: 0,
             first: 0,
             limit: 0,
@@ -69,7 +71,7 @@ class Flow {
         if self.row < self.first || self.row >= self.limit {
             return Option<grid.Row>.None();
         }
-        let row = grid.Row.create(self.columns, id, 0);
+        let row = grid.Row.create(self.columns, id, self.fill);
         row.offset = offset;
         let result = Option<grid.Row>.Some(value: row);
         self.kept.put(self.row - self.first, result);
@@ -119,15 +121,15 @@ class Flow {
                 saved = self.source.saved.x;
             }
             let extent = util.maximum(source.extent(), util.maximum(cursor, saved) + 1);
-            if cursor > 0 && grid.width(source.cells.at(cursor)) == grid.continuation {
+            if cursor > 0 && grid.width(source.at(cursor)) == grid.continuation {
                 cursor = cursor - 1;
             }
-            if saved > 0 && grid.width(source.cells.at(saved)) == grid.continuation {
+            if saved > 0 && grid.width(source.at(saved)) == grid.continuation {
                 saved = saved - 1;
             }
             var x = 0;
             while x < extent {
-                var cell = source.cells.at(x);
+                var cell = source.at(x);
                 var width = grid.width(cell);
                 if width != grid.continuation {
                     if width > self.columns {
@@ -172,9 +174,9 @@ class Flow {
                     }
                     switch target {
                         case Option.Some(row): {
-                            row.cells.put(column, cell);
+                            row.put(column, cell);
                             if width == grid.wide {
-                                row.cells.put(column + 1, grid.trailing(cell));
+                                row.put(column + 1, grid.trailing(cell));
                             }
                         }
                         case Option.None: {}
@@ -241,7 +243,7 @@ fn resize(source: grid.Screen, history: grid.History, rows: Int, columns: Int) -
                     return row;
                 }
                 case Option.None: {
-                    return grid.Row.create(columns, source.nextLine + y + 1, 0);
+                    return grid.Row.create(columns, source.nextLine + y + 1, flow.fill);
                 }
             }
         },

@@ -1,4 +1,6 @@
 import rinzu.list;
+import rinzu.bytes;
+import rinzu.error;
 import rinzu.number;
 import rinzu.string;
 import "support.rinzu" as util;
@@ -52,8 +54,10 @@ fn blank(background: Int) -> Cell {
         cluster = Option<unicode.Cluster>.None(),
         flags = narrow,
         style = {
-            ...defaultStyle,
-            background = background
+            foreground = 0,
+            background = background,
+            underline = 0,
+            attrs = 0
         },
         link = 0
     };
@@ -94,13 +98,24 @@ class Cursor {
     y: Int,
     x: Int,
     style: Style,
+    // A reset guarantees that the rendition still has its defaults.
+    styleReset: Bool,
     protectedCell: Bool,
     g0: Bool,
     g1: Bool,
     gl: Bool
 
     fn create() -> Cursor {
-        return Cursor(y: 0, x: 0, style: defaultStyle, protectedCell: false, g0: false, g1: false, gl: false);
+        return Cursor(
+            y: 0,
+            x: 0,
+            style: defaultStyle,
+            styleReset: true,
+            protectedCell: false,
+            g0: false,
+            g1: false,
+            gl: false
+        );
     }
 
     fn copy(self: Cursor) -> Cursor {
@@ -108,6 +123,7 @@ class Cursor {
             y: self.y,
             x: self.x,
             style: self.style,
+            styleReset: self.styleReset,
             protectedCell: self.protectedCell,
             g0: self.g0,
             g1: self.g1,
@@ -116,8 +132,60 @@ class Cursor {
     }
 }
 
+// One managed object owns eight cells. A row's last group may have unused slots.
+class CellGroup {
+    first: Cell,
+    second: Cell,
+    third: Cell,
+    fourth: Cell,
+    fifth: Cell,
+    sixth: Cell,
+    seventh: Cell,
+    eighth: Cell
+}
+
+fn asciiCell(data: ByteArray, index: Int, cluster: Option<unicode.Cluster>, flags: Int, style: Style, link: Int)
+    -> Cell {
+    switch rinzu.bytes.get(data, index) {
+        case Option.Some(value): {
+            return {
+                scalar = Int(value),
+                cluster = cluster,
+                flags = flags,
+                style = style,
+                link = link
+            };
+        }
+        case Option.None: {
+            throw rinzu.error.create(1, "VT byte index is out of range");
+        }
+    }
+}
+
+fn defaultAsciiCell(data: ByteArray, index: Int, defaults: List<Cell>) -> Cell {
+    switch rinzu.bytes.get(data, index) {
+        case Option.Some(value): {
+            switch rinzu.list.get(defaults, Int(value) - 32) {
+                case Option.Some(cell): {
+                    return cell;
+                }
+                case Option.None: {
+                    throw rinzu.error.create(1, "VT list index is out of range");
+                }
+            }
+        }
+        case Option.None: {
+            throw rinzu.error.create(1, "VT byte index is out of range");
+        }
+    }
+}
+
+// Before materialization, every column is fillCell except an optional edit.
+let noEditedColumn = -1;
+
+let groupedCells = -2;
+
 class Row {
-    const cells: util.Slots<Cell>,
     const columns: Int,
     id: Int,
     offset: Int,
@@ -127,18 +195,14 @@ class Row {
     historyCharge: Int,
     private cachedRevision: Int,
     private cachedEnd: Int,
-    private cachedCount: Int
+    private cachedCount: Int,
+    private fillCell: Cell,
+    private editedColumn: Int,
+    private editedCell: Cell,
+    private groups: List<CellGroup>
 
-    fn create(columns: Int, id: Int, background: Int) -> Row {
-        let fill = blank(background);
-        let cells = util.Slots<Cell>.create(
-            columns,
-            fn (index: Int) -> Cell {
-                return fill;
-            }
-        );
+    fn create(columns: Int, id: Int, fill: Cell) -> Row {
         return Row(
-            cells: cells,
             columns: columns,
             id: id,
             offset: 0,
@@ -148,8 +212,283 @@ class Row {
             historyCharge: 0,
             cachedRevision: -1,
             cachedEnd: -1,
-            cachedCount: 0
+            cachedCount: 0,
+            fillCell: fill,
+            editedColumn: noEditedColumn,
+            editedCell: fill,
+            groups: []
         );
+    }
+
+    private fn resetCells(self: Row, fill: Cell) {
+        if self.editedColumn == groupedCells {
+            for group in self.groups {
+                group.first = fill;
+                group.second = fill;
+                group.third = fill;
+                group.fourth = fill;
+                group.fifth = fill;
+                group.sixth = fill;
+                group.seventh = fill;
+                group.eighth = fill;
+            }
+            self.fillCell = fill;
+            self.editedCell = fill;
+            return;
+        }
+        let emptyGroups: List<CellGroup> = [];
+        self.fillCell = fill;
+        self.editedCell = fill;
+        self.groups = emptyGroups;
+        self.editedColumn = noEditedColumn;
+    }
+
+    private fn materializeGroups(self: Row) -> List<CellGroup> {
+        let editedColumn = self.editedColumn;
+        if editedColumn == groupedCells {
+            return self.groups;
+        }
+        let columns = self.columns;
+        let fill = self.fillCell;
+        var groups: List<CellGroup> = [];
+        var column = 0;
+        while column < columns {
+            groups = rinzu.list.append(
+                groups,
+                CellGroup(
+                    first: fill,
+                    second: fill,
+                    third: fill,
+                    fourth: fill,
+                    fifth: fill,
+                    sixth: fill,
+                    seventh: fill,
+                    eighth: fill
+                )
+            );
+            column = column + 8;
+        }
+        if editedColumn != noEditedColumn {
+            Row.putGrouped(groups, editedColumn, self.editedCell);
+        }
+        self.groups = groups;
+        self.editedCell = fill;
+        self.editedColumn = groupedCells;
+        return groups;
+    }
+
+    fn at(self: Row, column: Int) -> Cell {
+        if column < 0 || column >= self.columns {
+            throw rinzu.error.create(1, "VT list index is out of range");
+        }
+        let editedColumn = self.editedColumn;
+        if editedColumn != groupedCells {
+            if column == editedColumn {
+                return self.editedCell;
+            }
+            return self.fillCell;
+        }
+        switch rinzu.list.get(self.groups, column / 8) {
+            case Option.Some(group): {
+                let slot = column % 8;
+                if slot == 0 {
+                    return group.first;
+                }
+                if slot == 1 {
+                    return group.second;
+                }
+                if slot == 2 {
+                    return group.third;
+                }
+                if slot == 3 {
+                    return group.fourth;
+                }
+                if slot == 4 {
+                    return group.fifth;
+                }
+                if slot == 5 {
+                    return group.sixth;
+                }
+                if slot == 6 {
+                    return group.seventh;
+                }
+                return group.eighth;
+            }
+            case Option.None: {
+                throw rinzu.error.create(1, "VT list index is out of range");
+            }
+        }
+    }
+
+    fn put(self: Row, column: Int, value: Cell) {
+        if column < 0 || column >= self.columns {
+            throw rinzu.error.create(1, "VT list index is out of range");
+        }
+        let editedColumn = self.editedColumn;
+        if editedColumn == groupedCells {
+            Row.putGrouped(self.groups, column, value);
+            return;
+        }
+        if editedColumn == noEditedColumn {
+            self.editedColumn = column;
+        }
+        else if column != editedColumn {
+            Row.putGrouped(self.materializeGroups(), column, value);
+            return;
+        }
+        self.editedCell = value;
+    }
+
+    private fn putGrouped(groups: List<CellGroup>, column: Int, value: Cell) {
+        switch rinzu.list.get(groups, column / 8) {
+            case Option.Some(group): {
+                let slot = column % 8;
+                if slot == 0 {
+                    group.first = value;
+                }
+                else if slot == 1 {
+                    group.second = value;
+                }
+                else if slot == 2 {
+                    group.third = value;
+                }
+                else if slot == 3 {
+                    group.fourth = value;
+                }
+                else if slot == 4 {
+                    group.fifth = value;
+                }
+                else if slot == 5 {
+                    group.sixth = value;
+                }
+                else if slot == 6 {
+                    group.seventh = value;
+                }
+                else {
+                    group.eighth = value;
+                }
+            }
+            case Option.None: {
+                throw rinzu.error.create(1, "VT list index is out of range");
+            }
+        }
+    }
+
+    // The caller passes a span of complete groups within the row.
+    fn writeAsciiGroups(
+        self: Row,
+        data: ByteArray,
+        start: Int,
+        first: Int,
+        end: Int,
+        cluster: Option<unicode.Cluster>,
+        flags: Int,
+        style: Style,
+        link: Int
+    ) {
+        let groups = self.materializeGroups();
+        var column = first;
+        var index = start;
+        while column < end {
+            let group = util.get(groups, column / 8);
+            group.first = asciiCell(data, index, cluster, flags, style, link);
+            group.second = asciiCell(data, index + 1, cluster, flags, style, link);
+            group.third = asciiCell(data, index + 2, cluster, flags, style, link);
+            group.fourth = asciiCell(data, index + 3, cluster, flags, style, link);
+            group.fifth = asciiCell(data, index + 4, cluster, flags, style, link);
+            group.sixth = asciiCell(data, index + 5, cluster, flags, style, link);
+            group.seventh = asciiCell(data, index + 6, cluster, flags, style, link);
+            group.eighth = asciiCell(data, index + 7, cluster, flags, style, link);
+            column = column + 8;
+            index = index + 8;
+        }
+    }
+
+    fn writeDefaultAsciiGroups(self: Row, data: ByteArray, start: Int, first: Int, end: Int, defaults: List<Cell>) {
+        Row.writeCachedAscii(self.materializeGroups(), data, start, first, end, defaults);
+    }
+
+    // Decode a checked byte word when possible. Keep the scalar path for a
+    // short span or a word with its sign bit set so bounds errors still
+    // leave the already-written prefix in place.
+    private fn writeCachedAscii(
+        groups: List<CellGroup>,
+        data: ByteArray,
+        start: Int,
+        first: Int,
+        end: Int,
+        defaults: List<Cell>
+    ) {
+        var column = first;
+        var index = start;
+        while column < end {
+            switch rinzu.list.get(groups, column / 8) {
+                case Option.Some(group): {
+                    var word = -1;
+                    switch rinzu.bytes.readInt64LE(data, index) {
+                        case Option.Some(value): {
+                            word = value;
+                        }
+                        case Option.None: {}
+                    }
+                    var slot = 0;
+                    while slot < 8 {
+                        var byte = 0;
+                        if word >= 0 {
+                            byte = word % 256;
+                            word = word / 256;
+                        }
+                        else {
+                            switch rinzu.bytes.get(data, index) {
+                                case Option.Some(value): {
+                                    byte = Int(value);
+                                }
+                                case Option.None: {
+                                    throw rinzu.error.create(1, "VT byte index is out of range");
+                                }
+                            }
+                        }
+                        switch rinzu.list.get(defaults, byte - 32) {
+                            case Option.Some(cell): {
+                                if slot == 0 {
+                                    group.first = cell;
+                                }
+                                else if slot == 1 {
+                                    group.second = cell;
+                                }
+                                else if slot == 2 {
+                                    group.third = cell;
+                                }
+                                else if slot == 3 {
+                                    group.fourth = cell;
+                                }
+                                else if slot == 4 {
+                                    group.fifth = cell;
+                                }
+                                else if slot == 5 {
+                                    group.sixth = cell;
+                                }
+                                else if slot == 6 {
+                                    group.seventh = cell;
+                                }
+                                else {
+                                    group.eighth = cell;
+                                }
+                            }
+                            case Option.None: {
+                                throw rinzu.error.create(1, "VT list index is out of range");
+                            }
+                        }
+                        slot = slot + 1;
+                        index = index + 1;
+                    }
+                }
+                case Option.None: {
+                    throw rinzu.error.create(1, "VT list index is out of range");
+                }
+            }
+            column = column + 8;
+        }
     }
 
     fn touch(self: Row, clock: Clock) {
@@ -158,22 +497,17 @@ class Row {
         self.contentRevision = clock.revision;
     }
 
-    fn clear(self: Row, id: Int, background: Int) {
+    fn clear(self: Row, id: Int, fill: Cell) {
+        self.resetCells(fill);
         self.id = id;
         self.flags = 0;
         self.offset = 0;
-        let fill = blank(background);
-        var x = 0;
-        while x < self.columns {
-            self.cells.put(x, fill);
-            x = x + 1;
-        }
     }
 
     fn extent(self: Row) -> Int {
         var column = self.columns - 1;
         while column >= 0 {
-            let cell = self.cells.at(column);
+            let cell = self.at(column);
             if cell.scalar != 0
                 || cell.cluster != Option<unicode.Cluster>.None()
                 || cell.link != 0
@@ -193,7 +527,7 @@ class Row {
         var count = 0;
         var column = 0;
         while column < end {
-            if width(self.cells.at(column)) != continuation {
+            if width(self.at(column)) != continuation {
                 count = count + 1;
             }
             column = column + 1;
@@ -208,18 +542,22 @@ class Row {
         if first >= end {
             return;
         }
+        if !selective && first == 0 && end == self.columns {
+            self.resetCells(fill);
+            return;
+        }
         var x = first;
         var limit = end;
-        if x > 0 && width(self.cells.at(x)) == continuation {
+        if x > 0 && width(self.at(x)) == continuation {
             x = x - 1;
         }
-        if limit < self.columns && width(self.cells.at(limit - 1)) == wide {
+        if limit < self.columns && width(self.at(limit - 1)) == wide {
             limit = limit + 1;
         }
         while x < limit {
-            let cell = self.cells.at(x);
+            let cell = self.at(x);
             if !selective || !util.has(cell.flags, protected) {
-                self.cells.put(x, fill);
+                self.put(x, fill);
             }
             x = x + 1;
         }
@@ -228,7 +566,7 @@ class Row {
     fn fill(self: Row, start: Int, end: Int, cell: Cell) {
         var x = start;
         while x < end {
-            self.cells.put(x, cell);
+            self.put(x, cell);
             x = x + 1;
         }
     }
@@ -236,19 +574,19 @@ class Row {
     fn repair(self: Row, fill: Cell) {
         var x = 0;
         while x < self.columns {
-            let cell = self.cells.at(x);
+            let cell = self.at(x);
             let kind = width(cell);
             if kind == wide {
-                if x + 1 < self.columns && width(self.cells.at(x + 1)) == continuation {
+                if x + 1 < self.columns && width(self.at(x + 1)) == continuation {
                     x = x + 1;
-                    self.cells.put(x, trailing(cell));
+                    self.put(x, trailing(cell));
                 }
                 else {
-                    self.cells.put(x, fill);
+                    self.put(x, fill);
                 }
             }
             else if kind == continuation {
-                self.cells.put(x, fill);
+                self.put(x, fill);
             }
             x = x + 1;
         }
@@ -281,7 +619,7 @@ class History {
         if self.clusters.spilled {
             var column = 0;
             while column < row.columns {
-                let cell = row.cells.at(column);
+                let cell = row.at(column);
                 switch cell.cluster {
                     case Option.Some(cluster): {
                         if !cluster.cached {
@@ -374,7 +712,10 @@ class Screen {
     private const breaker: unicode.Breaker,
     private lastRow: Int,
     private lastColumn: Int,
-    private pending: List<Int>
+    private pending: List<Int>,
+    private eraseBackground: Int,
+    private eraseFill: Cell,
+    private asciiDefaults: List<Cell>
 
     fn create(clock: Clock, primary: Bool, rows: Int, columns: Int, initial: fn (Int) -> Row, nextLine: Int) -> Screen {
         let lines = util.Slots<Row>.create(rows, initial);
@@ -411,18 +752,56 @@ class Screen {
             breaker: unicode.Breaker.create(),
             lastRow: -1,
             lastColumn: 0,
-            pending: []
+            pending: [],
+            eraseBackground: 0,
+            eraseFill: blank(0),
+            asciiDefaults: []
         );
     }
 
+    private fn eraseCell(self: Screen) -> Cell {
+        // Other rows can keep earlier fills after the cursor changes color.
+        let background = self.cursor.style.background;
+        if background != self.eraseBackground {
+            self.eraseFill = blank(background);
+            self.eraseBackground = background;
+        }
+        return self.eraseFill;
+    }
+
+    private fn defaultAsciiCells(self: Screen) -> List<Cell> {
+        // Immutable cells can be shared by every row using the default rendition.
+        if rinzu.list.length(self.asciiDefaults) == 0 {
+            let cluster = Option<unicode.Cluster>.None();
+            var cells: List<Cell> = [];
+            var scalar = 32;
+            while scalar <= 126 {
+                cells = rinzu.list.append(
+                    cells,
+                    {
+                        scalar = scalar,
+                        cluster = cluster,
+                        flags = narrow,
+                        style = defaultStyle,
+                        link = 0
+                    }
+                );
+                scalar = scalar + 1;
+            }
+            self.asciiDefaults = cells;
+        }
+        return self.asciiDefaults;
+    }
+
     fn initial(clock: Clock, primary: Bool, rows: Int, columns: Int) -> Screen {
+        let fill = blank(0);
         return Screen.create(
             clock,
             primary,
             rows,
             columns,
             fn (y: Int) -> Row {
-                let row = Row.create(columns, y + 1, 0);
+                let row = Row.create(columns, y + 1, fill);
                 row.touch(clock);
                 return row;
             },
@@ -463,11 +842,12 @@ class Screen {
             self.tabs.put(x, x > 0 && x % 8 == 0);
             x = x + 1;
         }
+        let fill = self.eraseCell();
         var y = 0;
         while y < self.rows {
             let row = self.row(y);
             self.nextLine = self.nextLine + 1;
-            row.clear(self.nextLine, 0);
+            row.clear(self.nextLine, fill);
             row.touch(self.clock);
             y = y + 1;
         }
@@ -484,9 +864,12 @@ class Screen {
     /// earlier cells or moving a saved cursor changes the chain's extent.
     /// Row zero retains the offset captured when preceding rows scrolled out.
     fn refreshOffsets(self: Screen) {
+        if self.rows == 1 {
+            return;
+        }
+        var previous = self.row(0);
         var y = 1;
         while y < self.rows {
-            let previous = self.row(y - 1);
             let current = self.row(y);
             var offset = 0;
             if util.has(previous.flags, soft) && previous.id == current.id {
@@ -500,6 +883,7 @@ class Screen {
                 offset = previous.logicalOffset(extent);
             }
             current.offset = offset;
+            previous = current;
             y = y + 1;
         }
     }
@@ -563,7 +947,7 @@ class Screen {
     fn erase(self: Screen, y: Int, start: Int, end: Int, selective: Bool) {
         let row = self.row(y);
         self.wrap = false;
-        row.erase(start, end, blank(self.cursor.style.background), selective);
+        row.erase(start, end, self.eraseCell(), selective);
         row.touch(self.clock);
     }
 
@@ -572,11 +956,11 @@ class Screen {
         let first = self.cursor.x;
         let last = self.upper();
         let count = util.minimum(requested, last - first + 1);
-        let fill = blank(self.cursor.style.background);
+        let fill = self.eraseCell();
         var x = last;
         if insert {
             while x >= first + count {
-                row.cells.put(x, row.cells.at(x - count));
+                row.put(x, row.at(x - count));
                 x = x - 1;
             }
             row.fill(first, first + count, fill);
@@ -584,7 +968,7 @@ class Screen {
         else {
             x = first;
             while x <= last - count {
-                row.cells.put(x, row.cells.at(x + count));
+                row.put(x, row.at(x + count));
                 x = x + 1;
             }
             row.fill(last - count + 1, last + 1, fill);
@@ -609,7 +993,7 @@ class Screen {
             self.scrollRows(history, top, bottom, step, count, save);
         }
         else {
-            let fill = blank(self.cursor.style.background);
+            let fill = self.eraseCell();
             var y = top;
             if !up {
                 y = bottom;
@@ -622,7 +1006,7 @@ class Screen {
                     let source = self.row(from);
                     var x = left;
                     while x <= right {
-                        target.cells.put(x, source.cells.at(x));
+                        target.put(x, source.at(x));
                         x = x + 1;
                     }
                 }
@@ -657,16 +1041,17 @@ class Screen {
             && fullScreen
             && history.rows.capacity != 0
             && rowBytes(self.columns) <= history.budget;
+        let fill = self.eraseCell();
         var n = 0;
         while n < count {
             let discarded = self.row(first);
             self.nextLine = self.nextLine + 1;
             var next = discarded;
             if capture {
-                next = Row.create(self.columns, self.nextLine, self.cursor.style.background);
+                next = Row.create(self.columns, self.nextLine, fill);
             }
             else {
-                next.clear(self.nextLine, self.cursor.style.background);
+                next.clear(self.nextLine, fill);
             }
             // Moving existing rows damages their destination coordinates.
             // Only the new blank row has different cells on a whole-row move.
@@ -754,22 +1139,22 @@ class Screen {
         }
         let row = self.row(y);
         let end = x + columns;
-        let first = width(row.cells.at(x));
+        let first = width(row.at(x));
         if x > 0 && first == continuation {
-            row.cells.put(x - 1, blank(self.cursor.style.background));
+            row.put(x - 1, blank(self.cursor.style.background));
         }
         if end < row.columns {
             var last = first;
             if columns == wide {
-                last = width(row.cells.at(end - 1));
+                last = width(row.at(end - 1));
             }
             if last == wide {
-                row.cells.put(end, blank(self.cursor.style.background));
+                row.put(end, blank(self.cursor.style.background));
             }
         }
-        row.cells.put(x, cell);
+        row.put(x, cell);
         if columns == wide {
-            row.cells.put(x + 1, trailing(cell));
+            row.put(x + 1, trailing(cell));
         }
         row.touch(self.clock);
         self.lastRow = y;
@@ -781,7 +1166,7 @@ class Screen {
     private fn extend(self: Screen, history: History, clusters: unicode.Clusters, scalar: Int) {
         let x = self.lastColumn;
         let row = self.row(self.lastRow);
-        let cell = row.cells.at(x);
+        let cell = row.at(x);
         var scalars = [cell.scalar];
         switch cell.cluster {
             case Option.Some(previous): {
@@ -806,7 +1191,7 @@ class Screen {
                     flags = rinzu.number.bitAnd(cell.flags, protected) + clustered + cluster.width
                 };
                 if cluster.width == width(cell) {
-                    row.cells.put(x, updated);
+                    row.put(x, updated);
                     row.touch(self.clock);
                     return;
                 }
@@ -817,7 +1202,7 @@ class Screen {
                 }
                 self.move(self.lastRow, x);
                 if x >= right {
-                    row.cells.put(x, blank(self.cursor.style.background));
+                    row.put(x, blank(self.cursor.style.background));
                     self.nextWrap(history);
                 }
                 self.place(updated, wide, false);
@@ -869,34 +1254,61 @@ class Screen {
         var x = self.cursor.x;
         let right = self.upper();
         let end = x + count;
-        if x > 0 && width(row.cells.at(x)) == continuation {
-            row.cells.put(x - 1, blank(self.cursor.style.background));
+        if x > 0 && width(row.at(x)) == continuation {
+            row.put(x - 1, blank(self.cursor.style.background));
         }
-        if end < row.columns && width(row.cells.at(end - 1)) == wide {
-            row.cells.put(end, blank(self.cursor.style.background));
+        if end < row.columns && width(row.at(end - 1)) == wide {
+            row.put(end, blank(self.cursor.style.background));
         }
         var flags = narrow;
         if self.cursor.protectedCell {
             flags = flags + protected;
         }
-        let cell: Cell = {
-            scalar = 0,
-            cluster = Option<unicode.Cluster>.None(),
-            flags = flags,
-            style = self.cursor.style,
-            link = link
-        };
+        let firstGroup = (x + 7) / 8 * 8;
+        let groupsEnd = end - end % 8;
         var index = start;
-        while x < end {
-            row.cells.put(
-                x,
-                {
-                    ...cell,
-                    scalar = util.byte(data, index)
+        if firstGroup < groupsEnd && flags == narrow && link == 0 && self.cursor.styleReset {
+            // The full groups already need the cache, so the same cells can
+            // cover the unaligned parts of this run.
+            let defaults = self.defaultAsciiCells();
+            while x < firstGroup {
+                row.put(x, defaultAsciiCell(data, index, defaults));
+                x = x + 1;
+                index = index + 1;
+            }
+            row.writeDefaultAsciiGroups(data, index, x, groupsEnd, defaults);
+            index = index + (groupsEnd - x);
+            x = groupsEnd;
+            while x < end {
+                row.put(x, defaultAsciiCell(data, index, defaults));
+                x = x + 1;
+                index = index + 1;
+            }
+        }
+        else {
+            let cluster = Option<unicode.Cluster>.None();
+            let style = self.cursor.style;
+            while x < end {
+                if x == firstGroup && x < groupsEnd {
+                    row.writeAsciiGroups(data, index, x, groupsEnd, cluster, flags, style, link);
+                    index = index + (groupsEnd - x);
+                    x = groupsEnd;
                 }
-            );
-            x = x + 1;
-            index = index + 1;
+                else {
+                    row.put(
+                        x,
+                        {
+                            scalar = util.byte(data, index),
+                            cluster = cluster,
+                            flags = flags,
+                            style = style,
+                            link = link
+                        }
+                    );
+                    x = x + 1;
+                    index = index + 1;
+                }
+            }
         }
         // Keep the same revision numbers as writing individual scalars.
         self.clock.revision = self.clock.revision + count;
@@ -995,6 +1407,7 @@ export hard;
 export Cell;
 export Style;
 export defaultStyle;
+export blank;
 export width;
 export trailing;
 export cellText;

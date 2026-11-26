@@ -17,4 +17,5 @@ __pycache__/
 /tests/compare.rinzu
 /tests/desktop-bridge/fixtures/
 /tests/macos-sdk.json
+/benchmarks/
 /tools/

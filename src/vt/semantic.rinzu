@@ -20,7 +20,7 @@ fn boundary(screen: grid.Screen) -> Anchor {
     let cursor = screen.cursor;
     let row = screen.row(cursor.y);
     var offset = row.logicalOffset(cursor.x);
-    if screen.wrap && grid.width(row.cells.at(cursor.x)) != grid.continuation {
+    if screen.wrap && grid.width(row.at(cursor.x)) != grid.continuation {
         offset = offset + 1;
     }
     return {
