@@ -5,7 +5,7 @@ language = "0.5"
 entry = "src/pty_native.rinzu"
 
 [toolchain]
-version = "0.5.0"
+version = "0.6.0"
 
 [native.platform.macos]
 sources = ["pty_test.c"]

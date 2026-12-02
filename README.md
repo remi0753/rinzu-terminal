@@ -7,20 +7,22 @@ across windows.
 ## Requirements
 
 - Apple Silicon Mac running macOS 14 or later, with Xcode.
-- Rinzu 0.5.0 with `rinzu.bytes.readInt64LE` (runtime and codegen revision 191
-  or later). From a Rinzu source checkout, run
+- Rinzu v0.6.0. To build it from a Rinzu source checkout, run
   `cargo build --locked -p rinzu-driver --bin rinzu` and add that checkout's
-  `target/debug` directory to your `PATH`.
+  `target/debug` directory to your `PATH`. [Rinzu v0.6.0 release](https://github.com/remi0753/rinzu/releases/tag/v0.6.0)
 
 ## Run
 
 From the repository root, sync the locked macOS SDK and start the app.
-[rinzu.macos v0.4.0 release](https://github.com/remi0753/rinzu-macos/releases/tag/v0.4.0)
+[rinzu.macos v0.5.0 release](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.0)
 
 ```sh
 rinzu modules sync
 rinzu run .
 ```
+
+When upgrading a checkout with an existing `rinzu.lock`, run `rinzu lock .`
+after syncing the SDK.
 
 ## Build a macOS app
 
