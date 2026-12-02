@@ -2,5 +2,9 @@ import "workspace.rinzu" as cases;
 import rinzu.testing as testing;
 
 async fn main() {
+    await testing.runAsyncCase(
+        "preserve window controls with a translucent terminal background",
+        cases.workspaceOpacityAcceptance
+    );
     await testing.runAsyncCase("save, restore and recover the real workspace", cases.workspaceAcceptance);
 }

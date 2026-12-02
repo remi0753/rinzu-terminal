@@ -10,6 +10,7 @@ int64_t rinzu_terminal_test_key(int64_t code, int64_t modifiers,
 int64_t rinzu_terminal_test_focused(void);
 int64_t rinzu_terminal_test_close(int64_t quit);
 int64_t rinzu_terminal_test_describe_surface(void);
+int64_t rinzu_terminal_test_window_opacity(_Bool translucent);
 int64_t rinzu_terminal_test_environment(int64_t reason);
 int64_t rinzu_terminal_test_input_source(int64_t mode);
 int64_t rinzu_terminal_test_watch_marked_key(int64_t code);

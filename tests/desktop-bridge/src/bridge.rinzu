@@ -43,6 +43,8 @@ native {
 
     fn describeSurface() -> Int symbol "rinzu_terminal_test_describe_surface";
 
+    fn windowOpacity(translucent: CBool) -> Int symbol "rinzu_terminal_test_window_opacity";
+
     fn inputSource(mode: Int) -> Int symbol "rinzu_terminal_test_input_source";
 
     fn watchMarkedKey(code: Int) -> Int symbol "rinzu_terminal_test_watch_marked_key";
@@ -68,6 +70,7 @@ export injectKey;
 export focused;
 export closeWindow;
 export describeSurface;
+export windowOpacity;
 export postEnvironment;
 export inputSource;
 export watchMarkedKey;

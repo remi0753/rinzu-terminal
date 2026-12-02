@@ -14,7 +14,7 @@ across windows.
 ## Run
 
 From the repository root, sync the locked macOS SDK and start the app.
-[rinzu.macos v0.5.0 release](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.0)
+[rinzu.macos v0.5.1 release](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.1)
 
 ```sh
 rinzu modules sync

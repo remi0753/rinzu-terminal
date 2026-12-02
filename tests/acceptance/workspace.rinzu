@@ -381,6 +381,31 @@ async fn recover(app: workspace.Workspace, config: String) {
     expect(app.perform("quit", 0), "quit after reload");
 }
 
+async fn translucentBackground(app: workspace.Workspace, config: String) {
+    let tab = app.active;
+    await active(paneAt(app.panes(tab), 0));
+    let translucent = fixture.windowOpacity(true);
+    expect(translucent == 1, f"translucent pane and visible window controls: {translucent}");
+    await settle(app, "split-right", tab);
+    let splitOpacity = fixture.windowOpacity(true);
+    expect(splitOpacity == 2, f"both split panes are translucent: {splitOpacity}");
+    await settle(app, "new-tab", tab);
+    let tabOpacity = fixture.windowOpacity(true);
+    expect(tabOpacity == 1, f"new tab inherits background opacity and visible controls: {tabOpacity}");
+    await write(config, "theme = dark\nbackground-opacity = 1\n");
+    await settle(app, "reload-settings", 0);
+    let opaque = fixture.windowOpacity(false);
+    expect(opaque == 1, f"opaque window background restored: {opaque}");
+    await settle(app, "previous-tab", app.active);
+    let previousOpacity = fixture.windowOpacity(false);
+    expect(previousOpacity == 2, f"opaque setting applied to the other tab and splits: {previousOpacity}");
+    await write(config, "theme = dark\nbackground-opacity = 0.85\n");
+    await settle(app, "reload-settings", 0);
+    let reapplied = fixture.windowOpacity(true);
+    expect(reapplied == 2, f"translucency restored to both panes with visible controls: {reapplied}");
+    expect(app.perform("quit", 0), "quit after opacity changes");
+}
+
 async fn runFixture(config: String, snapshot: String, mode: String, home: String, environment: shell.Environment) {
     let options = macos.ApplicationOptions.create(720.0, 468.0);
     options.window.visible = false;
@@ -400,6 +425,9 @@ async fn runFixture(config: String, snapshot: String, mode: String, home: String
                     }
                     else if mode == "restore" {
                         await restored(controller, home);
+                    }
+                    else if mode == "opacity" {
+                        await translucentBackground(controller, config);
                     }
                     else {
                         await recover(controller, config);
@@ -493,6 +521,27 @@ fn offscreen(value: saved.Snapshot) -> saved.Snapshot {
     return { ...value, windows = windows };
 }
 
+fn fixtureEnvironment(home: String) -> shell.Environment {
+    return [
+        pty.EnvEntry(name: "HOME", value: home),
+        pty.EnvEntry(name: "SHELL", value: "/bin/zsh"),
+        pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin:/usr/sbin:/sbin")
+    ];
+}
+
+async fn workspaceOpacityAcceptance() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let config = f"{home}/config";
+        await write(config, "theme = light\nbackground-opacity = 0.85\n");
+        await runFixture(config, f"{home}/workspace.json", "opacity", home, fixtureEnvironment(home));
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
 async fn workspaceAcceptance() throws(Error) {
     let scratch = await support.Scratch.create();
     try {
@@ -500,11 +549,7 @@ async fn workspaceAcceptance() throws(Error) {
         let sub = await support.command("/bin/mkdir", [f"{home}/sub"], home);
         let config = f"{home}/settings.json";
         let state = f"{home}/workspace.json";
-        let environment: shell.Environment = [
-            pty.EnvEntry(name: "HOME", value: home),
-            pty.EnvEntry(name: "SHELL", value: "/bin/zsh"),
-            pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin:/usr/sbin:/sbin")
-        ];
+        let environment = fixtureEnvironment(home);
         await write(
             config,
             "{\"version\":1,\"include\":[\"colors.json\"],\"appearance\":\"dark\",\"windowWidth\":930,\"windowHeight\":650}\n"
@@ -532,3 +577,4 @@ async fn workspaceAcceptance() throws(Error) {
 }
 
 export workspaceAcceptance;
+export workspaceOpacityAcceptance;

@@ -24,6 +24,42 @@ static NSView *test_surface(NSView *view) {
   return nil;
 }
 
+static CAMetalLayer *test_metal_layer(NSView *surface) {
+  CALayer *layer = surface.layer;
+  if ([layer isKindOfClass:CAMetalLayer.class])
+    return (CAMetalLayer *)layer;
+  for (CALayer *child in layer.sublayers)
+    if ([child isKindOfClass:CAMetalLayer.class])
+      return (CAMetalLayer *)child;
+  return nil;
+}
+
+int64_t rinzu_terminal_test_window_opacity(_Bool translucent) {
+  @autoreleasepool {
+    NSWindow *window = NSApp.keyWindow;
+    if (!window || window.opaque == translucent)
+      return -1;
+    CGFloat alpha = window.backgroundColor.alphaComponent;
+    if (translucent ? !(alpha > 0.0 && alpha < 0.005) : alpha != 1.0)
+      return -2;
+    for (NSWindowButton kind = NSWindowCloseButton; kind <= NSWindowZoomButton; ++kind) {
+      NSButton *button = [window standardWindowButton:kind];
+      if (!button || button.hiddenOrHasHiddenAncestor || button.alphaValue <= 0.0)
+        return -3;
+    }
+    int64_t surfaces = 0;
+    for (NSView *view in window.contentView.subviews) {
+      if (![view.accessibilityIdentifier isEqualToString:@"terminal-output"])
+        continue;
+      CAMetalLayer *layer = test_metal_layer(view);
+      if (!layer || layer.opaque == translucent)
+        return -4;
+      ++surfaces;
+    }
+    return surfaces;
+  }
+}
+
 static NSTextInputContext *saved_input_context;
 static NSString *saved_input_source;
 static NSData *captured_input;
@@ -249,16 +285,8 @@ int64_t rinzu_terminal_test_describe_surface(void) {
               surface != nil);
       return -1;
     }
-    CGSize pixels = CGSizeZero;
-    CALayer *layer = surface.layer;
-    if (![layer isKindOfClass:CAMetalLayer.class])
-      for (CALayer *child in layer.sublayers)
-        if ([child isKindOfClass:CAMetalLayer.class]) {
-          layer = child;
-          break;
-        }
-    if ([layer isKindOfClass:CAMetalLayer.class])
-      pixels = ((CAMetalLayer *)layer).drawableSize;
+    CAMetalLayer *layer = test_metal_layer(surface);
+    CGSize pixels = layer ? layer.drawableSize : CGSizeZero;
     fprintf(stderr,
             "DESKTOP_SURFACE: active=%d visible=%d minimized=%d on-space=%d "
             "occluded=%d hidden=%d bounds=%.2fx%.2f drawable=%.2fx%.2f\n",
