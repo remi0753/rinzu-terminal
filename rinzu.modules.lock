@@ -7,7 +7,7 @@
       "source": {
         "path": "."
       },
-      "declarations_sha256": "304dab5fc3036f7003b90e3f3c58b9f23b33b9b1fa2440d683d1e6b7b519ad8c",
+      "declarations_sha256": "6319e27292071ffc957c0d8fc4b84f328724c1f62e287187d865b61ebbbec2e3",
       "dependencies": {
         "rinzu.macos": 1,
         "rinzu_terminal.desktop_test": 2,
@@ -18,9 +18,9 @@
       "name": "rinzu.macos",
       "source": {
         "archive": {
-          "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.5.1/rinzu-macos-0.5.1-aarch64-apple-darwin.tar.gz",
-          "sha256": "07c8ad1e987068be0ec2ee027bed320378f7be0897ff70a7e139aefd01b02755",
-          "tree_sha256": "77682e811787fefe5712beee3e5f2e0f4b5e18f7a400ed9cc6501eb4f777b76a"
+          "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.5.3/rinzu-macos-0.5.3-aarch64-apple-darwin.tar.gz",
+          "sha256": "36e2c282b9109a005f80b8cad81d1f2c5324f6292c5afd36e074c236620acfbb",
+          "tree_sha256": "e5aee9765de6550b8d63f9a40154274e1a7857f2b74be815d0860471737bcd21"
         }
       },
       "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",

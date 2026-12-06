@@ -42,9 +42,11 @@ int64_t rinzu_terminal_test_window_opacity(_Bool translucent) {
     CGFloat alpha = window.backgroundColor.alphaComponent;
     if (translucent ? !(alpha > 0.0 && alpha < 0.005) : alpha != 1.0)
       return -2;
-    for (NSWindowButton kind = NSWindowCloseButton; kind <= NSWindowZoomButton; ++kind) {
+    for (NSWindowButton kind = NSWindowCloseButton; kind <= NSWindowZoomButton;
+         ++kind) {
       NSButton *button = [window standardWindowButton:kind];
-      if (!button || button.hiddenOrHasHiddenAncestor || button.alphaValue <= 0.0)
+      if (!button || button.hiddenOrHasHiddenAncestor ||
+          button.alphaValue <= 0.0)
         return -3;
     }
     int64_t surfaces = 0;
