@@ -126,6 +126,55 @@ fn keyboardProgressiveFlagsAndLegacyControls() {
     );
 }
 
+fn modifyOtherKeysPreservesShiftedCharacters() {
+    let mode = {
+        ...subject.standard(),
+        modifyOtherKeys = 2
+    };
+    let letter: subject.Key = {
+        code = 0,
+        text = "A",
+        unmodified = "a",
+        source = "com.apple.keylayout.ABC",
+        modifiers = 0x20000,
+        repeated = false,
+        released = false
+    };
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(letter, mode),
+        rinzu.bytes.from(b"\x1b[27;2;65~"),
+        "modifyOtherKeys encodes the uppercase code point"
+    );
+    let colon = {
+        ...letter,
+        code = 41,
+        text = ":",
+        unmodified = ";"
+    };
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(colon, mode),
+        rinzu.bytes.from(b":"),
+        "Shift-colon is literal under modifyOtherKeys level 2"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(colon, { ...mode, modifyOtherKeys = 3 }),
+        rinzu.bytes.from(b"\x1b[27;2;58~"),
+        "modifyOtherKeys level 3 encodes the shifted symbol"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(
+            {
+                ...colon,
+                text = "Æ",
+                unmodified = "æ"
+            },
+            mode
+        ),
+        rinzu.string.encodeUtf8("Æ"),
+        "shifted Unicode text follows the active keyboard layout"
+    );
+}
+
 fn bracketedPasteReservesControlSequenceIntroducers() {
     for text in ["text\u{1b}", "text\u{9b}"] {
         var rejected = false;
@@ -288,6 +337,7 @@ fn imeAssociatedTextHasNoPhysicalKeyOrRelease() {
 
 fn main() {
     rinzu.testing.runCase("keyboard progressive flags and legacy controls", keyboardProgressiveFlagsAndLegacyControls);
+    rinzu.testing.runCase("modifyOtherKeys preserves shifted characters", modifyOtherKeysPreservesShiftedCharacters);
     rinzu.testing.runCase(
         "bracketed paste reserves control sequence introducers",
         bracketedPasteReservesControlSequenceIntroducers

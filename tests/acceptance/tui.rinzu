@@ -16,8 +16,7 @@ import "../../src/terminal-session/session.rinzu" as terminal;
 
 type Step = {
     waitFor: String,
-    keyCode: Int,
-    keyText: String,
+    key: Option<protocols.Key>,
     send: String,
     rows: Int,
     columns: Int,
@@ -70,20 +69,13 @@ async fn drive(session: terminal.Session, state: State, steps: List<Step>) nothr
                 );
                 session.resize(step.rows, step.columns);
             }
-            var data = protocols.committed(step.send, session.inputModes());
-            if step.keyCode >= 0 {
-                data = protocols.encode(
-                    {
-                        code = step.keyCode,
-                        text = step.keyText,
-                        unmodified = step.keyText,
-                        source = "com.apple.keylayout.ABC",
-                        modifiers = 0,
-                        repeated = false,
-                        released = false
-                    },
-                    session.inputModes()
-                );
+            let mode = session.inputModes();
+            var data = protocols.committed(step.send, mode);
+            switch step.key {
+                case Option.Some(value): {
+                    data = protocols.encode(value, mode);
+                }
+                case Option.None: {}
             }
             if rinzu.bytes.length(data) != 0 {
                 var accepted = false;
@@ -241,8 +233,7 @@ async fn verify(script: Script) throws(Error) -> ByteArray {
 fn input(marker: String, text: String) -> Step {
     return {
         waitFor = marker,
-        keyCode = -1,
-        keyText = "",
+        key = Option<protocols.Key>.None(),
         send = text,
         rows = 0,
         columns = 0,
@@ -250,11 +241,20 @@ fn input(marker: String, text: String) -> Step {
     };
 }
 
-fn key(marker: String, code: Int, text: String) -> Step {
+fn key(marker: String, code: Int, text: String, unmodified: String, modifiers: Int) -> Step {
     return {
         ...input(marker, ""),
-        keyCode = code,
-        keyText = text
+        key = Option<protocols.Key>.Some(
+            value: {
+                code = code,
+                text = text,
+                unmodified = unmodified,
+                source = "com.apple.keylayout.ABC",
+                modifiers = modifiers,
+                repeated = false,
+                released = false
+            }
+        )
     };
 }
 
@@ -330,19 +330,28 @@ async fn editor(executable: String, neovim: Bool) throws(Error) {
                 environment = config,
                 cwd = home,
                 steps = [
-                    input("RINZU_EDITOR_READY", "gg0A_EDITED"),
-                    key("RINZU_EDITOR_READY_EDITED", 53, "\u{1b}"),
+                    input("RINZU_EDITOR_READY", "gg0"),
+                    key("RINZU_EDITOR_READY", 0, "A", "a", 0x20000),
+                    key("RINZU_EDITOR_READY", 27, "_", "-", 0x20000),
+                    input("RINZU_EDITOR_READY_", "EDITED"),
+                    key("RINZU_EDITOR_READY_EDITED", 53, "\u{1b}", "\u{1b}", 0),
                     resize("RINZU_EDITOR_READY_EDITED"),
-                    input("RINZU_EDITOR_READY_EDITED", ":wq\r")
+                    key("RINZU_EDITOR_READY_EDITED", 41, ":", ";", 0x20000),
+                    input(":", "wq\r")
                 ]
             }
         );
+        if !neovim {
+            rinzu.testing.assertTrue(
+                rinzu.string.find(rinzu.string.decodeUtf8(output), "\u{1b}[>4;2m", 0) != Option<Int>.None(),
+                "Vim enabled modifyOtherKeys level 2"
+            );
+        }
         let edited = await rinzu.io.readBytes(file, 4096);
-        rinzu.testing.assertTrue(
-            rinzu.string.find(rinzu.string.decodeUtf8(edited), "RINZU_EDITOR_READY_EDITED\n", 0) == Option<Int>.Some(
-                value: 0
-            ),
-            "the real editor wrote the controlled input"
+        rinzu.testing.assertEqual<String>(
+            rinzu.string.decodeUtf8(edited),
+            "RINZU_EDITOR_READY_EDITED\n日本語\n",
+            "the real editor saved the text entered with shifted keys"
         );
     }
     finally {
@@ -427,7 +436,7 @@ async fn tuiNcursesAcceptance() throws(Error) {
                 environment = await environment(home),
                 cwd = home,
                 steps = [
-                    key("RINZU_NCURSES_READY", 126, ""),
+                    key("RINZU_NCURSES_READY", 126, "", "", 0),
                     resize("RINZU_NCURSES_KEY_UP"),
                     input("RINZU_NCURSES_SIZE:27x87", "q"),
                     input("RINZU_NCURSES_DONE", "")

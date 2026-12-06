@@ -522,13 +522,29 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
     }
     if !enhanced
         && (!functional || basic || key.code == 53)
-        && number >= 0
         && (
             mode.modifyOtherKeys == 3
                 || (mode.modifyOtherKeys == 2 && modifier != 1)
                 || (mode.modifyOtherKeys == 1 && util.has(key.modifiers, 0x80000))
         ) {
-        return rinzu.string.encodeUtf8(f"\u{1b}[27;{modifier};{number}~");
+        if !functional && modifier == 2 {
+            // XTerm uses the shifted character from the active keyboard layout.
+            let shiftedScalars = scalars(key.text);
+            if rinzu.list.length(shiftedScalars) != 1 {
+                return rinzu.string.encodeUtf8(key.text);
+            }
+            let scalar = util.get(shiftedScalars, 0);
+            if scalar >= 32 && !util.between(scalar, 127, 159) && !util.between(scalar, 0xf700, 0xf8ff) {
+                // Level 2 encodes Shift alone for Space and ASCII 0x40–0x7e.
+                if mode.modifyOtherKeys == 2 && scalar != 32 && !util.between(scalar, 0x40, 0x7e) {
+                    return rinzu.string.encodeUtf8(key.text);
+                }
+                number = scalar;
+            }
+        }
+        if number >= 0 {
+            return rinzu.string.encodeUtf8(f"\u{1b}[27;{modifier};{number}~");
+        }
     }
     if functional {
         if final != "u" {
