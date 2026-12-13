@@ -1,4 +1,4 @@
-import "pixels.rinzu" as raster;
+import rinzu_terminal.rzui_drawing as raster;
 import "targets.rinzu" as hit;
 import "canvas.rinzu" as canvas;
 import "client.rinzu" as client;
@@ -42,3 +42,4 @@ export program.launchPanelTracked;
 export hit.Target;
 export hit.TargetSnapshot;
 export raster.PixelBuffer;
+export canvas.submit;

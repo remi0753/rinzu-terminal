@@ -1,0 +1,205 @@
+import "isolation.rinzu" as isolation;
+import rinzu.string;
+import rinzu.list;
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.option;
+import rinzu.number;
+import "job.rinzu" as job;
+
+let sourceLimit = 262144;
+
+let imports =
+    "import rinzu_terminal.rzui_drawing as rzui; import rinzu_terminal.rzui_runtime as rzuiRunner; import rinzu.list; import rinzu.int; import rinzu.number; import rinzu.option;\n";
+
+async fn read(path: String) throws(Error) -> String {
+    if path != "-" {
+        return await rinzu.io.readText(path, sourceLimit);
+    }
+    let input = await rinzu.io.standardInput();
+    try {
+        var chunks: List<ByteArray> = [];
+        var size = 0;
+        while true {
+            let chunk = await rinzu.io.read(input, 65536);
+            if chunk.eof {
+                break;
+            }
+            size = size + rinzu.bytes.length(chunk.data);
+            if size > sourceLimit {
+                throw error(1, "RZUI source exceeds 256 KiB");
+            }
+            chunks = rinzu.list.append(chunks, chunk.data);
+        }
+        return rinzu.string.decodeUtf8(rinzu.bytes.concatAll(chunks));
+    }
+    finally {
+        let closed = await rinzu.io.close(input);
+    }
+}
+
+fn at(fields: List<String>, index: Int) throws(Error) -> String {
+    return rinzu.option.require(rinzu.list.get(fields, index), "invalid declaration record");
+}
+
+fn part(text: String, start: Int, end: Int) throws(Error) -> String {
+    return rinzu.option.require(rinzu.string.slice(text, start, end), "invalid source location");
+}
+
+fn signature(name: String, state: Bool) -> String {
+    if name == "draw" {
+        if state {
+            return "(State,rzui.Canvas)->Unit";
+        }
+        return "(rzui.Canvas)->Unit";
+    }
+    if name == "setup" {
+        return "(rzui.Context)->State";
+    }
+    if name == "onData" {
+        return "(State,rzui.Data)->Unit";
+    }
+    if name == "onPointer" {
+        return "(State,rzui.Pointer)->Unit";
+    }
+    if name == "onKey" {
+        return "(State,rzui.Key)->Unit";
+    }
+    if name == "onResize" {
+        return "(State,rzui.Viewport)->Unit";
+    }
+    if name == "update" {
+        return "(State,Float)->Unit";
+    }
+    if name == "dispose" {
+        return "(State)->Unit";
+    }
+    return "";
+}
+
+fn member(names: List<String>, name: String) -> Bool {
+    for item in names {
+        if item == name {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn hooks(path: String, declarations: String) throws(Error) -> List<String> {
+    var records: List<List<String>> = [];
+    var state = false;
+    for line in rinzu.string.split(declarations, "\n") {
+        if line == "" {
+            continue;
+        }
+        let fields = rinzu.string.split(line, "\t");
+        let location = at(fields, 0);
+        let name = at(fields, 1);
+        let kind = at(fields, 2);
+        if name == "-" || name == "main" || rinzu.string.find(name, "rzui", 0) == Option<Int>.Some(value: 0) {
+            throw error(1, f"{path}:{location}: RZUI01: reserved declaration {name} {kind}");
+        }
+        if name == "State" {
+            if kind != "record" {
+                throw error(1, f"{path}:{location}: RZUI02: expected class State");
+            }
+            state = true;
+        }
+        records = rinzu.list.append(records, fields);
+    }
+    var found: List<String> = [];
+    for decl in records {
+        let hook = at(decl, 1);
+        let expected = signature(hook, state);
+        if expected == "" {
+            continue;
+        }
+        let where = at(decl, 0);
+        if (!state && hook != "draw") || at(decl, 2) != expected || member(found, hook) {
+            throw error(1, f"{path}:{where}: RZUI03: expected {hook}{expected} with a single matching State");
+        }
+        found = rinzu.list.append(found, hook);
+    }
+    if !member(found, "draw") || (state && !member(found, "setup")) {
+        throw error(1, f"{path}:1:1: RZUI04: draw is required and State requires setup");
+    }
+    return found;
+}
+
+// Names below come exclusively from this closed hook table. Never insert
+// source fragments selected using a character or line pattern.
+fn entry(found: List<String>) -> String {
+    var body = "\nfn rzuiCreate(rzuiCtx: rzui.Context) -> rzuiRunner.Hooks {\n";
+    let state = member(found, "setup");
+    var drawCall = "draw(canvas);";
+    if state {
+        body = f"{body}let rzuiState = setup(rzuiCtx);\n";
+        drawCall = "draw(rzuiState,canvas);";
+    }
+    body = f"{body}return rzuiRunner.hooks(\n";
+    for item in [
+        "onData:rzui.Data",
+        "onResize:rzui.Viewport",
+        "onPointer:rzui.Pointer",
+        "onKey:rzui.Key",
+        "update:Float"
+    ] {
+        let parts = rinzu.string.split(item, ":");
+        let hook = at(parts, 0);
+        let kind = at(parts, 1);
+        var call = "";
+        if member(found, hook) {
+            call = f"{hook}(rzuiState,value);";
+        }
+        body = f"{body}fn (value:{kind}) \{ {call} \},\n";
+    }
+    var finish = "";
+    if member(found, "dispose") {
+        finish = "dispose(rzuiState);";
+    }
+    return
+        f"{body}fn (canvas: rzui.Canvas) \{ {drawCall} \}, fn () \{ {finish} \});\n\}\nasync fn main() \{ await rzuiRunner.serve(rzuiCreate); \}\n";
+}
+
+async fn generate(work: String, path: String, text: String, parser: String) throws(Error) -> String {
+    let version = "// rzui:";
+    let first = at(rinzu.string.split(text, "\n"), 0);
+    if rinzu.string.find(first, version, 0) == Option<Int>.Some(value: 0) && first != "// rzui: 1" {
+        throw error(1, f"{path}:1:1: RZUI05: unsupported script version");
+    }
+    let raw = await rinzu.io.replaceText(f"{work}/input", text);
+    let log = f"{work}/diagnostics";
+    let code = await job.run(isolation.parser(work, parser), work, log, 5000);
+    if code != 0 {
+        let message = await rinzu.io.readText(log, 8192);
+        throw error(1, f"{path}:{message}");
+    }
+    let table = await rinzu.io.readText(f"{work}/declarations", 524288);
+    let generated = entry(hooks(path, table));
+    return f"{imports}{text}\n{generated}";
+}
+
+fn location(line: String, path: String, script: Bool) throws(Error) -> String {
+    let prefix = "src/main.rinzu:";
+    let begin = rinzu.string.length(prefix);
+    if rinzu.string.find(line, prefix, 0) == Option<Int>.Some(value: 0) {
+        switch rinzu.string.find(line, ":", begin) {
+            case Option.Some(split): {
+                var number = rinzu.number.parseInt(part(line, begin, split));
+                if script && number > 1 {
+                    number = number - 1;
+                }
+                let rest = part(line, split, rinzu.string.length(line));
+                return f"{path}:{number}{rest}";
+            }
+            case Option.None: {}
+        }
+    }
+    return line;
+}
+
+export generate;
+export read;
+export location;
+export part;

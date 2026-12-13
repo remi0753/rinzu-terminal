@@ -7,14 +7,14 @@ across windows.
 ## Requirements
 
 - Apple Silicon Mac running macOS 14 or later, with Xcode.
-- Rinzu v0.6.2. Install the release bundle or build from the `v0.6.2` tag with
-  `cargo build --locked -p rinzu-driver --bin rinzu` and add its `target/debug`
-  directory to your `PATH`. [Rinzu v0.6.2 release](https://github.com/remi0753/rinzu/releases/tag/v0.6.2)
+- A local Rinzu build with `rinzu.unicode`, `rinzu.int`, `rinzu.bytes.endian`, and `rinzu.option.require`.
+  [Build the local toolchain](examples/cell-ui/README.md#build-the-local-rinzu-toolchain)
 
 ## Run
 
-From the repository root, sync the locked macOS SDK and start the app.
-[rinzu.macos v0.5.3 release](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.3)
+Run these commands from this repository. The first sync downloads
+[rinzu.macos v0.5.4](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.4)
+and checks it against `rinzu.modules.lock`. The packaged app includes the runtime.
 
 ```sh
 rinzu modules sync
@@ -22,22 +22,158 @@ rinzu run .
 ```
 
 When upgrading a checkout with an existing `rinzu.lock`, run `rinzu lock .`
-after syncing the SDK.
+between the two commands. Building from source still requires the local
+Rinzu toolchain listed above.
 
-## Build a macOS app
+## Build a macOS app with the Cell UI tools
 
 ```sh
-rinzu modules sync
-rinzu bundle . --output "build/Rinzu Terminal.app"
+mkdir -p build
+./scripts/bundle-app.sh "build/Rinzu Terminal.app"
 open "build/Rinzu Terminal.app"
 ```
 
-Use a fresh output path for each bundle build.
+Use a fresh output path for each bundle build. The script packages the local
+Rinzu toolchain, the Cell UI SDK, the example and starter sources, and
+`librzui.1.dylib` with its C header. Use this script to build an app that can
+launch the bundled examples or run executables built from them.
+
+The [Cell UI SDK](packages/cell-ui), [launcher](commands/rzui/compat/tool.sh),
+[starter](templates/cell-ui), and [examples](examples/cell-ui) live in separate
+source directories. The build assembles them under `assets/cell-ui` in the app.
+When running from source, the same launcher builds the library in a temporary
+directory for `init` and `example`. Keep the local Rinzu compiler on `PATH`.
+
+## Run a single file in a pane
+
+The packaged terminal puts `rzui` on the shell's `PATH`. Run a reviewed
+Rinzu application with `rzui run --trusted main.rinzu`. This grants the
+program your usual shell privileges. The command prepares a temporary
+project with the bundled SDK and removes it on exit.
+
+`rzui check` accepts a UTF-8 script file or standard input. Automatic script
+execution stays disabled. To try a reviewed development example inside
+the packaged app, use the restricted worker for that invocation.
+
+```sh
+sample="${RINZU_CELL_UI_TOOL%/*}/../rzui/flock.rzui"
+rzui check "$sample"
+RINZU_RZUI_DEVELOPMENT=1 rzui run "$sample"
+```
+
+Click and drag to steer the flock. Space pauses or resumes it. Press Esc
+to return to the original shell. See [RZUI Script](docs/rzui-script.md)
+for the single-file examples and the isolation limits.
+
+Build the CLI with a matching Rinzu checkout that includes the prepared JIT
+host. The build uses Cargo's local dependency cache and Apple's Command Line
+Tools. After packaging, scripts use the bundled host and require no build tools.
+
+```sh
+export RINZU_SOURCE="$(cd "${RINZU_SOURCE:-../../rinzu}" && pwd)"
+cargo build --offline --locked --release --manifest-path "$RINZU_SOURCE/Cargo.toml" --bin rinzu
+export PATH="$RINZU_SOURCE/target/release:$PATH"
+./scripts/build-rzui.sh
+rinzu run .
+```
+
+## Write a Cell UI command
+
+From any directory in a shell inside the packaged Rinzu Terminal, create a
+project and run it.
+
+```sh
+/bin/sh "$RINZU_CELL_UI_TOOL" init ./my-pane
+cd ./my-pane
+/bin/sh "$RINZU_CELL_UI_TOOL" run .
+```
+
+Press Esc to return to the shell. Edit the `draw` function in `src/main.rinzu`
+and run the same command to see your change. `init` copies the Cell UI SDK,
+its shared library, and the source template into the new project. Rinzu
+links that copy at build time. You can move the project and use any name
+for its directory.
+[Starter source](templates/cell-ui/src/main.rinzu)
+
+## Use the Cell UI API from other languages
+
+The packaged macOS app sets `RINZU_CELL_UI_LIBRARY` to `librzui.1.dylib`
+and `RINZU_CELL_UI_INCLUDE` to the directory containing `rzui.h`. Use the C
+ABI through your language's FFI. The Rinzu, C, and Python examples share the
+frame builder in the client library. Call `rzui_frame_begin`, add runs with
+`rzui_frame_add`, and offer the result with `rzui_frame_submit`. Use
+`rzui_submit` to submit a run array in one call. The local RZUI byte protocol
+is also available to clients.
+[C header](packages/cell-ui/include/rzui.h) · [C example](examples/cell-ui/hello.c) · [Python example](examples/cell-ui/hello.py) · [API and protocol](docs/cell-ui-protocol.md#c-abi-で接続する)
+
+For a terminal started with `rinzu run .`, run `./scripts/build-cell-ui.sh` once
+from the repository root before using the C API directly. The source examples
+are `examples/cell-ui/hello.c` and `examples/cell-ui/hello.py`.
+
+In a packaged app, run the bundled Python `ctypes` example in a foreground pane.
+
+```sh
+python3 "${RINZU_CELL_UI_LIBRARY%/*}/examples/hello.py"
+```
+
+You can also compile and run the bundled C example.
+
+```sh
+clang -I "$RINZU_CELL_UI_INCLUDE" \
+  "${RINZU_CELL_UI_LIBRARY%/*}/examples/hello.c" "$RINZU_CELL_UI_LIBRARY" \
+  -Xlinker -rpath -Xlinker "${RINZU_CELL_UI_LIBRARY%/*}" -o hello-cell-ui
+./hello-cell-ui
+```
+
+Press Esc to return to the shell in both examples.
+
+## Run the Rinzu cell UI examples
+
+In a foreground shell inside Rinzu Terminal, run one of the bundled examples.
+
+```sh
+/bin/sh "$RINZU_CELL_UI_TOOL" example hello
+/bin/sh "$RINZU_CELL_UI_TOOL" example table
+/bin/sh "$RINZU_CELL_UI_TOOL" example motion
+/bin/sh "$RINZU_CELL_UI_TOOL" example panel
+/bin/sh "$RINZU_CELL_UI_TOOL" example ripples
+/bin/sh "$RINZU_CELL_UI_TOOL" example flock
+/bin/sh "$RINZU_CELL_UI_TOOL" example fluid
+```
+
+Each example is a separate Rinzu package with its own executable entry point.
+[Compile and run each example independently](examples/cell-ui/README.md)
+
+Hello appends submitted messages to a scrolling log. Table lets you select a
+row with the arrow keys or a click and open it with Enter. Motion shows
+bouncing shapes and two waves with an accepted-frame rate and interval chart.
+Use the arrow keys or click the left plot to move the marker. Press Esc to exit.
+
+[Panel](examples/cell-ui/panel/src/main.rinzu) and [Ripples](examples/cell-ui/ripples/src/main.rinzu)
+keep the original PTY visible. Drag inside Ripples to move the wave center.
+Press Ctrl-C in the original PTY or click the panel and press Esc to close it.
+
+Click or drag in [Flock](examples/cell-ui/simulations/src/flock.rinzu) to
+attract the fish. Up and Down change their number, Left and Right their speed.
+Drag in [Fluid](examples/cell-ui/simulations/src/fluid.rinzu) to stir the ink.
+Each stroke switches colors. In either panel, Space toggles the simulation
+and Esc returns to the shell.
+
+The packaged app runs prebuilt examples. Launching the same example again
+in a session reuses a verified copy until the terminal closes.
+
+Hello, Table, and Motion reimplement the cell layouts and core interactions from the
+TUI SDK examples. [Hello](https://github.com/vercel-labs/tui/blob/main/examples/hello.ts),
+[Table](https://github.com/vercel-labs/tui/blob/main/examples/table.ts),
+[Motion](https://github.com/vercel-labs/tui/blob/main/examples/motion.ts)
 
 ## Documentation
 
 - Windows, tabs, panes, and settings. [User guide](docs/user-guide.md)
 - Shell sessions and rendering. [Architecture](docs/architecture.md)
+- Cell drawing API, the Rinzu examples, and the interactive shell demo. [Cell UI protocol](docs/cell-ui-protocol.md)
+- Implementation tasks and performance measurements. [RZUI plan](docs/rzui-plan.md)
+- Single-file drawing API and planned agent workflow. [RZUI Script design](docs/rzui-script.md)
 
 ## License
 

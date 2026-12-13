@@ -1,4 +1,6 @@
+import rinzu_terminal.rzui_drawing as drawing;
 import rinzu.bytes;
+import rinzu.native as bridge;
 import rinzu.bytes.endian as endian;
 import rinzu.list;
 import rinzu.option;
@@ -14,6 +16,14 @@ let arrayCallbackBytes = 40;
 
 native {
     opaque Session;
+
+    opaque Completion;
+
+    fn reader(session: Session) -> CInt symbol "rzui_read_descriptor";
+
+    fn beginWait(fd: CInt, extra: CInt, timeout: CInt) -> Completion symbol "rzui_notify_begin";
+
+    fn endWait(completion: Completion) -> Unit symbol "rzui_notify_end";
 
     opaque Builder;
 
@@ -123,15 +133,7 @@ type Input = {
     text: String
 };
 
-type Run = {
-    row: Int,
-    column: Int,
-    columns: Int,
-    foreground: Int,
-    background: Int,
-    attributes: Int,
-    text: ByteArray
-};
+type Run = drawing.Run;
 
 enum Event {
     Resized,
@@ -241,6 +243,10 @@ class Client {
         }
     }
 
+    fn inFlight(self: Client) -> Bool {
+        return self.pending;
+    }
+
     fn hidden(self: Client) -> Bool {
         return rinzu.number.bitAnd(self.flags, 2) != 0;
     }
@@ -328,11 +334,28 @@ class Client {
         }
     }
 
+    async fn readable(self: Client, extra: Int, timeout: Int) {
+        if self.closed {
+            return;
+        }
+        let wait = beginWait(reader(self.session), CInt(extra), CInt(timeout));
+        try {
+            await bridge.completed(wait);
+        }
+        finally {
+            endWait(wait);
+        }
+    }
+
     fn pollFrame(self: Client) throws(Error) -> Option<FrameEvent> {
+        return self.waitFrame(0);
+    }
+
+    fn waitFrame(self: Client, timeout: Int) throws(Error) -> Option<FrameEvent> {
         if self.closed {
             return Option<FrameEvent>.Some(value: { event = Event.Closed(), frameId = 0 });
         }
-        let status = next(self.session, 0, self.buffer);
+        let status = next(self.session, CInt(timeout), self.buffer);
         if status == 1 {
             return Option<FrameEvent>.None();
         }

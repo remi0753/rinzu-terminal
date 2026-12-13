@@ -101,8 +101,8 @@ async fn play(program: Program, client: ui.Client, history: hit.TargetHistory) t
                 case Option.None: {}
             }
         }
-        if client.hidden() || (client.ready() && !dirty && !animated) {
-            await rinzu.timer.sleep(8);
+        if (client.hidden() && !client.inFlight()) || (client.ready() && !dirty && !animated) {
+            await client.readable(-1, -1);
         }
         else {
             await rinzu.timer.sleep(1);

@@ -159,7 +159,7 @@ class Workspace {
     private tool: Option<tools.Tool>,
     private previous: Option<state.Snapshot>
 
-    private fn create(
+    private async fn create(
         app: macos.UiApplication,
         launch: settings.Launch,
         shellDefaults: shell.LaunchDefaults,
@@ -171,8 +171,16 @@ class Workspace {
     ) -> Workspace {
         let menu = actions.install(app.primary, config.registry);
         var listener = Option<pty.Listener>.None();
+        var defaults = shellDefaults;
         try {
-            listener = Option<pty.Listener>.Some(value: pty.Listener.create());
+            let broker = pty.Listener.create();
+            listener = Option<pty.Listener>.Some(value: broker);
+            try {
+                defaults = await shellDefaults.withRzui(broker.path);
+            }
+            catch [problem: Error, ...others] {
+                note(problem.message);
+            }
         }
         catch [problem: Error, ...rest] {
             note(f"Cell UI connection unavailable. {problem.message}");
@@ -180,7 +188,7 @@ class Workspace {
         return Workspace(
             application: app,
             launch: launch,
-            shellDefaults: shellDefaults,
+            shellDefaults: defaults,
             device: device,
             scheduler: admission.Scheduler.create(app.primary.windowId),
             identity: identity,
@@ -1933,7 +1941,16 @@ class Workspace {
             catch [problem: Error, ...rest] {
                 note(f"Using default settings. {problem.message}");
             }
-            let controller = Workspace.create(app, options, shellDefaults, heading, identity, config, grid, device);
+            let controller = await Workspace.create(
+                app,
+                options,
+                shellDefaults,
+                heading,
+                identity,
+                config,
+                grid,
+                device
+            );
             try {
                 switch controller.cellListener {
                     case Option.Some(listener): {

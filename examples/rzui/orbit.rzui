@@ -1,0 +1,35 @@
+class State {
+    phase: Float,
+    speed: Float,
+    cx: Float,
+    cy: Float
+}
+
+fn setup(ctx: rzui.Context) -> State {
+    ctx.number("speed", 1.0, 0.0, 4.0);
+    ctx.fps(60);
+    ctx.image(180, 180);
+    return State(phase: 0.0, speed: 1.0, cx: 90.0, cy: 90.0);
+}
+
+fn onData(s: State, data: rzui.Data) {
+    s.speed = data.number("speed");
+}
+
+fn onPointer(s: State, event: rzui.Pointer) {
+    if event.kind == rzui.down && event.inside {
+        s.cx = event.x;
+        s.cy = event.y;
+    }
+}
+
+fn update(s: State, dt: Float) {
+    s.phase = s.phase + dt * s.speed;
+}
+
+fn draw(s: State, canvas: rzui.Canvas) {
+    canvas.clear(0x101722);
+    let x = s.cx + 32.0 * rzui.cos(s.phase);
+    let y = s.cy + 32.0 * rzui.sin(s.phase);
+    canvas.circle(x, y, 5.0, 0x75dbce);
+}

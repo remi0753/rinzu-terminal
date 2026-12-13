@@ -1,0 +1,216 @@
+import rinzu.int;
+import rinzu.list;
+import rinzu.number;
+import rinzu.string;
+import "pixels.rinzu" as pixels;
+
+let down = 8;
+
+let up = 9;
+
+let move = 10;
+
+let cancel = 11;
+
+type Viewport = {
+    generation: Int,
+    columns: Int,
+    rows: Int
+};
+
+type Pointer = {
+    kind: Int,
+    inside: Bool,
+    x: Float,
+    y: Float,
+    column: Int,
+    row: Int,
+    target: String
+};
+
+type Key = {
+    key: Int,
+    modifiers: Int,
+    text: String
+};
+
+type Parameter = {
+    name: String,
+    value: Float,
+    minimum: Float,
+    maximum: Float
+};
+
+class Data {
+    const parameters: List<Parameter>
+
+    fn number(self: Data, name: String) throws(Error) -> Float {
+        for field in self.parameters {
+            if field.name == name {
+                return field.value;
+            }
+        }
+        throw error(1, f"unknown number {name}");
+    }
+}
+
+class Context {
+    private parameters: List<Parameter>,
+    private rate: Int,
+    private w: Int,
+    private h: Int,
+    private sealed: Bool
+
+    fn create() -> Context {
+        return Context(parameters: [], rate: 0, w: 0, h: 0, sealed: false);
+    }
+
+    fn number(self: Context, name: String, value: Float, minimum: Float, maximum: Float) throws(Error) {
+        if self.sealed
+            || name == ""
+            || rinzu.string.utf8ByteLength(name) > 128
+            || rinzu.list.length(self.parameters) >= 64
+            || !(minimum >= -1.0e100 && maximum <= 1.0e100 && minimum <= value && value <= maximum) {
+            throw error(1, "invalid numeric parameter");
+        }
+        for field in self.parameters {
+            if field.name == name {
+                throw error(1, "duplicate numeric parameter");
+            }
+        }
+        self.parameters = rinzu.list.append(
+            self.parameters,
+            {
+                name = name,
+                value = value,
+                minimum = minimum,
+                maximum = maximum
+            }
+        );
+    }
+
+    fn fps(self: Context, rate: Int) throws(Error) {
+        if rate < 0 || rate > 60 {
+            throw error(1, "fps must be between 0 and 60");
+        }
+        self.rate = rate;
+    }
+
+    fn image(self: Context, width: Int, height: Int) throws(Error) {
+        if self.sealed || self.w != 0 {
+            throw error(1, "declare one image in setup");
+        }
+        pixels.imageSize(width, height);
+        self.w = width;
+        self.h = height;
+    }
+
+    fn defaults(self: Context) -> Data {
+        self.sealed = true;
+        return Data(parameters: self.parameters);
+    }
+
+    fn width(self: Context) -> Int {
+        return self.w;
+    }
+
+    fn height(self: Context) -> Int {
+        return self.h;
+    }
+
+    fn frequency(self: Context) -> Int {
+        return self.rate;
+    }
+}
+
+class Stepper {
+    private const hz: Int,
+    private const limit: Int,
+    private remainder: Float
+
+    fn create(hz: Int, maxSteps: Int) throws(Error) -> Stepper {
+        if !rinzu.int.between(hz, 1, 1000) || !rinzu.int.between(maxSteps, 1, 50) {
+            throw error(1, "invalid fixed step");
+        }
+        return Stepper(hz: hz, limit: maxSteps, remainder: 0.0);
+    }
+
+    fn reset(self: Stepper) {
+        self.remainder = 0.0;
+    }
+
+    fn advance(self: Stepper, dt: Float) throws(Error) -> Int {
+        if !(dt >= 0.0) {
+            throw error(1, "invalid time delta");
+        }
+        var seconds = dt;
+        if seconds > 0.05 {
+            seconds = 0.05;
+        }
+        self.remainder = self.remainder + seconds * Float(self.hz);
+        var steps = 0;
+        while self.remainder >= 1.0 {
+            self.remainder = self.remainder - 1.0;
+            steps = steps + 1;
+        }
+        return rinzu.int.minimum(steps, self.limit);
+    }
+}
+
+// Reduce about the nearest half-turn before evaluating the sine series.
+fn sin(angle: Float) throws(Error) -> Float {
+    let pi = 3.141592653589793;
+    if !(angle >= -1000000000.0 && angle <= 1000000000.0) {
+        throw error(1, "invalid angle");
+    }
+    var x = rinzu.number.abs(angle);
+    var period = 2.0 * pi;
+    while period <= x {
+        period = period * 2.0;
+    }
+    while period >= 2.0 * pi {
+        if x >= period {
+            x = x - period;
+        }
+        period = period * 0.5;
+    }
+    if x > pi {
+        x = x - 2.0 * pi;
+    }
+    if x > pi * 0.5 {
+        x = pi - x;
+    }
+    if x < -pi * 0.5 {
+        x = -pi - x;
+    }
+    var value = x;
+    var term = x;
+    var n = 2;
+    while n <= 18 {
+        term = -term * x * x / Float(n * (n + 1));
+        value = value + term;
+        n = n + 2;
+    }
+    if angle < 0.0 {
+        return -value;
+    }
+    return value;
+}
+
+fn cos(angle: Float) throws(Error) -> Float {
+    return sin(angle + 1.5707963267948966);
+}
+
+export down;
+export up;
+export move;
+export cancel;
+export Viewport;
+export Pointer;
+export Key;
+export Data;
+export Context;
+export Stepper;
+export sin;
+export cos;
+export Parameter;

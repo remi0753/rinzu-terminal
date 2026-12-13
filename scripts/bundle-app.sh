@@ -42,9 +42,14 @@ sdk="$project/assets/cell-ui"
 
 	# Keep the installed layout stable. Only public SDK files belong here.
 	/usr/bin/rsync -a --exclude='.DS_Store' packages/cell-ui/rinzu.toml packages/cell-ui/include packages/cell-ui/src \
-		commands/rzui/compat/tool.sh "$sdk/"
+		commands/rzui/compat/tool.sh commands/rzui/compat/*.sb "$sdk/"
+	/bin/mkdir "$project/assets/rzui-drawing"
+	/usr/bin/rsync -a --exclude='.DS_Store' packages/rzui-drawing/rinzu.toml packages/rzui-drawing/src "$project/assets/rzui-drawing/"
+	/bin/mkdir "$project/assets/rzui-runtime"
+	/usr/bin/rsync -a --exclude='.DS_Store' packages/rzui-runtime/rinzu.toml packages/rzui-runtime/src "$project/assets/rzui-runtime/"
 	/bin/mkdir "$sdk/starter"
 	/usr/bin/rsync -a --exclude='.DS_Store' templates/cell-ui/rinzu.toml templates/cell-ui/src "$sdk/starter/"
+	/bin/cp -R examples/rzui "$project/assets/"
 	/bin/cp examples/cell-ui/hello.c examples/cell-ui/hello.py "$sdk/examples/"
 	/bin/sh scripts/build-cell-ui.sh "$sdk"
 )
@@ -58,16 +63,31 @@ for manifest in examples/cell-ui/*/rinzu.toml; do
 		exit 1
 	}
 done
-"$rinzu_bin" modules sync
+# Reuse a locally synced, locked SDK when building offline.
+if [ -d "$project_root/modules/store" ]; then
+	/bin/cp -R "$project_root/modules" .
+fi
+"$rinzu_bin" modules sync --offline 2>/dev/null || "$rinzu_bin" modules sync
 "$rinzu_bin" toolchain-bundle --output "$scratch/toolchain" --precompile-sdk rinzu.io --precompile-sdk rinzu.process
 # Archive the toolchain so its executable permissions survive resource packing.
 COPYFILE_DISABLE=1 /usr/bin/tar -czf "$project/assets/cell-ui/toolchain.tar.gz" -C "$scratch/toolchain" .
+(
+	cd "$scratch/toolchain"
+	/usr/bin/find . -type f -exec /usr/bin/shasum -a 256 {} +
+) >"$sdk/toolchain.sha256"
 
 # The app resource packer stores ordinary file bytes. Preserve the executable
 # bit and the linked runtime sidecars in a small archive per example. Keep
 # builds outside the SDK so packaged examples never become build inputs.
 commands="$scratch/commands"
 /bin/mkdir "$commands"
+"$project_root/scripts/build-rzui.sh" "$commands"
+(
+	cd "$commands"
+	set -- rzui rzui.resources rzui.source-packages rinzu-declarations rinzu-script rinzu-script.resources
+	COPYFILE_DISABLE=1 /usr/bin/tar -cf "$sdk/rzui.tar" "$@"
+	/usr/bin/find "$@" -type f -exec /usr/bin/shasum -a 256 {} +
+) >"$sdk/rzui.sha256"
 for scene in hello table motion panel ripples flock fluid; do
 	"$rinzu_bin" build "./examples/cell-ui/$scene" --output "$commands/$scene"
 	COPYFILE_DISABLE=1 /usr/bin/tar -cf "$scratch/$scene.tar" -C "$commands" \

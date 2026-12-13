@@ -6,6 +6,9 @@
 #include <stddef.h>
 #include <stdlib.h>
 
+void *rzui_notify_begin(int32_t fd, int32_t extra, int32_t timeout);
+void rzui_notify_end(void *opaque);
+
 /* The Rinzu client borrows a raw buffer and reads these macOS ABI fields. */
 _Static_assert(sizeof(rzui_session *) == sizeof(void *), "pointer slot size");
 _Static_assert(sizeof(CFArrayCallBacks) == 40, "zero callback record size");

@@ -1,0 +1,116 @@
+import rinzu.bytes;
+import rinzu.string;
+import rinzu.list;
+import rinzu.process;
+import rinzu.native as bridge;
+
+native {
+    fn resolvePath(path: String) -> ByteArray symbol "rz_job_path";
+
+    fn initialize() -> CInt symbol "rz_job_init";
+
+    fn spawnJob(arguments: ByteArray, size: CSize, directory: String, log: String, timeout: Int, channel: CInt)
+        -> CInt symbol "rz_job_run";
+
+    fn descriptor() -> CInt symbol "rz_channel_fd";
+
+    fn sendPacket(data: ByteArray, length: CSize) -> CInt symbol "rz_channel_write";
+
+    fn receive() -> CInt symbol "rz_channel_read";
+
+    fn packet() -> ByteArray symbol "rz_channel_bytes";
+
+    fn disconnect() -> Unit symbol "rz_channel_close";
+
+    opaque Completion;
+
+    fn jobStatus() -> CInt symbol "rz_job_status";
+
+    fn waitJob(pid: CInt, timeout: Int) -> Completion symbol "rz_job_wait";
+
+    fn remove(directory: String) -> CInt symbol "rz_job_remove";
+
+    fn now() -> Int symbol "rz_job_time";
+
+    fn mkdir(path: String, mode: CUInt16) -> CInt symbol "mkdir";
+
+    fn randomWord() -> CUInt32 symbol "arc4random";
+}
+
+fn start() throws(Error) {
+    if initialize() != 0 {
+        throw error(1, "could not initialize the RZUI command");
+    }
+}
+
+fn canonical(path: String) throws(Error) -> String {
+    let name = rinzu.string.decodeUtf8(resolvePath(path));
+    if name == "" {
+        throw error(1, "cannot resolve a private RZUI path");
+    }
+    return name;
+}
+
+fn temporary() throws(Error) -> String {
+    let root = rinzu.process.setting("TMPDIR", "/tmp");
+    let path = f"{root}/rzui-{rinzu.process.identifier()}-{Int(randomWord())}";
+    if rinzu.string.get(root, 0) != Option<String>.Some(value: "/") || mkdir(path, CUInt16(448)) != 0 {
+        throw error(1, "could not create a private RZUI directory");
+    }
+    return path;
+}
+
+fn cleanup(path: String) throws(Error) {
+    if remove(path) != 0 {
+        throw error(1, f"could not remove {path}");
+    }
+}
+
+fn startJob(args: List<String>, directory: String, log: String, timeout: Int, channel: Int) throws(Error) -> CInt {
+    var chunks: List<ByteArray> = [];
+    for arg in args {
+        if rinzu.string.find(arg, "\u{0}", 0) != Option<Int>.None() {
+            throw error(1, "invalid command argument");
+        }
+        chunks = rinzu.list.append(chunks, rinzu.string.encodeUtf8(f"{arg}\u{0}"));
+    }
+    let data = rinzu.bytes.concatAll(chunks);
+    return spawnJob(data, rinzu.bytes.byteLength(data), directory, log, timeout, CInt(channel));
+}
+
+fn send(message: ByteArray) throws(Error) {
+    if sendPacket(message, rinzu.bytes.byteLength(message)) != 0 {
+        throw error(1, "drawing channel write failed");
+    }
+}
+
+async fn run(args: List<String>, directory: String, log: String, timeout: Int) throws(Error) -> Int {
+    let code = await finish(startJob(args, directory, log, timeout, 0), timeout);
+    if code == 124 && timeout > 0 {
+        throw error(1, "RZUI build deadline exceeded");
+    }
+    return code;
+}
+
+async fn finish(pid: CInt, timeout: Int) throws(Error) -> Int {
+    await bridge.completed(waitJob(pid, timeout));
+    let code = Int(jobStatus());
+    if code < 0 {
+        throw error(1, "could not start the required executable");
+    }
+    return code;
+}
+
+export start;
+export temporary;
+export cleanup;
+export now;
+export run;
+export startJob;
+export finish;
+export send;
+export receive;
+export packet;
+export disconnect;
+export descriptor;
+export canonical;

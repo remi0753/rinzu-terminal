@@ -64,7 +64,7 @@ class Broker:
         else:
             self.send(2, self.generation, columns, rows, 1048576)
 
-    def frame(self, *, pixels=None):
+    def frame(self, *, pixels=None, dimensions=(180, 180)):
         if pixels is None:
             pixels = self.panel
         kind, offer = self.read()
@@ -78,8 +78,8 @@ class Broker:
         self.test.assertEqual(len(body), size)
         self.test.assertEqual(body[:8], offer[:8])
         if pixels:
-            self.test.assertEqual(size, 129616)
-            self.test.assertEqual(struct.unpack_from("<II", body, 8), (180, 180))
+            self.test.assertEqual(size, 16 + 4 * dimensions[0] * dimensions[1])
+            self.test.assertEqual(struct.unpack_from("<II", body, 8), dimensions)
             return body[16:]
         return body[18:]
 
@@ -106,7 +106,17 @@ class Broker:
 
 
 @contextmanager
-def command(test, args, *, env=None, directory=None, cwd=None, timeout=8):
+def command(
+    test,
+    args,
+    *,
+    env=None,
+    directory=None,
+    cwd=None,
+    timeout=8,
+    stdin=None,
+    pass_fds=(),
+):
     with ExitStack() as stack:
         if directory is None:
             directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -125,6 +135,8 @@ def command(test, args, *, env=None, directory=None, cwd=None, timeout=8):
                 subprocess.Popen(
                     args,
                     cwd=cwd,
+                    stdin=stdin,
+                    pass_fds=pass_fds,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     env=dict(
@@ -133,6 +145,12 @@ def command(test, args, *, env=None, directory=None, cwd=None, timeout=8):
                 )
             )
             stack.callback(lambda: child.kill() if child.poll() is None else None)
+            while not select.select([listener], [], [], min(timeout, 0.1))[0]:
+                timeout -= 0.1
+                if child.poll() is not None:
+                    test.fail(f"exited before connecting: {child.communicate()!r}")
+                if timeout <= 0:
+                    raise TimeoutError("client did not connect")
             conn, _ = listener.accept()
             with conn:
                 conn.settimeout(5)

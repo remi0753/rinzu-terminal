@@ -1,0 +1,268 @@
+import "pixels.rinzu" as raster;
+import "frame.rinzu" as output;
+import "context.rinzu" as context;
+import rinzu.bytes;
+import rinzu.int;
+import rinzu.list;
+import rinzu.option;
+import rinzu.string;
+import rinzu.unicode as unicode;
+
+fn coordinate(value: Float) throws(Error) -> Int {
+    if !(value >= -65535.0 && value <= 65535.0) {
+        throw error(1, "invalid coordinate");
+    }
+    var low = -65535;
+    var high = 65536;
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if Float(middle) <= value {
+            low = middle;
+        }
+        else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+class Canvas {
+    const columns: Int,
+    const rows: Int,
+    private const width: Int,
+    private const height: Int,
+    private buffer: Option<raster.PixelBuffer>,
+    private content: output.Content,
+    private runs: List<output.Run>,
+    private targets: List<output.Target>,
+    private bytes: Int
+
+    fn create(screen: context.Viewport, ctx: context.Context) -> Canvas {
+        return Canvas(
+            columns: screen.columns,
+            rows: screen.rows,
+            width: ctx.width(),
+            height: ctx.height(),
+            buffer: Option<raster.PixelBuffer>.None(),
+            content: output.Content.Cells(),
+            runs: [],
+            targets: [],
+            bytes: 0
+        );
+    }
+
+    private fn pixels(self: Canvas) throws(Error) -> raster.PixelBuffer {
+        switch self.content {
+            case output.Content.Image(w, h, data): {
+                throw error(1, "image already complete");
+            }
+            case output.Content.Cells: {}
+        }
+        switch self.buffer {
+            case Option.Some(pixels): {
+                return pixels;
+            }
+            case Option.None: {
+                let created = raster.PixelBuffer.create(self.width, self.height);
+                self.buffer = Option<raster.PixelBuffer>.Some(value: created);
+                return created;
+            }
+        }
+    }
+
+    fn clear(self: Canvas, color: Int) throws(Error) {
+        let canvasBuffer = self.pixels();
+        canvasBuffer.clear(color);
+    }
+
+    fn pixel(self: Canvas, x: Int, y: Int, color: Int) throws(Error) {
+        let canvasBuffer = self.pixels();
+        canvasBuffer.pixel(x, y, color);
+    }
+
+    fn circle(self: Canvas, cx: Float, cy: Float, radius: Float, color: Int) throws(Error) {
+        if !(radius >= 0.0 && radius <= 8192.0) {
+            throw error(1, "invalid radius");
+        }
+        let left = rinzu.int.maximum(0, coordinate(cx - radius));
+        let right = rinzu.int.minimum(self.width - 1, coordinate(cx + radius));
+        var y = rinzu.int.maximum(0, coordinate(cy - radius));
+        let bottom = rinzu.int.minimum(self.height - 1, coordinate(cy + radius));
+        let buffer = self.pixels();
+        while y <= bottom {
+            var x = left;
+            while x <= right {
+                let dx = Float(x) - cx;
+                let dy = Float(y) - cy;
+                if dx * dx + dy * dy <= radius * radius {
+                    buffer.pixel(x, y, color);
+                }
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    fn image(self: Canvas, pixels: raster.PixelBuffer) throws(Error) {
+        self.rgba(pixels.width, pixels.height, pixels.snapshot());
+    }
+
+    fn rgba(self: Canvas, w: Int, h: Int, data: ByteArray) throws(Error) {
+        switch self.content {
+            case output.Content.Image(previousW, previousH, previousData): {
+                throw error(1, "duplicate image");
+            }
+            case output.Content.Cells: {}
+        }
+        switch self.buffer {
+            case Option.Some(used): {
+                throw error(1, "image cannot replace drawn pixels");
+            }
+            case Option.None: {}
+        }
+        if self.width == 0 || w != self.width || h != self.height || rinzu.bytes.length(data) != w * h * 4 {
+            throw error(1, "image does not match declaration");
+        }
+        self.content = output.Content.Image(width: w, height: h, data: data);
+    }
+
+    // Keep the common append path cheap. Overpainting one cell of a
+    // wide grapheme removes the whole grapheme.
+    private fn place(self: Canvas, value: output.Run) throws(Error) {
+        let n = rinzu.list.length(self.runs);
+        if n > 0 {
+            let last = rinzu.option.require(rinzu.list.get(self.runs, n - 1), "missing cell run");
+            if last.row > value.row || (last.row == value.row && last.column + last.columns > value.column) {
+                var merged: List<output.Run> = [];
+                var inserted = false;
+                for item in self.runs {
+                    if item.row == value.row
+                        && item.column < value.column + value.columns
+                        && value.column < item.column + item.columns {
+                        self.bytes = self.bytes - rinzu.bytes.length(item.text);
+                        continue;
+                    }
+                    if !inserted && (item.row > value.row || (item.row == value.row && item.column > value.column)) {
+                        merged = rinzu.list.append(merged, value);
+                        inserted = true;
+                    }
+                    merged = rinzu.list.append(merged, item);
+                }
+                if !inserted {
+                    merged = rinzu.list.append(merged, value);
+                }
+                self.runs = merged;
+                return;
+            }
+        }
+        self.runs = rinzu.list.append(self.runs, value);
+    }
+
+    fn text(self: Canvas, x: Int, y: Int, text: String, color: Int) throws(Error) {
+        if self.width != 0 || !rinzu.int.between(color, 0, 0xffffff) {
+            throw error(1, "invalid cell mode or color");
+        }
+        if y < 0 || y >= self.rows || x >= self.columns {
+            return;
+        }
+        let tables = unicode.Tables.create();
+        var column = x;
+        for cluster in unicode.graphemes(tables, text) {
+            let size = unicode.columns(tables, cluster.scalars);
+            if column + size > self.columns {
+                break;
+            }
+            if size > 0 && column >= 0 {
+                let bytes = rinzu.string.encodeUtf8(cluster.text);
+                let count = rinzu.bytes.length(bytes);
+                if count > 64 || self.bytes + count > 1048576 || rinzu.list.length(self.runs) >= 8192 {
+                    throw error(1, "excessive cell text");
+                }
+                let run: output.Run = {
+                    row = y,
+                    column = column,
+                    columns = size,
+                    foreground = color,
+                    background = 0x101722,
+                    attributes = 0,
+                    text = bytes
+                };
+                self.place(run);
+                self.bytes = self.bytes + count;
+            }
+            column = column + size;
+        }
+    }
+
+    fn target(self: Canvas, id: String, x: Int, y: Int, w: Int, h: Int) throws(Error) {
+        if id == ""
+            || rinzu.string.utf8ByteLength(id) > 128
+            || rinzu.list.length(self.targets) >= 256
+            || x < 0
+            || y < 0
+            || w <= 0
+            || h <= 0
+            || w > self.columns - x
+            || h > self.rows - y {
+            throw error(1, "invalid target");
+        }
+        for item in self.targets {
+            if item.id == id {
+                throw error(1, "duplicate target");
+            }
+        }
+        self.targets = rinzu.list.append(
+            self.targets,
+            {
+                id = id,
+                x = x,
+                y = y,
+                width = w,
+                height = h
+            }
+        );
+    }
+
+    fn finish(self: Canvas) throws(Error) -> output.Frame {
+        if self.width > 0 {
+            switch self.content {
+                case output.Content.Cells: {
+                    let canvasBuffer = self.pixels();
+                    let bytes = canvasBuffer.snapshot();
+                    return output.frame(
+                        output.Content.Image(width: self.width, height: self.height, data: bytes),
+                        [],
+                        0,
+                        self.targets
+                    );
+                }
+                case output.Content.Image(w, h, data): {}
+            }
+        }
+        return output.frame(self.content, self.runs, self.bytes, self.targets);
+    }
+}
+
+export Canvas;
+export output.Frame;
+export output.Content;
+export output.Target;
+export output.Run;
+export output.frame;
+export raster.PixelBuffer;
+export raster.imageSize;
+export raster.packed;
+export raster.trim;
+export context.Context;
+export context.Data;
+export context.Pointer;
+export context.Key;
+export context.Viewport;
+export context.Stepper;
+export context.down;
+export context.up;
+export context.move;
+export context.cancel;
+export context.sin;
+export context.cos;
+export context.Parameter;

@@ -45,7 +45,12 @@ fn firstPane(app: workspace.Workspace) -> desktop.Pane {
 }
 
 async fn waitUntil(predicate: fn () -> Bool, message: String) throws(Error) {
-    let deadline = rinzu.io.monotonicMillis() + 6000;
+    var timeout = 6000;
+    if message == "Metal did not present the first frame on the display"
+        && rinzu.process.setting("RINZU_RZUI_TEST_ROOT", "") != "" {
+        timeout = 120000;
+    }
+    let deadline = rinzu.io.monotonicMillis() + timeout;
     while !predicate() {
         expect(rinzu.io.monotonicMillis() < deadline, message);
         await rinzu.timer.sleep(12);
@@ -693,6 +698,8 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
             || example == "fluid"
             || example == "panel"
             || example == "ripples"
+            || example == "trusted"
+            || example == "rzui"
             || example == "bundled",
         "invalid prebuilt example"
     );
@@ -718,7 +725,8 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
         );
         let script = shellPath(f"{support.resourceRoot()}/examples/ui-support");
         let destination = shellPath(directory);
-        let launcher = shellPath(f"{support.resourceRoot()}/tests/acceptance/cell_launcher.py");
+        let checkout = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", support.resourceRoot());
+        let launcher = shellPath(f"{checkout}/tests/acceptance/cell_launcher.py");
         var panel = "";
         if mode != "" {
             panel = f"--panel {mode}";
@@ -728,7 +736,26 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
         }
         let frames = sampleCount();
         var command = f"{script} --shell=/bin/zsh --frames {frames} {panel}";
-        if example == "bundled" {
+        if example == "rzui" {
+            let label = rinzu.stdio.writeLine(f"RZUI-SCENE {workload}");
+            if workload == "script-flock" || workload == "script-fluid" {
+                var name = "flock";
+                if workload == "script-fluid" {
+                    name = "fluid";
+                }
+                let benchSource = shellPath(f"{support.resourceRoot()}/assets/rzui/{name}.rzui");
+                command = f"--rzui \"$RINZU_RZUI_TOOL\" run {benchSource}";
+            }
+            else {
+                let benchBinary = shellPath(f"{checkout}/build/examples/{workload}");
+                command = f"--example {benchBinary}";
+            }
+        }
+        else if example == "trusted" {
+            let source = shellPath(f"{support.resourceRoot()}/examples/cell-ui/ripples/src/main.rinzu");
+            command = f"--rzui \"$RINZU_RZUI_TOOL\" run --trusted {source}";
+        }
+        else if example == "bundled" {
             let tool = shellPath(
                 f"{support.resourceRoot()}/build/Rinzu Terminal.app/Contents/Resources/app/assets/cell-ui/tool.sh"
             );
@@ -816,6 +843,10 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
             }
             let elapsed = Float(first - stamp) / 1000000.0;
             let result = rinzu.stdio.writeLine(f"CELL-EXAMPLE {example} exec_to_first_ms={elapsed}");
+            if example == "trusted" || workload == "script-flock" || workload == "script-fluid" {
+                let buildMarks = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/build"));
+                let stages = rinzu.stdio.writeLine(f"RZUI-TIMING {buildMarks}");
+            }
             if example == "table" {
                 await waitUntil(
                     fn () -> Bool {
@@ -838,7 +869,12 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
                 await trackedGestures(pane, directory, mode, recorder);
                 return;
             }
-            if example == "ripples" || example == "bundled" || example == "flock" || example == "fluid" {
+            if example == "trusted"
+                || example == "rzui"
+                || example == "ripples"
+                || example == "bundled"
+                || example == "flock"
+                || example == "fluid" {
                 await waitUntil(
                     fn () -> Bool {
                         let animation = fixture.cellPresentation();
@@ -853,6 +889,43 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
             );
             expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "focus the prebuilt panel");
             expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release the prebuilt panel");
+            if example == "rzui" {
+                recorder.start();
+                expect(fixture.resetCellPresentation() == 0, "reset simulation measurements");
+                expect(fixture.panelPointer(8, 80.0, 80.0) == 0, "begin simulation stroke");
+                expect(fixture.panelPointer(10, 140.0, 170.0) == 0, "drag simulation stroke");
+                expect(fixture.panelPointer(9, 140.0, 170.0) == 0, "finish simulation stroke");
+                await rinzu.timer.sleep(30000);
+                let sample = fixture.cellPresentation();
+                let benchMarks = recorder.stop();
+                let stats = rinzu.stdio.writeLine(
+                    f"RZUI-DISPLAY {sample.presented} {sample.drawables} {sample.dropped}"
+                );
+                expect(sample.presented > 60, "simulation stopped during measurement");
+                var benchIndex = 0;
+                var benchStarted = 0;
+                for mark in benchMarks {
+                    if mark.phase == "surface" {
+                        benchStarted = mark.time;
+                    }
+                    if mark.phase == "surface-done" {
+                        while benchIndex < sample.drawables && benchIndex < drawableLimit {
+                            let item = fixture.cellDrawable(benchIndex);
+                            if item.acquired > mark.time {
+                                break;
+                            }
+                            if item.begin >= benchStarted && item.shown > 0 {
+                                let presentationLine = rinzu.stdio.writeLine(f"RZUI-SHOWN {mark.frame} {item.shown}");
+                            }
+                            benchIndex = benchIndex + 1;
+                        }
+                    }
+                }
+                if workload != "flock" && workload != "fluid" {
+                    let rows = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/metrics"));
+                    let metrics = rinzu.stdio.writeLine(f"RZUI-FRAMES\n{rows}RZUI-END");
+                }
+            }
             if example == "flock" || example == "fluid" {
                 if respond {
                     recorder.start();
@@ -1065,6 +1138,12 @@ async fn trialsOf(
         var trial = 1;
         while trial <= repeats {
             var workloads = [fieldMode];
+            if rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "") == "rzui" {
+                workloads = ["flock", "local-flock", "script-flock", "fluid", "local-fluid", "script-fluid"];
+                if rinzu.process.setting("RINZU_RZUI_TEST_SCRIPTS_ONLY", "") == "1" {
+                    workloads = ["script-flock", "script-fluid"];
+                }
+            }
             if fieldMode == "compare" {
                 workloads = ["rgba", "cells"];
                 if trial % 2 == 0 {
@@ -1153,6 +1232,7 @@ async fn displayFps() throws(Error) {
             pty.EnvEntry(name: "SHELL", value: "/bin/zsh"),
             pty.EnvEntry(name: "PATH", value: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
             pty.EnvEntry(name: "RINZU_TERMINAL_CELL_TRACE", value: traceSetting),
+            pty.EnvEntry(name: "RINZU_RZUI_BENCH", value: rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "")),
             pty.EnvEntry(
                 name: "RINZU_TERMINAL_CELL_HANDOFF",
                 value: rinzu.process.setting("RINZU_TERMINAL_CELL_HANDOFF", "")

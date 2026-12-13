@@ -17,7 +17,15 @@ def launch():
     os.execv(sys.argv[1], sys.argv[1:])
 
 
-if sys.argv[1] == "--example":
+if sys.argv[1] in ("--example", "--rzui"):
+    script = sys.argv[1] == "--rzui"
+    bench = os.environ.get("RINZU_RZUI_BENCH") == "rzui"
+    if bench:
+        os.environ["RINZU_RZUI_DEVELOPMENT"] = "1"
+        os.environ["RINZU_RZUI_METRICS"] = str(directory / "metrics")
+        os.environ["RINZU_EVIDENCE_OUTPUT"] = "/dev/null"
+    if script:
+        os.environ["RINZU_RZUI_TRACE"] = str(directory / "build")
     # Pass the timestamp to the parent via a pipe, keeping disk I/O off the
     # executable's startup path. Include the cost of the small pipe write.
     read_fd, write_fd = os.pipe()
@@ -32,7 +40,7 @@ if sys.argv[1] == "--example":
     (directory / "startup").write_text('{"exec":%d}' % stamp)
     # A failed focus/escape assertion must not leave the test waiting on a
     # quit-confirmation sheet. Only signal this launcher's own foreground job.
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + (160 if script or bench else 12)
     while True:
         done, status = os.waitpid(child, os.WNOHANG)
         if done:

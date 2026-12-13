@@ -415,6 +415,10 @@ static bool sending(const rzui_session *session) {
   return session->granted && session->sent < session->frame_bytes;
 }
 
+int32_t rzui_read_descriptor(const rzui_session *session) {
+  return session ? session->reader : -1;
+}
+
 int32_t rzui_next(rzui_session *session, int32_t timeout_ms,
                   rzui_event *event) {
   if (!session || !event || timeout_ms < 0)

@@ -1,0 +1,67 @@
+import rinzu.list;
+import rinzu.bytes;
+import "pixels.rinzu" as pixels;
+
+type Run = {
+    row: Int,
+    column: Int,
+    columns: Int,
+    foreground: Int,
+    background: Int,
+    attributes: Int,
+    text: ByteArray
+};
+
+type Target = {
+    id: String,
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int
+};
+
+enum Content {
+    Cells,
+    Image(width: Int, height: Int, data: ByteArray)
+}
+
+// Immutable across the prepare/submit boundary, including hit-test order.
+type Frame = {
+    content: Content,
+    runs: List<Run>,
+    textBytes: Int,
+    targets: List<Target>
+};
+
+fn frame(content: Content, runs: List<Run>, textBytes: Int, targets: List<Target>) throws(Error) -> Frame {
+    switch content {
+        case Content.Cells: {
+            if rinzu.list.length(runs) > 65535
+                || textBytes < 0
+                || 18 + 17 * rinzu.list.length(runs) + textBytes > 1048576 {
+                throw error(1, "cell frame exceeds the panel budget");
+            }
+        }
+        case Content.Image(w, h, data): {
+            pixels.imageSize(w, h);
+            if rinzu.list.length(runs) != 0 || textBytes != 0 || rinzu.bytes.length(data) != w * h * 4 {
+                throw error(1, "expected a single complete image without cells");
+            }
+        }
+    }
+    if rinzu.list.length(targets) > 256 {
+        throw error(1, "too many targets");
+    }
+    return {
+        content = content,
+        runs = runs,
+        textBytes = textBytes,
+        targets = targets
+    };
+}
+
+export Run;
+export Target;
+export Content;
+export Frame;
+export frame;

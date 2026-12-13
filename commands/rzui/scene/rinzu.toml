@@ -1,0 +1,7 @@
+[package]
+name = "rzui_script"
+language = "0.5"
+
+[dependencies]
+"rinzu_terminal.rzui_drawing" = { path = "rzui-drawing" }
+"rinzu_terminal.rzui_runtime" = { path = "rzui-runtime" }

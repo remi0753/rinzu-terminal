@@ -1,0 +1,9 @@
+(version 1)
+(deny default)
+(import "dyld-support.sb")
+(allow sysctl-read)
+(allow process-exec (literal (param "PARSER")))
+(allow file-read* file-map-executable
+    (subpath "/usr/lib") (subpath "/System/Library") (literal (param "PARSER"))
+    (literal "/dev/null") (literal "/dev/urandom") (literal (param "INPUT")))
+(allow file-write* (literal (param "OUTPUT")))

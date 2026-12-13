@@ -1,0 +1,8 @@
+[package]
+name = "rinzu_terminal.rzui_tests"
+language = "0.5"
+
+[dependencies]
+"rinzu_terminal.rzui" = { path = "../../../packages/rzui" }
+"rinzu_terminal.rzui_runtime" = { path = "../../../packages/rzui-runtime" }
+"rinzu_terminal.rzui_drawing" = { path = "../../../packages/rzui-drawing" }

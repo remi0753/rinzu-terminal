@@ -401,6 +401,37 @@ class LaunchDefaults {
     const resources: String,
     const verified: Bool
 
+    async fn withRzui(self: LaunchDefaults, socket: String) throws(Error) -> LaunchDefaults {
+        let tool = value(self.environment, "RINZU_CELL_UI_TOOL", "");
+        let suffix = "/assets/cell-ui/tool.sh";
+        let offset = rinzu.string.length(tool) - rinzu.string.length(suffix);
+        if offset < 0 || rinzu.string.find(tool, suffix, offset) != Option<Int>.Some(value: offset) {
+            return self;
+        }
+        let installed = await command("/bin/sh", [tool, "install-rzui", socket], self.home);
+        if installed.status != 0 {
+            throw error(1, "could not verify the bundled rzui command");
+        }
+        var broker = "";
+        switch rinzu.string.slice(socket, 0, rinzu.string.length(socket) - 7) {
+            case Option.Some(path): {
+                broker = path;
+            }
+            case Option.None: {
+                throw error(1, "invalid broker socket");
+            }
+        }
+        let bin = f"{broker}/bin";
+        let path = value(self.environment, "PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        let entries = put(self.environment, "RINZU_RZUI_TOOL", f"{bin}/rzui");
+        return LaunchDefaults(
+            environment: put(entries, "PATH", f"{bin}:{path}"),
+            home: self.home,
+            resources: self.resources,
+            verified: self.verified
+        );
+    }
+
     fn plan(self: LaunchDefaults, cwd: String, shell: Option<String>, rows: Int, columns: Int) -> Plan {
         var entries = self.environment;
         switch shell {
@@ -427,6 +458,17 @@ async fn cellUiEnvironment(resourceRoot: String, environment: Environment) -> En
     }
     catch errors {}
     var entries = put(environment, "RINZU_CELL_UI_TOOL", tool);
+    if tool == sourceTool {
+        let bin = f"{resourceRoot}/build/commands";
+        try {
+            let commandFile = await rinzu.io.openRead(f"{bin}/rzui");
+            let released = await rinzu.io.close(commandFile);
+            let path = value(entries, "PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+            entries = put(entries, "PATH", f"{bin}:{path}");
+            entries = put(entries, "RINZU_RZUI_TOOL", f"{bin}/rzui");
+        }
+        catch errors {}
+    }
     entries = put(entries, "RINZU_CELL_UI_LIBRARY", f"{sdk}/librzui.1.dylib");
     return put(entries, "RINZU_CELL_UI_INCLUDE", f"{sdk}/include");
 }

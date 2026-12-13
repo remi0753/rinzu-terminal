@@ -1,0 +1,180 @@
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu.list;
+import rinzu.int;
+
+type Hooks = {
+    data: fn (draw.Data) -> Unit,
+    resize: fn (draw.Viewport) -> Unit,
+    pointer: fn (draw.Pointer) -> Unit,
+    key: fn (draw.Key) -> Unit,
+    update: fn (Float) -> Unit,
+    paint: fn (draw.Canvas) -> Unit,
+    dispose: fn () -> Unit
+};
+
+fn hooks(
+    data: fn (draw.Data) -> Unit,
+    resize: fn (draw.Viewport) -> Unit,
+    pointer: fn (draw.Pointer) -> Unit,
+    key: fn (draw.Key) -> Unit,
+    update: fn (Float) -> Unit,
+    paint: fn (draw.Canvas) -> Unit,
+    dispose: fn () -> Unit
+) -> Hooks {
+    return {
+        data = data,
+        resize = resize,
+        pointer = pointer,
+        key = key,
+        update = update,
+        paint = paint,
+        dispose = dispose
+    };
+}
+
+type Input = {
+    kind: Int,
+    key: Int,
+    modifiers: Int,
+    column: Int,
+    row: Int,
+    text: String,
+    target: String
+};
+
+type Permit = {
+    ticket: Int,
+    screen: draw.Viewport,
+    revision: Int,
+    pixels: Bool
+};
+
+type Request = {
+    permit: Permit,
+    elapsed: Int,
+    events: List<Input>
+};
+
+type Reply = {
+    ticket: Int,
+    generation: Int,
+    revision: Int,
+    fps: Int,
+    frame: draw.Frame
+};
+
+class Scene {
+    private const ctx: draw.Context,
+    private const actions: Hooks,
+    private generation: Int,
+    private pressed: Bool,
+    private closed: Bool
+
+    fn create(build: fn (draw.Context) -> Hooks) throws(Error) -> Scene {
+        let ctx = draw.Context.create();
+        let actions = build(ctx);
+        actions.data(ctx.defaults());
+        return Scene(ctx: ctx, actions: actions, generation: 0, pressed: false, closed: false);
+    }
+
+    private fn input(self: Scene, event: Input, screen: draw.Viewport) throws(Error) {
+        if event.kind == 6 {
+            self.actions.key(
+                {
+                    key = event.key,
+                    modifiers = event.modifiers,
+                    text = event.text
+                }
+            );
+            return;
+        }
+        let inside = event.kind != draw.cancel
+            && rinzu.int.between(event.column, 0, screen.columns - 1)
+            && rinzu.int.between(event.row, 0, screen.rows - 1);
+        var x = event.column;
+        var y = event.row;
+        if inside && self.ctx.width() > 0 {
+            x = (event.column * 2 + 1) * self.ctx.width() / (2 * screen.columns);
+            y = (event.row * 2 + 1) * self.ctx.height() / (2 * screen.rows);
+        }
+        if event.kind == draw.cancel || event.kind == draw.up {
+            if !self.pressed {
+                return;
+            }
+            self.pressed = false;
+        }
+        if event.kind == draw.down {
+            self.pressed = true;
+        }
+        self.actions.pointer(
+            {
+                kind = event.kind,
+                inside = inside,
+                x = Float(x),
+                y = Float(y),
+                column = event.column,
+                row = event.row,
+                target = event.target
+            }
+        );
+    }
+
+    fn render(self: Scene, request: Request) throws(Error) -> Reply {
+        let permit = request.permit;
+        let view = permit.screen;
+        if self.closed || view.columns < 1 || view.rows < 1 || (self.ctx.width() != 0 && !permit.pixels) {
+            throw error(1, "unsupported script viewport");
+        }
+        var elapsed = request.elapsed;
+        if self.generation != view.generation {
+            if self.pressed {
+                self.input(
+                    {
+                        kind = draw.cancel,
+                        key = 0,
+                        modifiers = 0,
+                        column = 0,
+                        row = 0,
+                        text = "",
+                        target = ""
+                    },
+                    view
+                );
+            }
+            self.actions.resize(view);
+            self.generation = view.generation;
+            elapsed = 0;
+        }
+        for event in request.events {
+            self.input(event, view);
+        }
+        if self.ctx.frequency() == 0 {
+            elapsed = 0;
+        }
+        self.actions.update(Float(elapsed) / 1000000.0);
+        let canvas = draw.Canvas.create(view, self.ctx);
+        self.actions.paint(canvas);
+        return {
+            ticket = permit.ticket,
+            generation = view.generation,
+            revision = permit.revision,
+            fps = self.ctx.frequency(),
+            frame = canvas.finish()
+        };
+    }
+
+    fn close(self: Scene) {
+        if !self.closed {
+            self.closed = true;
+            self.actions.dispose();
+        }
+    }
+}
+
+export Scene;
+export Hooks;
+export Input;
+export Permit;
+export Request;
+export Reply;
+export hooks;

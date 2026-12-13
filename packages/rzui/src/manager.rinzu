@@ -1,0 +1,184 @@
+import "isolation.rinzu" as isolation;
+import "session.rinzu" as session;
+import "permits.rinzu" as permits;
+import "source.rinzu" as sourceApi;
+import rinzu.io;
+import rinzu.process;
+import rinzu.string;
+import "job.rinzu" as job;
+import rinzu.timer;
+import rinzu_terminal.rzui_runtime as runtime;
+
+let trustedManifest =
+    "[package]\nname = \"rzui_application\"\nlanguage = \"0.5\"\n\n[dependencies]\n\"rinzu_terminal.cell_ui\" = { path = \"cell-ui\" }\n";
+
+fn ends(name: String, suffix: String) -> Bool {
+    let offset = rinzu.string.length(name) - rinzu.string.length(suffix);
+    return offset >= 0 && rinzu.string.find(name, suffix, offset) == Option<Int>.Some(value: offset);
+}
+
+async fn report(log: String, path: String, script: Bool) throws(Error) {
+    let diagnostic = await rinzu.io.readText(log, 65536);
+    for line in rinzu.string.split(diagnostic, "\n") {
+        if line != "" {
+            let reported = rinzu.process.writeErrorLine(sourceApi.location(line, path, script));
+        }
+    }
+}
+
+async fn trace(start: Int, input: Int, prepared: Int, mode: String, action: String) throws(Error) {
+    let built = job.now();
+    let path = rinzu.process.setting("RINZU_RZUI_TRACE", "");
+    if path != "" {
+        let stamp = await rinzu.io.replaceText(
+            path,
+            f"start {start}\ninput {input}\nprepared {prepared}\nbuilt {built}\ntoolchain {mode}\ncompiler {action}\n"
+        );
+    }
+}
+
+// Wait for a typed, linked worker before connecting to a panel. A diagnostic
+// must not create an empty panel. The normal frame deadline starts separately.
+async fn ready() throws(Error) {
+    let deadline = job.now() + 5000000000;
+    while job.now() < deadline {
+        let status = Int(job.receive());
+        if status < 0 {
+            throw error(1, "restricted script did not start");
+        }
+        if status == 1 {
+            if job.packet() != runtime.words([0]) {
+                throw error(1, "invalid script startup packet");
+            }
+            return;
+        }
+        await rinzu.timer.sleep(2);
+    }
+    throw error(1, "script startup deadline exceeded");
+}
+
+async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> Int {
+    let started = job.now();
+    if path != "-" && !ends(path, ".rzui") {
+        throw error(1, "expected a .rzui file or -");
+    }
+    let cli = rinzu.process.setting("RINZU_RZUI_TOOL", "");
+    if !ends(cli, "/rzui") {
+        throw error(1, "missing RINZU_RZUI_TOOL");
+    }
+    let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
+    let original = await sourceApi.read(path);
+    let input = job.now();
+    let source = await sourceApi.generate(work, path, original, job.canonical(f"{directory}/rinzu-declarations"));
+    let file = await rinzu.io.replaceText(f"{work}/entry", source);
+    let log = f"{work}/diagnostics";
+    let args = isolation.render(job.canonical(f"{directory}/rinzu-script"), work, check);
+    let prepared = job.now();
+    if check {
+        let status = await job.run(args, work, log, 5000);
+        await trace(started, input, prepared, "embedded", "check");
+        if status != 0 {
+            await report(log, path, true);
+        }
+        return status;
+    }
+    let child = job.startJob(args, work, log, 1, 1);
+    if child <= 0 {
+        throw error(1, "cannot start restricted script process");
+    }
+    try {
+        try {
+            await ready();
+            await trace(started, input, prepared, "embedded", "jit");
+            await session.worker();
+        }
+        finally {
+            job.disconnect();
+            let exitCode = await job.finish(child, 250);
+        }
+    }
+    catch [problem: Error, ...rest] {
+        await report(log, path, true);
+        throw problem;
+    }
+    return 0;
+}
+
+async fn trustedEntry(work: String, path: String, tool: String) throws(Error) -> Int {
+    let started = job.now();
+    let source = await rinzu.io.readText(path, 1048576);
+    let input = job.now();
+    let prepared = await job.run(["/bin/sh", tool, "stage-rzui", work, "trusted"], work, "", 30000);
+    if prepared != 0 {
+        return prepared;
+    }
+    let manifest = await rinzu.io.replaceText(f"{work}/rinzu.toml", trustedManifest);
+    let file = await rinzu.io.replaceText(f"{work}/src/main.rinzu", source);
+    let compiler = await rinzu.io.readText(f"{work}/compiler", 4096);
+    let empty = await rinzu.io.replaceText(f"{work}/cached", "");
+    let lookup = await job.run(["/bin/sh", tool, "cache-rzui", "lookup", "trusted-v1"], work, "", 10000);
+    if lookup != 0 {
+        return lookup;
+    }
+    let cached = await rinzu.io.readText(f"{work}/cached", 4096);
+    let readyAt = job.now();
+    let log = f"{work}/diagnostics";
+    var status = 0;
+    var action = "hit";
+    var scene = cached;
+    if cached == "" {
+        action = "build";
+        scene = f"{work}/scene";
+        let arguments = [
+            "/usr/bin/env",
+            f"TMPDIR={work}",
+            f"RINZU_CACHE_DIR={work}/cache",
+            compiler,
+            "build",
+            ".",
+            "--output",
+            scene
+        ];
+        status = await job.run(arguments, work, log, 90000);
+        if status == 0 {
+            status = await job.run(["/bin/sh", tool, "cache-rzui", "publish", "trusted-v1"], work, "", 10000);
+        }
+    }
+    if rinzu.process.setting("RINZU_RZUI_TRACE", "") != "" {
+        let mode = await rinzu.io.readText(f"{work}/mode", 32);
+        await trace(started, input, readyAt, mode, action);
+    }
+    if status != 0 {
+        await report(log, path, false);
+        return status;
+    }
+    return await job.run([scene], "", "", 0);
+}
+
+async fn launch(path: String, script: Bool, check: Bool) throws(Error) -> Int {
+    let tool = rinzu.process.setting("RINZU_CELL_UI_TOOL", "");
+    if !ends(tool, "/tool.sh") {
+        throw error(1, "launch rzui from a Rinzu Terminal pane");
+    }
+    if !script && !ends(path, ".rinzu") {
+        throw error(1, "--trusted requires a single .rinzu file");
+    }
+    if script && !check && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" {
+        throw error(1, "script.run unavailable: restricted development samples only");
+    }
+    let work = job.temporary();
+    try {
+        if script {
+            return await scriptEntry(job.canonical(work), path, check);
+        }
+        return await trustedEntry(job.canonical(work), path, tool);
+    }
+    finally {
+        job.cleanup(work);
+    }
+}
+
+export job.start;
+export launch;
+export permits.Permits;
+export session.local;

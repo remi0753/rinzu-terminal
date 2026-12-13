@@ -1,0 +1,178 @@
+import rinzu_terminal.rzui_runtime as runtime;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu.list;
+import rinzu.string;
+import rinzu.bytes;
+import rinzu.int;
+
+let accepted = 1;
+
+let rejected = 2;
+
+let cancelled = 3;
+
+// The sender does not choose a frame ID. Cancellation invalidates a permit
+// immediately but keeps the ABI slot occupied until its own Result arrives.
+class Permits {
+    private serial: Int,
+    private current: Int,
+    private offered: Int,
+    private issued: Option<runtime.Permit>,
+    private validatedRate: Int,
+    private previous: Int,
+    private next: Int,
+    private rate: Int
+
+    fn create() -> Permits {
+        return Permits(
+            serial: 0,
+            current: 0,
+            offered: 0,
+            issued: Option<runtime.Permit>.None(),
+            validatedRate: -1,
+            previous: 0,
+            next: 0,
+            rate: 0
+        );
+    }
+
+    fn delay(self: Permits, now: Int, dirty: Bool) -> Int {
+        if self.current != 0 || self.offered != 0 {
+            return -1;
+        }
+        if dirty {
+            return 0;
+        }
+        if self.rate == 0 {
+            return -1;
+        }
+        return rinzu.int.maximum(0, (self.next - now + 999) / 1000);
+    }
+
+    fn issue(
+        self: Permits,
+        screen: draw.Viewport,
+        revision: Int,
+        pixels: Bool,
+        now: Int,
+        events: List<runtime.Input>
+    ) throws(Error) -> runtime.Request {
+        if self.current != 0 || self.offered != 0 || screen.generation == 0 || rinzu.list.length(events) > 64 {
+            throw error(1, "invalid drawing permit");
+        }
+        self.serial = self.serial + 1;
+        self.current = self.serial;
+        let permit: runtime.Permit = {
+            ticket = self.current,
+            screen = screen,
+            revision = revision,
+            pixels = pixels
+        };
+        self.issued = Option<runtime.Permit>.Some(value: permit);
+        self.validatedRate = -1;
+        var delta = 0;
+        if self.previous != 0 && self.rate > 0 {
+            delta = rinzu.int.clamp(now - self.previous, 0, 4294967295);
+        }
+        self.previous = now;
+        return {
+            permit = permit,
+            elapsed = delta,
+            events = events
+        };
+    }
+
+    fn validate(self: Permits, reply: runtime.Reply, permit: runtime.Permit) throws(Error) {
+        if self.current == 0
+            || self.offered != 0
+            || reply.ticket != self.current
+            || permit.ticket != self.current
+            || self.issued != Option<runtime.Permit>.Some(value: permit)
+            || self.validatedRate >= 0
+            || reply.generation != permit.screen.generation
+            || reply.revision != permit.revision
+            || !rinzu.int.between(reply.fps, 0, 60) {
+            throw error(1, "expired or mismatched drawing permit");
+        }
+        let frame = reply.frame;
+        let checked = draw.frame(frame.content, frame.runs, frame.textBytes, frame.targets);
+        switch frame.content {
+            case draw.Content.Image(width, height, data): {
+                if !permit.pixels {
+                    throw error(1, "pixels not permitted");
+                }
+            }
+            case draw.Content.Cells: {
+                var row = 0;
+                var end = 0;
+                var size = 0;
+                for run in frame.runs {
+                    if run.row < row
+                        || run.row >= permit.screen.rows
+                        || run.column < 0
+                        || (run.row == row && run.column < end)
+                        || run.columns < 1
+                        || run.columns > permit.screen.columns - run.column
+                        || !rinzu.int.between(run.foreground, 0, 0xffffff)
+                        || !rinzu.int.between(run.background, 0, 0xffffff)
+                        || !rinzu.int.between(run.attributes, 0, 15) {
+                        throw error(1, "invalid cell run");
+                    }
+                    row = run.row;
+                    end = run.column + run.columns;
+                    size = size + rinzu.bytes.length(run.text);
+                }
+                if size != frame.textBytes {
+                    throw error(1, "invalid cell byte count");
+                }
+            }
+        }
+        for item in frame.targets {
+            if item.x < 0
+                || item.y < 0
+                || item.width < 1
+                || item.height < 1
+                || item.width > permit.screen.columns - item.x
+                || item.height > permit.screen.rows - item.y {
+                throw error(1, "target exceeds screen");
+            }
+        }
+        self.validatedRate = reply.fps;
+    }
+
+    fn submit(self: Permits, id: Int, rate: Int) throws(Error) {
+        if self.current == 0 || self.offered != 0 || id < 1 || rate < 0 || rate != self.validatedRate {
+            throw error(1, "invalid or duplicate submission");
+        }
+        self.offered = id;
+        self.rate = rate;
+        if rate > 0 {
+            self.next = self.previous + 1000000 / rate;
+        }
+    }
+
+    fn invalidate(self: Permits) -> Int {
+        let ticket = self.current;
+        self.current = 0;
+        self.issued = Option<runtime.Permit>.None();
+        self.previous = 0;
+        self.rate = 0;
+        return ticket;
+    }
+
+    fn resolve(self: Permits, id: Int) -> Int {
+        if id == 0 || id != self.offered {
+            return 0;
+        }
+        let ticket = self.current;
+        self.current = 0;
+        self.issued = Option<runtime.Permit>.None();
+        self.offered = 0;
+        return ticket;
+    }
+}
+
+export Permits;
+export accepted;
+export rejected;
+export cancelled;

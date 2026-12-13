@@ -1,0 +1,15 @@
+[package]
+name = "rinzu_terminal.rzui"
+language = "0.5"
+kind = "sdk"
+entry = "src/manager.rinzu"
+
+[native.platform.macos]
+headers = ["native/job.h"]
+sources = ["native/job.c"]
+libraries = ["System"]
+
+[dependencies]
+"rinzu_terminal.cell_ui" = { path = "../cell-ui" }
+"rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }
+"rinzu_terminal.rzui_runtime" = { path = "../rzui-runtime" }

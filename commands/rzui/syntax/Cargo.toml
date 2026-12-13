@@ -1,0 +1,7 @@
+[package]
+name = "rinzu-declarations"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rinzu-compiler = { path = "rinzu/crates/compiler", default-features = false }

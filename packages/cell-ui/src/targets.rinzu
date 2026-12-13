@@ -1,16 +1,11 @@
+import rinzu_terminal.rzui_drawing as drawing;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.option;
 import rinzu.string;
 import "client.rinzu" as ui;
 
-type Target = {
-    id: String,
-    x: Int,
-    y: Int,
-    width: Int,
-    height: Int
-};
+type Target = drawing.Target;
 
 type TargetSnapshot = {
     screen: ui.Viewport,

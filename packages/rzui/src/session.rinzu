@@ -1,0 +1,296 @@
+import rinzu.string;
+import rinzu_terminal.cell_ui as ui;
+import rinzu_terminal.rzui_runtime as runtime;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu.int;
+import rinzu.list;
+import rinzu.number;
+import rinzu.option;
+import rinzu.io;
+import rinzu.bytes;
+import rinzu.process;
+import "job.rinzu" as job;
+import "permits.rinzu" as queue;
+
+// Only the manager owns a Client. The local renderer is for compiled fixtures,
+// never a fallback when the restricted worker cannot start.
+enum Renderer {
+    Local(model: runtime.Scene),
+    Child
+}
+
+fn input(value: ui.Input, history: ui.TargetHistory, generation: Int) throws(Error) -> runtime.Input {
+    var target = "";
+    switch history.resolve(value, generation, 1, "") {
+        case ui.Action.None: {}
+        case ui.Action.Cancel: {}
+        case ui.Action.Press(id): {
+            target = id;
+        }
+        case ui.Action.Drag(id): {
+            target = id;
+        }
+        case ui.Action.Confirm(id): {
+            target = id;
+        }
+    }
+    return {
+        kind = value.kind,
+        key = value.key,
+        modifiers = value.modifiers,
+        column = value.column,
+        row = value.row,
+        text = value.text,
+        target = target
+    };
+}
+
+fn result(renderer: Renderer, ticket: Int, status: Int) throws(Error) {
+    if ticket == 0 {
+        return;
+    }
+    switch renderer {
+        case Renderer.Local(model): {}
+        case Renderer.Child: {
+            job.send(runtime.words([12, 2, ticket, status]));
+        }
+    }
+}
+
+fn offer(
+    client: ui.Client,
+    history: ui.TargetHistory,
+    permits: queue.Permits,
+    permit: runtime.Permit,
+    reply: runtime.Reply
+) throws(Error) -> Int {
+    permits.validate(reply, permit);
+    let targets = ui.Targets.create();
+    targets.revision = permit.revision;
+    for item in reply.frame.targets {
+        targets.add(item.id, item.x, item.y, item.width, item.height);
+    }
+    let id = rinzu.option.require(ui.submit(client, reply.frame), "drawing slot unavailable");
+    permits.submit(id, reply.fps);
+    history.offer(targets, client.screen, id);
+    return id;
+}
+
+// A cancelled ticket need never acquire an ABI frame ID. Keep both
+// identifiers in the trace instead of relying on matching counters.
+async fn recordFrame(metrics: Option<rinzu.io.File>, ticket: Int, id: Int, done: Int, arrived: Int, bytes: Int) throws(
+    Error
+) {
+    switch metrics {
+        case Option.Some(file): {
+            let submitted = job.now();
+            let written = await rinzu.io.writeAll(
+                file,
+                rinzu.string.encodeUtf8(f"{ticket} {id} {done} {arrived} {submitted} {bytes}\n")
+            );
+        }
+        case Option.None: {}
+    }
+}
+
+async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
+    let history = ui.TargetHistory.create();
+    let permits = queue.Permits.create();
+    var dirty = true;
+    var events: List<runtime.Input> = [];
+    var waiting = Option<runtime.Permit>.None();
+    var stale = false;
+    var deadline = job.now() + 4000000000;
+    var extra = -1;
+    switch renderer {
+        case Renderer.Child: {
+            extra = Int(job.descriptor());
+        }
+        case Renderer.Local(model): {}
+    }
+    while true {
+        var count = 0;
+        let stop = job.now() + 2000000;
+        while count < 64 && job.now() < stop {
+            let packet = client.pollFrame();
+            if packet == Option<ui.FrameEvent>.None() {
+                break;
+            }
+            let event = rinzu.option.require(packet, "missing terminal event");
+            count = count + 1;
+            switch event.event {
+                case ui.Event.Closed: {
+                    if client.screen.generation == 0 {
+                        throw error(1, "terminal closed before viewport");
+                    }
+                    return;
+                }
+                case ui.Event.Resized: {
+                    history.reset();
+                    let ticket = permits.invalidate();
+                    if waiting != Option<runtime.Permit>.None() {
+                        stale = true;
+                    }
+                    else {
+                        result(renderer, ticket, queue.cancelled);
+                    }
+                    events = [];
+                    dirty = true;
+                }
+                case ui.Event.Input(value): {
+                    if value.kind == ui.keyDown
+                        && (value.key == 53 || (value.key == 8 && rinzu.number.bitAnd(value.modifiers, 0x40000) != 0)) {
+                        return;
+                    }
+                    if !client.hidden() {
+                        if rinzu.list.length(events) >= 256 {
+                            throw error(1, "excessive pending script input");
+                        }
+                        events = rinzu.list.append(events, input(value, history, client.screen.generation));
+                        dirty = true;
+                    }
+                }
+                case ui.Event.Result(accepted): {
+                    let ticket = permits.resolve(event.frameId);
+                    history.result(event.frameId, accepted);
+                    if accepted {
+                        result(renderer, ticket, queue.accepted);
+                    }
+                    else if ticket != 0 {
+                        result(renderer, ticket, queue.rejected);
+                        throw error(1, "terminal rejected the script frame");
+                    }
+                }
+            }
+        }
+        let now = job.now();
+        var delay = -1;
+        if client.screen.generation == 0 {
+            if now >= deadline {
+                throw error(1, "initial viewport deadline exceeded");
+            }
+            delay = (deadline - now + 999999) / 1000000;
+        }
+        if extra >= 0 {
+            let status = Int(job.receive());
+            if status < 0 {
+                throw error(1, "script stopped or sent an invalid drawing packet");
+            }
+            switch waiting {
+                case Option.Some(permit): {
+                    if now >= deadline {
+                        throw error(1, "script frame deadline exceeded");
+                    }
+                    if status == 1 {
+                        let arrived = job.now();
+                        let data = job.packet();
+                        let received = runtime.receive(data);
+                        waiting = Option<runtime.Permit>.None();
+                        if stale {
+                            result(renderer, permit.ticket, queue.cancelled);
+                            stale = false;
+                        }
+                        else {
+                            let frameID = offer(client, history, permits, permit, received.result);
+                            await recordFrame(
+                                metrics,
+                                permit.ticket,
+                                frameID,
+                                received.completed,
+                                arrived,
+                                rinzu.bytes.length(data) + 4
+                            );
+                        }
+                        continue;
+                    }
+                    delay = rinzu.int.minimum(50, (deadline - now + 999999) / 1000000);
+                }
+                case Option.None: {
+                    if status != 0 {
+                        throw error(1, "unsolicited script reply");
+                    }
+                }
+            }
+        }
+        if client.ready() && waiting == Option<runtime.Permit>.None() {
+            delay = permits.delay(now / 1000, dirty);
+            if delay == 0 {
+                var batch: List<runtime.Input> = [];
+                var rest: List<runtime.Input> = [];
+                for item in events {
+                    if rinzu.list.length(batch) < 64 {
+                        batch = rinzu.list.append(batch, item);
+                    }
+                    else {
+                        rest = rinzu.list.append(rest, item);
+                    }
+                }
+                events = rest;
+                dirty = rinzu.list.length(events) > 0;
+                let request = permits.issue(client.screen, 1, client.supportsPixels(), now / 1000, batch);
+                switch renderer {
+                    case Renderer.Local(model): {
+                        let reply = model.render(request);
+                        let done = job.now();
+                        let localID = offer(client, history, permits, request.permit, reply);
+                        await recordFrame(metrics, request.permit.ticket, localID, done, done, 0);
+                    }
+                    case Renderer.Child: {
+                        job.send(runtime.request(request));
+                        deadline = now + 2000000000;
+                        waiting = Option<runtime.Permit>.Some(value: request.permit);
+                    }
+                }
+                continue;
+            }
+        }
+        if count > 0 {
+            continue;
+        }
+        // A Grant may leave a partially written ABI body. Keep pumping the
+        // writer even when there is no more input to read.
+        if client.inFlight() {
+            delay = 1;
+        }
+        await client.readable(extra, delay);
+    }
+}
+
+async fn serve(renderer: Renderer) throws(Error) {
+    let path = rinzu.process.setting("RINZU_RZUI_METRICS", "");
+    let client = ui.Client.connectPanel(ui.right, 56);
+    try {
+        if path == "" {
+            await play(renderer, client, Option<rinzu.io.File>.None());
+        }
+        else {
+            let metrics = await rinzu.io.openWrite(path);
+            try {
+                await play(renderer, client, Option<rinzu.io.File>.Some(value: metrics));
+            }
+            finally {
+                let closed = await rinzu.io.close(metrics);
+            }
+        }
+    }
+    finally {
+        client.close();
+    }
+}
+
+async fn local(model: runtime.Scene) throws(Error) {
+    try {
+        await serve(Renderer.Local(model: model));
+    }
+    finally {
+        model.close();
+    }
+}
+
+async fn worker() throws(Error) {
+    await serve(Renderer.Child());
+    job.send(runtime.words([4, 0]));
+}
+
+export worker;
+export local;

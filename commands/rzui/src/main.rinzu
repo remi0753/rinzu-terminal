@@ -1,0 +1,44 @@
+import rinzu.stdio;
+import rinzu.list;
+import rinzu.option;
+import rinzu.process;
+import rinzu_terminal.rzui as manager;
+
+fn argument(args: List<String>, index: Int) -> String {
+    return rinzu.option.require(rinzu.list.get(args, index), "missing argument");
+}
+
+async fn command(args: List<String>) throws(Error) -> Int {
+    if rinzu.list.length(args) == 3 && argument(args, 0) == "run" && argument(args, 1) == "--trusted" {
+        return await manager.launch(argument(args, 2), false, false);
+    }
+    if rinzu.list.length(args) == 2 {
+        let verb = argument(args, 0);
+        if verb == "capabilities" && argument(args, 1) == "--json" {
+            let printed = rinzu.stdio.writeLine(
+                r#"{"script":{"run":false,"version":1},"limits":{"sourceBytes":262144,"maxFps":60,"frameBytes":1048576,"targets":256,"eventsPerFrame":64,"pendingEvents":256,"responseMs":2000,"buildMs":90000}}"#
+            );
+            return 0;
+        }
+        if verb == "check" || verb == "run" {
+            return await manager.launch(argument(args, 1), true, verb == "check");
+        }
+    }
+    throw error(1, "Usage: rzui {check|run} {file.rzui|-} or rzui run --trusted main.rinzu");
+}
+
+async fn main() nothrow {
+    try {
+        manager.start();
+        let args = rinzu.process.arguments();
+        let code = await command(args);
+        let status = rinzu.process.setExitStatus(code);
+    }
+    catch [problem: Error, ...rest] {
+        let failed = rinzu.process.setExitStatus(1);
+        try {
+            let reported = rinzu.process.writeErrorLine(problem.message);
+        }
+        catch errors {}
+    }
+}

@@ -104,6 +104,9 @@ RZUI_API int32_t rzui_open_panel(uint32_t edge, uint32_t cells,
 /* Read after RZUI_VIEWPORT. Wait for the next viewport while hidden. */
 RZUI_API uint32_t rzui_panel_flags(const rzui_session *session);
 
+/* Borrow for readiness notification only. Do not read, close or retain. */
+RZUI_API int32_t rzui_read_descriptor(const rzui_session *session);
+
 /* Drive the transport and receive one event. Zero milliseconds polls.
    An expired wait returns RZUI_AGAIN. Sessions have one calling thread. */
 RZUI_API int32_t rzui_next(rzui_session *session, int32_t timeout_ms,
