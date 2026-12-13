@@ -1,0 +1,106 @@
+import rinzu.bytes;
+import rinzu.macos as macos;
+import rinzu.testing;
+import "../../src/desktop/packed.rinzu" as packing;
+import "../../src/vt/support.rinzu" as util;
+
+fn pixel(bytes: ByteArray, x: Int, y: Int, expected: ByteArray) {
+    let offset = (y * 6 + x) * 4;
+    rinzu.testing.assertTrue(util.bytes(bytes, offset, offset + 4) == expected, f"RGBA at {x},{y}");
+}
+
+async fn images(batch: packing.PackedBatch, target: macos.Texture) {
+    let red = rinzu.bytes.from(b"\xff\x00\x00\xff");
+    let green = rinzu.bytes.from(b"\x00\xff\x00\xff");
+    let blue = rinzu.bytes.from(b"\x00\x00\xff\xff");
+    let transparent = rinzu.bytes.from(b"\xff\x00\xff\x00");
+    let black = rinzu.bytes.from(b"\x00\x00\x00\xff");
+    let white = rinzu.bytes.from(b"\xff\xff\xff\xff");
+    for step in [1, 2, 3] {
+        batch.reset(6, 6);
+        var first = red;
+        if step == 2 {
+            first = white;
+        }
+        var data = rinzu.bytes.concatAll([first, green, blue, transparent]);
+        var size = 2;
+        if step == 3 {
+            size = 1;
+            data = green;
+        }
+        batch.rgbaImage(
+            size,
+            size,
+            data,
+            {
+                x = 1,
+                y = 1,
+                width = 4,
+                height = 4
+            },
+            0
+        );
+        rinzu.testing.assertTrue(batch.drawCallCount() == 2, "one clear quad and one image quad");
+        let drawn = await batch.renderTexture(target, macos.Color(red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0));
+        let result = target.read(macos.Scissor(x: 0, y: 0, width: 6, height: 6));
+        pixel(result, 0, 0, black);
+        pixel(result, 5, 5, black);
+        if step == 3 {
+            pixel(result, 1, 1, green);
+            pixel(result, 4, 4, green);
+        }
+        else {
+            pixel(result, 1, 1, first);
+            pixel(result, 2, 2, first);
+            pixel(result, 3, 1, green);
+            pixel(result, 1, 4, blue);
+            pixel(result, 4, 4, black);
+        }
+    }
+}
+
+async fn readback() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        try {
+            let batch = packing.PackedBatch.create(device, 4);
+            try {
+                let target = device.texture2D(
+                    6,
+                    6,
+                    macos.pixelRGBA8Srgb,
+                    macos.textureRenderTarget + macos.textureSampled
+                );
+                try {
+                    await images(batch, target);
+                }
+                finally {
+                    let retired = target.destroy();
+                }
+            }
+            finally {
+                batch.destroy();
+            }
+        }
+        finally {
+            let deviceRetired = device.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0
+            && stats.textures == 0
+            && stats.textureBytes == 0
+            && stats.commands == 0
+            && stats.bufferBytes == 0,
+        "no remaining GPU leases or textures"
+    );
+}
+
+async fn main() {
+    await rinzu.testing.runAsyncCase("read back scaled panel images before and after resize", readback);
+}

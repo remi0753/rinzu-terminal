@@ -3,6 +3,7 @@ import rinzu.error;
 import rinzu.list;
 import rinzu.native as bridge;
 import rinzu.string;
+import "cell_ui.rinzu" as cellUi;
 
 native {
     opaque Handle;
@@ -597,6 +598,14 @@ export CloseReport;
 export Event;
 export JobSignal;
 export Snapshot;
+export cellUi.Endpoint;
+export cellUi.Listener;
+export cellUi.Peer;
+export cellUi.Pipes;
+export cellUi.Read;
+export cellUi.peerLive;
+export cellUi.uptimeNanoseconds;
+export cellUi.ReadWatch;
 export Resources;
 export resources;
 export Session;

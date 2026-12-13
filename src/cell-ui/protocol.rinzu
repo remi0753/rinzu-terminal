@@ -1,0 +1,388 @@
+import "wire.rinzu" as wire;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.number;
+import rinzu.string;
+import "../vt/support.rinzu" as util;
+import rinzu.unicode as unicode;
+import "../vt/vt.rinzu" as vt;
+
+let grantPeriod = 16666667;
+
+/// Keep the original schedule through sub-frame jitter. When a full
+/// period is missed, restart instead of queuing catch-up drawables.
+fn nextGrant(deadline: Int, issued: Int) -> Int {
+    if deadline == 0 || issued - deadline >= grantPeriod {
+        return issued + grantPeriod;
+    }
+    return deadline + grantPeriod;
+}
+
+/// TargetHistory keeps 64 accepted snapshots. Keep the displayed ID and all
+/// newer submissions within that window even if Metal drops many drawables.
+/// Frame IDs may skip values, so count successful submissions only.
+class Submissions {
+    private generation: Int,
+    private ids: List<Int>
+
+    fn create() -> Submissions {
+        return Submissions(generation: 0, ids: []);
+    }
+
+    fn full(self: Submissions, generation: Int) -> Bool {
+        return self.generation == generation && rinzu.list.length(self.ids) >= 64;
+    }
+
+    fn accept(self: Submissions, generation: Int, id: Int) {
+        if self.generation != generation {
+            self.generation = generation;
+            self.ids = [];
+        }
+        self.ids = rinzu.list.append(self.ids, id);
+    }
+
+    fn retireBefore(self: Submissions, displayed: Int) {
+        if rinzu.list.length(self.ids) == 0 || displayed <= util.get(self.ids, 0) {
+            return;
+        }
+        var retained: List<Int> = [];
+        for id in self.ids {
+            if id >= displayed {
+                retained = rinzu.list.append(retained, id);
+            }
+        }
+        self.ids = retained;
+    }
+}
+
+type Decoded = {
+    shell: wire.Rect,
+    image: wire.Image,
+    rows: List<List<vt.PaintCell>>
+};
+
+type Launch = {
+    executable: String,
+    arguments: List<String>
+};
+
+fn text(data: ByteArray) throws(Error) -> String {
+    let value = rinzu.string.decodeUtf8(data);
+    var index = 0;
+    while index < rinzu.bytes.length(data) {
+        let byte = util.byte(data, index);
+        if byte < 32 || byte == 127 {
+            throw error(1, "control character in cell UI text");
+        }
+        index = index + 1;
+    }
+    return value;
+}
+
+fn launch(data: ByteArray) throws(Error) -> Launch {
+    if rinzu.bytes.length(data) < 4 || rinzu.bytes.length(data) > 4096 {
+        throw error(1, "invalid cell UI launch length");
+    }
+    let size = wire.u16(data, 0);
+    let count = wire.u16(data, 2);
+    if count > 32 {
+        throw error(1, "too many cell UI launch arguments");
+    }
+    let executable = text(util.bytes(data, 4, 4 + size));
+    if executable != "" && rinzu.string.get(executable, 0) != Option<String>.Some(value: "/") {
+        throw error(1, "cell UI shell needs an absolute path");
+    }
+    var offset = 4 + size;
+    var arguments: List<String> = [];
+    var index = 0;
+    while index < count {
+        let length = wire.u16(data, offset);
+        offset = offset + 2;
+        arguments = rinzu.list.append(arguments, text(util.bytes(data, offset, offset + length)));
+        offset = offset + length;
+        index = index + 1;
+    }
+    if offset != rinzu.bytes.length(data) || (executable == "" && count != 0) {
+        throw error(1, "invalid cell UI launch arguments");
+    }
+    return {
+        executable = executable,
+        arguments = arguments
+    };
+}
+
+fn panelRequest(data: ByteArray) throws(Error) -> wire.Dock {
+    if rinzu.bytes.length(data) != 4 {
+        throw error(1, "invalid panel request length");
+    }
+    let edge = wire.u16(data, 0);
+    let cells = wire.u16(data, 2);
+    if (edge != wire.right && edge != wire.bottom) || cells < 1 || cells > 255 {
+        throw error(1, "invalid panel edge or extent");
+    }
+    return { edge = edge, cells = cells };
+}
+
+fn overlaps(rect: wire.Rect, row: Int, x: Int, columns: Int) -> Bool {
+    return rect.columns > 0
+        && row >= rect.y
+        && row < rect.y + rect.rows
+        && x < rect.x + rect.columns
+        && x + columns > rect.x;
+}
+
+type Style = {
+    foreground: Int,
+    background: Int,
+    attrs: Int
+};
+
+fn cell(x: Int, columns: Int, text: String, style: Style) -> vt.PaintCell {
+    return {
+        column = x,
+        columns = columns,
+        text = text,
+        foreground = style.foreground,
+        background = style.background,
+        underline = style.foreground,
+        attrs = style.attrs
+    };
+}
+
+fn addCluster(cells: List<vt.PaintCell>, tables: unicode.Tables, scalars: List<Int>, style: Style, x: Int) throws(Error)
+    -> List<vt.PaintCell> {
+    let glyph = unicode.fromScalars(scalars);
+    let width = unicode.columns(tables, scalars);
+    if width < 1 || width > 2 || rinzu.string.utf8ByteLength(glyph) > 64 {
+        throw error(1, "invalid grapheme in cell UI text");
+    }
+    return rinzu.list.append(cells, cell(x, width, glyph, style));
+}
+
+fn runCells(data: ByteArray, tables: unicode.Tables, style: Style, start: Int, extent: Int) throws(Error) -> List<
+    vt.PaintCell
+> {
+    if rinzu.bytes.length(data) == 0 {
+        return [cell(start, extent, "", style)];
+    }
+    // Printable ASCII is always one grapheme and one column per byte.
+    // Keep the whole run on the Unicode path if it contains any other byte.
+    if rinzu.bytes.length(data) == extent {
+        var ascii = 0;
+        while ascii < extent && util.between(util.byte(data, ascii), 32, 126) {
+            ascii = ascii + 1;
+        }
+        if ascii == extent {
+            let line = rinzu.string.decodeUtf8(data);
+            var simple: List<vt.PaintCell> = [];
+            var offset = 0;
+            while offset < extent {
+                switch rinzu.string.get(line, offset) {
+                    case Option.Some(glyph): {
+                        simple = rinzu.list.append(simple, cell(start + offset, 1, glyph, style));
+                    }
+                    case Option.None: {
+                        throw error(1, "missing ASCII glyph");
+                    }
+                }
+                offset = offset + 1;
+            }
+            return simple;
+        }
+    }
+    let checked = text(data);
+    let breaker = unicode.Breaker.create();
+    let decoder = unicode.Utf8Decoder.create();
+    var result: List<vt.PaintCell> = [];
+    var scalars: List<Int> = [];
+    var x = start;
+    var index = 0;
+    while index < rinzu.bytes.length(data) {
+        let scalar = decoder.add(util.byte(data, index));
+        if scalar >= 0 {
+            if util.between(scalar, 127, 159) || scalar == 0x2028 || scalar == 0x2029 {
+                throw error(1, "invalid scalar in cell UI text");
+            }
+            if breaker.add(tables.get(scalar)) && rinzu.list.length(scalars) != 0 {
+                result = addCluster(result, tables, scalars, style, x);
+                let previous = util.get(result, rinzu.list.length(result) - 1);
+                x = x + previous.columns;
+                scalars = [];
+            }
+            if rinzu.list.length(scalars) >= 64 || x >= start + extent {
+                throw error(1, "cell UI run exceeds bounds");
+            }
+            scalars = rinzu.list.append(scalars, scalar);
+        }
+        index = index + 1;
+    }
+    if rinzu.list.length(scalars) != 0 {
+        result = addCluster(result, tables, scalars, style, x);
+        let last = util.get(result, rinzu.list.length(result) - 1);
+        x = x + last.columns;
+    }
+    if x != start + extent {
+        throw error(1, "cell UI run column count does not match");
+    }
+    return result;
+}
+
+fn checkIdentity(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) throws(Error) {
+    if expected.size > wire.maxBody
+        || rinzu.bytes.length(data) != expected.size
+        || wire.u32(data, 0) != expected.generation
+        || wire.u32(data, 4) != expected.frameId
+        || screen.generation != expected.generation {
+        throw error(1, "cell UI frame does not match its offer");
+    }
+}
+
+fn verifyPixels(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) -> Option<Decoded> {
+    try {
+        checkIdentity(data, screen, expected);
+        let width = wire.u32(data, 8);
+        let height = wire.u32(data, 12);
+        // Limit both factors before multiplying untrusted u32 dimensions.
+        if width < 1 || height < 1 || width > 8192 || height > 8192 || 16 + width * height * 4 != expected.size {
+            return Option<Decoded>.None();
+        }
+        return Option<Decoded>.Some(
+            value: {
+                shell = {
+                    x = 0,
+                    y = 0,
+                    columns = 0,
+                    rows = 0
+                },
+                rows = [],
+                image = wire.Image.Rgba(width: width, height: height, data: util.bytes(data, 16, expected.size))
+            }
+        );
+    }
+    catch errors {
+        return Option<Decoded>.None();
+    }
+}
+
+fn decodeFrame(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) throws(Error) -> Decoded {
+    checkIdentity(data, screen, expected);
+    let rect: wire.Rect = {
+        x = wire.u16(data, 8),
+        y = wire.u16(data, 10),
+        columns = wire.u16(data, 12),
+        rows = wire.u16(data, 14)
+    };
+    let count = wire.u16(data, 16);
+    if rect.x + rect.columns > screen.columns
+        || rect.y + rect.rows > screen.rows
+        || ((rect.columns == 0 || rect.rows == 0) && (rect.x + rect.y + rect.columns + rect.rows != 0))
+        || count > screen.rows * screen.columns {
+        throw error(1, "cell UI layout is out of bounds");
+    }
+    let tables = unicode.Tables.create();
+    var rows: List<List<vt.PaintCell>> = [];
+    var rowCells: List<vt.PaintCell> = [];
+    var y = 0;
+    var end = 0;
+    var offset = 18;
+    var index = 0;
+    while index < count {
+        let row = wire.u16(data, offset);
+        let x = wire.u16(data, offset + 2);
+        let width = wire.u16(data, offset + 4);
+        let foreground = wire.u32(data, offset + 6);
+        let background = wire.u32(data, offset + 10);
+        let attrs = util.byte(data, offset + 14);
+        let length = wire.u16(data, offset + 15);
+        offset = offset + 17;
+        if row < y
+            || row >= screen.rows
+            || width == 0
+            || x + width > screen.columns
+            || foreground > 0xffffff
+            || background > 0xffffff
+            || rinzu.number.bitAnd(attrs, 0xf0) != 0
+            || overlaps(rect, row, x, width) {
+            throw error(1, "invalid cell UI run");
+        }
+        while y < row {
+            rows = rinzu.list.append(rows, rowCells);
+            rowCells = [];
+            y = y + 1;
+            end = 0;
+        }
+        if x < end {
+            throw error(1, "overlapping cell UI runs");
+        }
+        let body = util.bytes(data, offset, offset + length);
+        let style: Style = {
+            foreground = foreground,
+            background = background,
+            attrs = attrs
+        };
+        for value in runCells(body, tables, style, x, width) {
+            rowCells = rinzu.list.append(rowCells, value);
+        }
+        end = x + width;
+        offset = offset + length;
+        index = index + 1;
+    }
+    if offset != expected.size {
+        throw error(1, "trailing bytes in cell UI frame");
+    }
+    while y < screen.rows {
+        rows = rinzu.list.append(rows, rowCells);
+        rowCells = [];
+        y = y + 1;
+    }
+    return {
+        shell = rect,
+        rows = rows,
+        image = wire.Image.None()
+    };
+}
+
+fn verify(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) -> Option<Decoded> {
+    try {
+        return Option<Decoded>.Some(value: decodeFrame(data, screen, expected));
+    }
+    catch errors {
+        return Option<Decoded>.None();
+    }
+}
+
+export wire.Rect;
+export wire.Viewport;
+export wire.Offer;
+export nextGrant;
+export Submissions;
+export Decoded;
+export Launch;
+export wire.Header;
+export wire.maxBody;
+export wire.open;
+export wire.viewport;
+export wire.offer;
+export wire.grant;
+export wire.frame;
+export wire.result;
+export wire.input;
+export wire.pointerCancel;
+export wire.closed;
+export wire.openPanel;
+export wire.panelViewport;
+export wire.pixels;
+export wire.pixelCapability;
+export wire.hiddenFlag;
+export wire.Image;
+export verifyPixels;
+export wire.Dock;
+export wire.Placement;
+export panelRequest;
+export wire.packet;
+export wire.words;
+export wire.u32;
+export wire.header;
+export wire.offered;
+export launch;
+export verify;

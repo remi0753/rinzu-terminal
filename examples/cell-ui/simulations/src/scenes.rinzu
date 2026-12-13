@@ -1,0 +1,200 @@
+import rinzu.int;
+import rinzu_terminal.cell_ui as ui;
+import "flock.rinzu" as school;
+import "fluid.rinzu" as field;
+
+let seed = 1729;
+
+enum Model {
+    Flock(fish: school.Flock),
+    Fluid(ink: field.Fluid)
+}
+
+fn createModel(name: String, seed: Int) throws(Error) -> Model {
+    if name == "flock" {
+        return Model.Flock(fish: school.Flock.create(seed));
+    }
+    if name == "fluid" {
+        return Model.Fluid(ink: field.Fluid.create(seed));
+    }
+    throw error(1, "unknown simulation");
+}
+
+class Scene {
+    private const model: Model,
+    const pixels: ui.PixelBuffer,
+    private generation: Int,
+    private remainder: Int,
+    private dragging: Bool,
+    private lastX: Int,
+    private lastY: Int,
+    private warm: Bool,
+    paused: Bool
+
+    fn create(name: String, seed: Int) throws(Error) -> Scene {
+        if seed < 1 || seed >= 2147483647 {
+            throw error(1, "invalid seed");
+        }
+        let model = createModel(name, seed);
+        return Scene(
+            model: model,
+            pixels: ui.PixelBuffer.create(180, 180),
+            generation: 0,
+            remainder: 0,
+            dragging: false,
+            lastX: 0,
+            lastY: 0,
+            warm: false,
+            paused: false
+        );
+    }
+
+    fn resize(self: Scene) {
+        self.dragging = false;
+        self.remainder = 0;
+    }
+
+    fn input(self: Scene, event: ui.Input, screen: ui.Viewport) throws(Error) -> Bool {
+        if event.kind == ui.mouseCancel || event.kind == ui.mouseUp {
+            self.dragging = false;
+            return false;
+        }
+        if event.kind == ui.keyDown {
+            if event.key == 49 {
+                self.paused = !self.paused;
+                self.remainder = 0;
+                return true;
+            }
+            switch self.model {
+                case Model.Flock(fish): {
+                    if event.key == 125 {
+                        fish.count = rinzu.int.maximum(8, fish.count - 8);
+                    }
+                    else if event.key == 126 {
+                        fish.count = rinzu.int.minimum(64, fish.count + 8);
+                    }
+                    else if event.key == 123 {
+                        fish.speed = rinzu.int.maximum(1, fish.speed - 1);
+                    }
+                    else if event.key == 124 {
+                        fish.speed = rinzu.int.minimum(4, fish.speed + 1);
+                    }
+                    else {
+                        return false;
+                    }
+                    return true;
+                }
+                case Model.Fluid(ink): {
+                    return false;
+                }
+            }
+        }
+        if event.kind != ui.mouseDown && !(event.kind == ui.mouseMove && self.dragging) {
+            return false;
+        }
+        if event.column < 0 || event.column >= screen.columns || event.row < 0 || event.row >= screen.rows {
+            return false;
+        }
+        let x = (event.column * 2 + 1) * 90 / screen.columns;
+        let y = (event.row * 2 + 1) * 90 / screen.rows;
+        if event.kind == ui.mouseDown {
+            self.dragging = true;
+            self.warm = !self.warm;
+            self.lastX = x;
+            self.lastY = y;
+        }
+        switch self.model {
+            case Model.Flock(fish): {
+                fish.x = x;
+                fish.y = y;
+            }
+            case Model.Fluid(ink): {
+                ink.inject(x, y, x - self.lastX, y - self.lastY, self.warm);
+            }
+        }
+        self.lastX = x;
+        self.lastY = y;
+        return true;
+    }
+
+    fn step(self: Scene) throws(Error) {
+        if self.paused {
+            return;
+        }
+        switch self.model {
+            case Model.Flock(fish): {
+                fish.step();
+            }
+            case Model.Fluid(ink): {
+                ink.step();
+            }
+        }
+    }
+
+    fn update(self: Scene, millis: Int) throws(Error) {
+        if self.paused {
+            return;
+        }
+        self.remainder = self.remainder + rinzu.int.clamp(millis, 0, 50) * 60;
+        // Never let a slow solver accumulate an unbounded catch-up queue.
+        switch self.model {
+            case Model.Fluid(ink): {
+                if self.remainder >= 1000 {
+                    self.step();
+                    self.remainder = self.remainder % 1000;
+                }
+                return;
+            }
+            case Model.Flock(fish): {}
+        }
+        while self.remainder >= 1000 {
+            self.step();
+            self.remainder = self.remainder - 1000;
+        }
+    }
+
+    fn paint(self: Scene) throws(Error) {
+        switch self.model {
+            case Model.Flock(fish): {
+                fish.draw(self.pixels);
+            }
+            case Model.Fluid(ink): {
+                ink.draw(self.pixels);
+            }
+        }
+    }
+
+    fn check(self: Scene) throws(Error) {
+        switch self.model {
+            case Model.Flock(fish): {}
+            case Model.Fluid(ink): {
+                ink.check();
+            }
+        }
+    }
+
+    fn program(self: Scene) -> ui.Program {
+        return {
+            animated = true,
+            draw = fn (frame: ui.Canvas) {
+                if self.generation != frame.generation {
+                    self.generation = frame.generation;
+                    self.resize();
+                }
+                frame.animated = !self.paused;
+                self.update(frame.deltaMillis);
+                self.paint();
+                frame.image(self.pixels);
+            },
+            input = fn (event: ui.Input, screen: ui.Viewport) -> Bool {
+                return self.input(event, screen);
+            },
+            accepted = fn (time: Int) {}
+        };
+    }
+}
+
+export Scene;
+export seed;
+export school.Flock;
+export field.Fluid;

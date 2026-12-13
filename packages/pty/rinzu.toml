@@ -5,5 +5,6 @@ language = "0.5"
 entry = "src/pty.rinzu"
 
 [native.platform.macos]
-sources = ["native/pty.c", "native/pty_spawn.c"]
-headers = ["native/pty.h"]
+sources = ["native/pty.c", "native/pty_spawn.c", "native/cell_ui.c", "native/cell_ui_socket.c"]
+headers = ["native/pty.h", "native/cell_ui.h", "native/cell_ui_socket.h"]
+frameworks = ["CoreFoundation"]

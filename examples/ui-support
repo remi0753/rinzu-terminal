@@ -1,0 +1,865 @@
+#!/usr/bin/env python3
+"""Draw a small dashboard beside an interactive shell in Rinzu Terminal."""
+
+import argparse
+import array
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+
+HEADER = struct.Struct("<4sHHI")
+OPEN, VIEWPORT, OFFER, GRANT, FRAME, RESULT, INPUT, CLOSED = range(1, 9)
+OPEN_PANEL, PIXELS, PANEL_VIEWPORT = 9, 10, 11
+BACKGROUND = 0x152238
+FOREGROUND = 0xC9D8EC
+ACCENT = 0x64E5D9
+FRAME_RATE = 60
+WARMUP_FRAMES = 8
+NANOSECONDS = 1_000_000_000
+
+
+def uptime_ns():
+    # Use the same Darwin host clock as the terminal and Metal, including on
+    # Python versions whose monotonic_ns() starts at a process-local epoch.
+    return time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+
+
+def attach():
+    path = os.environ.get("RINZU_UI_SOCKET")
+    if not path:
+        raise RuntimeError("Run this command in a Rinzu Terminal shell.")
+    descriptors = array.array("i")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as broker:
+            broker.settimeout(3)
+            broker.connect(path)
+            broker.sendall(b"RZUI\x01")
+            reply, ancillary, flags, _ = broker.recvmsg(
+                1, socket.CMSG_SPACE(2 * descriptors.itemsize)
+            )
+        for level, kind, payload in ancillary:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                descriptors.frombytes(
+                    payload[: len(payload) - len(payload) % descriptors.itemsize]
+                )
+        if flags & socket.MSG_CTRUNC or reply != b"\x00" or len(descriptors) != 2:
+            raise RuntimeError(
+                "Rinzu Terminal could not attach to the foreground pane."
+            )
+        for fd in descriptors:
+            os.set_inheritable(fd, False)
+        return descriptors
+    except BaseException:
+        for fd in descriptors:
+            os.close(fd)
+        raise
+
+
+def read_exact(fd, length):
+    data = bytearray()
+    while len(data) < length:
+        select.select([fd], [], [])
+        try:
+            chunk = os.read(fd, length - len(data))
+        except BlockingIOError:
+            continue
+        if not chunk:
+            raise EOFError
+        data.extend(chunk)
+    return data
+
+
+def receive(fd):
+    magic, version, kind, length = HEADER.unpack(read_exact(fd, HEADER.size))
+    if magic != b"RZUI" or version != 1 or length > 4096:
+        raise RuntimeError("Invalid response from Rinzu Terminal.")
+    return kind, read_exact(fd, length)
+
+
+def send(fd, kind, body):
+    data = memoryview(HEADER.pack(b"RZUI", 1, kind, len(body)) + body)
+    while data:
+        try:
+            data = data[os.write(fd, data) :]
+        except BlockingIOError:
+            select.select([], [fd], [])
+
+
+def open_shell(executable):
+    path = os.fsencode(executable)
+    if not os.path.isabs(executable) or len(path) > 4092:
+        raise ValueError("--shell requires an absolute executable path")
+    return struct.pack("<HH", len(path), 0) + path
+
+
+def panel_request(panel):
+    return (1, 26) if panel == "right" else (2, 6)
+
+
+def start_session(fd, executable, panel):
+    if panel:
+        send(fd, OPEN_PANEL, struct.pack("<HH", *panel_request(panel)))
+    else:
+        send(fd, OPEN, open_shell(executable))
+
+
+def panel_size(body):
+    generation, columns, rows, maximum, flags = struct.unpack("<IIIII", body)
+    if flags & 2:
+        return None
+    return generation, columns, rows, maximum
+
+
+def dashboard(viewport, identifier, elapsed, sample=None, panel=None):
+    generation, columns, rows, maximum = viewport
+    if sample is None:
+        status = f"Elapsed  {elapsed:7.2f} s"
+    elif sample == 0:
+        status = "Warm-up   0123456789"
+    else:
+        status = f"Frame {sample:04d}  Target {FRAME_RATE}"
+    progress = int(elapsed * 15) if sample is None else identifier
+    if panel:
+        shell = (0, 0, 0, 0)
+        x, top, width, height = 0, 0, columns, rows
+        labels = {
+            0: ("RINZU PANEL", ACCENT, 1),
+            2: (status, FOREGROUND, 0),
+            3: ("|" + "#" * (progress % 20), ACCENT, 1),
+            5: ("Ctrl-C to exit", FOREGROUND, 0),
+        }
+    elif columns >= 68:
+        left = columns - 26
+        shell = (0, 0, left, rows)
+        x, top, width, height = left, 0, 26, rows
+        labels = {
+            1: ("RINZU CELL UI", ACCENT, 1),
+            2: ("Shell + command cells", FOREGROUND, 0),
+            5: (status, FOREGROUND, 0),
+            7: ("|" + "#" * (progress % 20), ACCENT, 1),
+            10: ("Type exit in the shell", FOREGROUND, 0),
+        }
+    elif rows >= 8:
+        shell = (0, 0, columns, rows - 2)
+        x, top, width, height = 0, rows - 2, columns, 2
+        labels = {
+            0: (
+                status if sample is not None else f"RINZU CELL UI  /  {elapsed:.2f} s",
+                ACCENT,
+                1,
+            ),
+            1: ("Type exit in the shell", FOREGROUND, 0),
+        }
+    else:
+        shell = (0, 0, columns, rows)
+        x, top, width, height = 0, 0, 0, 0
+        labels = {}
+    runs = []
+    for offset in range(height):
+        label, color, attrs = labels.get(offset, ("", FOREGROUND, 0))
+        if label:
+            label = ("  " + label)[:width].ljust(width)
+        encoded = label.encode("ascii")
+        runs.append(
+            struct.pack(
+                "<HHHIIBH",
+                top + offset,
+                x,
+                width,
+                color,
+                BACKGROUND,
+                attrs,
+                len(encoded),
+            )
+            + encoded
+        )
+    body = struct.pack("<IIHHHHH", generation, identifier, *shell, len(runs))
+    body += b"".join(runs)
+    if len(body) > maximum:
+        raise RuntimeError("Dashboard exceeds the viewport byte budget.")
+    return body
+
+
+def run(executable, panel):
+    incoming, outgoing = attach()
+    try:
+        start_session(outgoing, executable, panel)
+        start = time.monotonic()
+        next_frame = start
+        viewport = None
+        identifier = 0
+        submitted = None
+        while True:
+            delay = None
+            if viewport is not None and submitted is None:
+                delay = max(0, next_frame - time.monotonic())
+            if not select.select([incoming], [], [], delay)[0]:
+                identifier += 1
+                submitted = dashboard(
+                    viewport, identifier, time.monotonic() - start, panel=panel
+                )
+                send(
+                    outgoing,
+                    OFFER,
+                    struct.pack("<III", viewport[0], identifier, len(submitted)),
+                )
+                next_frame = max(next_frame + 1 / FRAME_RATE, time.monotonic())
+                continue
+            kind, body = receive(incoming)
+            if kind == PANEL_VIEWPORT and panel:
+                viewport = panel_size(body)
+            elif kind == VIEWPORT and not panel:
+                viewport = struct.unpack("<IIII", body)
+            elif kind == GRANT and submitted is not None:
+                if struct.unpack("<I", body)[0] != identifier:
+                    raise RuntimeError("Mismatched frame grant.")
+                send(outgoing, FRAME, submitted)
+            elif kind == RESULT and submitted is not None:
+                if struct.unpack("<II", body)[0] != identifier:
+                    raise RuntimeError("Mismatched frame result.")
+                submitted = None
+            elif kind == CLOSED:
+                return
+            elif kind == INPUT and body[24:] in (b"q", b"\x1b"):
+                return
+    except (EOFError, BrokenPipeError):
+        if viewport is None:
+            raise RuntimeError(
+                "Rinzu Terminal closed the connection before opening the pane."
+            )
+    finally:
+        os.close(outgoing)
+        os.close(incoming)
+
+
+def expect_message(fd, expected):
+    deadline = time.monotonic() + 3
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise RuntimeError(f"Timed out waiting for RZUI message {expected}.")
+        kind, body = receive(fd)
+        if kind == expected:
+            return body
+        if kind != INPUT:
+            raise RuntimeError(
+                f"Unexpected cell UI response {kind} during the frame test."
+            )
+
+
+def wait_until(deadline):
+    remaining = deadline - uptime_ns()
+    if remaining > 0:
+        time.sleep(remaining / NANOSECONDS)
+
+
+def submit_sample(incoming, outgoing, viewport, identifier, body, deadline, kind=FRAME):
+    wait_until(deadline)
+    offered = uptime_ns()
+    send(outgoing, OFFER, struct.pack("<III", viewport[0], identifier, len(body)))
+    if struct.unpack("<I", expect_message(incoming, GRANT))[0] != identifier:
+        raise RuntimeError("Mismatched frame grant.")
+    granted = uptime_ns()
+    submitted = uptime_ns()
+    send(outgoing, kind, body)
+    sent = uptime_ns()
+    if struct.unpack("<II", expect_message(incoming, RESULT)) != (identifier, 0):
+        raise RuntimeError(f"Frame {identifier} was refused.")
+    return (identifier, deadline, offered, granted, submitted, sent, uptime_ns())
+
+
+def wait_for(path):
+    deadline = time.monotonic() + 8
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Timed out waiting for the display test: {path.name}.")
+        time.sleep(0.005)
+
+
+def record_delayed_gesture(incoming, directory):
+    ids = {}
+    for name, expected in (("down", 8), ("up", 9)):
+        frame, kind = struct.unpack_from("<II", expect_message(incoming, INPUT))
+        if kind != expected:
+            raise RuntimeError("Delayed gesture events out of order")
+        ids[name] = frame
+    temporary = directory / "delayed.tmp"
+    temporary.write_text(json.dumps(ids))
+    temporary.rename(directory / "delayed")
+    for move in range(12):
+        packet = expect_message(incoming, INPUT)
+        received = uptime_ns()
+        _, kind, _, _, column, _ = struct.unpack_from("<IIIIII", packet)
+        if kind != 10:
+            raise RuntimeError("Expected an isolated pointer move")
+        temporary.write_text(json.dumps({"at": received, "column": column}))
+        temporary.rename(directory / f"move-{move}")
+    frame, press = struct.unpack_from("<II", expect_message(incoming, INPUT))
+    cancel = struct.unpack_from("<II", expect_message(incoming, INPUT))
+    if press != 8 or cancel != (frame, 11):
+        raise RuntimeError("An expired release must cancel its press exactly once")
+    (directory / "cancelled").touch()
+
+
+def check_edges(incoming, directory, viewport, identifier):
+    temp = directory / "size.tmp"
+    temp.write_text(json.dumps({"columns": viewport[1], "rows": viewport[2]}))
+    temp.rename(directory / "edge-size")
+    for x, y in ((0, 1), (viewport[1] - 1, 1), (1, 0), (1, viewport[2] - 1)):
+        for end in (11, 9):
+            for kind in (8, end):
+                event = struct.unpack_from("<6I", expect_message(incoming, INPUT))
+                if event[:2] != (identifier, kind) or (
+                    kind != 11 and event[4:] != (x, y)
+                ):
+                    raise RuntimeError(
+                        f"Incorrect edge click or duplicate release: {event}"
+                    )
+    (directory / "edges").touch()
+
+
+def verify_closed_pipes(incoming, outgoing, directory):
+    # The socket has already gone away. Require EOF on the event pipe and
+    # EPIPE on the frame pipe (including any duplicate held by a read watch).
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if select.select([incoming], [], [], 0.02)[0] and not os.read(incoming, 4096):
+            break
+    else:
+        raise RuntimeError("Event pipe stayed open")
+    while time.monotonic() < deadline:
+        try:
+            os.write(outgoing, b"x")
+        except BlockingIOError:
+            pass
+        except BrokenPipeError:
+            (directory / "released").touch()
+            return
+        time.sleep(0.005)
+    raise RuntimeError("Frame pipe stayed open")
+
+
+def receive_key(directory):
+    import termios
+    import tty
+
+    saved = termios.tcgetattr(0)
+    try:
+        tty.setcbreak(0)
+        (directory / "listening").touch()
+        data = os.read(0, 1) if select.select([0], [], [], 3)[0] else b""
+        (directory / "routed.tmp").write_bytes(data)
+        (directory / "routed.tmp").rename(directory / "routed")
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, saved)
+
+
+def lifecycle(directory):
+    # Stay alive long enough to inspect both ends during foreground job teardown.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    started = uptime_ns()
+    incoming, outgoing = attach()
+    handed = uptime_ns()
+    try:
+        start_session(outgoing, "", "right")
+        viewport = None
+        generation = identifier = accepted = 0
+        paused = None
+        pending = None
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if (directory / "finish").exists() and pending is None:
+                return
+            if not select.select(
+                [incoming], [], [], 0 if viewport and not pending else 0.02
+            )[0]:
+                if viewport and not pending:
+                    identifier += 1
+                    pending = image_frame(viewport, identifier)
+                    send(
+                        outgoing,
+                        OFFER,
+                        struct.pack("<III", generation, identifier, len(pending)),
+                    )
+                continue
+            kind, body = receive(incoming)
+            if kind == PANEL_VIEWPORT:
+                new, cols, rows, _, flags = struct.unpack("<5I", body)
+                if new <= generation:
+                    raise RuntimeError("Non-increasing viewport generation")
+                if generation == 0:
+                    (directory / "attach.tmp").write_text(
+                        json.dumps(
+                            {
+                                "handoff": handed - started,
+                                "viewport": uptime_ns() - handed,
+                            }
+                        )
+                    )
+                    (directory / "attach.tmp").rename(directory / "attach")
+                generation = new
+                viewport = panel_size(body)
+                if flags & 2:
+                    if (cols, rows) != (1, 1):
+                        raise RuntimeError("Invalid background viewport")
+                    paused = identifier
+                    (directory / "hidden").touch()
+                elif paused is not None:
+                    if paused != identifier:
+                        raise RuntimeError("Offered a frame while hidden")
+
+            elif (
+                kind == GRANT and pending and struct.unpack("<I", body)[0] == identifier
+            ):
+                send(outgoing, PIXELS, pending)
+            elif kind == RESULT and pending:
+                frame, status = struct.unpack("<II", body)
+                if frame != identifier or (
+                    status and struct.unpack_from("<I", pending)[0] == generation
+                ):
+                    raise RuntimeError("Unexpected lifecycle result")
+                pending = None
+                if status == 0 and viewport:
+                    accepted += 1
+                    if accepted == 5:
+                        (directory / "drawing").touch()
+                    if paused is not None and identifier > paused:
+                        (directory / "resumed").touch()
+                        paused = None
+                    if (directory / "probe").exists():
+                        (directory / "alive").touch()
+            elif kind == INPUT and viewport:
+                continue
+            elif kind == CLOSED:
+                if not (directory / "closing").exists():
+                    raise RuntimeError(
+                        f"Panel closed unexpectedly at frame {identifier}"
+                    )
+                break
+            else:
+                raise RuntimeError(f"Unexpected lifecycle event {kind}")
+        else:
+            raise RuntimeError("Lifecycle test exceeded deadline")
+    except (BrokenPipeError, EOFError):
+        if not (directory / "closing").exists():
+            raise RuntimeError("Lost panel connection")
+    finally:
+        try:
+            if (directory / "closing").exists():
+                verify_closed_pipes(incoming, outgoing, directory)
+        finally:
+            os.close(incoming)
+            os.close(outgoing)
+
+
+def check_resize(incoming, outgoing, directory, viewport, identifier, panel):
+    points = []
+    while len(points) < 4:
+        frame, event, _, _, column, row = struct.unpack_from(
+            "<IIIIII", expect_message(incoming, INPUT)
+        )
+        if frame != identifier - 1 or row != 0:
+            raise RuntimeError("Input did not match the displayed frame")
+        points.append((event, column))
+        if event == 9:
+            break
+    if points not in ([(8, 0), (10, 2), (9, 2)], [(8, 0), (10, 1), (10, 2), (9, 2)]):
+        raise RuntimeError(f"Invalid drag sequence: {points}")
+    (directory / "gesture").touch()
+    if struct.unpack_from("<II", expect_message(incoming, INPUT)) != (
+        identifier - 1,
+        8,
+    ):
+        raise RuntimeError("Missing press before resize")
+    (directory / "held").touch()
+    if struct.unpack_from("<II", expect_message(incoming, INPUT)) != (
+        identifier - 1,
+        11,
+    ):
+        raise RuntimeError("Missing pointer cancellation before resize")
+    hidden = struct.unpack("<IIIII", expect_message(incoming, PANEL_VIEWPORT))
+    if hidden[0] <= viewport[0] or hidden[1:3] != (1, 1) or not hidden[4] & 2:
+        raise RuntimeError("Invalid hidden viewport")
+    (directory / "collapsed").touch()
+    restored = panel_size(expect_message(incoming, PANEL_VIEWPORT))
+    if not restored or restored[0] <= hidden[0] or restored[1:] != viewport[1:]:
+        raise RuntimeError("Invalid restored viewport")
+    send(outgoing, OFFER, struct.pack("<III", viewport[0], identifier, 18))
+    if struct.unpack("<II", expect_message(incoming, RESULT)) != (identifier, 1):
+        raise RuntimeError("Old viewport was not refused")
+    identifier += 1
+    frame = dashboard(restored, identifier, 0, 0, panel)
+    submit_sample(incoming, outgoing, restored, identifier, frame, 0)
+    (directory / "restored").touch()
+    wait_for(directory / "finish")
+    if (directory / "handoff").exists():
+        # Only the click used to focus the restored panel may precede close.
+        while select.select([incoming], [], [], 2)[0]:
+            try:
+                kind, body = receive(incoming)
+            except EOFError:
+                break
+            if kind == CLOSED:
+                break
+            if kind != INPUT or struct.unpack_from("<I", body, 4)[0] not in (8, 9):
+                raise RuntimeError("The previous foreground group still received input")
+        else:
+            raise RuntimeError("The previous foreground group stayed connected")
+        (directory / "revoked").touch()
+    elif (directory / "stall").exists():
+        # After 200 ms without a new offer the old frame still owns input.
+        for kind in (8, 9):
+            event = struct.unpack_from("<II", expect_message(incoming, INPUT))
+            if event != (identifier, kind):
+                raise RuntimeError("A paused client lost its displayed frame")
+
+        # Conversely, a grant with a partial body must release the panel.
+        identifier += 1
+        send(outgoing, OFFER, struct.pack("<III", restored[0], identifier, 18))
+        if struct.unpack("<I", expect_message(incoming, GRANT))[0] != identifier:
+            raise RuntimeError("Mismatched grant for the stalled frame")
+        started = uptime_ns()
+        partial = HEADER.pack(b"RZUI", 1, FRAME, 18) + struct.pack("<I", restored[0])
+        if os.write(outgoing, partial) != len(partial):
+            raise RuntimeError("Could not write the partial frame")
+        expect_message(incoming, CLOSED)
+        if uptime_ns() - started < 1_400_000_000:
+            raise RuntimeError("The partial frame was closed before its deadline")
+        (directory / "expired").touch()
+
+
+def image_frame(viewport, identifier, width=180, height=180):
+    # A moving field with distinct top/bottom and left/right colors.
+    line = b"".join(bytes((x % 256, (x * 3) % 256, 192, 255)) for x in range(width * 2))
+    rows = []
+    for y in range(height):
+        offset = ((identifier + y) % width) * 4
+        rows.append(line[offset : offset + width * 4])
+    return struct.pack("<IIII", viewport[0], identifier, width, height) + b"".join(rows)
+
+
+def half_blocks(image):
+    generation, identifier, width, height = struct.unpack_from("<IIII", image)
+    if height % 2:
+        raise ValueError("Half blocks require an even image height.")
+    header = struct.pack(
+        "<IIHHHHH", generation, identifier, 0, 0, 0, 0, width * height // 2
+    )
+    runs = [header]
+    for row in range(height // 2):
+        for column in range(width):
+            offset = 16 + (2 * row * width + column) * 4
+            other = offset + width * 4
+            upper = int.from_bytes(image[offset : offset + 3], "big")
+            lower = int.from_bytes(image[other : other + 3], "big")
+            runs.append(
+                struct.pack("<HHHIIBH", row, column, 1, upper, lower, 0, 3)
+                + "▀".encode()
+            )
+    return b"".join(runs)
+
+
+def play_samples(
+    count, directory, connecting, connected, prepare, submit, workload, abi=False
+):
+    # Prepare the same sequence in advance for both wire and ABI clients.
+    first = prepare(1)
+    first_sample = submit(1, first, 0)
+    if directory:
+        # No other frame can be mistaken for the first presentation.
+        wait_for(directory / "shown")
+    started = uptime_ns()
+    for identifier in range(2, WARMUP_FRAMES + 1):
+        deadline = started + (identifier - 2) * NANOSECONDS // 30
+        submit(identifier, prepare(identifier), deadline)
+
+    # The 180-pixel field repeats every 180 frames. With the ABI, frame
+    # IDs are passed separately so the long run reuses the same pixel data.
+    unique = min(180, count) if abi else count
+    bodies = [prepare(i + WARMUP_FRAMES, i) for i in range(1, unique + 1)]
+    if directory:
+        (directory / "ready").touch()
+        wait_for(directory / "start")
+    else:
+        time.sleep(0.3)
+
+    timings = []
+    started = uptime_ns()
+    for sample in range(1, count + 1):
+        body = bodies[(sample - 1) % unique]
+        deadline = started + (sample - 1) * NANOSECONDS // FRAME_RATE
+        timings.append(submit(WARMUP_FRAMES + sample, body, deadline))
+
+    launched = int(os.environ.get("RINZU_UI_EXEC_NS", 0))
+    submission = 2 if abi else 4
+    report = {
+        "startup": [launched, connecting, connected, first_sample[2]],
+        "frame_bytes": len(first) + (16 if abi else 0),
+        "workload": workload,
+        "abi": abi,
+        "submitted": len(timings),
+        "accepted": len(timings),
+        "submit_ns": timings[-1][submission] - timings[0][submission],
+        "accept_ns": timings[-1][-1] - timings[0][-1],
+    }
+    if directory:
+        if os.environ.get("RINZU_TERMINAL_CELL_TRACE") == "1":
+            report["timings"] = timings
+        temporary = directory / "result.tmp"
+        temporary.write_text(json.dumps(report), encoding="utf-8")
+        temporary.rename(directory / "result.json")
+    else:
+        time.sleep(0.25)
+    submitted_rate = (count - 1) * 1e9 / report["submit_ns"]
+    accepted_rate = (count - 1) * 1e9 / report["accept_ns"]
+    print(
+        f"Submitted {count} frames at {submitted_rate:.2f} fps, "
+        f"accepted {count} at {accepted_rate:.2f} fps "
+        f"(target {FRAME_RATE} fps)."
+    )
+
+
+def abi_test(count, directory, panel, field):
+    import ctypes as c
+
+    library = Path(__file__).resolve().parents[1] / "packages/cell-ui/librzui.1.dylib"
+    lib = c.CDLL(str(library))
+    session = c.c_void_p()
+    # rzui_event has 13 header words and 1024 input bytes.
+    event = (c.c_uint32 * (13 + 1024 // 4))()
+    frame = c.c_uint32()
+    frame_out = c.byref(frame)
+    send_pixels = lib.rzui_submit_pixels
+    send_pixels.argtypes = (
+        c.c_void_p,
+        c.c_uint32,
+        c.c_uint32,
+        c.c_uint32,
+        c.c_char_p,
+        c.c_size_t,
+        c.POINTER(c.c_uint32),
+    )
+
+    def check(status):
+        if status:
+            raise RuntimeError(f"rzui returned status {status}")
+
+    connecting = uptime_ns()
+    check(lib.rzui_open_panel(*panel_request(panel), c.byref(session)))
+    try:
+        check(lib.rzui_next(session, 3000, event))
+        if event[0] != 1 or lib.rzui_panel_flags(session) & 3 != 1:
+            raise RuntimeError("Expected a visible panel supporting pixel frames")
+        viewport = event[3:7]
+        connected = uptime_ns()
+        width, height = 180, 180
+
+        frames = []
+        if field != "abi":
+            path = library.parents[2] / "build/examples" / f"{field}.rgba"
+            with path.open("rb") as data:
+                for _ in range(180):
+                    pixels = data.read(width * height * 4)
+                    if len(pixels) != width * height * 4:
+                        raise ValueError("Missing simulation frame")
+                    frames.append(pixels)
+                if data.read(1):
+                    raise ValueError("Trailing simulation data")
+
+        def prepare(identifier, sample=0):
+            if frames:
+                return (
+                    frames[(sample - 1) % len(frames)]
+                    if sample
+                    else frames[identifier - 1]
+                )
+            return image_frame(viewport, identifier, width, height)[16:]
+
+        def submit(identifier, body, deadline):
+            size = len(body)
+            wait_until(deadline)
+            before = uptime_ns()
+            status = send_pixels(
+                session, viewport[0], width, height, body, size, frame_out
+            )
+            returned = uptime_ns()
+            check(status)
+            check(lib.rzui_next(session, 3000, event))
+            acknowledged = uptime_ns()
+            if frame.value != identifier or event[:3] != [2, identifier, 1]:
+                raise RuntimeError(f"Missing acceptance of frame {identifier}")
+            return identifier, deadline, before, returned, acknowledged
+
+        play_samples(
+            count,
+            directory,
+            connecting,
+            connected,
+            prepare,
+            submit,
+            f"{field} {width}x{height}",
+            abi=True,
+        )
+        if directory:
+            wait_for(directory / "finish")
+    finally:
+        lib.rzui_close(session)
+
+
+def check_presentations(incoming, outgoing, viewport, directory, identical):
+    """Wait for clicks on the displayed checkpoints, never on acceptance alone."""
+    generation = viewport[0]
+    clicked = []
+    last = 70 if identical else 4
+    for identifier in range(1, last + 1):
+        if identifier == 1 or (identifier == 4 and not identical):
+            kind = PIXELS
+            body = struct.pack("<4I", generation, identifier, 1, 1) + b"\xff\0\0\xff"
+        else:
+            kind = FRAME
+            runs = int(identifier != 2)
+            body = struct.pack("<II5H", generation, identifier, 0, 0, 0, 0, runs)
+            if runs:
+                body += (
+                    struct.pack("<HHHIIBH", 0, 0, 1, FOREGROUND, BACKGROUND, 0, 1)
+                    + b"X"
+                )
+        submit_sample(incoming, outgoing, viewport, identifier, body, uptime_ns(), kind)
+        if 3 < identifier < last:
+            continue
+        for expected in (8, 9):
+            event = struct.unpack_from("<6I", expect_message(incoming, INPUT))
+            if event[:2] != (identifier, expected) or event[4:] != (0, 0):
+                raise RuntimeError(f"Unexpected click on frame {identifier}: {event}")
+        clicked.append(str(event[0]))
+    pending = directory / "clicks.tmp"
+    pending.write_text(",".join(clicked))
+    pending.rename(directory / "clicks")
+    wait_for(directory / "finish")
+
+
+def frame_test(executable, count, panel, field):
+    capture = os.environ.get("RINZU_UI_FPS_CAPTURE_DIR")
+    directory = Path(capture) if capture else None
+    if field in ("abi", "flock", "fluid"):
+        return abi_test(count, directory, panel, field)
+    checkpoints = field in ("transition", "identical")
+    pixels = field in ("fixed", "rgba") or checkpoints
+    connecting = uptime_ns()
+    incoming, outgoing = attach()
+    try:
+        start_session(outgoing, executable, panel)
+        if panel:
+            raw = expect_message(incoming, PANEL_VIEWPORT)
+            if pixels and not struct.unpack_from("<I", raw, 16)[0] & 1:
+                raise RuntimeError("This terminal does not support pixel frames")
+            viewport = panel_size(raw)
+            if not viewport:
+                raise RuntimeError("Panel is hidden")
+        else:
+            viewport = struct.unpack("<IIII", expect_message(incoming, VIEWPORT))
+        if checkpoints:
+            if directory is None:
+                raise ValueError("The display test requires RINZU_UI_FPS_CAPTURE_DIR")
+            return check_presentations(
+                incoming, outgoing, viewport, directory, field == "identical"
+            )
+        connected = uptime_ns()
+        kind = PIXELS if pixels else FRAME
+
+        width, height = 180, 180
+        if field in ("cells", "rgba"):
+            width, height = min(180, viewport[1]), min(180, viewport[2] * 2)
+
+        def prepare(identifier, sample=0):
+            if field:
+                image = image_frame(viewport, identifier, width, height)
+                return half_blocks(image) if field == "cells" else image
+            return dashboard(viewport, identifier, sample / FRAME_RATE, sample, panel)
+
+        def submit(identifier, body, deadline):
+            return submit_sample(
+                incoming, outgoing, viewport, identifier, body, deadline, kind
+            )
+
+        workload = f"{field} {width}x{height}" if field else "dashboard"
+        play_samples(count, directory, connecting, connected, prepare, submit, workload)
+        if directory:
+            if panel:
+                if (
+                    field == "fixed"
+                    and os.environ.get("RINZU_TERMINAL_CELL_TRACE") == "1"
+                ):
+                    record_delayed_gesture(incoming, directory)
+                    check_edges(incoming, directory, viewport, count + WARMUP_FRAMES)
+                check_resize(
+                    incoming,
+                    outgoing,
+                    directory,
+                    viewport,
+                    count + WARMUP_FRAMES + 1,
+                    panel,
+                )
+            else:
+                wait_for(directory / "finish")
+    finally:
+        os.close(outgoing)
+        os.close(incoming)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lifecycle", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--receive-key", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--panel", choices=("right", "bottom"), help="keep the existing PTY visible"
+    )
+    parser.add_argument("--shell", default="/bin/zsh")
+    parser.add_argument(
+        "--frames", type=int, help="send this many test frames at a target of 60 fps"
+    )
+    parser.add_argument(
+        "--field",
+        choices=(
+            "fixed",
+            "abi",
+            "rgba",
+            "cells",
+            "flock",
+            "fluid",
+            "transition",
+            "identical",
+        ),
+        help="benchmark 180x180 RGBA over the wire or ABI, or compare fitted RGBA and half blocks",
+    )
+    args = parser.parse_args()
+    limit = 1800 if args.field in ("abi", "flock", "fluid") else 120
+    if args.field and (not args.panel or args.frames is None or args.frames > limit):
+        parser.error(f"--field needs --panel and --frames between 2 and {limit}")
+    if args.frames is not None and not 2 <= args.frames <= 3600:
+        parser.error("--frames must be between 2 and 3600")
+    try:
+        if args.receive_key:
+            receive_key(args.receive_key)
+        elif args.lifecycle:
+            lifecycle(args.lifecycle)
+        elif args.frames is None:
+            run(args.shell, args.panel)
+        else:
+            frame_test(args.shell, args.frames, args.panel, args.field)
+    except KeyboardInterrupt:
+        return 130
+    except (EOFError, OSError, RuntimeError, ValueError, struct.error) as error:
+        print(f"ui-support: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

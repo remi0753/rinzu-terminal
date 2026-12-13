@@ -1,0 +1,192 @@
+import "targets.rinzu" as hit;
+import rinzu.io;
+import rinzu.number;
+import rinzu.process;
+import rinzu.timer;
+import "canvas.rinzu" as paint;
+import "client.rinzu" as ui;
+
+native {
+    fn setEnvironment(name: String, value: String, overwrite: CInt) -> CInt symbol "setenv";
+}
+
+type Program = {
+    animated: Bool,
+    draw: fn (paint.Canvas) -> Unit,
+    input: fn (ui.Input, ui.Viewport) -> Bool,
+    accepted: fn (Int) -> Unit
+};
+
+fn view(draw: fn (paint.Canvas) -> Unit) -> Program {
+    return {
+        animated = false,
+        draw = draw,
+        input = fn (event: ui.Input, screen: ui.Viewport) -> Bool {
+            return false;
+        },
+        accepted = fn (time: Int) {}
+    };
+}
+
+fn exits(input: ui.Input) -> Bool {
+    return input.kind == ui.keyDown
+        && (input.key == 53 || (input.key == 8 && rinzu.number.bitAnd(input.modifiers, 0x40000) != 0));
+}
+
+async fn play(program: Program, client: ui.Client, history: hit.TargetHistory) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 4000;
+    var dirty = true;
+    var animated = program.animated;
+    var generation = 0;
+    var previous = 0;
+    while true {
+        switch client.pollFrame() {
+            case Option.Some(packet): {
+                switch packet.event {
+                    case ui.Event.Closed: {
+                        if client.screen.generation == 0 {
+                            throw error(1, "terminal closed before confirming the requested UI mode");
+                        }
+                        return;
+                    }
+                    case ui.Event.Resized: {
+                        history.reset();
+                        previous = 0;
+                        dirty = true;
+                    }
+                    case ui.Event.Result(accepted): {
+                        history.result(packet.frameId, accepted);
+                        if !accepted && generation == client.screen.generation {
+                            throw error(1, "terminal rejected the cell UI frame");
+                        }
+                        if accepted {
+                            program.accepted(rinzu.io.monotonicMillis());
+                        }
+                    }
+                    case ui.Event.Input(value): {
+                        if exits(value) {
+                            return;
+                        }
+                        dirty = program.input(value, client.screen) || dirty;
+                    }
+                }
+                continue;
+            }
+            case Option.None: {}
+        }
+        if client.screen.generation == 0 && rinzu.io.monotonicMillis() >= deadline {
+            throw error(1, "terminal did not send an initial cell UI viewport");
+        }
+        if client.ready() && (dirty || animated) {
+            let now = rinzu.io.monotonicMillis();
+            var delta = 0;
+            if previous != 0 {
+                delta = now - previous;
+            }
+            let frame = paint.Canvas.atTime(client.screen, now, delta);
+            frame.animated = program.animated;
+            program.draw(frame);
+            generation = client.screen.generation;
+            switch frame.presentId(client) {
+                case Option.Some(id): {
+                    history.offer(frame.targets, client.screen, id);
+                    animated = frame.animated;
+                    previous = 0;
+                    if animated {
+                        previous = now;
+                    }
+                    dirty = false;
+                    continue;
+                }
+                case Option.None: {}
+            }
+        }
+        if client.hidden() || (client.ready() && !dirty && !animated) {
+            await rinzu.timer.sleep(8);
+        }
+        else {
+            await rinzu.timer.sleep(1);
+        }
+    }
+}
+
+async fn serve(program: Program, client: ui.Client, history: hit.TargetHistory) throws(Error) {
+    try {
+        await play(program, client, history);
+    }
+    finally {
+        history.reset();
+        client.close();
+    }
+}
+
+async fn run(program: Program) throws(Error) {
+    await serve(program, ui.Client.connect(), hit.TargetHistory.create());
+}
+
+async fn runPanel(program: Program, edge: Int, cells: Int) throws(Error) {
+    await serve(program, ui.Client.connectPanel(edge, cells), hit.TargetHistory.create());
+}
+
+async fn start(entry: fn () -> Future<Unit>) nothrow {
+    try {
+        // Standalone launchers (including the starter) can bypass tool.sh.
+        // Preserve the runner's explicit report destination and real diagnostics.
+        if Int(setEnvironment("RINZU_EVIDENCE_OUTPUT", "/dev/null", CInt(0))) != 0 {
+            throw error(1, "could not configure the Rinzu evidence output");
+        }
+        await entry();
+    }
+    catch [problem: Error, ...rest] {
+        let status = rinzu.process.setExitStatus(1);
+        try {
+            let reported = rinzu.process.writeErrorLine(problem.message);
+        }
+        catch errors {}
+    }
+}
+
+async fn launch(build: fn () -> Program) nothrow {
+    await start(
+        async fn () {
+            await run(build());
+        }
+    );
+}
+
+async fn launchPanel(edge: Int, cells: Int, build: fn () -> Program) nothrow {
+    await start(
+        async fn () {
+            await runPanel(build(), edge, cells);
+        }
+    );
+}
+
+async fn launchTracked(build: fn (hit.TargetHistory) -> Program) nothrow {
+    await start(
+        async fn () {
+            let history = hit.TargetHistory.create();
+            let program = build(history);
+            await serve(program, ui.Client.connect(), history);
+        }
+    );
+}
+
+async fn launchPanelTracked(edge: Int, cells: Int, build: fn (hit.TargetHistory) -> Program) nothrow {
+    await start(
+        async fn () {
+            let history = hit.TargetHistory.create();
+            let program = build(history);
+            await serve(program, ui.Client.connectPanel(edge, cells), history);
+        }
+    );
+}
+
+export launchTracked;
+export launchPanelTracked;
+export Program;
+export view;
+export run;
+export launch;
+export runPanel;
+export launchPanel;

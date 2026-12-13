@@ -1,0 +1,19 @@
+import rinzu_terminal.cell_ui as ui;
+
+fn scene() -> ui.Program {
+    return ui.view(
+        fn (frame: ui.Canvas) {
+            frame.title(" Build");
+            if frame.rows > 1 {
+                frame.ascii(1, 0, frame.columns, " 12 tests passed", ui.bold(ui.accent, ui.surface));
+            }
+            if frame.rows > 2 {
+                frame.ascii(2, 0, frame.columns, " Ctrl-C to close", ui.ink(ui.muted, ui.surface));
+            }
+        }
+    );
+}
+
+async fn main() {
+    await ui.launchPanel(ui.right, 24, scene);
+}

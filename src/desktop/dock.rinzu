@@ -1,0 +1,76 @@
+import rinzu.macos as macos;
+import "../cell-ui/wire.rinzu" as wire;
+import "geometry.rinzu" as geometry;
+
+type Split = {
+    host: macos.Rect,
+    panel: macos.Rect,
+    collapsed: Bool
+};
+
+fn larger(a: Float, b: Float) -> Float {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn extent(total: Float, keep: Float, padding: Float, unit: Float, cells: Int) -> Float {
+    let requested = Float(cells) * unit + padding;
+    if requested <= total - keep {
+        return requested;
+    }
+    return total - keep;
+}
+
+/// The workspace always owns the unsplit rectangle, including during resize.
+/// AppKit frames have a bottom-left origin. The panel never covers the PTY.
+fn split(outer: macos.Rect, grid: geometry.Grid, dock: wire.Placement) -> Split {
+    switch dock {
+        case wire.Placement.Full: {
+            return {
+                host = outer,
+                panel = outer,
+                collapsed = false
+            };
+        }
+        case wire.Placement.Panel(spec): {
+            let horizontal = 2.0 * grid.inset;
+            let vertical = 2.0 * grid.verticalInset;
+            let minWidth = larger(48.0, horizontal + 16.0 * grid.width);
+            let minHeight = larger(64.0, vertical + 4.0 * grid.height);
+            let hidden: Split = {
+                host = outer,
+                panel = outer,
+                collapsed = true
+            };
+            if outer.width < minWidth || outer.height < minHeight {
+                return hidden;
+            }
+            if spec.edge == wire.right {
+                let width = extent(outer.width, minWidth, horizontal, grid.width, spec.cells);
+                if width < horizontal + grid.width {
+                    return hidden;
+                }
+                let rest = outer.width - width;
+                return {
+                    host = macos.Rect(x: outer.x, y: outer.y, width: rest, height: outer.height),
+                    panel = macos.Rect(x: outer.x + rest, y: outer.y, width: width, height: outer.height),
+                    collapsed = false
+                };
+            }
+            let height = extent(outer.height, minHeight, vertical, grid.height, spec.cells);
+            if height < vertical + grid.height {
+                return hidden;
+            }
+            return {
+                host = macos.Rect(x: outer.x, y: outer.y + height, width: outer.width, height: outer.height - height),
+                panel = macos.Rect(x: outer.x, y: outer.y, width: outer.width, height: height),
+                collapsed = false
+            };
+        }
+    }
+}
+
+export Split;
+export split;

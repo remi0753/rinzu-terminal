@@ -1,0 +1,1203 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.json;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.process;
+import rinzu.number;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing;
+import rinzu.timer;
+import rinzu_terminal.desktop_test as fixture;
+import rinzu_terminal.pty as pty;
+import "../support.rinzu" as support;
+import "../../src/cell-ui/trace.rinzu" as telemetry;
+import "../../src/cell-ui/wire.rinzu" as wire;
+import "../../src/desktop/desktop.rinzu" as desktop;
+import "../../src/vt/support.rinzu" as util;
+import "../../src/workspace/workspace.rinzu" as workspace;
+
+let drawableLimit = 2048;
+
+fn sampleCount() -> Int {
+    if rinzu.process.setting("RINZU_TERMINAL_CELL_DURATION", "") == "30" {
+        return 1800;
+    }
+    return 60;
+}
+
+fn expect(ok: Bool, message: String) throws(Error) {
+    if !ok {
+        throw error(1, message);
+    }
+}
+
+fn firstPane(app: workspace.Workspace) -> desktop.Pane {
+    switch rinzu.list.get(app.panes(app.active), 0) {
+        case Option.Some(pane): {
+            return pane;
+        }
+        case Option.None: {
+            throw error(1, "the display test requires a shell pane");
+        }
+    }
+}
+
+async fn waitUntil(predicate: fn () -> Bool, message: String) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 6000;
+    while !predicate() {
+        expect(rinzu.io.monotonicMillis() < deadline, message);
+        await rinzu.timer.sleep(12);
+    }
+}
+
+async fn waitForFile(path: String) throws(Error) -> ByteArray {
+    var timeout = 30000;
+    if rinzu.process.setting("RINZU_TERMINAL_CELL_LIFECYCLE", "") != "" {
+        timeout = 6500;
+    }
+    if sampleCount() > 60 {
+        timeout = 60000;
+    }
+    let deadline = rinzu.io.monotonicMillis() + timeout;
+    while rinzu.io.monotonicMillis() < deadline {
+        try {
+            return await rinzu.io.readBytes(path, 262144);
+        }
+        catch errors {
+            await rinzu.timer.sleep(12);
+        }
+    }
+    throw error(1, f"cell test command did not write {path}");
+}
+
+async fn signal(path: String) throws(Error) {
+    let written = await rinzu.io.replaceBytes(path, rinzu.bytes.from(b"ready\n"));
+}
+
+fn field(json: rinzu.json.Value, key: String) -> Int {
+    switch rinzu.json.intField(json, key) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, f"cell test report has no {key}");
+        }
+    }
+}
+
+fn shellPath(value: String) -> String {
+    var quoted = "";
+    var first = true;
+    for piece in rinzu.string.split(value, "'") {
+        if first {
+            quoted = piece;
+            first = false;
+        }
+        else {
+            quoted = f"{quoted}'\\''{piece}";
+        }
+    }
+    return f"'{quoted}'";
+}
+
+fn outerShell(pane: desktop.Pane) -> Bool {
+    if pane.output.view.isHidden() {
+        return false;
+    }
+    switch pane.processSnapshot() {
+        case Option.Some(process): {
+            return process.foregroundGroup == Option<Int>.Some(value: process.childPid);
+        }
+        case Option.None: {
+            return false;
+        }
+    }
+}
+
+fn report(sent: ByteArray, samples: fixture.CellPresentation) throws(Error) {
+    let result = rinzu.json.parse(sent);
+    let frames = sampleCount();
+    let submitted = field(result, "submitted");
+    let accepted = field(result, "accepted");
+    let submitNs = field(result, "submit_ns");
+    let acceptNs = field(result, "accept_ns");
+    expect(
+        submitted == frames && accepted == frames && submitNs > 0 && acceptNs > 0,
+        "the command did not complete its frame test"
+    );
+    let submittedFps = Float(submitted - 1) * 1000000000.0 / Float(submitNs);
+    let acceptedFps = Float(accepted - 1) * 1000000000.0 / Float(acceptNs);
+    let ingress = rinzu.stdio.writeLine(
+        f"CELL-FPS submitted={submitted} submitted_fps={submittedFps} accepted={accepted} accepted_fps={acceptedFps}"
+    );
+    var first = 0.0;
+    var last = 0.0;
+    var longest = 0.0;
+    var index = 0;
+    while index < samples.drawables && index < drawableLimit {
+        let time = fixture.cellPresentationTime(index);
+        if time > 0.0 {
+            if first == 0.0 {
+                first = time;
+            }
+            else {
+                let elapsed = time - last;
+                if elapsed > longest {
+                    longest = elapsed;
+                }
+            }
+            last = time;
+        }
+        index = index + 1;
+    }
+    let counts = rinzu.stdio.writeLine(
+        f"CELL-DISPLAY refresh_hz={samples.displayHz} pixels={samples.width}x{samples.height} presented={samples.presented} drawables={samples.drawables} dropped={samples.dropped} pending={samples.pending}"
+    );
+    expect(samples.presented >= 2 && last > first, "there were too few on-screen presentations to measure fps");
+    let fps = Float(samples.presented - 1) / (last - first);
+    let metrics = rinzu.stdio.writeLine(f"CELL-DISPLAY fps={fps} longest_interval_ms={longest * 1000.0}");
+}
+
+fn printTrace(sent: ByteArray, marks: List<telemetry.Stamp>, samples: fixture.CellPresentation) {
+    let decoded = rinzu.string.decodeUtf8(sent);
+    let client = rinzu.stdio.writeLine(f"CELL-CLIENT {decoded}");
+    // The test runner captures at most 1 MiB. Preserve nanosecond precision
+    // over 30 seconds by grouping stamps and writing signed time deltas.
+    if sampleCount() > 60 {
+        var line = "";
+        var previous = 0;
+        var count = 0;
+        for mark in marks {
+            if count == 0 {
+                previous = mark.time;
+                line = f"CELL-MARKS {previous}";
+            }
+            let delta = mark.time - previous;
+            line = f"{line} {mark.frame} {mark.phase} {delta}";
+            previous = mark.time;
+            count = count + 1;
+            if count == 32 {
+                let segment = rinzu.stdio.writeLine(line);
+                count = 0;
+            }
+        }
+        if count != 0 {
+            let remainder = rinzu.stdio.writeLine(line);
+        }
+    }
+    else {
+        for mark in marks {
+            let recorded = rinzu.stdio.writeLine(f"CELL-HOST {mark.frame} {mark.phase} {mark.time}");
+        }
+    }
+    var index = 0;
+    while index < samples.drawables && index < drawableLimit {
+        let sample = fixture.cellDrawable(index);
+        let drawable = rinzu.stdio.writeLine(f"CELL-DRAWABLE {sample.begin} {sample.acquired} {sample.shown}");
+        index = index + 1;
+    }
+}
+
+// Map the test-only Metal observation to the host trace independently
+// of the application's input history. A delayed event still names the frame
+// visible at its original NSEvent timestamp, even across many redraws.
+fn drawnId(marks: List<telemetry.Stamp>, sample: fixture.CellDrawable) -> Int {
+    var started = 0;
+    for mark in marks {
+        if mark.phase == "surface" && mark.time <= sample.begin {
+            started = mark.frame;
+        }
+        if mark.phase == "surface-done" && started == mark.frame && mark.time >= sample.acquired {
+            return started;
+        }
+    }
+    throw error(1, "missing panel drawable in host trace");
+}
+
+async fn delayedGesture(directory: String, marks: List<telemetry.Stamp>, x: Float, y: Float) throws(Error) {
+    let down = fixture.cellDrawable(35);
+    let up = fixture.cellDrawable(50);
+    expect(down.shown > 0 && up.shown > down.shown, "missing animation samples");
+    let expectedDown = drawnId(marks, down);
+    let expectedUp = drawnId(marks, up);
+    expect(expectedUp > expectedDown, "the animated target must change during the gesture");
+    expect(fixture.panelPointerAt(8, x, y, down.shown + 1000000) == 0, "delayed press");
+    expect(fixture.panelPointerAt(9, x, y, up.shown + 1000000) == 0, "delayed release");
+    let seen = rinzu.json.parse(await waitForFile(f"{directory}/delayed"));
+    let pressed = field(seen, "down");
+    let released = field(seen, "up");
+    let report = rinzu.stdio.writeLine(f"CELL-INPUT expected={expectedDown},{expectedUp} actual={pressed},{released}");
+    expect(pressed == expectedDown && released == expectedUp, "delayed gesture targeted a different displayed frame");
+}
+
+fn shellPid(pane: desktop.Pane) -> Int {
+    switch pane.processSnapshot() {
+        case Option.Some(snapshot): {
+            return snapshot.childPid;
+        }
+        case Option.None: {
+            return 0;
+        }
+    }
+}
+
+async fn checkEdges(directory: String, pane: desktop.Pane, x: Float, y: Float) throws(Error) {
+    let size = rinzu.json.parse(await waitForFile(f"{directory}/edge-size"));
+    let grid = pane.grid();
+    let right = x + Float(field(size, "columns") - 1) * grid.width;
+    let bottom = y + Float(field(size, "rows") - 1) * grid.height;
+    let middleX = x + grid.width;
+    let middleY = y + grid.height;
+    let edges: List<
+        {
+            x: Float,
+            y: Float,
+            outsideX: Float,
+            outsideY: Float
+        }
+    > = [
+        {
+            x = x,
+            y = middleY,
+            outsideX = -2.0,
+            outsideY = middleY
+        },
+        {
+            x = right,
+            y = middleY,
+            outsideX = right + grid.width * 2.0,
+            outsideY = middleY
+        },
+        {
+            x = middleX,
+            y = y,
+            outsideX = middleX,
+            outsideY = -2.0
+        },
+        {
+            x = middleX,
+            y = bottom,
+            outsideX = middleX,
+            outsideY = bottom + grid.height * 2.0
+        }
+    ];
+    for edge in edges {
+        expect(fixture.panelPointer(8, edge.x, edge.y) == 0, "press edge");
+        expect(fixture.panelPointer(9, edge.outsideX, edge.outsideY) == 0, "release outside");
+        expect(fixture.panelPointer(9, edge.x, edge.y) == 0, "ignore duplicate release");
+        expect(fixture.panelPointer(8, edge.x, edge.y) == 0, "press edge again");
+        expect(fixture.panelPointer(9, edge.x, edge.y) == 0, "release inside");
+    }
+    let checked = await waitForFile(f"{directory}/edges");
+    let line = rinzu.stdio.writeLine("CELL-EDGES cancelled=4 released=4");
+}
+
+async fn action(app: workspace.Workspace, name: String) throws(Error) {
+    expect(app.perform(name, app.active), f"unknown action {name}");
+    await waitUntil(
+        fn () -> Bool {
+            return app.idle();
+        },
+        f"did not settle {name}"
+    );
+}
+
+async fn animate(pane: desktop.Pane, directory: String) throws(Error) {
+    await waitUntil(
+        fn () -> Bool {
+            return pane.inputEligible();
+        },
+        "missing shell focus"
+    );
+    let script = shellPath(f"{support.resourceRoot()}/examples/ui-support");
+    let path = shellPath(directory);
+    pane.submit(rinzu.string.encodeUtf8(f"python3 {script} --lifecycle {path} 2>{path}/stderr\r"));
+    let drawing = await waitForFile(f"{directory}/drawing");
+    let times = rinzu.json.parse(await waitForFile(f"{directory}/attach"));
+    let handoff = field(times, "handoff");
+    let after = field(times, "viewport");
+    let line = rinzu.stdio.writeLine(f"CELL-ATTACH connect_to_pipes_ns={handoff} pipes_to_viewport_ns={after}");
+}
+
+fn sessionCount(app: workspace.Workspace) -> Int {
+    let activity = app.cellActivity();
+    return activity.sessions;
+}
+
+fn presentedCount() -> Int {
+    let sample = fixture.cellPresentation();
+    return sample.presented;
+}
+
+async fn splitPanel(app: workspace.Workspace, folder: String) throws(Error) -> desktop.Pane {
+    await action(app, "split-right");
+    switch rinzu.list.get(app.panes(app.active), 1) {
+        case Option.Some(right): {
+            await animate(right, folder);
+            let sessions = sessionCount(app);
+            expect(sessions == 2, f"both panels must be attached, saw {sessions}");
+            return right;
+        }
+        case Option.None: {
+            throw error(1, "missing new split");
+        }
+    }
+}
+
+fn sheet(button: Int) -> Int {
+    let empty = rinzu.bytes.from(b"");
+    return fixture.workspace(2, button, 0, empty, rinzu.bytes.byteLength(empty));
+}
+
+async fn lifecycle(app: workspace.Workspace, folder: String, watched: Bool) throws(Error) {
+    let original = firstPane(app);
+    let pid = shellPid(original);
+    let tab = app.active;
+    let first = f"{folder}/first";
+    let second = f"{folder}/second";
+    let third = f"{folder}/third";
+    let prepared = await support.command("/bin/mkdir", [first, second, third], folder);
+    let before = app.cellActivity();
+    expect(before.sessions == 0 && before.watched == watched, "wrong listener mode");
+    let start = pty.uptimeNanoseconds();
+    await rinzu.timer.sleep(1000);
+    let after = app.cellActivity();
+    let wakes = after.wakes - before.wakes;
+    let elapsed = pty.uptimeNanoseconds() - start;
+    expect(wakes > 0, "listener did not wake");
+    let idle = rinzu.stdio.writeLine(f"CELL-IDLE watched={watched} wakes={wakes} ns={elapsed}");
+    let recorder = telemetry.Recorder.create();
+    app.observeCellFrames(original.viewId, recorder);
+    let hz = fixture.startCellPresentation();
+    expect(hz > 0, "a display is required");
+    try {
+        await animate(original, first);
+        await waitUntil(
+            fn () -> Bool {
+                return presentedCount() > 0;
+            },
+            "first panel was never displayed"
+        );
+        await action(app, "new-tab");
+        await waitUntil(
+            fn () -> Bool {
+                return app.active != tab && original.paneSuppressed();
+            },
+            "new tab did not activate"
+        );
+        let hidden = await waitForFile(f"{first}/hidden");
+        expect(original.paneSuppressed(), "background pane was not hidden");
+        let other = firstPane(app);
+        let focused = other.output.view.focus();
+        await waitUntil(
+            fn () -> Bool {
+                return other.inputEligible();
+            },
+            "new tab focus"
+        );
+        let receiver = shellPath(first);
+        let script = shellPath(f"{support.resourceRoot()}/examples/ui-support");
+        other.submit(rinzu.string.encodeUtf8(f"python3 {script} --receive-key {receiver}\r"));
+        let listening = await waitForFile(f"{first}/listening");
+        let letter = rinzu.bytes.from(b"q");
+        recorder.start();
+        expect(other.inputEligible() && app.active != tab, "foreground tab lost input focus");
+        expect(fixture.workspace(1, 12, 0, letter, rinzu.bytes.byteLength(letter)) == 0, "new tab key");
+        let routed = await waitForFile(f"{first}/routed");
+        expect(routed == letter, "key did not reach the foreground PTY");
+        await waitUntil(
+            fn () -> Bool {
+                return outerShell(other);
+            },
+            "key receiver did not exit"
+        );
+        await rinzu.timer.sleep(220);
+        for mark in recorder.stop() {
+            expect(mark.phase != "offer", "hidden tab kept submitting");
+        }
+        expect(pid > 0 && shellPid(original) == pid, "background shell or key routing changed");
+        let tabNotice = rinzu.stdio.writeLine("CELL-HIDDEN key=other offers=0");
+        expect(fixture.resetCellPresentation() == 0, "reset before reselecting tab");
+        await action(app, "close-tab");
+        let resumed = await waitForFile(f"{first}/resumed");
+        await waitUntil(
+            fn () -> Bool {
+                return presentedCount() >= 2;
+            },
+            "resumed frames not visible"
+        );
+        expect(app.active == tab && shellPid(original) == pid, "resumed a different shell");
+        let baseline = macos.statistics();
+        let closing = await splitPanel(app, second);
+        let resources = macos.statistics();
+        expect(
+            resources.frameClocks > baseline.frameClocks && resources.views > baseline.views,
+            "new drawable resources missing"
+        );
+        await signal(f"{second}/closing");
+        expect(app.perform("close-pane", tab), "close the drawing pane");
+        await waitUntil(
+            fn () -> Bool {
+                return sheet(0) == 1;
+            },
+            "missing close sheet"
+        );
+        expect(sheet(2) == 0, "confirm pane destruction");
+        let confirmed = rinzu.stdio.writeLine("CELL-CLOSE approved");
+        let released = await waitForFile(f"{second}/released");
+        await waitUntil(
+            fn () -> Bool {
+                let live = macos.statistics();
+                return app.idle()
+                    && closing.ended
+                    && sessionCount(app) == 1
+                    && live.frameClocks == baseline.frameClocks
+                    && live.views == baseline.views;
+            },
+            "pane session or renderer still live"
+        );
+        await signal(f"{first}/probe");
+        let alive = await waitForFile(f"{first}/alive");
+        let fresh = await splitPanel(app, third);
+        expect(fresh.viewId != closing.viewId && shellPid(original) == pid, "pane isolation");
+        let line = rinzu.stdio.writeLine(
+            "CELL-LIFECYCLE tab=restored hidden_offers=0 pipes=closed sessions=1 reconnected=1"
+        );
+        await signal(f"{third}/finish");
+        await signal(f"{first}/finish");
+        await waitUntil(
+            fn () -> Bool {
+                return sessionCount(app) == 0 && outerShell(original) && outerShell(fresh);
+            },
+            "shells did not recover"
+        );
+        await action(app, "close-pane");
+    }
+    catch [problem: Error, ...rest] {
+        let detail = rinzu.stdio.writeLine(f"CELL-LIFECYCLE-ERROR {problem.message}");
+        for path in [first, second, third] {
+            try {
+                let diagnostics = await rinzu.io.readBytes(f"{path}/stderr", 16384);
+                let logged = rinzu.stdio.writeLine(rinzu.string.decodeUtf8(diagnostics));
+            }
+            catch errors {}
+        }
+        rethrow [problem, ...rest];
+    }
+    finally {
+        let stopped = fixture.stopCellPresentation();
+        for path in [first, second, third] {
+            await signal(f"{path}/finish");
+        }
+        let deadline = rinzu.io.monotonicMillis() + 2500;
+        while sessionCount(app) != 0 && rinzu.io.monotonicMillis() < deadline {
+            await rinzu.timer.sleep(20);
+        }
+        await rinzu.timer.sleep(150);
+    }
+}
+
+async fn response(directory: String, example: String, recorder: telemetry.Recorder, started: Int) throws(Error) {
+    let receipt = await waitForFile(f"{directory}/response");
+    let id = rinzu.number.parseInt(rinzu.string.decodeUtf8(receipt));
+    let marks = recorder.stop();
+    let samples = fixture.cellPresentation();
+    var i = 0;
+    var shown = 0;
+    while i < samples.drawables && shown == 0 {
+        let drawable = fixture.cellDrawable(i);
+        if drawable.begin >= started && drawable.shown > 0 && drawnId(marks, drawable) == id {
+            shown = drawable.shown;
+        }
+        i = i + 1;
+    }
+    expect(shown > started, "no matching displayed response");
+    let delay = Float(shown - started) / 1000000.0;
+    let log = rinzu.stdio.writeLine(f"CELL-RESPONSE {example} id={id} input_to_display_ms={delay}");
+}
+
+async fn expectActions(directory: String, expected: String) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 3000;
+    var seen = "";
+    while rinzu.io.monotonicMillis() < deadline {
+        seen = rinzu.string.decodeUtf8(await rinzu.io.readBytes(f"{directory}/actions", 4096));
+        if seen == expected {
+            return;
+        }
+        await rinzu.timer.sleep(10);
+    }
+    throw error(1, f"expected {expected}, received {seen}");
+}
+
+async fn waitForDisplay(recorder: telemetry.Recorder, id: Int) throws(Error) {
+    await waitUntil(
+        fn () -> Bool {
+            // A layout pass can repaint the old frame after a resize.
+            let observation = fixture.cellPresentation();
+            let marks = recorder.snapshot();
+            var index = 0;
+            while index < observation.drawables && index < drawableLimit {
+                let sample = fixture.cellDrawable(index);
+                if sample.shown > 0 && drawnId(marks, sample) == id {
+                    return true;
+                }
+                index = index + 1;
+            }
+            return false;
+        },
+        f"expected displayed frame {id}"
+    );
+}
+
+fn exampleKey(code: Int, text: ByteArray) throws(Error) {
+    expect(fixture.injectKey(code, 0, text, rinzu.bytes.byteLength(text), 0) == 0, "example key");
+}
+
+async fn checkPresentations(
+    pane: desktop.Pane,
+    directory: String,
+    recorder: telemetry.Recorder,
+    identical: Bool
+) throws(Error) {
+    let grid = pane.grid();
+    let x = grid.inset + grid.width * 0.5;
+    let y = grid.verticalInset + grid.height * 0.5;
+    let shell = pane.frame();
+    var last = 4;
+    if identical {
+        last = 70;
+    }
+    for id in [1, 2, 3, last] {
+        await waitForDisplay(recorder, id);
+        if id == 2 {
+            let pixel = recorder.pixel;
+            expect(rinzu.bytes.length(pixel) == 4, "missing empty cell texture");
+            let rgb = util.byte(pixel, 0) * 65536 + util.byte(pixel, 1) * 256 + util.byte(pixel, 2);
+            expect(
+                rgb == shell.background && util.byte(pixel, 3) == 255,
+                f"empty cell RGB {rgb}, expected {shell.background}"
+            );
+        }
+        expect(fixture.panelPointer(8, x, y) == 0, f"press frame {id}");
+        expect(fixture.panelPointer(9, x, y) == 0, f"release frame {id}");
+    }
+    let clicks = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/clicks"));
+    expect(clicks == f"1,2,3,{last}", f"unexpected click IDs {clicks}");
+    let marks = recorder.stop();
+    if identical {
+        var published = 0;
+        for mark in marks {
+            if mark.frame > 3 {
+                expect(mark.phase != "texture-done", f"repainted identical frame {mark.frame}");
+                if mark.phase == "published" {
+                    published = published + 1;
+                }
+            }
+        }
+        expect(published == 67, f"missing identical frames, saw {published}");
+        let reused = rinzu.stdio.writeLine(f"CELL-IDENTICAL clicks={clicks} reused={published}");
+    }
+    else {
+        let line = rinzu.stdio.writeLine(f"CELL-TRANSITION clicks={clicks} background={shell.background}");
+    }
+}
+
+fn checkShell(pane: desktop.Pane, mode: String, attached: Bool) throws(Error) {
+    let rect = pane.output.view.frame();
+    let size = pane.dimensions(rect.width, rect.height);
+    let frame = pane.frame();
+    expect(
+        size.columns == frame.columns && size.columns == pane.size.columns && size.rows == pane.size.rows,
+        "shell grid exceeds its view"
+    );
+    if attached {
+        var spec: wire.Dock = { edge = wire.right, cells = 24 };
+        if mode == "bottom" {
+            spec = { edge = wire.bottom, cells = 6 };
+        }
+        let layout = pane.panelLayout(wire.Placement.Panel(value: spec));
+        expect(
+            (mode == "right" && rect.x + rect.width <= layout.panel.x)
+                || (mode == "bottom" && rect.y >= layout.panel.y + layout.panel.height),
+            "shell view overlaps the reserved panel"
+        );
+    }
+    // ZLE in single-line mode prints '<', a long blank gap and more input at
+    // the far edge. Check the actual echoed command across soft wraps.
+    var text = "";
+    for row in frame.rows {
+        for cell in row.cells {
+            text = f"{text}{cell.text}";
+        }
+    }
+    expect(
+        rinzu.string.find(text, f"cell_launcher.py' --example /usr/bin/env RINZU_UI_TRACKED_PANEL={mode}", 0) != Option<
+            Int
+        >.None(),
+        "long shell command was split by a horizontal scroll marker"
+    );
+}
+
+async fn trackedGestures(pane: desktop.Pane, directory: String, mode: String, recorder: telemetry.Recorder) throws(
+    Error
+) {
+    let grid = pane.grid();
+    let x = grid.inset + grid.width * 0.5;
+    let y = grid.verticalInset + grid.height * 0.5;
+    let pid = shellPid(pane);
+    expect(fixture.panelPointer(8, x, y) == 0, "tracked press");
+    expect(fixture.panelPointer(10, x + grid.width, y) == 0, "tracked drag");
+    expect(fixture.panelPointer(9, x + grid.width, y) == 0, "tracked release");
+    expect(fixture.panelPointer(8, x, y) == 0, "press before outside release");
+    expect(fixture.panelPointer(9, -2.0, y) == 0, "outside release");
+    expect(fixture.panelPointer(9, x, y) == 0, "duplicate release");
+    expect(fixture.panelPointer(8, x, y) == 0, "press before resize");
+    let held = "Press item\nDrag item\nConfirm item\nPress item\nCancel\nPress item\n";
+    await expectActions(directory, held);
+    let outer = pane.paneBounds();
+    try {
+        recorder.start();
+        expect(fixture.resetCellPresentation() == 0, "arm tracked resize");
+        pane.place(macos.Rect(x: outer.x, y: outer.y, width: outer.width - 100.0, height: outer.height - 80.0));
+        await expectActions(directory, f"{held}Cancel\n");
+        await waitForDisplay(recorder, 2);
+        expect(fixture.panelPointer(9, x, y) == 0, "late release after resize");
+        // The last press belongs to the new generation. It must no longer
+        // resolve after serve returns, even though the probe retains history.
+        expect(fixture.panelPointer(8, x, y) == 0, "press in new viewport");
+        expect(fixture.panelPointer(9, x, y) == 0, "release in new viewport");
+        let done = f"{held}Cancel\nPress item\nConfirm item\n";
+        await expectActions(directory, done);
+        expect(pid > 0 && shellPid(pane) == pid && !pane.output.view.isHidden(), "lost original PTY");
+        exampleKey(53, rinzu.bytes.from(b"\x1b"));
+        await expectActions(directory, f"{done}Reset\n");
+        let line = rinzu.stdio.writeLine(f"CELL-TRACKED {mode} drag=1 outside=1 resize=1 reset=1");
+    }
+    finally {
+        pane.place(outer);
+    }
+}
+
+async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, workload: String) throws(Error) {
+    let pane = firstPane(app);
+    let mode = rinzu.process.setting("RINZU_TERMINAL_CELL_PANEL", "");
+    expect(mode == "" || mode == "right" || mode == "bottom", "invalid panel edge");
+    let example = rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "");
+    expect(
+        example == ""
+            || example == "table"
+            || example == "tracked"
+            || example == "flock"
+            || example == "fluid"
+            || example == "panel"
+            || example == "ripples"
+            || example == "bundled",
+        "invalid prebuilt example"
+    );
+    expect(example != "tracked" || mode != "", "tracked example requires a panel edge");
+    let respond = rinzu.process.setting("RINZU_TERMINAL_CELL_RESPONSE", "") == "1";
+    expect(!respond || (tracing && (example == "flock" || example == "fluid")), "response needs a traced simulation");
+    let original = pane.size;
+    let pid = shellPid(pane);
+    let recorder = telemetry.Recorder.create();
+    let transitions = workload == "transition" || workload == "identical";
+    if tracing || example == "tracked" || example == "table" || transitions {
+        app.observeCellFrames(pane.viewId, recorder);
+    }
+    let displayHz = fixture.startCellPresentation();
+    expect(displayHz > 0, "the cell FPS test needs an active physical display");
+    try {
+        let focused = pane.output.view.focus();
+        await waitUntil(
+            fn () -> Bool {
+                return pane.inputEligible() && pane.output.frames > 0;
+            },
+            "the shell window must be visible and focused on the display"
+        );
+        let script = shellPath(f"{support.resourceRoot()}/examples/ui-support");
+        let destination = shellPath(directory);
+        let launcher = shellPath(f"{support.resourceRoot()}/tests/acceptance/cell_launcher.py");
+        var panel = "";
+        if mode != "" {
+            panel = f"--panel {mode}";
+            if workload != "" {
+                panel = f"--panel {mode} --field {workload}";
+            }
+        }
+        let frames = sampleCount();
+        var command = f"{script} --shell=/bin/zsh --frames {frames} {panel}";
+        if example == "bundled" {
+            let tool = shellPath(
+                f"{support.resourceRoot()}/build/Rinzu Terminal.app/Contents/Resources/app/assets/cell-ui/tool.sh"
+            );
+            command = f"--example /bin/sh {tool} example ripples";
+        }
+        else if example == "tracked" {
+            let trackedBinary = shellPath(f"{support.resourceRoot()}/build/examples/tracked");
+            command = f"--example /usr/bin/env RINZU_UI_TRACKED_PANEL={mode} {trackedBinary} >{destination}/actions";
+        }
+        else if respond {
+            let captureBinary = shellPath(f"{support.resourceRoot()}/build/examples/cell-scenes");
+            command = f"--example /usr/bin/env RINZU_UI_LIVE={example} {captureBinary}";
+        }
+        else if example != "" {
+            let binary = shellPath(f"{support.resourceRoot()}/build/examples/{example}");
+            command = f"--example {binary}";
+        }
+        if transitions {
+            recorder.start();
+            recorder.sampleFrame = 2;
+        }
+        else if example != "" && tracing {
+            recorder.start();
+        }
+        let requested = pty.uptimeNanoseconds();
+        pane.submit(rinzu.string.encodeUtf8(f"RINZU_UI_FPS_CAPTURE_DIR={destination} python3 {launcher} {command}\r"));
+        try {
+            await waitUntil(
+                fn () -> Bool {
+                    let sample = fixture.cellPresentation();
+                    return sample.presented > 0;
+                },
+                "Metal did not present the first frame on the display"
+            );
+        }
+        catch [problem: Error, ...rest] {
+            let sample = fixture.cellPresentation();
+            let diagnostic = rinzu.stdio.writeLine(
+                f"CELL-WARMUP window_state={pane.scope.window.state()} drawables={sample.drawables} dropped={sample.dropped} pending={sample.pending}"
+            );
+            rethrow [problem, ...rest];
+        }
+        let initial = fixture.cellPresentation();
+        var first = 0;
+        var index = 0;
+        while index < initial.drawables && index < drawableLimit {
+            let drawable = fixture.cellDrawable(index);
+            let shown = drawable.shown;
+            if shown > 0 && (first == 0 || shown < first) {
+                first = shown;
+            }
+            index = index + 1;
+        }
+        expect(first > requested, "invalid first drawable time");
+        let startup = rinzu.stdio.writeLine(f"CELL-FIRST {requested} {first}");
+        if mode != "" && (example == "" || example == "tracked") {
+            await waitUntil(
+                fn () -> Bool {
+                    return pane.inputEligible()
+                        && !pane.output.view.isHidden()
+                        && (
+                            (mode == "right" && pane.size.columns < original.columns && pane.size.rows == original.rows)
+                                || (
+                                    mode == "bottom"
+                                        && pane.size.rows < original.rows
+                                        && pane.size.columns == original.columns
+                                )
+                        );
+                },
+                "the panel must leave a focused, resized PTY"
+            );
+            expect(pid > 0 && shellPid(pane) == pid, "the original shell process must survive");
+        }
+        if example != "" {
+            let launch = await waitForFile(f"{directory}/startup");
+            let stamp = field(rinzu.json.parse(launch), "exec");
+            expect(requested <= stamp && stamp <= first, "invalid prebuilt launch time");
+            if tracing {
+                for mark in recorder.stop() {
+                    if mark.frame == 1 {
+                        let milestone = Float(mark.time - stamp) / 1000000.0;
+                        let entry = rinzu.stdio.writeLine(f"CELL-LAUNCH {mark.phase} {milestone}");
+                    }
+                }
+            }
+            let elapsed = Float(first - stamp) / 1000000.0;
+            let result = rinzu.stdio.writeLine(f"CELL-EXAMPLE {example} exec_to_first_ms={elapsed}");
+            if example == "table" {
+                await waitUntil(
+                    fn () -> Bool {
+                        return pane.output.view.isHidden();
+                    },
+                    "full screen table should cover the PTY"
+                );
+                recorder.start();
+                expect(fixture.resetCellPresentation() == 0, "arm table selection");
+                exampleKey(125, rinzu.string.encodeUtf8("\u{f701}"));
+                await waitForDisplay(recorder, 2);
+                expect(fixture.resetCellPresentation() == 0, "arm table confirmation");
+                exampleKey(36, rinzu.bytes.from(b"\r"));
+                await waitForDisplay(recorder, 3);
+                exampleKey(53, rinzu.bytes.from(b"\x1b"));
+                return;
+            }
+            if example == "tracked" {
+                checkShell(pane, mode, true);
+                await trackedGestures(pane, directory, mode, recorder);
+                return;
+            }
+            if example == "ripples" || example == "bundled" || example == "flock" || example == "fluid" {
+                await waitUntil(
+                    fn () -> Bool {
+                        let animation = fixture.cellPresentation();
+                        return animation.presented >= 12;
+                    },
+                    "the prebuilt example must continue animating"
+                );
+            }
+            expect(
+                pane.inputEligible() && pane.size.columns < original.columns,
+                "prebuilt panel stole the foreground PTY"
+            );
+            expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "focus the prebuilt panel");
+            expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release the prebuilt panel");
+            if example == "flock" || example == "fluid" {
+                if respond {
+                    recorder.start();
+                    expect(fixture.resetCellPresentation() == 0, "reset input observation");
+                }
+                var started = pty.uptimeNanoseconds();
+                expect(fixture.panelPointerAt(8, 80.0, 80.0, started) == 0, "direct simulation");
+                if example == "fluid" {
+                    started = pty.uptimeNanoseconds();
+                    expect(fixture.panelPointerAt(10, 140.0, 170.0, started) == 0, "drag simulation");
+                }
+                expect(fixture.panelPointer(9, 140.0, 170.0) == 0, "release simulation");
+                let count = presentedCount();
+                await waitUntil(
+                    fn () -> Bool {
+                        return presentedCount() >= count + 8;
+                    },
+                    "live frames after input"
+                );
+                if respond {
+                    await response(directory, example, recorder, started);
+                }
+            }
+            await waitUntil(
+                fn () -> Bool {
+                    return !pane.inputEligible();
+                },
+                "the panel did not acquire focus"
+            );
+            let escape = rinzu.bytes.from(b"\x1b");
+            expect(
+                fixture.injectKey(53, 0, escape, rinzu.bytes.byteLength(escape), 0) == 0,
+                "close the prebuilt example"
+            );
+            return;
+        }
+        if mode != "" {
+            let letter = rinzu.bytes.from(b"k");
+            let enter = rinzu.bytes.from(b"\r");
+            expect(
+                fixture.injectKey(40, 0, letter, rinzu.bytes.byteLength(letter), 0) == 0,
+                "send key to foreground agent"
+            );
+            expect(
+                fixture.injectKey(36, 0, enter, rinzu.bytes.byteLength(enter), 0) == 0,
+                "send return to foreground agent"
+            );
+            let received = await waitForFile(f"{directory}/key");
+        }
+        if transitions {
+            await checkPresentations(pane, directory, recorder, workload == "identical");
+            return;
+        }
+        await signal(f"{directory}/shown");
+        let warmed = await waitForFile(f"{directory}/ready");
+        await rinzu.timer.sleep(100);
+        expect(fixture.resetCellPresentation() == 0, "could not arm the display capture");
+        recorder.start();
+        await signal(f"{directory}/start");
+        let sent = await waitForFile(f"{directory}/result.json");
+        // The command retains the last frame while its drawable settles.
+        await rinzu.timer.sleep(350);
+        let marks = recorder.stop();
+        let samples = fixture.cellPresentation();
+        if tracing {
+            printTrace(sent, marks, samples);
+        }
+        report(sent, samples);
+        if mode != "" && workload != "abi" && workload != "flock" && workload != "fluid" {
+            let grid = pane.grid();
+            let x = grid.inset + grid.width * 0.5;
+            let y = grid.verticalInset + grid.height * 0.5;
+            if workload == "fixed" && tracing {
+                await delayedGesture(directory, marks, x, y);
+                // Wait for each isolated move to cross the pipe. The client's
+                // timestamp excludes file notification and test polling time.
+                var move = 0;
+                while move < 12 {
+                    await rinzu.timer.sleep(17);
+                    let column = 1 + move % 2;
+                    let start = pty.uptimeNanoseconds();
+                    expect(fixture.panelPointer(10, x + Float(column) * grid.width, y) == 0, "isolated move");
+                    let receipt = rinzu.json.parse(await waitForFile(f"{directory}/move-{move}"));
+                    let moveAt = field(receipt, "at");
+                    expect(field(receipt, "column") == column && moveAt >= start, "unexpected move receipt");
+                    let delay = Float(moveAt - start) / 1000000.0;
+                    let recorded = rinzu.stdio.writeLine(f"CELL-MOVE {column} {delay}");
+                    move = move + 1;
+                }
+                expect(fixture.panelPointer(8, x, y) == 0, "press before expired release");
+                expect(fixture.panelPointerAt(9, x, y, 1) == 0, "release older than presentation history");
+                let cancelled = await waitForFile(f"{directory}/cancelled");
+                await checkEdges(directory, pane, x, y);
+            }
+            expect(fixture.panelPointer(8, x, y) == 0, "panel press");
+            expect(fixture.panelPointer(10, x + grid.width, y) == 0, "panel drag");
+            expect(fixture.panelPointer(10, x + grid.width * 2.0, y) == 0, "panel drag to final column");
+            expect(fixture.panelPointer(9, x + grid.width * 2.0, y) == 0, "panel release");
+            let inputs = await waitForFile(f"{directory}/gesture");
+            expect(fixture.panelPointer(8, x, y) == 0, "start a drag before resize");
+            let held = await waitForFile(f"{directory}/held");
+            let outer = pane.paneBounds();
+            try {
+                pane.place(macos.Rect(x: outer.x, y: outer.y, width: 112.0, height: 96.0));
+                let hidden = await waitForFile(f"{directory}/collapsed");
+                expect(fixture.resetCellPresentation() == 0, "reset capture before restore");
+                await waitUntil(
+                    fn () -> Bool {
+                        return !pane.output.view.isHidden() && pane.inputEligible();
+                    },
+                    "the small pane must keep the shell"
+                );
+            }
+            finally {
+                pane.place(outer);
+            }
+            let restored = await waitForFile(f"{directory}/restored");
+            await waitUntil(
+                fn () -> Bool {
+                    let restoredCapture = fixture.cellPresentation();
+                    return restoredCapture.presented > 0;
+                },
+                "the restored viewport must reach the display"
+            );
+            expect(fixture.panelPointer(9, x, y) == 0, "late release after cancellation");
+            if rinzu.process.setting("RINZU_TERMINAL_CELL_HANDOFF", "") == "1" {
+                await rinzu.timer.sleep(120);
+                expect(fixture.panelPointer(8, x, y) == 0, "focus the restored panel");
+                expect(fixture.panelPointer(9, x, y) == 0, "release on the restored panel");
+                await waitUntil(
+                    fn () -> Bool {
+                        return !pane.inputEligible();
+                    },
+                    "focus stayed with the shell"
+                );
+                await signal(f"{directory}/handoff");
+                let switched = await waitForFile(f"{directory}/switched");
+                let probe = rinzu.bytes.from(b"q");
+                expect(
+                    fixture.injectKey(12, 0, probe, rinzu.bytes.byteLength(probe), 0) == 0,
+                    "key after foreground handoff"
+                );
+                await signal(f"{directory}/finish");
+                let revoked = await waitForFile(f"{directory}/revoked");
+                let reclaimed = await waitForFile(f"{directory}/reclaimed");
+            }
+            else if workload == "fixed" {
+                // No offer is outstanding during the simulated calculation.
+                await rinzu.timer.sleep(200);
+                expect(fixture.panelPointer(8, x, y) == 0, "press while the client is busy");
+                expect(fixture.panelPointer(9, x, y) == 0, "release while the client is busy");
+                await signal(f"{directory}/stall");
+                await signal(f"{directory}/finish");
+                let expired = await waitForFile(f"{directory}/expired");
+            }
+        }
+    }
+    catch [problem: Error, ...rest] {
+        let failed = rinzu.stdio.writeLine(f"CELL-ERROR {problem.message}");
+        try {
+            let diagnostics = await rinzu.io.readBytes(f"{directory}/stderr", 16384);
+            let message = rinzu.string.decodeUtf8(diagnostics);
+            let logged = rinzu.stdio.writeLine(f"CELL-STDERR {message}");
+        }
+        catch errors {}
+        // Let the launcher reap a failed example before the quit request.
+        if example != "" {
+            let deadline = rinzu.io.monotonicMillis() + 13000;
+            while !outerShell(pane) && rinzu.io.monotonicMillis() < deadline {
+                await rinzu.timer.sleep(40);
+            }
+        }
+        rethrow [problem, ...rest];
+    }
+    finally {
+        let stopped = fixture.stopCellPresentation();
+        await signal(f"{directory}/shown");
+        await signal(f"{directory}/start");
+        await signal(f"{directory}/finish");
+        await waitUntil(
+            fn () -> Bool {
+                return outerShell(pane)
+                    && shellPid(pane) == pid
+                    && sessionCount(app) == 0
+                    && pane.size.columns == original.columns
+                    && pane.size.rows == original.rows;
+            },
+            "the command did not return to the original shell"
+        );
+        if example == "tracked" {
+            checkShell(pane, mode, false);
+        }
+    }
+}
+
+class TrialFailure {
+    message: String
+}
+
+async fn trialsOf(
+    controller: workspace.Workspace,
+    home: String,
+    repeats: Int,
+    fieldMode: String,
+    tracing: Bool,
+    listenerMode: String,
+    failure: TrialFailure
+) throws(Error) {
+    try {
+        var trial = 1;
+        while trial <= repeats {
+            var workloads = [fieldMode];
+            if fieldMode == "compare" {
+                workloads = ["rgba", "cells"];
+                if trial % 2 == 0 {
+                    workloads = ["cells", "rgba"];
+                }
+            }
+            for workload in workloads {
+                let folder = f"{home}/trial-{trial}-{workload}";
+                let prepared = await support.command("/bin/mkdir", ["-m", "700", folder], home);
+                let label = rinzu.stdio.writeLine(f"CELL-TRIAL {trial}");
+                if listenerMode == "" {
+                    await measure(controller, folder, tracing, workload);
+                }
+                else {
+                    await lifecycle(controller, folder, listenerMode == "watch");
+                }
+            }
+            trial = trial + 1;
+        }
+    }
+    catch [problem: Error, ...rest] {
+        failure.message = problem.message;
+    }
+    let quit = controller.perform("quit", 0);
+}
+
+async fn displayFps() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let config = f"{home}/settings";
+        let created = await rinzu.io.replaceBytes(
+            config,
+            rinzu.bytes.from(b"window-width = 950\nwindow-height = 540\n")
+        );
+        let options = macos.ApplicationOptions.create(950.0, 540.0);
+        options.window.visible = false;
+        let traceSetting = rinzu.process.setting("RINZU_TERMINAL_CELL_TRACE", "");
+        let tracing = traceSetting == "1";
+        var trials = 1;
+        let repeat = rinzu.process.setting("RINZU_TERMINAL_CELL_REPEAT", "");
+        if repeat == "1" {
+            trials = 3;
+        }
+        else if repeat == "20" {
+            trials = 20;
+        }
+        let repeats = trials;
+        let fieldMode = rinzu.process.setting("RINZU_TERMINAL_CELL_FIELD", "");
+        expect(
+            fieldMode == ""
+                || fieldMode == "fixed"
+                || fieldMode == "transition"
+                || fieldMode == "identical"
+                || fieldMode == "abi"
+                || fieldMode == "flock"
+                || fieldMode == "fluid"
+                || fieldMode == "compare",
+            "invalid field workload"
+        );
+        if rinzu.process.setting("RINZU_TERMINAL_CELL_HANDOFF", "") == "1" {
+            expect(
+                fieldMode != "abi"
+                    && fieldMode != "flock"
+                    && fieldMode != "fluid"
+                    && rinzu.process.setting("RINZU_TERMINAL_CELL_PANEL", "") != ""
+                    && rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "") == "",
+                "handoff requires a wire panel client"
+            );
+        }
+        if sampleCount() > 60 {
+            expect(
+                fieldMode == "abi" || fieldMode == "flock" || fieldMode == "fluid",
+                "30-second playback requires the ABI workload"
+            );
+        }
+        if fieldMode != "" {
+            expect(
+                rinzu.process.setting("RINZU_TERMINAL_CELL_PANEL", "") != ""
+                    && rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "") == "",
+                "field workloads require a panel without an example"
+            );
+        }
+        let environment = [
+            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "SHELL", value: "/bin/zsh"),
+            pty.EnvEntry(name: "PATH", value: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
+            pty.EnvEntry(name: "RINZU_TERMINAL_CELL_TRACE", value: traceSetting),
+            pty.EnvEntry(
+                name: "RINZU_TERMINAL_CELL_HANDOFF",
+                value: rinzu.process.setting("RINZU_TERMINAL_CELL_HANDOFF", "")
+            )
+        ];
+        let listenerMode = rinzu.process.setting("RINZU_TERMINAL_CELL_LIFECYCLE", "");
+        expect(listenerMode == "" || listenerMode == "watch" || listenerMode == "poll", "invalid listener mode");
+        let failure = TrialFailure(message: "");
+        let opened = await macos.applicationWithOptions(
+            "Rinzu Terminal Cell FPS",
+            options,
+            async fn (app: macos.UiApplication) {
+                await workspace.Workspace.serveWithListener(
+                    app,
+                    ["--config", config, "--state", f"{home}/workspace.json", "--no-restore"],
+                    environment,
+                    fn (listener: pty.Listener) -> pty.ReadWatch {
+                        if listenerMode == "poll" {
+                            throw error(1, "simulated watch creation failure");
+                        }
+                        return listener.watch();
+                    },
+                    async fn (controller: workspace.Workspace) {
+                        await trialsOf(controller, home, repeats, fieldMode, tracing, listenerMode, failure);
+                    }
+                );
+            }
+        );
+        expect(failure.message == "", failure.message);
+        let live = macos.statistics();
+        expect(
+            live.views == 0
+                && live.textures == 0
+                && live.commands == 0
+                && live.bufferBytes == 0
+                && live.frameClocks == 0
+                && live.frameWaiters == 0,
+            "display resources leaked"
+        );
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+async fn main() {
+    await rinzu.testing.runAsyncCase("measure cell frames on a physical display", displayFps);
+}

@@ -1,0 +1,21 @@
+import rinzu_terminal.cell_ui as ui;
+
+fn draw(frame: ui.Canvas) {
+    frame.title(" My Cell UI");
+    frame.text(
+        2,
+        1,
+        frame.columns - 1,
+        "こんにちは。Edit src/main.rinzu to change this pane.",
+        false,
+        ui.ink(ui.foreground, ui.surface)
+    );
+}
+
+fn scene() -> ui.Program {
+    return ui.view(draw);
+}
+
+async fn main() {
+    await ui.launch(scene);
+}

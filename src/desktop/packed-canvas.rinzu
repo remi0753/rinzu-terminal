@@ -1,4 +1,5 @@
 import rinzu.io;
+import "../cell-ui/trace.rinzu" as telemetry;
 import "../frame-scheduler/scheduler.rinzu" as admission;
 import rinzu.error as err;
 import rinzu.macos as macos;
@@ -18,6 +19,15 @@ async fn renderTexture(batch: packing.PackedBatch, texture: macos.Texture, clear
 
 fn clearColor() -> macos.Color {
     return macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0);
+}
+
+fn surfaceClock(view: macos.View, pacedByClient: Bool) throws(Error) -> macos.FrameClock {
+    if pacedByClient {
+        // Grants already regulate frame delivery. Wake on dirty data without
+        // waiting another display-link tick. Idle panels have no running timer.
+        return view.frameClock(240);
+    }
+    return view.displayClock(240);
 }
 
 fn renderFailure(errors: List<Error>) throws(Error) -> Int {
@@ -64,6 +74,12 @@ class PackedCanvas {
     lastDelta: Float,
     frames: Int,
     drawing: Bool,
+    directImage: Bool,
+    recorder: Option<telemetry.Recorder>,
+    private const trackPresentation: Bool,
+    private drawingRevision: Int,
+    private traceTick: Int,
+    private traceAdmission: Int,
     private holds: Int,
     private running: Bool,
     private stopped: Bool,
@@ -79,7 +95,7 @@ class PackedCanvas {
         frame: macos.Rect,
         scheduler: admission.Scheduler
     ) throws(Error) -> PackedCanvas {
-        return PackedCanvas.createWithTextureRenderer(scope, device, frame, scheduler, renderTexture);
+        return PackedCanvas.createWithTextureRenderer(scope, device, frame, scheduler, renderTexture, false);
     }
 
     fn createWithTextureRenderer(
@@ -87,7 +103,8 @@ class PackedCanvas {
         device: macos.Device,
         frame: macos.Rect,
         scheduler: admission.Scheduler,
-        textureRenderer: TextureRenderer
+        textureRenderer: TextureRenderer,
+        pacedByClient: Bool
     ) throws(Error) -> PackedCanvas {
         let ticket = scheduler.register();
         var retained = false;
@@ -97,7 +114,7 @@ class PackedCanvas {
                 let view = scope.surface(device, frame);
                 try {
                     let colorSpace = view.setPixelFormat(macos.pixelBGRA8Srgb);
-                    let clock = view.displayClock(240);
+                    let clock = surfaceClock(view, pacedByClient);
                     try {
                         let canvas = PackedCanvas(
                             view: view,
@@ -118,6 +135,12 @@ class PackedCanvas {
                             lastDelta: 0.0,
                             frames: 0,
                             drawing: false,
+                            directImage: false,
+                            recorder: Option<telemetry.Recorder>.None(),
+                            trackPresentation: pacedByClient,
+                            drawingRevision: 0,
+                            traceTick: 0,
+                            traceAdmission: 0,
                             holds: 0,
                             running: false,
                             stopped: false,
@@ -249,6 +272,17 @@ class PackedCanvas {
         return self.images.bytes;
     }
 
+    fn beginFrame(self: PackedCanvas, frame: Int) {
+        self.drawingRevision = frame;
+        telemetry.at(self.recorder, frame, "tick", self.traceTick);
+        telemetry.at(self.recorder, frame, "admitted", self.traceAdmission);
+        self.trace("draw");
+    }
+
+    private fn trace(self: PackedCanvas, phase: String) {
+        telemetry.mark(self.recorder, self.drawingRevision, phase);
+    }
+
     fn retainedUpdates(self: PackedCanvas) -> Int {
         return self.images.updates;
     }
@@ -261,6 +295,18 @@ class PackedCanvas {
         self.images.release();
     }
 
+    private fn targetFor(self: PackedCanvas, width: Int, height: Int) throws(Error) -> Option<macos.Texture> {
+        // A complete image is its own redraw source. Drawing it to a second
+        // full-size texture would add a GPU submission and a settlement wait.
+        if self.directImage {
+            if self.images.bytes != 0 {
+                self.images.release();
+            }
+            return Option<macos.Texture>.None();
+        }
+        return self.images.prepare(width, height);
+    }
+
     private async fn compose(
         self: PackedCanvas,
         info: macos.FrameInfo,
@@ -269,20 +315,34 @@ class PackedCanvas {
         self.batch.reset(info.width, info.height);
         self.paintMillis = 0;
         self.gpuMillis = 0;
-        switch self.images.prepare(info.width, info.height) {
+        switch self.targetFor(info.width, info.height) {
             case Option.Some(target): {
                 let started = rinzu.io.monotonicMillis();
                 let updated = await draw(info, self.batch, self.images.previous(), target.identity());
                 self.paintMillis = rinzu.io.monotonicMillis() - started;
+                self.trace("painted");
                 if updated {
                     let gpuStarted = rinzu.io.monotonicMillis();
                     let render = self.textureRenderer;
                     let rendered = await render(self.batch, target, clearColor());
+                    self.trace("texture-done");
                     self.gpuMillis = rinzu.io.monotonicMillis() - gpuStarted;
                     self.images.publish();
                 }
                 switch self.images.previous() {
                     case Option.Some(front): {
+                        // Opt-in readback of one settled texel, outside benchmark runs.
+                        switch self.recorder {
+                            case Option.Some(probe): {
+                                if probe.sampleFrame > 0 && probe.sampleFrame == self.drawingRevision {
+                                    probe.pixel = front.read(
+                                        macos.Scissor(x: info.width / 2, y: info.height / 2, width: 1, height: 1)
+                                    );
+                                    probe.sampleFrame = 0;
+                                }
+                            }
+                            case Option.None: {}
+                        }
                         self.batch.reset(info.width, info.height);
                         self.batch.texture(front, info.width, info.height);
                     }
@@ -293,6 +353,8 @@ class PackedCanvas {
                 let startedDirect = rinzu.io.monotonicMillis();
                 let updated = await draw(info, self.batch, Option<macos.Texture>.None(), 0);
                 self.paintMillis = rinzu.io.monotonicMillis() - startedDirect;
+                self.trace("painted");
+                self.trace("direct-ready");
             }
         }
     }
@@ -356,11 +418,18 @@ class PackedCanvas {
             return 0;
         }
         self.drawing = true;
+        self.drawingRevision = 0;
         try {
             await self.compose(info, draw);
             if !job.isStopping() && !self.stopped {
                 let started = rinzu.io.monotonicMillis();
-                let rendered = await self.batch.render(self.view, clearColor());
+                self.trace("surface");
+                var tag = 0;
+                if self.trackPresentation {
+                    tag = self.drawingRevision;
+                }
+                let rendered = await self.batch.render(self.view, clearColor(), tag);
+                self.trace("surface-done");
                 self.gpuMillis = self.gpuMillis + rinzu.io.monotonicMillis() - started;
                 let presented = self.clock.presented();
                 self.lastTime = info.time;
@@ -426,6 +495,7 @@ class PackedCanvas {
                         return;
                     }
                     case Option.Some(info): {
+                        self.traceTick = telemetry.now(self.recorder);
                         if job.isStopping() || self.stopped {
                             return;
                         }
@@ -438,6 +508,7 @@ class PackedCanvas {
                         if self.faulted || await self.admit(job) == 0 {
                             continue;
                         }
+                        self.traceAdmission = telemetry.now(self.recorder);
                         var result = 0;
                         try {
                             result = await self.renderFrame(job, info, draw, didPresent);

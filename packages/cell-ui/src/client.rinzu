@@ -1,0 +1,411 @@
+import rinzu.bytes;
+import rinzu.bytes.endian as endian;
+import rinzu.list;
+import rinzu.option;
+import rinzu.number;
+import rinzu.string;
+
+// These sizes and the offsets read below are checked in include/client-abi.h.
+let eventBytes = 1076;
+
+let inputTextOffset = 52;
+
+let arrayCallbackBytes = 40;
+
+native {
+    opaque Session;
+
+    opaque Builder;
+
+    opaque Buffer;
+
+    opaque Allocator;
+
+    opaque CFObject;
+
+    record ShellRectangle {
+        column: CUInt32,
+        row: CUInt32,
+        columns: CUInt32,
+        rows: CUInt32
+    }
+
+    fn allocate(count: CSize, size: CSize) -> Buffer symbol "calloc";
+
+    fn deallocate(buffer: Buffer) -> Unit symbol "free";
+
+    fn allocator() -> Allocator symbol "CFAllocatorGetDefault";
+
+    fn arrayOfPointers(allocator: Allocator, pointers: Buffer, count: Int, callbacks: Buffer)
+        -> CFObject symbol "CFArrayCreate";
+
+    fn sessionAt(array: CFObject, index: Int) -> Session symbol "CFArrayGetValueAtIndex";
+
+    fn copyData(allocator: Allocator, bytes: Buffer, length: Int) -> CFObject symbol "CFDataCreate";
+
+    fn dataBytes(data: CFObject) -> Bytes(eventBytes) symbol "CFDataGetBytePtr";
+
+    fn releaseCF(object: CFObject) -> Unit symbol "CFRelease";
+
+    fn abiVersion() -> CUInt32 symbol "rzui_abi_version";
+
+    fn open(session: Buffer) -> CInt symbol "rzui_open_default";
+
+    fn openPanel(edge: CUInt32, cells: CUInt32, session: Buffer) -> CInt symbol "rzui_open_panel";
+
+    fn panelFlags(session: Session) -> CUInt32 symbol "rzui_panel_flags";
+
+    fn next(session: Session, timeout: CInt, event: Buffer) -> CInt symbol "rzui_next";
+
+    fn message(status: CInt) -> String symbol "rzui_status_string";
+
+    fn createFrame() -> Builder symbol "rzui_frame_create";
+
+    fn destroyFrame(builder: Builder) -> Unit symbol "rzui_frame_destroy";
+
+    fn begin(builder: Builder, runs: CSize, bytes: CSize) -> CInt symbol "rzui_frame_begin";
+
+    fn add(
+        builder: Builder,
+        row: CUInt32,
+        column: CUInt32,
+        columns: CUInt32,
+        foreground: CUInt32,
+        background: CUInt32,
+        attributes: CUInt32,
+        data: ByteArray,
+        bytes: CSize
+    ) -> CInt symbol "rzui_frame_add";
+
+    fn submit(session: Session, generation: CUInt32, rect: ShellRectangle, builder: Builder, frame: Buffer)
+        -> CInt symbol "rzui_frame_submit";
+
+    fn submitPixels(
+        session: Session,
+        generation: CUInt32,
+        width: CUInt32,
+        height: CUInt32,
+        data: ByteArray,
+        bytes: CSize,
+        frame: Buffer
+    ) -> CInt symbol "rzui_submit_pixels";
+
+    fn closeSession(session: Session) -> Unit symbol "rzui_close";
+}
+
+let right = 1;
+
+let bottom = 2;
+
+let keyDown = 6;
+
+let mouseDown = 8;
+
+let mouseUp = 9;
+
+let mouseMove = 10;
+
+let mouseCancel = 11;
+
+type Viewport = {
+    generation: Int,
+    columns: Int,
+    rows: Int
+};
+
+type Input = {
+    frameId: Int,
+    kind: Int,
+    key: Int,
+    modifiers: Int,
+    column: Int,
+    row: Int,
+    text: String
+};
+
+type Run = {
+    row: Int,
+    column: Int,
+    columns: Int,
+    foreground: Int,
+    background: Int,
+    attributes: Int,
+    text: ByteArray
+};
+
+enum Event {
+    Resized,
+    Input(value: Input),
+    Result(accepted: Bool),
+    Closed
+}
+
+type FrameEvent = { event: Event, frameId: Int };
+
+fn check(status: CInt) throws(Error) {
+    if status != 0 {
+        throw error(Int(status), message(status));
+    }
+}
+
+fn openSession(buffer: Buffer, edge: Int, cells: Int) throws(Error) -> Session {
+    // An empty CFArrayCallBacks copies the pointer written to the output slot.
+    // The RZUI client owns the session and must close it.
+    let callbacks = allocate(1, CSize(arrayCallbackBytes));
+    try {
+        if edge == 0 {
+            check(open(buffer));
+        }
+        else {
+            check(openPanel(CUInt32(edge), CUInt32(cells), buffer));
+        }
+        let pointers = arrayOfPointers(allocator(), buffer, 1, callbacks);
+        try {
+            return sessionAt(pointers, 0);
+        }
+        finally {
+            releaseCF(pointers);
+        }
+    }
+    finally {
+        deallocate(callbacks);
+    }
+}
+
+fn readEvent(buffer: Buffer) -> ByteArray {
+    let data = copyData(allocator(), buffer, eventBytes);
+    try {
+        return rinzu.bytes.from(dataBytes(data));
+    }
+    finally {
+        releaseCF(data);
+    }
+}
+
+fn field(bytes: ByteArray, offset: Int) -> Int {
+    return rinzu.option.require(endian.readUIntLE(bytes, offset, 4), "truncated Cell UI event");
+}
+
+class Client {
+    private const session: Session,
+    private const builder: Builder,
+    private const buffer: Buffer,
+    screen: Viewport,
+    private flags: Int,
+    private pending: Bool,
+    private closed: Bool
+
+    fn connect() throws(Error) -> Client {
+        return Client.start(0, 0);
+    }
+
+    fn connectPanel(edge: Int, cells: Int) throws(Error) -> Client {
+        if (edge != right && edge != bottom) || cells < 1 || cells > 255 {
+            throw error(1, "invalid panel edge or extent");
+        }
+        return Client.start(edge, cells);
+    }
+
+    private fn start(edge: Int, cells: Int) throws(Error) -> Client {
+        if abiVersion() != 1 {
+            throw error(1, "unsupported RZUI client library ABI");
+        }
+        // Reuse aligned storage for the session output, events, and frame IDs.
+        let buffer = allocate(1, CSize(eventBytes));
+        try {
+            let builder = createFrame();
+            try {
+                let session = openSession(buffer, edge, cells);
+                return Client(
+                    session: session,
+                    builder: builder,
+                    buffer: buffer,
+                    screen: {
+                        generation = 0,
+                        columns = 0,
+                        rows = 0
+                    },
+                    flags: 0,
+                    pending: false,
+                    closed: false
+                );
+            }
+            catch errors {
+                destroyFrame(builder);
+                rethrow errors;
+            }
+        }
+        catch errors {
+            deallocate(buffer);
+            rethrow errors;
+        }
+    }
+
+    fn hidden(self: Client) -> Bool {
+        return rinzu.number.bitAnd(self.flags, 2) != 0;
+    }
+
+    fn ready(self: Client) -> Bool {
+        return !self.closed && self.screen.generation > 0 && !self.pending && !self.hidden();
+    }
+
+    fn present(self: Client, runs: List<Run>, textBytes: Int) throws(Error) -> Bool {
+        return self.presentId(runs, textBytes) != Option<Int>.None();
+    }
+
+    fn presentId(self: Client, runs: List<Run>, textBytes: Int) throws(Error) -> Option<Int> {
+        if !self.ready() {
+            return Option<Int>.None();
+        }
+        let builder = self.builder;
+        check(begin(builder, CSize(rinzu.list.length(runs)), CSize(textBytes)));
+        for run in runs {
+            check(
+                add(
+                    builder,
+                    CUInt32(run.row),
+                    CUInt32(run.column),
+                    CUInt32(run.columns),
+                    CUInt32(run.foreground),
+                    CUInt32(run.background),
+                    CUInt32(run.attributes),
+                    run.text,
+                    rinzu.bytes.byteLength(run.text)
+                )
+            );
+        }
+        let rect = ShellRectangle(column: 0, row: 0, columns: 0, rows: 0);
+        let status = submit(self.session, CUInt32(self.screen.generation), rect, builder, self.buffer);
+        return self.offered(status);
+    }
+
+    fn supportsPixels(self: Client) -> Bool {
+        return rinzu.number.bitAnd(self.flags, 1) != 0;
+    }
+
+    fn presentPixels(self: Client, width: Int, height: Int, rgba: ByteArray) throws(Error) -> Bool {
+        return self.presentPixelsId(width, height, rgba) != Option<Int>.None();
+    }
+
+    fn presentPixelsId(self: Client, width: Int, height: Int, rgba: ByteArray) throws(Error) -> Option<Int> {
+        if !self.ready() {
+            return Option<Int>.None();
+        }
+        if !self.supportsPixels() || width < 1 || height < 1 || width > 8192 || height > 8192 {
+            throw error(1, "invalid image dimensions or unsupported panel");
+        }
+        return self.offered(
+            submitPixels(
+                self.session,
+                CUInt32(self.screen.generation),
+                CUInt32(width),
+                CUInt32(height),
+                rgba,
+                rinzu.bytes.byteLength(rgba),
+                self.buffer
+            )
+        );
+    }
+
+    private fn offered(self: Client, status: CInt) throws(Error) -> Option<Int> {
+        if status == 1 {
+            return Option<Int>.None();
+        }
+        check(status);
+        self.pending = true;
+        // The submit output is a uint32_t at offset zero, not an event.
+        return Option<Int>.Some(value: field(readEvent(self.buffer), 0));
+    }
+
+    fn poll(self: Client) throws(Error) -> Option<Event> {
+        switch self.pollFrame() {
+            case Option.Some(packet): {
+                return Option<Event>.Some(value: packet.event);
+            }
+            case Option.None: {
+                return Option<Event>.None();
+            }
+        }
+    }
+
+    fn pollFrame(self: Client) throws(Error) -> Option<FrameEvent> {
+        if self.closed {
+            return Option<FrameEvent>.Some(value: { event = Event.Closed(), frameId = 0 });
+        }
+        let status = next(self.session, 0, self.buffer);
+        if status == 1 {
+            return Option<FrameEvent>.None();
+        }
+        if status == 2 {
+            self.close();
+            return Option<FrameEvent>.Some(value: { event = Event.Closed(), frameId = 0 });
+        }
+        check(status);
+        let bytes = readEvent(self.buffer);
+        let kind = field(bytes, 0);
+        if kind == 1 {
+            self.flags = Int(panelFlags(self.session));
+            self.screen = {
+                generation = field(bytes, 12),
+                columns = field(bytes, 16),
+                rows = field(bytes, 20)
+            };
+            return Option<FrameEvent>.Some(value: { event = Event.Resized(), frameId = 0 });
+        }
+        if kind == 2 {
+            self.pending = false;
+            return Option<FrameEvent>.Some(
+                value: {
+                    event = Event.Result(accepted: field(bytes, 8) != 0),
+                    frameId = field(bytes, 4)
+                }
+            );
+        }
+        if kind != 3 {
+            throw error(1, "unexpected Cell UI event kind");
+        }
+        let length = field(bytes, 48);
+        let text = rinzu.option.require(
+            rinzu.bytes.slice(bytes, inputTextOffset, inputTextOffset + length),
+            "invalid Cell UI input text length"
+        );
+        let input: Input = {
+            frameId = field(bytes, 4),
+            kind = field(bytes, 28),
+            key = field(bytes, 32),
+            modifiers = field(bytes, 36),
+            column = field(bytes, 40),
+            row = field(bytes, 44),
+            text = rinzu.string.decodeUtf8(text)
+        };
+        return Option<FrameEvent>.Some(
+            value: {
+                event = Event.Input(value: input),
+                frameId = input.frameId
+            }
+        );
+    }
+
+    fn close(self: Client) {
+        if !self.closed {
+            self.closed = true;
+            destroyFrame(self.builder);
+            closeSession(self.session);
+            deallocate(self.buffer);
+        }
+    }
+}
+
+export Client;
+export Event;
+export FrameEvent;
+export Input;
+export Run;
+export Viewport;
+export right;
+export bottom;
+export keyDown;
+export mouseDown;
+export mouseUp;
+export mouseMove;
+export mouseCancel;

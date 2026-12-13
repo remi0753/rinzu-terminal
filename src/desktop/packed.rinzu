@@ -147,6 +147,8 @@ class PackedSpan {
 
 /// A bounded product-owned quad stream. Only the GPU expands six corners.
 class PackedBatch {
+    private const device: macos.Device,
+    private upload: Option<macos.Texture>,
     private const buffer: macos.Buffer,
     private const rgba: macos.RenderPipeline,
     private const bgra: macos.RenderPipeline,
@@ -288,6 +290,8 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
                     let command = device.command();
                     resources = rinzu.list.append(resources, Resource.Command(value: command));
                     let result = PackedBatch(
+                        device: device,
+                        upload: Option<macos.Texture>.None(),
                         buffer: buffer,
                         rgba: rgba,
                         bgra: bgra,
@@ -458,6 +462,86 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         self.add(region.page.texture, region.page.textureId, region.page.colored, area, pixels, rgb, alpha);
     }
 
+    private fn releaseUpload(self: PackedBatch) {
+        switch self.upload {
+            case Option.Some(texture): {
+                self.upload = Option<macos.Texture>.None();
+                let retired = texture.destroy();
+            }
+            case Option.None: {}
+        }
+    }
+
+    /// The canvas calls this after reset, once the previous GPU lease has settled.
+    /// Keep one sampled texture with the batch so rebind and destroy retire it.
+    fn rgbaImage(
+        self: PackedBatch,
+        width: Int,
+        height: Int,
+        bytes: ByteArray,
+        area: geometry.Pixels,
+        background: Int
+    ) throws(Error) {
+        self.ready();
+        if self.count != 0
+            || width < 1
+            || height < 1
+            || width > 8192
+            || height > 8192
+            || rinzu.bytes.length(bytes) != width * height * 4 {
+            throw error(1, "invalid packed image");
+        }
+        switch self.upload {
+            case Option.Some(existing): {
+                let info = existing.info();
+                if info.width != width || info.height != height {
+                    self.releaseUpload();
+                }
+            }
+            case Option.None: {}
+        }
+        switch self.upload {
+            case Option.None: {
+                self.upload = Option<macos.Texture>.Some(
+                    value: self.device.texture2D(width, height, macos.pixelRGBA8Srgb, macos.textureSampled)
+                );
+            }
+            case Option.Some(existing): {}
+        }
+        switch self.upload {
+            case Option.Some(texture): {
+                let written = texture.write(macos.Scissor(x: 0, y: 0, width: width, height: height), width * 4, bytes);
+                self.fill(
+                    {
+                        x = 0,
+                        y = 0,
+                        width = self.width,
+                        height = self.height
+                    },
+                    background,
+                    1.0
+                );
+                self.add(
+                    texture,
+                    texture.identity(),
+                    true,
+                    area,
+                    {
+                        x = 0,
+                        y = 0,
+                        width = width,
+                        height = height
+                    },
+                    0xffffff,
+                    1.0
+                );
+            }
+            case Option.None: {
+                throw error(1, "could not allocate image texture");
+            }
+        }
+    }
+
     /// Product-owned retained frames use the same public texture draw path.
     fn texture(self: PackedBatch, texture: macos.Texture, width: Int, height: Int) throws(Error) {
         let area: geometry.Pixels = {
@@ -550,13 +634,16 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         return self.encodeNow(command, format);
     }
 
-    async fn render(self: PackedBatch, surface: macos.View, clear: macos.Color) throws(Error) -> Int {
+    async fn render(self: PackedBatch, surface: macos.View, clear: macos.Color, tag: Int) throws(Error) -> Int {
         self.ready();
         self.rendering = true;
         var submitted = false;
         try {
             let begun = self.command.beginRenderMatching(surface, clear, self.width, self.height);
             let encoded = self.encodeNow(self.command, surface.pixelFormat());
+            if tag > 0 {
+                let tagged = self.command.tagPresentation(tag);
+            }
             try {}
             finally {
                 let committed = self.command.commit();
@@ -623,7 +710,12 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
             self.lastSpan = Option<PackedSpan>.None();
             self.spanCount = 0;
             self.snapshot = Option<ByteArray>.None();
-            retire(self.resources);
+            try {
+                self.releaseUpload();
+            }
+            finally {
+                retire(self.resources);
+            }
         }
     }
 }

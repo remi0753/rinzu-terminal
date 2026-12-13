@@ -1335,7 +1335,7 @@ class Screen {
             self.extend(history, clusters, scalar);
             return;
         }
-        var columns = properties.columns;
+        var columns = properties.columnWidth();
         if columns == 0 {
             if rinzu.list.length(self.pending) < 63 {
                 self.pending = rinzu.list.append(self.pending, scalar);

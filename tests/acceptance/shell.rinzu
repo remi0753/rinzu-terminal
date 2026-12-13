@@ -29,7 +29,6 @@ fn environment(home: String, executable: String) -> shell.Environment {
         pty.EnvEntry(name: "SHELL", value: executable),
         pty.EnvEntry(name: "PATH", value: "/usr/bin:/bin:/usr/sbin:/sbin"),
         pty.EnvEntry(name: "ENV", value: "original-env"),
-        pty.EnvEntry(name: "TERM", value: "xterm-256color"),
         pty.EnvEntry(name: "XDG_CONFIG_HOME", value: f"{home}/.config")
     ];
 }
@@ -110,6 +109,15 @@ async fn checkTerminfo(defaults: shell.LaunchDefaults) {
     }
 }
 
+fn checkCellUiPaths(entries: shell.Environment, tool: String, sdk: String) {
+    rinzu.testing.assertTrue(
+        setting(entries, "RINZU_CELL_UI_TOOL") == Option<String>.Some(value: tool)
+            && setting(entries, "RINZU_CELL_UI_INCLUDE") == Option<String>.Some(value: f"{sdk}/include")
+            && setting(entries, "RINZU_CELL_UI_LIBRARY") == Option<String>.Some(value: f"{sdk}/librzui.1.dylib"),
+        "the SDK, public library and launcher must use the same distribution"
+    );
+}
+
 async fn shellStartupPolicy() throws(Error) {
     let scratch = await support.Scratch.create();
     try {
@@ -117,6 +125,18 @@ async fn shellStartupPolicy() throws(Error) {
         let root = support.resourceRoot();
         let entries = environment(home, "/bin/zsh");
         let defaults = await shell.prepareFor(root, entries);
+        checkCellUiPaths(defaults.environment, f"{root}/commands/rzui/compat/tool.sh", f"{root}/packages/cell-ui");
+        let app = f"{home}/Moved App";
+        let sdk = f"{app}/assets/cell-ui";
+        let createdSdk = await support.command("/bin/mkdir", ["-p", sdk], home);
+        await write(f"{sdk}/tool.sh", "#!/bin/sh\n");
+        let packaged = await shell.prepareFor(app, entries);
+        checkCellUiPaths(packaged.environment, f"{sdk}/tool.sh", sdk);
+        rinzu.testing.assertTrue(
+            setting(defaults.environment, "TERM") == Option<String>.Some(value: "xterm-256color")
+                && setting(defaults.environment, "COLORTERM") == Option<String>.Some(value: "truecolor"),
+            "a minimal shell environment gets the same terminal capabilities as ordinary startup"
+        );
         rinzu.testing.assertTrue(defaults.verified, "application startup assets match their manifest");
         await checkTerminfo(defaults);
         let child = f"{home}/child cwd";
@@ -141,11 +161,15 @@ async fn shellStartupPolicy() throws(Error) {
         let created = await support.command("/bin/mkdir", ["-p", f"{corrupt}/assets/shell-integration/zsh"], home);
         await write(f"{corrupt}/assets/shell-integration/zsh/.zshenv", "broken fixture\n");
         let custom = rinzu.list.append(entries, pty.EnvEntry(name: "ZDOTDIR", value: home));
-        let ordinary = await shell.prepareFor(corrupt, custom);
+        let ordinary = await shell.prepareFor(
+            corrupt,
+            rinzu.list.append(custom, pty.EnvEntry(name: "TERM", value: "vt100"))
+        );
         let plan = ordinary.plan(home, Option<String>.None(), 24, 80);
         rinzu.testing.assertTrue(
             !plan.integrated
                 && setting(plan.spec.environment, "ZDOTDIR") == Option<String>.Some(value: home)
+                && setting(plan.spec.environment, "TERM") == Option<String>.Some(value: "vt100")
                 && setting(plan.spec.environment, "TERMINFO") == Option<String>.None(),
             "damaged assets fall back to ordinary startup"
         );

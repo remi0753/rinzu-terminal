@@ -25,6 +25,8 @@ struct RzPtyIssue {
 
 extern _Atomic int64_t rz_pty_descriptors;
 
+void rz_pty_lock_descriptors(void);
+void rz_pty_unlock_descriptors(void);
 void rz_pty_close_fd(int *fd);
 int rz_pty_wake_pipe(int fd[2]);
 struct RzPtyIssue rz_pty_spawn(struct RzPtyLaunch *launch, const int wake[2],

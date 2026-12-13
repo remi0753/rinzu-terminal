@@ -1,0 +1,199 @@
+import rinzu_terminal.cell_ui as ui;
+import rinzu.int;
+import rinzu.list;
+import rinzu.option;
+
+type Step = {
+    name: String,
+    status: String,
+    took: String,
+    color: Int
+};
+
+let steps: List<Step> = [
+    {
+        name = "compile",
+        status = "passed",
+        took = "2.4s",
+        color = 0x7fe2ad
+    },
+    {
+        name = "lint",
+        status = "failed",
+        took = "1.6s",
+        color = 0xff9f9b
+    },
+    {
+        name = "integration",
+        status = "running",
+        took = "18.2s",
+        color = 0xffc77a
+    },
+    {
+        name = "package",
+        status = "queued",
+        took = "-",
+        color = ui.muted
+    },
+    {
+        name = "publish",
+        status = "queued",
+        took = "-",
+        color = ui.muted
+    }
+];
+
+let revision = 1;
+
+class Table {
+    private selected: Int,
+    private enter: Option<ui.Input>,
+    private notice: String
+
+    fn create() -> Table {
+        return Table(selected: 0, enter: Option<ui.Input>.None(), notice: "");
+    }
+
+    private fn first(self: Table, rows: Int) -> Int {
+        return rinzu.int.maximum(0, self.selected - rinzu.int.maximum(1, rows - 3) + 1);
+    }
+
+    private fn selection(self: Table) -> String {
+        let step = rinzu.option.require(rinzu.list.get(steps, self.selected), "missing step");
+        return step.name;
+    }
+
+    private fn changed(self: Table) {
+        self.notice = "";
+        if self.enter != Option<ui.Input>.None() {
+            self.enter = Option<ui.Input>.None();
+            self.notice = f" Enter again to open {self.selection()}";
+        }
+    }
+
+    fn input(self: Table, history: ui.TargetHistory, value: ui.Input, generation: Int) -> Bool {
+        if value.kind == ui.keyDown && (value.key == 36 || value.key == 76) {
+            // The previous submission may still be rejected or resized.
+            self.enter = Option<ui.Input>.Some(value: value);
+            return true;
+        }
+        let selected = self.selection();
+        if value.kind == ui.keyDown && (value.key == 125 || value.key == 126) {
+            let before = self.selected;
+            if value.key == 125 {
+                self.selected = rinzu.int.minimum(rinzu.list.length(steps) - 1, before + 1);
+            }
+            else {
+                self.selected = rinzu.int.maximum(0, before - 1);
+            }
+            if self.selected == before {
+                return false;
+            }
+            history.selectByKey(value, generation, revision, selected, self.selection());
+            self.changed();
+            return true;
+        }
+        switch history.resolve(value, generation, revision, selected) {
+            case ui.Action.Confirm(id): {
+                var index = 0;
+                for step in steps {
+                    if step.name == id {
+                        self.selected = index;
+                        self.changed();
+                        return true;
+                    }
+                    index = index + 1;
+                }
+            }
+            case ui.Action.Press(id): {}
+            case ui.Action.Drag(id): {}
+            case ui.Action.Cancel: {}
+            case ui.Action.None: {}
+        }
+        return false;
+    }
+
+    fn draw(self: Table, history: ui.TargetHistory, frame: ui.Canvas) {
+        let selected = self.selection();
+        frame.targets.revision = revision;
+        frame.targets.selection = selected;
+        // The draw loop now owns a free slot. Resolve the original frame ID once.
+        switch self.enter {
+            case Option.Some(event): {
+                self.enter = Option<ui.Input>.None();
+                let action = history.resolve(event, frame.generation, revision, selected);
+                if action == ui.Action.Confirm(id: selected) {
+                    self.notice = f" Opened {selected}   |   Esc exit";
+                }
+                else {
+                    self.notice = f" Enter again to open {selected}";
+                }
+            }
+            case Option.None: {}
+        }
+        if frame.rows == 1 && self.notice != "" {
+            frame.title(self.notice);
+        }
+        else {
+            frame.title(" Table / Runs");
+        }
+        let took = rinzu.int.minimum(10, frame.columns / 3);
+        let status = rinzu.int.minimum(13, frame.columns / 3);
+        let name = frame.columns - took - status;
+        if frame.rows > 2 {
+            let title = ui.bold(ui.muted, 0x152131);
+            frame.ascii(1, 0, name, "  STEP", title);
+            frame.ascii(1, name, status, "STATUS", title);
+            frame.ascii(1, name + status, took, "TOOK", title);
+        }
+        var row = 2;
+        let count = rinzu.list.length(steps);
+        let start = self.first(frame.rows);
+        while row < frame.rows - 1 {
+            let index = start + row - 2;
+            if index >= count {
+                frame.fill(row, 0, frame.columns, ui.surface);
+            }
+            else {
+                let step = rinzu.option.require(rinzu.list.get(steps, index), "index outside the scene list");
+                frame.targets.add(step.name, 0, row, frame.columns, 1);
+                var background = ui.surface;
+                var prefix = "  ";
+                if index == self.selected {
+                    background = 0x254658;
+                    prefix = "> ";
+                }
+                frame.ascii(row, 0, name, f"{prefix}{step.name}", ui.ink(ui.foreground, background));
+                frame.ascii(row, name, status, step.status, ui.ink(step.color, background));
+                frame.ascii(row, name + status, took, step.took, ui.ink(ui.muted, background));
+            }
+            row = row + 1;
+        }
+        if frame.rows > 1 {
+            var footer = " Up/Down or click select   Enter open   Esc exit";
+            if self.notice != "" {
+                footer = self.notice;
+            }
+            frame.ascii(frame.rows - 1, 0, frame.columns, footer, ui.ink(ui.accent, ui.toolbar));
+        }
+    }
+}
+
+fn scene(history: ui.TargetHistory) -> ui.Program {
+    let runs = Table.create();
+    let view = ui.view(
+        fn (frame: ui.Canvas) {
+            runs.draw(history, frame);
+        }
+    );
+    return {
+        ...view,
+        input = fn (event: ui.Input, screen: ui.Viewport) -> Bool {
+            return runs.input(history, event, screen.generation);
+        }
+    };
+}
+
+async fn main() {
+    await ui.launchTracked(scene);
+}

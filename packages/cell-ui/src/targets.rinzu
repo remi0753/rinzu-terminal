@@ -1,0 +1,320 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.option;
+import rinzu.string;
+import "client.rinzu" as ui;
+
+type Target = {
+    id: String,
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int
+};
+
+type TargetSnapshot = {
+    screen: ui.Viewport,
+    frame: Int,
+    revision: Int,
+    selection: String,
+    items: List<Target>
+};
+
+/// One list per draw. Coordinates are half-open cell rectangles in paint order.
+class Targets {
+    private items: List<Target>,
+    revision: Int,
+    selection: String
+
+    fn create() -> Targets {
+        return Targets(items: [], revision: 0, selection: "");
+    }
+
+    fn add(self: Targets, id: String, x: Int, y: Int, width: Int, height: Int) throws(Error) {
+        if id == ""
+            || rinzu.bytes.length(rinzu.string.encodeUtf8(id)) > 128
+            || rinzu.list.length(self.items) >= 256
+            || x < 0
+            || y < 0
+            || width <= 0
+            || height <= 0
+            || x > 65535
+            || y > 65535
+            || width > 65535
+            || height > 65535 {
+            throw error(1, "invalid or excessive cell target");
+        }
+        for item in self.items {
+            if item.id == id {
+                throw error(1, "duplicate cell target");
+            }
+        }
+        self.items = rinzu.list.append(
+            self.items,
+            {
+                id = id,
+                x = x,
+                y = y,
+                width = width,
+                height = height
+            }
+        );
+    }
+
+    fn snapshot(self: Targets, screen: ui.Viewport, frame: Int) -> TargetSnapshot {
+        var selected = "";
+        for item in self.items {
+            if item.id == self.selection {
+                selected = item.id;
+                break;
+            }
+        }
+        return {
+            screen = screen,
+            frame = frame,
+            revision = self.revision,
+            selection = selected,
+            items = self.items
+        };
+    }
+}
+
+enum Action {
+    None,
+    Press(id: String),
+    Drag(id: String),
+    Cancel,
+    Confirm(id: String)
+}
+
+fn hit(snapshot: TargetSnapshot, input: ui.Input) -> String {
+    let x = input.column;
+    let y = input.row;
+    if x < 0 || y < 0 || x >= snapshot.screen.columns || y >= snapshot.screen.rows {
+        return "";
+    }
+    var target = "";
+    for item in snapshot.items {
+        if x >= item.x && x < item.x + item.width && y >= item.y && y < item.y + item.height {
+            target = item.id;
+        }
+    }
+    return target;
+}
+
+type KeySelection = {
+    frame: Int,
+    generation: Int,
+    revision: Int,
+    id: String
+};
+
+fn contains(snapshot: TargetSnapshot, id: String) -> Bool {
+    for item in snapshot.items {
+        if item.id == id {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An arrow can change the selection before the host sees the next frame.
+// A position alone never identifies the newly selected item.
+fn matchesSelection(snapshot: TargetSnapshot, selected: String, moved: Option<KeySelection>) -> Bool {
+    if selected == "" {
+        return false;
+    }
+    switch moved {
+        case Option.Some(key): {
+            return key.id == selected
+                && key.frame <= snapshot.frame
+                && key.generation == snapshot.screen.generation
+                && key.revision == snapshot.revision
+                && contains(snapshot, selected);
+        }
+        case Option.None: {
+            return snapshot.selection == selected;
+        }
+    }
+}
+
+/// A single client owns a single history. A submission is never evidence of display.
+/// Only a matching successful Result can make its immutable hit list eligible.
+class TargetHistory {
+    private frames: List<TargetSnapshot>,
+    private pending: Option<TargetSnapshot>,
+    private keyboard: Option<KeySelection>,
+    private confirmedFrame: Int,
+    private pressed: String,
+    private pressGeneration: Int,
+    private pressRevision: Int,
+    private pressFrame: Int
+
+    fn create() -> TargetHistory {
+        return TargetHistory(
+            frames: [],
+            pending: Option<TargetSnapshot>.None(),
+            keyboard: Option<KeySelection>.None(),
+            confirmedFrame: 0,
+            pressed: "",
+            pressGeneration: 0,
+            pressRevision: 0,
+            pressFrame: 0
+        );
+    }
+
+    fn reset(self: TargetHistory) {
+        self.frames = [];
+        self.pending = Option<TargetSnapshot>.None();
+        self.keyboard = Option<KeySelection>.None();
+        self.confirmedFrame = 0;
+        self.pressed = "";
+    }
+
+    fn offer(self: TargetHistory, targets: Targets, screen: ui.Viewport, frame: Int) {
+        let snapshot = targets.snapshot(screen, frame);
+        // Even a blank accepted frame ages an earlier list of targets.
+        if rinzu.list.length(snapshot.items) == 0 && rinzu.list.length(self.frames) == 0 {
+            self.pending = Option<TargetSnapshot>.None();
+            return;
+        }
+        self.pending = Option<TargetSnapshot>.Some(value: snapshot);
+    }
+
+    fn result(self: TargetHistory, frame: Int, accepted: Bool) throws(Error) {
+        switch self.pending {
+            case Option.Some(snapshot): {
+                if frame != snapshot.frame {
+                    return;
+                }
+                self.pending = Option<TargetSnapshot>.None();
+                switch self.keyboard {
+                    case Option.Some(key): {
+                        if !accepted
+                            || snapshot.screen.generation != key.generation
+                            || snapshot.revision != key.revision
+                            || !contains(snapshot, key.id) {
+                            self.keyboard = Option<KeySelection>.None();
+                        }
+                    }
+                    case Option.None: {}
+                }
+                if !accepted {
+                    return;
+                }
+                if rinzu.list.length(self.frames) == 64 {
+                    self.frames = rinzu.option.require(rinzu.list.remove(self.frames, 0), "missing oldest frame");
+                }
+                self.frames = rinzu.list.append(self.frames, snapshot);
+            }
+            case Option.None: {}
+        }
+    }
+
+    /// Record a keyboard move only if it continues a known selection.
+    fn selectByKey(
+        self: TargetHistory,
+        event: ui.Input,
+        generation: Int,
+        revision: Int,
+        previous: String,
+        next: String
+    ) {
+        let moved = self.keyboard;
+        self.keyboard = Option<KeySelection>.None();
+        if event.kind != ui.keyDown {
+            return;
+        }
+        for snapshot in self.frames {
+            if snapshot.frame == event.frameId
+                && snapshot.screen.generation == generation
+                && snapshot.revision == revision
+                && matchesSelection(snapshot, previous, moved)
+                && contains(snapshot, next) {
+                self.keyboard = Option<KeySelection>.Some(
+                    value: {
+                        frame = event.frameId,
+                        generation = generation,
+                        revision = revision,
+                        id = next
+                    }
+                );
+                self.confirmedFrame = 0;
+                return;
+            }
+        }
+    }
+
+    private fn cancel(self: TargetHistory) -> Action {
+        if self.pressed == "" {
+            return Action.None();
+        }
+        self.pressed = "";
+        return Action.Cancel();
+    }
+
+    fn resolve(self: TargetHistory, event: ui.Input, generation: Int, revision: Int, selected: String) throws(Error)
+        -> Action {
+        let enter = event.kind == ui.keyDown && (event.key == 36 || event.key == 76);
+        let moved = self.keyboard;
+        if enter || event.kind == ui.mouseDown || event.kind == ui.mouseCancel {
+            self.keyboard = Option<KeySelection>.None();
+        }
+        if event.kind == ui.mouseCancel {
+            return self.cancel();
+        }
+        if event.kind == ui.mouseDown {
+            self.pressed = "";
+        }
+        for snapshot in self.frames {
+            if snapshot.frame != event.frameId
+                || snapshot.screen.generation != generation
+                || snapshot.revision != revision {
+                continue;
+            }
+            if enter {
+                if event.frameId > self.confirmedFrame && matchesSelection(snapshot, selected, moved) {
+                    self.confirmedFrame = event.frameId;
+                    return Action.Confirm(id: selected);
+                }
+                return Action.None();
+            }
+            if event.kind == ui.mouseDown {
+                self.pressed = hit(snapshot, event);
+                if self.pressed != "" {
+                    self.pressGeneration = generation;
+                    self.pressRevision = revision;
+                    self.pressFrame = event.frameId;
+                    return Action.Press(id: self.pressed);
+                }
+            }
+            if self.pressed != "" && (event.kind == ui.mouseMove || event.kind == ui.mouseUp) {
+                if self.pressGeneration != generation
+                    || self.pressRevision != revision
+                    || event.frameId < self.pressFrame {
+                    return self.cancel();
+                }
+                if event.kind == ui.mouseMove {
+                    return Action.Drag(id: self.pressed);
+                }
+                if hit(snapshot, event) == self.pressed {
+                    let id = self.pressed;
+                    self.pressed = "";
+                    return Action.Confirm(id: id);
+                }
+                return self.cancel();
+            }
+            return Action.None();
+        }
+        if event.kind == ui.mouseUp || event.kind == ui.mouseMove {
+            return self.cancel();
+        }
+        return Action.None();
+    }
+}
+
+export Targets;
+export TargetHistory;
+export Action;
+export Target;
+export TargetSnapshot;

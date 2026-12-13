@@ -1,0 +1,11 @@
+[package]
+name = "rinzu_terminal.cell_ui"
+language = "0.5"
+kind = "sdk"
+entry = "src/cell_ui.rinzu"
+
+[native.platform.macos]
+headers = ["include/client-abi.h"]
+objects = ["librzui.1.dylib"]
+libraries = ["System"]
+frameworks = ["CoreFoundation"]

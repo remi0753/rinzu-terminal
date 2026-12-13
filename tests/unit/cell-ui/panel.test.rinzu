@@ -1,0 +1,191 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.option;
+import rinzu.testing;
+import "../../../src/cell-ui/protocol.rinzu" as protocol;
+import "../../../src/desktop/dock.rinzu" as dock;
+import "../../../src/desktop/geometry.rinzu" as geometry;
+
+fn pacing() {
+    let period = 16666667;
+    let first = protocol.nextGrant(0, 100);
+    rinzu.testing.assertTrue(first == 100 + period, "first grant anchors the clock");
+    let late = protocol.nextGrant(first, first + 4000000);
+    rinzu.testing.assertTrue(late == first + period, "sub-frame jitter must not shift the stream");
+    let recovered = protocol.nextGrant(late, late + 6000000);
+    rinzu.testing.assertTrue(recovered == first + 2 * period, "resume the original schedule");
+    let idle = first + period;
+    rinzu.testing.assertTrue(protocol.nextGrant(first, idle) == idle + period, "do not catch up a paused stream");
+}
+
+fn historyLimit() {
+    let submissions = protocol.Submissions.create();
+    var frame = 1;
+    while frame <= 64 {
+        rinzu.testing.assertTrue(!submissions.full(1), "allow 64 accepted frames with sparse IDs");
+        submissions.accept(1, frame * 10);
+        frame = frame + 1;
+    }
+    for shown in [0, 10] {
+        submissions.retireBefore(shown);
+        rinzu.testing.assertTrue(submissions.full(1), "do not evict the first display while presentation stalls");
+    }
+    submissions.retireBefore(20);
+    rinzu.testing.assertTrue(!submissions.full(1), "a real display freed one slot");
+    submissions.accept(1, 660);
+    rinzu.testing.assertTrue(submissions.full(1), "count accepted frames, not skipped IDs");
+    rinzu.testing.assertTrue(!submissions.full(2), "resize invalidates the old targets");
+    submissions.accept(2, 670);
+    rinzu.testing.assertTrue(!submissions.full(2), "new generation starts an independent window");
+}
+
+fn requests() {
+    let right = protocol.panelRequest(rinzu.bytes.from(b"\x01\x00\x01\x00"));
+    let bottom = protocol.panelRequest(rinzu.bytes.from(b"\x02\x00\xff\x00"));
+    rinzu.testing.assertTrue(
+        right.edge == 1 && right.cells == 1 && bottom.edge == 2 && bottom.cells == 255,
+        "panel edges and inclusive limits"
+    );
+    for packet in [
+        rinzu.bytes.from(b""),
+        rinzu.bytes.from(b"\x01\x00\x01"),
+        rinzu.bytes.from(b"\x01\x00\x00\x00"),
+        rinzu.bytes.from(b"\x01\x00\x00\x01"),
+        rinzu.bytes.from(b"\x03\x00\x10\x00"),
+        rinzu.bytes.from(b"\x01\x00\x10\x00/bin/zsh")
+    ] {
+        var rejected = false;
+        try {
+            let bad = protocol.panelRequest(packet);
+        }
+        catch errors {
+            rejected = true;
+        }
+        rinzu.testing.assertTrue(rejected, "invalid request must not start a session");
+    }
+}
+
+fn geometryChecks() {
+    let outer = macos.Rect(x: 15.0, y: 40.0, width: 800.0, height: 400.0);
+    let grid = geometry.Grid.withInsets(8.0, 16.0, 12.0, 4.0, 6.0);
+    let right = protocol.Placement.Panel(value: { edge = 1, cells = 20 });
+    let bottom = protocol.Placement.Panel(value: { edge = 2, cells = 4 });
+    let side = dock.split(outer, grid, right);
+    rinzu.testing.assertTrue(
+        !side.collapsed && side.panel.width == 168.0 && side.panel.x == 647.0 && side.host.width == 632.0,
+        "right side preserves both insets"
+    );
+    let lower = dock.split(outer, grid, bottom);
+    rinzu.testing.assertTrue(
+        !lower.collapsed
+            && lower.panel.y == 40.0
+            && lower.panel.height == 76.0
+            && lower.host.y == 116.0
+            && lower.host.height == 324.0,
+        "bottom uses the AppKit origin"
+    );
+    let small = macos.Rect(x: 10.0, y: 8.0, width: 151.0, height: 100.0);
+    let hidden = dock.split(small, grid, right);
+    let short = dock.split(small, grid, bottom);
+    rinzu.testing.assertTrue(
+        hidden.collapsed && short.collapsed && hidden.host.width == small.width && short.host.height == small.height,
+        "no space keeps the original PTY"
+    );
+    let limited = dock.split(macos.Rect(x: 0.0, y: 0.0, width: 152.0, height: 100.0), grid, right);
+    rinzu.testing.assertTrue(
+        !limited.collapsed && limited.panel.width == 16.0 && limited.host.width == 136.0,
+        "clamp to one available column"
+    );
+    let restored = dock.split(outer, grid, protocol.Placement.Full());
+    rinzu.testing.assertTrue(
+        restored.host.width == outer.width && restored.host.height == outer.height,
+        "closing uses current outer geometry"
+    );
+}
+
+fn validateRuns() {
+    let view: protocol.Viewport = {
+        generation = 4,
+        columns = 3,
+        rows = 1
+    };
+    let prefix = rinzu.bytes.from(
+        b"\x04\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00"
+    );
+    let offer: protocol.Offer = {
+        generation = 4,
+        frameId = 8,
+        size = 38
+    };
+    let body = rinzu.bytes.concat(prefix, rinzu.bytes.from(b"A Z"));
+    let frame = rinzu.option.require(protocol.verify(body, view, offer), "ASCII frame");
+    let row = rinzu.option.require(rinzu.list.get(frame.rows, 0), "ASCII row");
+    let last = rinzu.option.require(rinzu.list.get(row, 2), "ASCII cell");
+    rinzu.testing.assertTrue(last.text == "Z" && last.column == 2 && last.columns == 1, "ASCII columns");
+    for invalid in [b"\x1b Z", b"A\x7fZ", b"A\xffZ", b"\xe6\x97\xa5"] {
+        let data = rinzu.bytes.concat(prefix, rinzu.bytes.from(invalid));
+        rinzu.testing.assertTrue(
+            protocol.verify(data, view, offer) == Option<protocol.Decoded>.None(),
+            "malformed text or mismatched width"
+        );
+    }
+    rinzu.testing.assertTrue(
+        protocol.verify(body, { ...view, generation = 5 }, offer) == Option<protocol.Decoded>.None(),
+        "old generation"
+    );
+}
+
+fn verifyImages() {
+    let view: protocol.Viewport = {
+        generation = 5,
+        columns = 1,
+        rows = 1
+    };
+    let offer: protocol.Offer = {
+        generation = 5,
+        frameId = 8,
+        size = 20
+    };
+    let body = protocol.words([5, 8, 1, 1, 0xff00ff00]);
+    let frame = rinzu.option.require(protocol.verifyPixels(body, view, offer), "one pixel");
+    switch frame.image {
+        case protocol.Image.Rgba(width, height, pixels): {
+            rinzu.testing.assertTrue(
+                width == 1 && height == 1 && pixels == rinzu.bytes.from(b"\x00\xff\x00\xff"),
+                "exact pixel bytes"
+            );
+        }
+        case protocol.Image.None: {
+            throw error(1, "lost pixel data");
+        }
+    }
+    for data in [
+        protocol.words([5, 8, 0, 1, 0]),
+        protocol.words([5, 8, 1, 0, 0]),
+        protocol.words([5, 8, 0xffffffff, 0xffffffff, 0]),
+        protocol.words([5, 8, 1, 1]),
+        protocol.words([5, 8, 1, 1, 0, 0]),
+        protocol.words([4, 8, 1, 1, 0]),
+        protocol.words([5, 9, 1, 1, 0])
+    ] {
+        let result = protocol.verifyPixels(
+            data,
+            view,
+            {
+                ...offer,
+                size = rinzu.bytes.length(data)
+            }
+        );
+        rinzu.testing.assertTrue(result == Option<protocol.Decoded>.None(), "invalid RGBA metadata or size");
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("pace grants without catch-up bursts", pacing);
+    rinzu.testing.runCase("retain displayed targets while presentation stalls", historyLimit);
+    rinzu.testing.runCase("validate RGBA dimensions, generation and length", verifyImages);
+    rinzu.testing.runCase("open panel fields", requests);
+    rinzu.testing.runCase("panel reservation and collapse", geometryChecks);
+    rinzu.testing.runCase("validated ASCII and Unicode runs", validateRuns);
+}

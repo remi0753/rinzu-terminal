@@ -224,8 +224,20 @@ fn inheritedEnvironment() -> Environment {
     entries = put(entries, "SHELL", value(entries, "SHELL", "/bin/zsh"));
     entries = put(entries, "PATH", value(entries, "PATH", "/usr/bin:/bin:/usr/sbin:/sbin"));
     entries = put(entries, "LANG", value(entries, "LANG", "en_US.UTF-8"));
-    entries = put(entries, "TERM", "xterm-256color");
-    return put(entries, "COLORTERM", "truecolor");
+    return terminalDefaults(entries);
+}
+
+// A caller supplying its own environment can omit the terminal capabilities.
+// Without TERM, zsh falls back to horizontal scrolling for long command lines.
+fn terminalDefaults(environment: Environment) -> Environment {
+    var entries = environment;
+    if !has(entries, "TERM") {
+        entries = put(entries, "TERM", "xterm-256color");
+    }
+    if !has(entries, "COLORTERM") {
+        entries = put(entries, "COLORTERM", "truecolor");
+    }
+    return entries;
 }
 
 class Plan {
@@ -401,10 +413,29 @@ class LaunchDefaults {
     }
 }
 
+// Resolve once per workspace. Bundles and generated resource roots expose the
+// same installed paths, while a source checkout keeps tools apart from the SDK.
+async fn cellUiEnvironment(resourceRoot: String, environment: Environment) -> Environment {
+    let sourceTool = f"{resourceRoot}/commands/rzui/compat/tool.sh";
+    var sdk = f"{resourceRoot}/assets/cell-ui";
+    var tool = f"{sdk}/tool.sh";
+    try {
+        let file = await rinzu.io.openRead(sourceTool);
+        let closed = await rinzu.io.close(file);
+        sdk = f"{resourceRoot}/packages/cell-ui";
+        tool = sourceTool;
+    }
+    catch errors {}
+    var entries = put(environment, "RINZU_CELL_UI_TOOL", tool);
+    entries = put(entries, "RINZU_CELL_UI_LIBRARY", f"{sdk}/librzui.1.dylib");
+    return put(entries, "RINZU_CELL_UI_INCLUDE", f"{sdk}/include");
+}
+
 async fn prepareFor(resourceRoot: String, environment: Environment) throws(Error) -> LaunchDefaults {
-    var entries = environment;
+    var entries = terminalDefaults(environment);
     let home = value(entries, "HOME", "/");
     let root = f"{resourceRoot}/assets";
+    entries = await cellUiEnvironment(resourceRoot, entries);
     var verified = false;
     try {
         verified = await verifiedResources(root, home);

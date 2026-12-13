@@ -1,5 +1,6 @@
 modules/
 /build/
+/packages/cell-ui/librzui.1.dylib
 .rinzu/
 rinzu.lock
 __pycache__/
@@ -7,6 +8,9 @@ __pycache__/
 /AGENTS.md
 /docs/*
 !/docs/architecture.md
+!/docs/cell-ui-protocol.md
+!/docs/rzui-plan.md
+!/docs/rzui-script.md
 !/docs/user-guide.md
 /tests/acceptance/cell-profile.rinzu
 /tests/acceptance/manual-input.rinzu

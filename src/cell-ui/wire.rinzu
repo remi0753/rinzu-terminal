@@ -1,0 +1,150 @@
+import rinzu.bytes;
+import rinzu.bytes.endian as endian;
+import rinzu.list;
+import rinzu.option;
+
+let magic = 0x49555a52;
+
+let maxBody = 1048576;
+
+let open = 1;
+
+let viewport = 2;
+
+let offer = 3;
+
+let grant = 4;
+
+let frame = 5;
+
+let result = 6;
+
+let input = 7;
+
+let pointerCancel = 11;
+
+let closed = 8;
+
+let openPanel = 9;
+
+let pixels = 10;
+
+let panelViewport = 11;
+
+let pixelCapability = 1;
+
+let hiddenFlag = 2;
+
+enum Image {
+    None,
+    Rgba(width: Int, height: Int, data: ByteArray)
+}
+
+let right = 1;
+
+let bottom = 2;
+
+type Dock = { edge: Int, cells: Int };
+
+enum Placement {
+    Full,
+    Panel(value: Dock)
+}
+
+type Rect = {
+    x: Int,
+    y: Int,
+    columns: Int,
+    rows: Int
+};
+
+type Viewport = {
+    generation: Int,
+    columns: Int,
+    rows: Int
+};
+
+type Offer = {
+    generation: Int,
+    frameId: Int,
+    size: Int
+};
+
+type Header = { kind: Int, size: Int };
+
+fn u16(data: ByteArray, offset: Int) -> Int {
+    return rinzu.option.require(endian.readUIntLE(data, offset, 2), "truncated RZUI u16 field");
+}
+
+fn u32(data: ByteArray, offset: Int) -> Int {
+    return rinzu.option.require(endian.readUIntLE(data, offset, 4), "truncated RZUI u32 field");
+}
+
+fn words(values: List<Int>) -> ByteArray {
+    var encoded: List<ByteArray> = [];
+    for value in values {
+        encoded = rinzu.list.append(
+            encoded,
+            rinzu.option.require(endian.packUIntLE(value, 4), "RZUI field is outside the u32 range")
+        );
+    }
+    return rinzu.bytes.concatAll(encoded);
+}
+
+fn packet(kind: Int, body: ByteArray) -> ByteArray {
+    return rinzu.bytes.concat(words([magic, kind * 65536 + 1, rinzu.bytes.length(body)]), body);
+}
+
+fn header(data: ByteArray) throws(Error) -> Header {
+    let size = u32(data, 8);
+    if u32(data, 0) != magic || u16(data, 4) != 1 || size > maxBody {
+        throw error(1, "invalid cell UI record header");
+    }
+    return { kind = u16(data, 6), size = size };
+}
+
+fn offered(data: ByteArray) throws(Error) -> Offer {
+    if rinzu.bytes.length(data) != 12 {
+        throw error(1, "invalid cell UI offer");
+    }
+    let size = u32(data, 8);
+    if size < 18 || size > maxBody {
+        throw error(1, "invalid cell UI frame length");
+    }
+    return {
+        generation = u32(data, 0),
+        frameId = u32(data, 4),
+        size = size
+    };
+}
+
+export Rect;
+export Viewport;
+export Offer;
+export Header;
+export maxBody;
+export open;
+export viewport;
+export offer;
+export grant;
+export frame;
+export result;
+export input;
+export pointerCancel;
+export closed;
+export openPanel;
+export panelViewport;
+export pixels;
+export pixelCapability;
+export hiddenFlag;
+export Image;
+export Dock;
+export Placement;
+export right;
+export bottom;
+export packet;
+export words;
+export u16;
+export u32;
+export header;
+export offered;

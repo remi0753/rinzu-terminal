@@ -4,7 +4,7 @@ import rinzu.map;
 import rinzu.number;
 import rinzu.string;
 import "../vt/vt.rinzu" as vt;
-import "../vt/unicode.rinzu" as unicode;
+import rinzu.unicode as unicode;
 import "../vt/support.rinzu" as util;
 
 type Modes = vt.InputModes;
@@ -32,21 +32,6 @@ fn standard() -> Modes {
         bracketedPaste = false,
         alternate = false
     };
-}
-
-fn scalars(text: String) -> List<Int> {
-    let data = rinzu.string.encodeUtf8(text);
-    let decoder = unicode.Decoder.create();
-    var result: List<Int> = [];
-    var index = 0;
-    while index < rinzu.bytes.length(data) {
-        let value = decoder.add(util.byte(data, index));
-        if value >= 0 {
-            result = rinzu.list.append(result, value);
-        }
-        index = index + 1;
-    }
-    return result;
 }
 
 let ansi: Map<Int, Int> = {
@@ -267,7 +252,7 @@ fn modifiers(flags: Int, locks: Bool) -> Int {
 }
 
 fn logical(key: Key) -> Int {
-    let values = scalars(key.unmodified);
+    let values = unicode.scalars(key.unmodified);
     if rinzu.list.length(values) == 1 {
         var value = util.get(values, 0);
         if util.between(value, 65, 90) {
@@ -283,7 +268,7 @@ fn logical(key: Key) -> Int {
         }
         case Option.None: {}
     }
-    let actual = scalars(key.text);
+    let actual = unicode.scalars(key.text);
     if rinzu.list.length(actual) == 1 {
         let scalar = util.get(actual, 0);
         if scalar >= 32 && !util.between(scalar, 0xf700, 0xf8ff) {
@@ -490,7 +475,7 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
         }
         var code = f"{number}";
         if !functional && util.has(mode.kitty, 4) {
-            let shifted = scalars(key.text);
+            let shifted = unicode.scalars(key.text);
             if util.has(key.modifiers, 0x20000) && rinzu.list.length(shifted) == 1 {
                 code = f"{code}:{util.get(shifted,0)}";
             }
@@ -506,7 +491,7 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
         }
         var associated = "";
         if all && util.has(mode.kitty, 16) && !key.released {
-            for value in scalars(key.text) {
+            for value in unicode.scalars(key.text) {
                 if value >= 32 && !util.between(value, 127, 159) && !util.between(value, 0xf700, 0xf8ff) {
                     if associated != "" {
                         associated = f"{associated}:";
@@ -529,7 +514,7 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
         ) {
         if !functional && modifier == 2 {
             // XTerm uses the shifted character from the active keyboard layout.
-            let shiftedScalars = scalars(key.text);
+            let shiftedScalars = unicode.scalars(key.text);
             if rinzu.list.length(shiftedScalars) != 1 {
                 return rinzu.string.encodeUtf8(key.text);
             }
@@ -585,7 +570,7 @@ export Key;
 export standard;
 export encode;
 export modifiers;
-export scalars;
+export unicode.scalars;
 
 type Pointer = {
     kind: Int,
@@ -994,7 +979,7 @@ fn committed(text: String, mode: Modes) -> ByteArray {
     if !util.has(mode.kitty, 8) || !util.has(mode.kitty, 16) {
         return data;
     }
-    let values = scalars(text);
+    let values = unicode.scalars(text);
     for value in values {
         if value < 32 || util.between(value, 127, 159) {
             return data;

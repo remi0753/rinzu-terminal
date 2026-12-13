@@ -1,0 +1,265 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.process;
+import rinzu.timer;
+import rinzu_terminal.cell_ui as ui;
+import "tracked.rinzu" as tracked;
+
+fn expect(condition: Bool, message: String) throws(Error) {
+    if !condition {
+        throw error(1, message);
+    }
+}
+
+async fn receive(client: ui.Client) throws(Error) -> ui.FrameEvent {
+    let deadline = rinzu.io.monotonicMillis() + 3000;
+    while rinzu.io.monotonicMillis() < deadline {
+        switch client.pollFrame() {
+            case Option.Some(packet): {
+                return packet;
+            }
+            case Option.None: {
+                await rinzu.timer.sleep(1);
+            }
+        }
+    }
+    throw error(1, "broker timeout");
+}
+
+fn pointer(frame: Int, kind: Int, row: Int) -> ui.Input {
+    return {
+        frameId = frame,
+        kind = kind,
+        key = 0,
+        modifiers = 0,
+        column = 1,
+        row = row,
+        text = ""
+    };
+}
+
+fn keyboardSelection(screen: ui.Viewport, enter: ui.Input) throws(Error) {
+    let history = ui.TargetHistory.create();
+    let rows = ui.Targets.create();
+    rows.revision = 1;
+    rows.selection = "a";
+    rows.add("a", 0, 0, 4, 1);
+    rows.add("b", 0, 1, 4, 1);
+    let down = { ...enter, key = 125 };
+    history.offer(rows, screen, 1);
+    history.result(1, true);
+    history.selectByKey(down, 1, 1, "a", "b");
+    expect(history.resolve(enter, 1, 1, "a") == ui.Action.None(), "selection moved back without a key");
+    history.selectByKey(down, 1, 1, "a", "missing");
+    expect(history.resolve(enter, 1, 1, "missing") == ui.Action.None(), "unregistered destination");
+    history.selectByKey(down, 1, 1, "a", "b");
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.Confirm(id: "b"), "immediate Enter");
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.None(), "duplicate Enter");
+    let moved = ui.Targets.create();
+    moved.revision = 1;
+    moved.selection = "b";
+    moved.add("b", 0, 0, 4, 1);
+    moved.add("a", 0, 1, 4, 1);
+    history.selectByKey(down, 1, 1, "a", "b");
+    history.offer(moved, screen, 2);
+    history.result(2, false);
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.None(), "rejected selection");
+    history.selectByKey({ ...down, frameId = 2 }, 1, 1, "a", "b");
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.None(), "move from rejected frame");
+    history.selectByKey(down, 1, 1, "a", "b");
+    history.offer(moved, screen, 3);
+    history.result(3, true);
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.Confirm(id: "b"), "same ID after reorder");
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.None(), "duplicate after reorder");
+    history.selectByKey(down, 1, 1, "a", "b");
+    let deleted = ui.Targets.create();
+    deleted.revision = 2;
+    deleted.selection = "a";
+    deleted.add("a", 0, 0, 4, 1);
+    history.offer(deleted, screen, 4);
+    history.result(4, true);
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.None(), "stale key intent");
+    expect(history.resolve(enter, 1, 2, "a") == ui.Action.None(), "deleted key target");
+    history.reset();
+    history.offer(rows, screen, 1);
+    history.result(1, true);
+    history.selectByKey(down, 1, 1, "a", "b");
+    expect(history.resolve(enter, 2, 1, "b") == ui.Action.None(), "resized key target");
+    history.selectByKey(down, 1, 1, "a", "b");
+    history.reset();
+    history.offer(rows, screen, 1);
+    history.result(1, true);
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.None(), "reused ID after disconnect");
+}
+
+fn repeatedCells(screen: ui.Viewport, enter: ui.Input) throws(Error) {
+    let history = ui.TargetHistory.create();
+    // The visible glyph and hit rectangle stay identical. Only the item ID
+    // changes on the last submission, without a new data revision.
+    let before = ui.Targets.create();
+    before.revision = 1;
+    before.selection = "before";
+    before.add("before", 0, 0, 4, 1);
+    let after = ui.Targets.create();
+    after.revision = 1;
+    after.selection = "after";
+    after.add("after", 0, 0, 4, 1);
+    var frame = 3;
+    while frame < 70 {
+        history.offer(before, screen, frame);
+        history.result(frame, true);
+        frame = frame + 1;
+    }
+    let down = pointer(70, ui.mouseDown, 0);
+    let up = pointer(70, ui.mouseUp, 0);
+    let key = { ...enter, frameId = 70 };
+    history.offer(after, screen, 70);
+    expect(history.resolve(down, 1, 1, "after") == ui.Action.None(), "pending replacement");
+    history.result(70, true);
+    expect(history.resolve(pointer(6, ui.mouseDown, 0), 1, 1, "") == ui.Action.None(), "expired 65th snapshot");
+    expect(
+        history.resolve(pointer(7, ui.mouseDown, 0), 1, 1, "") == ui.Action.Press(id: "before"),
+        "oldest retained hit"
+    );
+    expect(history.resolve(up, 1, 1, "") == ui.Action.Cancel(), "same text cannot transfer a press");
+    expect(history.resolve(pointer(69, ui.mouseDown, 0), 1, 1, "") == ui.Action.Press(id: "before"), "delayed press");
+    expect(history.resolve(pointer(69, ui.mouseUp, 0), 1, 1, "") == ui.Action.Confirm(id: "before"), "delayed release");
+    expect(history.resolve({ ...enter, frameId = 69 }, 1, 1, "after") == ui.Action.None(), "delayed Enter");
+    history.offer(before, screen, 71);
+    history.result(71, false);
+    expect(history.resolve(pointer(71, ui.mouseDown, 0), 1, 1, "") == ui.Action.None(), "refused replacement");
+    expect(history.resolve(down, 1, 1, "") == ui.Action.Press(id: "after"), "latest hit");
+    expect(history.resolve(up, 1, 1, "") == ui.Action.Confirm(id: "after"), "latest release");
+    expect(history.resolve(up, 1, 1, "") == ui.Action.None(), "duplicate release");
+    expect(history.resolve(key, 1, 1, "after") == ui.Action.Confirm(id: "after"), "latest Enter");
+    expect(history.resolve(key, 1, 1, "after") == ui.Action.None(), "duplicate Enter");
+    let held = history.resolve(down, 1, 1, "");
+    let empty = ui.Targets.create();
+    empty.revision = 2;
+    history.offer(empty, screen, 72);
+    history.result(72, true);
+    expect(history.resolve(up, 1, 2, "") == ui.Action.Cancel(), "release after deletion");
+    expect(history.resolve(down, 1, 2, "") == ui.Action.None(), "old revision");
+    expect(history.resolve(down, 2, 1, "") == ui.Action.None(), "old viewport");
+}
+
+fn selection() throws(Error) {
+    let screen: ui.Viewport = {
+        generation = 1,
+        columns = 4,
+        rows = 2
+    };
+    let history = ui.TargetHistory.create();
+    let rows = ui.Targets.create();
+    rows.revision = 1;
+    rows.selection = "a";
+    rows.add("a", 0, 0, 4, 1);
+    rows.add("b", 0, 1, 4, 1);
+    let press = pointer(1, ui.mouseDown, 0);
+    let enter: ui.Input = {
+        ...press,
+        kind = ui.keyDown,
+        key = 36
+    };
+    keyboardSelection(screen, enter);
+    repeatedCells(screen, enter);
+    history.offer(rows, screen, 1);
+    expect(history.resolve(press, 1, 1, "a") == ui.Action.None(), "pending hit");
+    rows.selection = "b";
+    history.result(1, true);
+    expect(history.resolve(enter, 1, 1, "a") == ui.Action.Confirm(id: "a"), "immutable snapshot");
+    expect(history.resolve(enter, 1, 1, "b") == ui.Action.None(), "stale selection");
+    expect(history.resolve(enter, 1, 2, "a") == ui.Action.None(), "stale revision");
+    expect(history.resolve(enter, 2, 1, "a") == ui.Action.None(), "stale generation");
+    let moved = ui.Targets.create();
+    moved.revision = 1;
+    moved.add("b", 0, 0, 4, 1);
+    moved.add("a", 0, 1, 4, 1);
+    history.offer(moved, screen, 2);
+    history.result(2, true);
+    expect(history.resolve(press, 1, 1, "") == ui.Action.Press(id: "a"), "delayed press");
+    expect(history.resolve(pointer(2, ui.mouseMove, 0), 1, 1, "") == ui.Action.Drag(id: "a"), "capture");
+    let up = pointer(2, ui.mouseUp, 0);
+    expect(history.resolve(up, 1, 1, "") == ui.Action.Cancel(), "reordered row");
+    expect(history.resolve(up, 1, 1, "") == ui.Action.None(), "duplicate release");
+    let pressed = history.resolve(press, 1, 1, "");
+    expect(history.resolve(pointer(2, ui.mouseUp, 1), 1, 1, "") == ui.Action.Confirm(id: "a"), "same moved ID");
+    let again = history.resolve(press, 1, 1, "");
+    let deletion = ui.Targets.create();
+    deletion.revision = 2;
+    deletion.add("b", 0, 0, 4, 1);
+    history.offer(deletion, screen, 3);
+    history.result(3, true);
+    expect(history.resolve(pointer(3, ui.mouseUp, 0), 1, 2, "") == ui.Action.Cancel(), "deleted during press");
+    history.offer(rows, screen, 4);
+    history.result(4, false);
+    expect(history.resolve(pointer(4, ui.mouseDown, 1), 1, 1, "") == ui.Action.None(), "rejected frame");
+    let last = history.resolve(press, 1, 1, "");
+    expect(history.resolve(pointer(1, ui.mouseCancel, 0), 1, 1, "") == ui.Action.Cancel(), "outside");
+    expect(history.resolve(up, 1, 1, "") == ui.Action.None(), "release after cancel");
+    let held = history.resolve(press, 1, 1, "");
+    history.offer(rows, { ...screen, generation = 2 }, 5);
+    history.result(5, true);
+    expect(history.resolve(pointer(5, ui.mouseUp, 0), 2, 1, "") == ui.Action.Cancel(), "different viewport");
+    let empty = ui.Targets.create();
+    var i = 6;
+    while i < 70 {
+        history.offer(empty, screen, i);
+        history.result(i, true);
+        i = i + 1;
+    }
+    expect(history.resolve(pointer(5, ui.mouseDown, 1), 2, 1, "") == ui.Action.None(), "expired history");
+    history.offer(rows, screen, 70);
+    history.result(70, true);
+    history.reset();
+    expect(history.resolve(pointer(70, ui.mouseDown, 1), 1, 1, "") == ui.Action.None(), "closed client");
+}
+
+async fn exercise(client: ui.Client) throws(Error) {
+    let initial = await receive(client);
+    expect(initial.event == ui.Event.Resized() && client.screen.generation == 1, "initial viewport");
+    let blank = ui.Canvas.create(client.screen);
+    expect(blank.presentId(client) == Option<Int>.Some(value: 1), "cell ID");
+    expect(!blank.present(client), "concurrent legacy submission");
+    let rgba = rinzu.bytes.from(b"\x01\x02\x03\x04");
+    expect(client.presentPixelsId(1, 1, rgba) == Option<Int>.None(), "pending pixel submission");
+    let down = await receive(client);
+    expect(down.frameId == 1 && down.event == ui.Event.Input(value: pointer(1, ui.mouseDown, 0)), "press order");
+    let resized = await receive(client);
+    expect(resized.event == ui.Event.Resized() && !client.ready(), "resize did not release pending frame");
+    let refused = await receive(client);
+    expect(refused.frameId == 1 && refused.event == ui.Event.Result(accepted: false), "refused ID");
+    expect(client.ready() && client.screen.generation == 2, "new generation");
+    expect(client.presentPixelsId(1, 1, rgba) == Option<Int>.Some(value: 2), "pixel ID");
+    let accepted = await receive(client);
+    expect(accepted.frameId == 2 && accepted.event == ui.Event.Result(accepted: true), "accepted ID");
+    let up = await receive(client);
+    expect(up.frameId == 2 && up.event == ui.Event.Input(value: pointer(2, ui.mouseUp, 1)), "release order");
+    let end = await receive(client);
+    expect(end.event == ui.Event.Closed() && !client.ready(), "disconnected");
+}
+
+async fn probe() throws(Error) {
+    let edge = rinzu.process.setting("RINZU_UI_TRACKED_PANEL", "");
+    if edge != "" {
+        await tracked.run(edge);
+        return;
+    }
+    selection();
+    let client = ui.Client.connectPanel(ui.right, 24);
+    try {
+        await exercise(client);
+    }
+    finally {
+        client.close();
+    }
+}
+
+async fn main() {
+    try {
+        await probe();
+    }
+    catch [problem: Error, ...rest] {
+        panic(problem.message);
+    }
+}

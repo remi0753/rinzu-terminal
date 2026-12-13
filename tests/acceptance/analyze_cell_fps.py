@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Summarize the trace emitted by the physical-display cell UI test."""
+
+import argparse
+from collections import defaultdict
+import json
+import math
+import statistics
+
+# All endpoints are nanoseconds on the same host's uptime clock.
+SECTIONS = (
+    ("ABI submit call incl. binding", "abi_enter", "abi_return"),
+    ("ABI submit to host offer", "abi_enter", "offer"),
+    ("ABI submit to acceptance", "abi_enter", "client_ack"),
+    ("Offer transport", "client_offer", "offer"),
+    ("Host grant pacing", "offer", "grant"),
+    ("Grant transport", "grant", "client_grant"),
+    ("Frame transport", "submitted", "received"),
+    ("Validation and worker dispatch", "received", "verified"),
+    ("Wait for the prior frame", "verified", "surface-ready"),
+    ("Publish after prior frame", "surface-ready", "published"),
+    ("Result transport", "result", "client_ack"),
+    ("Publish to clock tick", "published", "tick"),
+    ("Clock to renderer admission", "tick", "admitted"),
+    ("Publish to draw", "published", "draw"),
+    ("CPU preparation", "draw", "painted"),
+    ("Retained texture encode and completion", "painted", "texture-done"),
+    ("Drawable acquire", "drawable", "acquired"),
+    ("Surface encode and completion", "acquired", "surface-done"),
+    ("GPU completion to display", "surface-done", "shown"),
+    ("Frame send to display", "submitted", "shown"),
+    ("Ready frame to display", "ready", "shown"),
+)
+
+HOST_WORK = (
+    ("received", "verified"),
+    ("surface-ready", "published"),
+    ("draw", "texture-done"),
+    ("surface", "surface-done"),
+)
+DIRECT_WORK = (*HOST_WORK[:2], ("draw", "direct-ready"), HOST_WORK[-1])
+
+
+def duration(start, end):
+    if not 0 < start <= end:
+        raise ValueError(f"invalid uptime interval {start} -> {end}")
+    return (end - start) / 1e6
+
+
+def percentile95(values):
+    return sorted(values)[math.ceil(len(values) * 0.95) - 1]
+
+
+def trials(log):
+    trial = None
+    for line in log:
+        if line.startswith("CELL-TRIAL "):
+            if trial is not None:
+                yield trial
+            trial = {
+                "number": line.split()[-1],
+                "host": defaultdict(list),
+                "drawables": [],
+            }
+        elif trial is None:
+            continue
+        elif line.startswith("CELL-FIRST "):
+            trial["first"] = tuple(map(int, line.split()[1:]))
+        elif line.startswith("CELL-CLIENT "):
+            trial["client"] = json.loads(line.removeprefix("CELL-CLIENT "))
+        elif line.startswith("CELL-HOST "):
+            _, frame, phase, time = line.split()
+            trial["host"][int(frame)].append((phase, int(time)))
+        elif line.startswith("CELL-MARKS "):
+            _, base, *marks = line.split()
+            timestamp = int(base)
+            if not marks or len(marks) % 3:
+                raise ValueError("incomplete host timestamps")
+            for i in range(0, len(marks), 3):
+                frame, phase, delta = marks[i : i + 3]
+                timestamp += int(delta)
+                trial["host"][int(frame)].append((phase, timestamp))
+        elif line.startswith("CELL-DRAWABLE "):
+            trial["drawables"].append(tuple(map(int, line.split()[1:])))
+    if trial is not None:
+        yield trial
+
+
+def split_draws(events):
+    updates = {}
+    draws = []
+    samples = updates
+    for phase, time in events:
+        if phase == "tick":
+            samples = {}
+            draws.append(samples)
+        samples[phase] = time
+    return updates, draws
+
+
+def attach_drawables(stamps, drawables):
+    matched = set()
+    for index, (begin, acquired, shown) in enumerate(drawables):
+        for draw in stamps:
+            if (
+                "surface" in draw
+                and "drawable" not in draw
+                and draw["surface"] <= begin <= draw.get("surface-done", 0)
+            ):
+                draw.update(drawable=begin, acquired=acquired, shown=shown)
+                matched.add(index)
+                break
+    return len(drawables) - len(matched)
+
+
+def measure(trial, aggregate):
+    client = trial["client"]
+    timings = client["timings"]
+    if (
+        len(timings) != client["submitted"]
+        or client["accepted"] != len(timings)
+        or len(timings) < 2
+    ):
+        raise ValueError("incomplete frame counts")
+    requested, first = trial["first"]
+    launched, connecting, connected, ready = client["startup"]
+    if not 0 < requested <= launched <= connecting <= connected <= ready <= first:
+        raise ValueError("invalid startup trace")
+    for name, start, end in (
+        ("Shell submission to first display", requested, first),
+        ("Exec to first display", launched, first),
+        ("Exec to attach attempt", launched, connecting),
+        ("Attach to first viewport", connecting, connected),
+        ("First frame preparation", connected, ready),
+        ("First ready frame to display", ready, first),
+    ):
+        aggregate[name].append(duration(start, end))
+    host = trial["host"]
+    records = {frame: split_draws(events) for frame, events in host.items()}
+    draws = [draw for _, attempts in records.values() for draw in attempts]
+    unmatched = attach_drawables(draws, trial["drawables"])
+    shown_times = []
+    skipped = []
+    drawn_but_not_shown = []
+    previous = {}
+    seen = set()
+    repeated = 0
+    work = []
+    for frame, scheduled, *stages in timings:
+        # Grants and the body write happen inside the dylib. Only report the
+        # public call boundary and event receipt for this client.
+        if client.get("abi"):
+            ready, returned, ack = stages
+            endpoints = {"abi_enter": ready, "abi_return": returned}
+        else:
+            ready, granted, sent, flushed, ack = stages
+            endpoints = {
+                "client_offer": ready,
+                "client_grant": granted,
+                "submitted": sent,
+            }
+        if (
+            frame in seen
+            or scheduled <= 0
+            or any(a > b for a, b in zip([scheduled, *stages], stages))
+        ):
+            raise ValueError("invalid frame sequence or timestamp")
+        seen.add(frame)
+        updates, attempts = records.get(frame, ({}, []))
+        shown = [candidate for candidate in attempts if candidate.get("shown", 0) > 0]
+        if shown:
+            repeated += len(shown) - 1
+            draw = min(shown, key=lambda entry: entry["shown"])
+            shown_times.append(draw["shown"])
+        elif attempts:
+            draw = attempts[0]
+            drawn_but_not_shown.append(frame)
+        else:
+            draw = {}
+            skipped.append(frame)
+        points = {
+            **updates,
+            **draw,
+            "scheduled": scheduled,
+            **endpoints,
+            "ready": ready,
+            "client_ack": ack,
+        }
+        if shown:
+            work_intervals = DIRECT_WORK if "direct-ready" in points else HOST_WORK
+            if not all(name in points for pair in work_intervals for name in pair):
+                raise ValueError(f"incomplete host trace for {frame}")
+            if any(
+                points[b] > points[c]
+                for (_, b), (c, _) in zip(work_intervals, work_intervals[1:])
+            ):
+                raise ValueError(f"overlapping host work for {frame}")
+            total = sum(duration(points[a], points[b]) for a, b in work_intervals)
+            work.append(total)
+            aggregate["Host work per frame"].append(total)
+        if "offer" in points and not 0 <= points["offer"] - ready < 2_000_000_000:
+            raise ValueError(
+                "Host and client timestamps must use the same uptime clock"
+            )
+        for name, start, finish in SECTIONS:
+            if points.get(start, 0) > 0 and points.get(finish, 0) > 0:
+                # Display time can precede delivery of the GPU callback.
+                if (
+                    name == "GPU completion to display"
+                    and points[finish] < points[start]
+                ):
+                    continue
+                aggregate[name].append(duration(points[start], points[finish]))
+        for phase in ("grant", "submitted", "abi_enter", "client_ack", "published"):
+            if phase in points and phase in previous:
+                aggregate[phase + " spacing"].append(
+                    (points[phase] - previous[phase]) / 1e6
+                )
+        previous = points
+
+    times = shown_times
+    if any(a >= b for a, b in zip(times, times[1:])):
+        raise ValueError("non-increasing presentation times")
+    intervals = [(b - a) / 1e6 for a, b in zip(times, times[1:])]
+    aggregate["Display spacing"].extend(intervals)
+    fps = 0
+    if intervals:
+        fps = len(intervals) * 1000 / sum(intervals)
+        detail = f", {fps:.2f} fps, longest interval {max(intervals):.2f} ms"
+    else:
+        detail = ""
+    print(
+        f"Trial {trial['number']}: {len(times)}/{len(timings)} distinct frames displayed{detail}"
+    )
+    if skipped or drawn_but_not_shown or unmatched or repeated:
+        print(
+            f"  Before drawing: {skipped}, drawn without a presentation: {drawn_but_not_shown}, unmatched drawables: {unmatched}, repeated: {repeated}"
+        )
+    return (
+        len(times) == len(timings)
+        and not unmatched
+        and not repeated
+        and fps >= 59
+        and percentile95(work) <= 12
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--require-target",
+        action="store_true",
+        help="require three 60-frame trials or one 1800-frame trial at 59+ fps and host P95 <= 12 ms",
+    )
+    parser.add_argument("trace", type=argparse.FileType("r"))
+    args = parser.parse_args()
+    observed = list(trials(args.trace))
+    if not observed or any(
+        "client" not in trial
+        or "first" not in trial
+        or "timings" not in trial["client"]
+        for trial in observed
+    ):
+        parser.error(
+            "incomplete trace; run the display test with RINZU_TERMINAL_CELL_TRACE=1"
+        )
+    groups = defaultdict(list)
+    for trial in observed:
+        client = trial["client"]
+        groups[client.get("workload", "dashboard")].append(trial)
+    passed = True
+    for name, group in groups.items():
+        print(
+            f"Workload {name}, {group[0]['client'].get('frame_bytes','?')} body bytes"
+        )
+        aggregate = defaultdict(list)
+        passed &= summarize(group, aggregate)
+    if args.require_target and not passed:
+        parser.error("display target missed")
+
+
+def summarize(observed, aggregate):
+    passes = [measure(trial, aggregate) for trial in observed]
+    print(f"{'Section':43} {'Samples':>7} {'Median ms':>10} {'P95 ms':>10}")
+    for section, values in aggregate.items():
+        p95 = percentile95(values)
+        print(
+            f"{section:43} {len(values):7} {statistics.median(values):10.3f} {p95:10.3f}"
+        )
+    counts = {t["client"]["submitted"] for t in observed}
+    return all(passes) and (
+        counts == {1800}
+        or (counts == {60} and len({t["number"] for t in observed}) >= 3)
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,80 @@
+import rinzu.stdio;
+import rinzu_terminal.cell_ui as ui;
+
+// Retain the history only for the post-disconnect assertion.
+class Trace {
+    history: Option<ui.TargetHistory>,
+    down: Option<ui.Input>,
+    generation: Int
+
+    fn program(self: Trace, history: ui.TargetHistory) -> ui.Program {
+        self.history = Option<ui.TargetHistory>.Some(value: history);
+        let view = ui.view(
+            fn (frame: ui.Canvas) {
+                frame.title(f" Drag {frame.generation}");
+                frame.targets.add("item", 0, 0, frame.columns, 1);
+            }
+        );
+        return {
+            ...view,
+            input = fn (event: ui.Input, screen: ui.Viewport) -> Bool {
+                switch history.resolve(event, screen.generation, 0, "") {
+                    case ui.Action.Press(id): {
+                        self.down = Option<ui.Input>.Some(value: event);
+                        self.generation = screen.generation;
+                        let written = rinzu.stdio.writeLine(f"Press {id}");
+                    }
+                    case ui.Action.Drag(id): {
+                        let written = rinzu.stdio.writeLine(f"Drag {id}");
+                    }
+                    case ui.Action.Confirm(id): {
+                        let written = rinzu.stdio.writeLine(f"Confirm {id}");
+                    }
+                    case ui.Action.Cancel: {
+                        let written = rinzu.stdio.writeLine("Cancel");
+                    }
+                    case ui.Action.None: {}
+                }
+                return false;
+            }
+        };
+    }
+
+    fn checkReset(self: Trace) throws(Error) {
+        switch self.history {
+            case Option.Some(history): {
+                switch self.down {
+                    case Option.Some(event): {
+                        if history.resolve(event, self.generation, 0, "") == ui.Action.None() {
+                            let written = rinzu.stdio.writeLine("Reset");
+                            return;
+                        }
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        throw error(1, "missing press or stale history after disconnect");
+    }
+}
+
+async fn run(edge: String) throws(Error) {
+    let trace = Trace(history: Option<ui.TargetHistory>.None(), down: Option<ui.Input>.None(), generation: 0);
+    var side = ui.right;
+    var extent = 24;
+    if edge == "bottom" {
+        side = ui.bottom;
+        extent = 6;
+    }
+    await ui.launchPanelTracked(
+        side,
+        extent,
+        fn (history: ui.TargetHistory) -> ui.Program {
+            return trace.program(history);
+        }
+    );
+    trace.checkReset();
+}
+
+export run;

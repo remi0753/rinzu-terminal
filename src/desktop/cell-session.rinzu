@@ -1,0 +1,681 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.macos as macos;
+import rinzu.string;
+import rinzu.timer;
+import rinzu_terminal.pty as pty;
+import "../cell-ui/channel.rinzu" as wire;
+import "../cell-ui/protocol.rinzu" as protocol;
+import "../cell-ui/trace.rinzu" as telemetry;
+import "../frame-scheduler/scheduler.rinzu" as admission;
+import "../vt/support.rinzu" as util;
+import "../vt/vt.rinzu" as vt;
+import "cell-panel.rinzu" as panel;
+import "desktop.rinzu" as desktop;
+
+let noShell: protocol.Rect = {
+    x = 0,
+    y = 0,
+    columns = 0,
+    rows = 0
+};
+
+class CellSession {
+    const host: desktop.Pane,
+    const peer: pty.Peer,
+    private const channel: wire.Channel,
+    private const device: macos.Device,
+    private const scheduler: admission.Scheduler,
+    private const defaults: pty.LaunchSpec,
+    private const recorder: Option<telemetry.Recorder>,
+    private reservation: protocol.Placement,
+    private collapsed: Bool,
+    private pendingMove: ByteArray,
+    private nextMoveAt: Int,
+    private pressedFrame: Int,
+    private outer: macos.Rect,
+    private screen: protocol.Viewport,
+    private candidate: Option<protocol.Offer>,
+    private lastOffer: Int,
+    private grantedAt: Int,
+    private nextGrantNs: Int,
+    private shellRect: protocol.Rect,
+    private layer: Option<panel.Panel>,
+    private child: Option<desktop.Pane>
+
+    fn create(
+        host: desktop.Pane,
+        peer: pty.Peer,
+        pipe: pty.Pipes,
+        device: macos.Device,
+        scheduler: admission.Scheduler,
+        defaults: pty.LaunchSpec,
+        recorder: Option<telemetry.Recorder>
+    ) -> CellSession {
+        let outer = host.paneBounds();
+        return CellSession(
+            host: host,
+            peer: peer,
+            channel: wire.Channel.create(pipe),
+            device: device,
+            scheduler: scheduler,
+            defaults: defaults,
+            recorder: recorder,
+            reservation: protocol.Placement.Full(),
+            collapsed: false,
+            pendingMove: rinzu.bytes.from(b""),
+            nextMoveAt: 0,
+            pressedFrame: 0,
+            outer: outer,
+            screen: {
+                generation = 0,
+                columns = 0,
+                rows = 0
+            },
+            candidate: Option<protocol.Offer>.None(),
+            lastOffer: 0,
+            grantedAt: 0,
+            nextGrantNs: 0,
+            shellRect: noShell,
+            layer: Option<panel.Panel>.None(),
+            child: Option<desktop.Pane>.None()
+        );
+    }
+
+    private fn viewport(self: CellSession) {
+        let view = self.screen;
+        switch self.reservation {
+            case protocol.Placement.Panel(spec): {
+                var flags = protocol.pixelCapability;
+                if self.collapsed {
+                    flags = flags + protocol.hiddenFlag;
+                }
+                let reported = self.channel.send(
+                    protocol.panelViewport,
+                    protocol.words([view.generation, view.columns, view.rows, protocol.maxBody, flags])
+                );
+            }
+            case protocol.Placement.Full: {
+                let reported = self.channel.send(
+                    protocol.viewport,
+                    protocol.words([view.generation, view.columns, view.rows, protocol.maxBody])
+                );
+            }
+        }
+    }
+
+    private fn shellBounds(self: CellSession, rect: protocol.Rect) -> macos.Rect {
+        let grid = self.host.grid();
+        return macos.Rect(
+            x: self.outer.x + grid.inset + Float(rect.x) * grid.width,
+            y: self.outer.y + grid.verticalInset + Float(rect.y) * grid.height,
+            width: Float(rect.columns) * grid.width + 0.01,
+            height: Float(rect.rows) * grid.height + 0.01
+        );
+    }
+
+    private fn fitsShell(self: CellSession, rect: protocol.Rect) -> Bool {
+        if rect == noShell {
+            return true;
+        }
+        if self.reservation != protocol.Placement.Full() {
+            return false;
+        }
+        let bounds = self.shellBounds(rect);
+        return bounds.width >= 48.0 && bounds.height >= 64.0;
+    }
+
+    private fn childPlacement(self: CellSession) -> macos.Rect {
+        let rect = self.shellRect;
+        let clipped: protocol.Rect = {
+            x = rect.x,
+            y = rect.y,
+            columns = util.minimum(rect.columns, self.screen.columns - rect.x),
+            rows = util.minimum(rect.rows, self.screen.rows - rect.y)
+        };
+        if clipped.columns <= 0 || clipped.rows <= 0 || !self.fitsShell(clipped) {
+            return self.outer;
+        }
+        return self.shellBounds(clipped);
+    }
+
+    private fn refresh(self: CellSession) {
+        let layout = self.host.panelLayout(self.reservation);
+        let next = layout.panel;
+        let size = self.host.dimensions(next.width, next.height);
+        var columns = size.columns;
+        var rows = size.rows;
+        let side = self.reservation != protocol.Placement.Full();
+        let hidden = side && (layout.collapsed || self.host.paneSuppressed() || columns < 1 || rows < 1);
+        if hidden {
+            columns = 1;
+            rows = 1;
+        }
+        let moved = next.x != self.outer.x
+            || next.y != self.outer.y
+            || next.width != self.outer.width
+            || next.height != self.outer.height;
+        let resized = self.screen.generation == 0
+            || hidden != self.collapsed
+            || columns != self.screen.columns
+            || rows != self.screen.rows;
+        self.outer = next;
+        self.collapsed = hidden;
+        if resized {
+            self.cancelPointer();
+            self.screen = {
+                generation = self.screen.generation + 1,
+                columns = columns,
+                rows = rows
+            };
+            self.viewport();
+        }
+        switch self.layer {
+            case Option.Some(value): {
+                if (moved || resized) && side {
+                    self.host.reservePanel(self.reservation);
+                }
+                if (moved || resized) && !hidden {
+                    value.place(next);
+                }
+                value.hide(hidden || self.host.paneSuppressed());
+                if resized && hidden && self.host.paneSelected() && !self.host.paneSuppressed() {
+                    self.host.focusView();
+                }
+                value.settleAttachment();
+            }
+            case Option.None: {}
+        }
+        switch self.child {
+            case Option.Some(value): {
+                if moved || resized {
+                    value.place(self.childPlacement());
+                }
+                value.selectForPresentation(
+                    self.host.paneSelected(),
+                    self.host.paneSuppressed() || self.shellRect == noShell
+                );
+                if value.ended {
+                    self.channel.ended = true;
+                }
+            }
+            case Option.None: {}
+        }
+    }
+
+    private async fn makePanel(self: CellSession) throws(Error) -> panel.Panel {
+        let scope = self.host.scope.child();
+        var adopted = false;
+        try {
+            let layer = panel.Panel.create(
+                scope,
+                self.device,
+                self.scheduler,
+                self.outer,
+                self.host.fontConfiguration(),
+                self.host.grid(),
+                self.recorder
+            );
+            adopted = true;
+            return layer;
+        }
+        finally {
+            if !adopted {
+                let stopped = await scope.close();
+            }
+        }
+    }
+
+    private async fn startShell(self: CellSession, request: protocol.Launch, rect: protocol.Rect) throws(Error)
+        -> desktop.Pane {
+        var executable = self.defaults.executable;
+        var arguments = self.defaults.arguments;
+        var login = self.defaults.login;
+        if request.executable != "" {
+            executable = request.executable;
+            arguments = request.arguments;
+            login = false;
+        }
+        let spec = pty.LaunchSpec(
+            executable: executable,
+            arguments: arguments,
+            environment: self.defaults.environment,
+            cwd: self.defaults.cwd,
+            login: login,
+            rows: rect.rows,
+            columns: rect.columns
+        );
+        let colors = self.host.frame();
+        let scheme = vt.defaultScheme();
+        let options = desktop.PaneOptions(
+            frame: self.shellBounds(rect),
+            font: self.host.fontConfiguration(),
+            scheme: {
+                ...scheme,
+                foreground = colors.foreground,
+                background = colors.background
+            },
+            identity: Option<String>.None(),
+            history: 10000,
+            integrated: true
+        );
+        return await desktop.Pane.openWithPadding(
+            self.host.scope.child(),
+            self.device,
+            self.scheduler,
+            spec,
+            options,
+            0.0,
+            0.0
+        );
+    }
+
+    private async fn apply(
+        self: CellSession,
+        data: protocol.Decoded,
+        request: protocol.Launch,
+        frame: protocol.Offer
+    ) throws(Error) {
+        var initializing = false;
+        switch self.layer {
+            case Option.Some(existing): {}
+            case Option.None: {
+                self.layer = Option<panel.Panel>.Some(value: await self.makePanel());
+                initializing = true;
+            }
+        }
+        let changed = data.shell != self.shellRect;
+        if data.shell != noShell {
+            switch self.child {
+                case Option.Some(existingChild): {}
+                case Option.None: {
+                    self.child = Option<desktop.Pane>.Some(value: await self.startShell(request, data.shell));
+                }
+            }
+        }
+        self.shellRect = data.shell;
+        let colors = self.host.frame();
+        var focus = Option<macos.View>.None();
+        switch self.layer {
+            case Option.Some(value): {
+                value.update(data, self.screen, frame.frameId, colors.foreground, colors.background);
+                value.hide(self.host.paneSuppressed());
+                focus = Option<macos.View>.Some(value: value.output.view);
+            }
+            case Option.None: {}
+        }
+        switch self.child {
+            case Option.Some(value): {
+                if changed && data.shell != noShell {
+                    value.place(self.childPlacement());
+                }
+                value.selectForPresentation(
+                    self.host.paneSelected(),
+                    self.host.paneSuppressed() || data.shell == noShell
+                );
+                if data.shell != noShell {
+                    focus = Option<macos.View>.Some(value: value.output.view);
+                }
+            }
+            case Option.None: {}
+        }
+        if initializing || changed {
+            switch self.reservation {
+                case protocol.Placement.Panel(spec): {
+                    self.host.reservePanel(self.reservation);
+                }
+                case protocol.Placement.Full: {
+                    self.host.cellMode(focus);
+                }
+            }
+        }
+    }
+
+    private fn eligible(self: CellSession) -> Bool {
+        if !pty.peerLive(self.peer) {
+            return false;
+        }
+        switch self.host.processSnapshot() {
+            case Option.Some(snapshot): {
+                return snapshot.childPid == self.peer.session
+                    && snapshot.foregroundGroup == Option<Int>.Some(value: self.peer.group);
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    async fn run(self: CellSession, job: macos.UiJob) throws(Error) {
+        let deadline = rinzu.io.monotonicMillis() + 1500;
+        while !job.isStopping() && !self.channel.ended && rinzu.io.monotonicMillis() < deadline {
+            switch self.channel.poll(4096) {
+                case Option.Some(message): {
+                    if self.eligible() {
+                        if message.kind == protocol.openPanel {
+                            self.reservation = protocol.Placement.Panel(value: protocol.panelRequest(message.body));
+                            await self.frames(job, { executable = "", arguments = [] });
+                        }
+                        else if message.kind == protocol.open {
+                            await self.frames(job, protocol.launch(message.body));
+                        }
+                    }
+                    return;
+                }
+                case Option.None: {
+                    await self.channel.waitForRead();
+                }
+            }
+        }
+    }
+
+    private async fn waitForSurface(self: CellSession, job: macos.UiJob) throws(Error) {
+        switch self.layer {
+            case Option.Some(value): {
+                let deadline = rinzu.io.monotonicMillis() + 50;
+                while !job.isStopping() && rinzu.io.monotonicMillis() < deadline && value.awaitingPresentation() {
+                    await rinzu.timer.sleep(1);
+                }
+            }
+            case Option.None: {}
+        }
+    }
+
+    private async fn receiveFrame(
+        self: CellSession,
+        job: macos.UiJob,
+        request: protocol.Launch,
+        offer: protocol.Offer,
+        message: wire.Record
+    ) throws(Error) {
+        telemetry.mark(self.recorder, offer.frameId, "received");
+        self.candidate = Option<protocol.Offer>.None();
+        let image = message.kind == protocol.pixels && self.reservation != protocol.Placement.Full();
+        if (!image && message.kind != protocol.frame) || rinzu.bytes.length(message.body) != offer.size {
+            throw error(1, "cell UI record does not match grant");
+        }
+        let screen = self.screen;
+        var status = 1;
+        if offer.generation == screen.generation {
+            var decoded = Option<protocol.Decoded>.None();
+            if image {
+                // Only constant-size metadata and the exact byte count need validation.
+                decoded = protocol.verifyPixels(message.body, screen, offer);
+            }
+            else {
+                decoded = await spawn protocol.verify(message.body, screen, offer);
+            }
+            telemetry.mark(self.recorder, offer.frameId, "verified");
+            switch decoded {
+                case Option.Some(data): {
+                    await self.waitForSurface(job);
+                    telemetry.mark(self.recorder, offer.frameId, "surface-ready");
+                    self.refresh();
+                    if !job.isStopping() && self.eligible() && screen == self.screen && self.fitsShell(data.shell) {
+                        await self.apply(data, request, offer);
+                        status = 0;
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+        telemetry.mark(self.recorder, offer.frameId, "result");
+        let replied = self.channel.send(protocol.result, protocol.words([offer.frameId, status]));
+    }
+
+    private async fn receiveOffer(self: CellSession, message: wire.Record) throws(Error) {
+        if message.kind != protocol.offer {
+            throw error(1, "expected a cell UI offer");
+        }
+        let offer = protocol.offered(message.body);
+        telemetry.mark(self.recorder, offer.frameId, "offer");
+        let delay = (self.nextGrantNs - pty.uptimeNanoseconds()) / 1000000;
+        if delay > 0 {
+            await rinzu.timer.sleep(delay);
+        }
+        self.candidate = Option<protocol.Offer>.Some(value: offer);
+        self.grantedAt = 0;
+    }
+
+    /// False leaves this single offer pending until display progress frees
+    /// a slot. A resize can still invalidate it before the grant.
+    private fn resolveOffer(self: CellSession, offer: protocol.Offer) -> Bool {
+        if self.collapsed || offer.generation != self.screen.generation || offer.frameId <= self.lastOffer {
+            self.candidate = Option<protocol.Offer>.None();
+            let refused = self.channel.send(protocol.result, protocol.words([offer.frameId, 1]));
+            return true;
+        }
+        switch self.layer {
+            case Option.Some(value): {
+                if !value.canAccept(offer.generation) {
+                    return false;
+                }
+            }
+            case Option.None: {}
+        }
+        self.lastOffer = offer.frameId;
+        self.grantedAt = rinzu.io.monotonicMillis();
+        self.nextGrantNs = protocol.nextGrant(self.nextGrantNs, pty.uptimeNanoseconds());
+        telemetry.mark(self.recorder, offer.frameId, "grant");
+        let granted = self.channel.send(protocol.grant, protocol.words([offer.frameId]));
+        return true;
+    }
+
+    private async fn frames(self: CellSession, job: macos.UiJob, request: protocol.Launch) throws(Error) {
+        var authorizationAt = 0;
+        while !job.isStopping() && !self.channel.ended {
+            let now = rinzu.io.monotonicMillis();
+            if now >= authorizationAt {
+                if !self.eligible() {
+                    return;
+                }
+                authorizationAt = now + 250;
+            }
+            self.refresh();
+            self.flushMove();
+            switch self.candidate {
+                case Option.Some(offer): {
+                    // Until Grant, monitor EOF and keep servicing the pane.
+                    // The 1500 ms body timer starts only after Grant.
+                    if self.grantedAt == 0 {
+                        if !self.resolveOffer(offer) {
+                            if self.channel.poll(0) != Option<wire.Record>.None() {
+                                throw error(1, "unexpected cell UI record before grant");
+                            }
+                            await self.channel.waitForRead();
+                        }
+                        continue;
+                    }
+                    if now - self.grantedAt >= 1500 {
+                        throw error(1, "cell UI frame did not follow its grant");
+                    }
+                    switch self.channel.poll(offer.size) {
+                        case Option.Some(message): {
+                            await self.receiveFrame(job, request, offer, message);
+                        }
+                        case Option.None: {
+                            await self.channel.waitForRead();
+                        }
+                    }
+                }
+                case Option.None: {
+                    switch self.channel.poll(12) {
+                        case Option.Some(message): {
+                            await self.receiveOffer(message);
+                        }
+                        case Option.None: {
+                            await self.channel.waitForRead();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn childInput(self: CellSession, action: Int) -> Bool {
+        switch self.child {
+            case Option.Some(value): {
+                if value.inputEligible() {
+                    value.inputCommand(action);
+                    return true;
+                }
+            }
+            case Option.None: {}
+        }
+        return false;
+    }
+
+    /// Periodic liveness checks alone leave a window after tcsetpgrp.
+    /// Recheck the peer and foreground job at the point of each actual write.
+    private fn sendInput(self: CellSession, message: ByteArray) {
+        if self.channel.ended || !self.eligible() {
+            self.channel.ended = true;
+            return;
+        }
+        let sent = self.channel.send(protocol.input, message);
+    }
+
+    private fn cancelPointer(self: CellSession) {
+        self.pendingMove = rinzu.bytes.from(b"");
+        self.nextMoveAt = 0;
+        if self.pressedFrame > 0 {
+            self.sendInput(protocol.words([self.pressedFrame, protocol.pointerCancel, 0, 0, 0, 0]));
+            self.pressedFrame = 0;
+        }
+    }
+
+    private fn flushMove(self: CellSession) {
+        if rinzu.bytes.length(self.pendingMove) != 0 {
+            self.sendInput(self.pendingMove);
+            self.nextMoveAt = rinzu.io.monotonicMillis() + 8;
+            self.pendingMove = rinzu.bytes.from(b"");
+        }
+    }
+
+    fn receive(self: CellSession, event: macos.UiEvent) throws(Error) -> Bool {
+        switch self.child {
+            case Option.Some(value): {
+                if value.viewId == event.viewId {
+                    value.receive(event);
+                    return true;
+                }
+            }
+            case Option.None: {}
+        }
+        switch self.layer {
+            case Option.Some(value): {
+                if value.output.view.identity() == event.viewId {
+                    if self.channel.ended || self.collapsed || self.host.paneSuppressed() {
+                        return true;
+                    }
+                    if event.kind == macos.eventMouseUp && self.pressedFrame == 0 {
+                        return true;
+                    }
+                    if event.kind == macos.eventMouseDown {
+                        self.cancelPointer();
+                        let focused = value.output.view.focus();
+                    }
+                    if event.kind == macos.eventKeyDown
+                        || event.kind == macos.eventKeyUp
+                        || event.kind == macos.eventMouseDown
+                        || event.kind == macos.eventMouseUp
+                        || (event.kind == macos.eventMouseMoved && self.reservation != protocol.Placement.Full()) {
+                        if event.kind != macos.eventMouseMoved {
+                            self.flushMove();
+                        }
+                        switch value.inputTarget(event, self.screen.generation) {
+                            case Option.Some(target): {
+                                let data = rinzu.string.encodeUtf8(event.text);
+                                if rinzu.bytes.length(data) <= 1024 {
+                                    let message = rinzu.bytes.concat(
+                                        protocol.words(
+                                            [
+                                                target.frame,
+                                                event.kind,
+                                                event.keyCode,
+                                                event.modifiers,
+                                                target.column,
+                                                target.row
+                                            ]
+                                        ),
+                                        data
+                                    );
+                                    if event.kind == macos.eventMouseMoved {
+                                        // Deliver the leading move immediately. Only rapid
+                                        // repeats need to wait for the next channel wakeup.
+                                        self.pendingMove = message;
+                                        if rinzu.io.monotonicMillis() >= self.nextMoveAt {
+                                            self.flushMove();
+                                        }
+                                    }
+                                    else {
+                                        if event.kind == macos.eventMouseDown {
+                                            self.pressedFrame = target.frame;
+                                        }
+                                        if event.kind == macos.eventMouseUp {
+                                            self.pressedFrame = 0;
+                                        }
+                                        self.sendInput(message);
+                                    }
+                                }
+                            }
+                            case Option.None: {
+                                if event.kind == macos.eventMouseUp {
+                                    self.cancelPointer();
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                }
+            }
+            case Option.None: {}
+        }
+        return false;
+    }
+
+    fn disconnect(self: CellSession) {
+        let sent = self.channel.send(protocol.closed, rinzu.bytes.from(b""));
+        self.channel.close();
+    }
+
+    async fn close(self: CellSession) throws(Error) {
+        self.disconnect();
+        try {
+            switch self.layer {
+                case Option.Some(layer): {
+                    if self.reservation == protocol.Placement.Full() {
+                        self.host.cellMode(Option<macos.View>.None());
+                    }
+                    else {
+                        self.host.reservePanel(protocol.Placement.Full());
+                        if self.host.paneSelected() && !self.host.paneSuppressed() && !self.host.scope.isStopping() {
+                            self.host.focusView();
+                        }
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+        finally {
+            try {
+                switch self.child {
+                    case Option.Some(value): {
+                        await value.close();
+                    }
+                    case Option.None: {}
+                }
+            }
+            finally {
+                switch self.layer {
+                    case Option.Some(value): {
+                        await value.close();
+                    }
+                    case Option.None: {}
+                }
+            }
+        }
+    }
+}
+
+export CellSession;

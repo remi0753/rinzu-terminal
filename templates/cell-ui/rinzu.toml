@@ -1,0 +1,9 @@
+[package]
+name = "my_cell_ui"
+language = "0.5"
+
+[toolchain]
+version = "0.6.2"
+
+[dependencies]
+"rinzu_terminal.cell_ui" = { path = "vendor/assets/cell-ui" }

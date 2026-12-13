@@ -1,0 +1,126 @@
+import rinzu_terminal.cell_ui as ui;
+import rinzu.bytes;
+import rinzu.int;
+import rinzu.list;
+import rinzu.option;
+import rinzu.number;
+import rinzu.string;
+
+class Hello {
+    private draft: String,
+    private messages: List<String>
+
+    fn create() -> Hello {
+        return Hello(draft: "", messages: []);
+    }
+
+    fn input(self: Hello, value: ui.Input) -> Bool {
+        if value.kind != ui.keyDown || rinzu.number.bitAnd(value.modifiers, 0x140000) != 0 {
+            return false;
+        }
+        if value.key == 36 || value.key == 76 {
+            let entry = rinzu.bytes.trim(rinzu.string.encodeUtf8(self.draft), rinzu.bytes.from(b" \t"));
+            if rinzu.bytes.length(entry) > 0 {
+                if rinzu.list.length(self.messages) >= 128 {
+                    switch rinzu.list.remove(self.messages, 0) {
+                        case Option.Some(messages): {
+                            self.messages = messages;
+                        }
+                        case Option.None: {}
+                    }
+                }
+                self.messages = rinzu.list.append(self.messages, rinzu.string.decodeUtf8(entry));
+            }
+            self.draft = "";
+            return true;
+        }
+        if value.key == 51 {
+            let clusters = ui.glyphs(self.draft);
+            let count = rinzu.list.length(clusters);
+            if count > 0 {
+                var previous = "";
+                var index = 0;
+                while index < count - 1 {
+                    let cluster = rinzu.option.require(rinzu.list.get(clusters, index), "index outside the scene list");
+                    previous = f"{previous}{cluster.text}";
+                    index = index + 1;
+                }
+                self.draft = previous;
+                return true;
+            }
+            return false;
+        }
+        if value.text == "" {
+            return false;
+        }
+        let updated = ui.printable(f"{self.draft}{value.text}");
+        if updated == self.draft || rinzu.bytes.length(rinzu.string.encodeUtf8(updated)) > 512 {
+            return false;
+        }
+        self.draft = updated;
+        return true;
+    }
+
+    fn draw(self: Hello, frame: ui.Canvas) {
+        if frame.rows > 1 {
+            frame.title(" Hello");
+        }
+        let count = rinzu.list.length(self.messages);
+        let first = rinzu.int.maximum(0, count - rinzu.int.maximum(0, frame.rows - 3));
+        var row = 1;
+        while row < frame.rows - 2 {
+            let index = first + row - 1;
+            if index < count {
+                frame.ascii(row, 0, 3, " > ", ui.bold(ui.accent, ui.surface));
+                frame.text(
+                    row,
+                    3,
+                    frame.columns - 3,
+                    rinzu.option.require(rinzu.list.get(self.messages, index), "index outside the scene list"),
+                    false,
+                    ui.ink(ui.foreground, ui.surface)
+                );
+            }
+            else {
+                frame.fill(row, 0, frame.columns, ui.surface);
+            }
+            row = row + 1;
+        }
+        if frame.rows > 2 {
+            frame.ascii(frame.rows - 2, 0, frame.columns, " Enter send   Esc exit", ui.ink(ui.muted, ui.surface));
+        }
+        let prompt = frame.rows - 1;
+        if frame.columns > 3 {
+            frame.ascii(prompt, 0, 3, " > ", ui.bold(ui.accent, ui.toolbar));
+        }
+        var column = 0;
+        if frame.columns > 3 {
+            column = 3;
+        }
+        if self.draft == "" {
+            frame.ascii(prompt, column, frame.columns - column, "Type a message", ui.ink(ui.muted, ui.toolbar));
+        }
+        else {
+            frame.text(prompt, column, frame.columns - column, self.draft, true, ui.ink(ui.foreground, ui.toolbar));
+        }
+    }
+}
+
+fn scene() -> ui.Program {
+    let log = Hello.create();
+    let view = ui.view(
+        fn (frame: ui.Canvas) {
+            log.draw(frame);
+        }
+    );
+    return {
+        ...view,
+        input = fn (event: ui.Input, screen: ui.Viewport) -> Bool {
+            return log.input(event);
+        }
+    };
+}
+
+async fn main() {
+    await ui.launch(scene);
+}

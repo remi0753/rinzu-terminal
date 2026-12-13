@@ -1,0 +1,80 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu_terminal.pty as pty;
+
+type Stamp = {
+    frame: Int,
+    phase: String,
+    time: Int
+};
+
+/// Optional, bounded tracing in the host's monotonic clock domain. The display
+/// test collects the data after the stream has settled.
+class Recorder {
+    private active: Bool,
+    private samples: List<Stamp>,
+    sampleFrame: Int,
+    pixel: ByteArray
+
+    fn create() -> Recorder {
+        return Recorder(active: false, samples: [], sampleFrame: 0, pixel: rinzu.bytes.from(b""));
+    }
+
+    fn start(self: Recorder) {
+        self.samples = [];
+        self.pixel = rinzu.bytes.from(b"");
+        self.active = true;
+    }
+
+    fn stop(self: Recorder) -> List<Stamp> {
+        self.active = false;
+        return self.samples;
+    }
+
+    fn snapshot(self: Recorder) -> List<Stamp> {
+        return self.samples;
+    }
+
+    fn stamp(self: Recorder, frame: Int, phase: String, time: Int) {
+        if self.active && frame > 0 && time > 0 && rinzu.list.length(self.samples) < 40960 {
+            self.samples = rinzu.list.append(
+                self.samples,
+                {
+                    frame = frame,
+                    phase = phase,
+                    time = time
+                }
+            );
+        }
+    }
+}
+
+fn now(recorder: Option<Recorder>) -> Int {
+    switch recorder {
+        case Option.Some(value): {
+            return pty.uptimeNanoseconds();
+        }
+        case Option.None: {
+            return 0;
+        }
+    }
+}
+
+fn at(recorder: Option<Recorder>, frame: Int, phase: String, time: Int) {
+    switch recorder {
+        case Option.Some(value): {
+            value.stamp(frame, phase, time);
+        }
+        case Option.None: {}
+    }
+}
+
+fn mark(recorder: Option<Recorder>, frame: Int, phase: String) {
+    at(recorder, frame, phase, now(recorder));
+}
+
+export Recorder;
+export Stamp;
+export now;
+export at;
+export mark;

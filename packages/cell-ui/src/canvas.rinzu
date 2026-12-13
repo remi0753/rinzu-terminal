@@ -1,0 +1,269 @@
+import "pixels.rinzu" as raster;
+import "targets.rinzu" as hit;
+import rinzu.unicode as unicode;
+import rinzu.bytes;
+import rinzu.int;
+import rinzu.list;
+import rinzu.option;
+import rinzu.number;
+import rinzu.string;
+import "client.rinzu" as ui;
+
+let surface = 0x101722;
+
+let toolbar = 0x19283a;
+
+let foreground = 0xe5edf9;
+
+let muted = 0x96aac2;
+
+let accent = 0x75dbce;
+
+type Style = {
+    foreground: Int,
+    background: Int,
+    attrs: Int
+};
+
+fn ink(foreground: Int, background: Int) -> Style {
+    return {
+        foreground = foreground,
+        background = background,
+        attrs = 0
+    };
+}
+
+fn bold(foreground: Int, background: Int) -> Style {
+    return {
+        foreground = foreground,
+        background = background,
+        attrs = 1
+    };
+}
+
+fn glyphs(text: String) -> List<unicode.Grapheme> {
+    return unicode.graphemes(unicode.Tables.create(), text);
+}
+
+fn printable(text: String) -> String {
+    var clean = "";
+    for cluster in glyphs(text) {
+        var allowed = true;
+        for scalar in cluster.scalars {
+            if scalar < 32
+                || rinzu.int.between(scalar, 127, 159)
+                || scalar == 0x2028
+                || scalar == 0x2029
+                || rinzu.int.between(scalar, 0xf700, 0xf8ff) {
+                allowed = false;
+            }
+        }
+        if allowed && rinzu.bytes.length(rinzu.string.encodeUtf8(cluster.text)) <= 64 {
+            clean = f"{clean}{cluster.text}";
+        }
+    }
+    return clean;
+}
+
+enum Content {
+    Cells,
+    Image(width: Int, height: Int, data: ByteArray)
+}
+
+class Canvas {
+    const targets: hit.Targets,
+    const generation: Int,
+    const timeMillis: Int,
+    const deltaMillis: Int,
+    /// Set during draw to request another frame after this one is accepted.
+    animated: Bool,
+    private content: Content,
+    const columns: Int,
+    const rows: Int,
+    runs: List<ui.Run>,
+    textBytes: Int
+
+    fn create(screen: ui.Viewport) -> Canvas {
+        return Canvas.atTime(screen, 0, 0);
+    }
+
+    fn atTime(screen: ui.Viewport, time: Int, delta: Int) -> Canvas {
+        return Canvas(
+            targets: hit.Targets.create(),
+            generation: screen.generation,
+            timeMillis: time,
+            deltaMillis: delta,
+            animated: false,
+            content: Content.Cells(),
+            columns: screen.columns,
+            rows: screen.rows,
+            runs: [],
+            textBytes: 0
+        );
+    }
+
+    /// Submit an already prepared, tightly packed sRGB image with straight alpha.
+    fn rgba(self: Canvas, width: Int, height: Int, data: ByteArray) {
+        raster.imageSize(width, height);
+        if rinzu.bytes.length(data) != width * height * 4 {
+            throw error(1, "expected four bytes per pixel");
+        }
+        self.content = Content.Image(width: width, height: height, data: data);
+    }
+
+    /// Simple opaque RGB shader for small scenes. Group pairs into 64-bit words.
+    fn pixels(self: Canvas, width: Int, height: Int, colorAt: fn (Int, Int) -> Int) {
+        raster.imageSize(width, height);
+        var chunks: List<ByteArray> = [];
+        var block: List<Int> = [];
+        var i = 0;
+        let count = width * height;
+        while i < count {
+            let first = raster.packed(colorAt(i % width, i / width), 255);
+            i = i + 1;
+            var second = 0;
+            if i < count {
+                second = raster.packed(colorAt(i % width, i / width), 255);
+                i = i + 1;
+            }
+            block = rinzu.list.append(block, rinzu.number.bitOr(first, rinzu.number.shiftLeft(second, 32)));
+            if rinzu.list.length(block) == 128 || i == count {
+                chunks = rinzu.list.append(chunks, rinzu.bytes.packInt64LE(block));
+                block = [];
+            }
+        }
+        let packed = rinzu.bytes.concatAll(chunks);
+        self.rgba(width, height, raster.trim(packed, count));
+    }
+
+    fn image(self: Canvas, buffer: raster.PixelBuffer) throws(Error) {
+        self.rgba(buffer.width, buffer.height, buffer.snapshot());
+    }
+
+    fn imageBytes(self: Canvas) throws(Error) -> ByteArray {
+        switch self.content {
+            case Content.Cells: {
+                throw error(1, "expected a panel image");
+            }
+            case Content.Image(width, height, data): {
+                return data;
+            }
+        }
+    }
+
+    fn present(self: Canvas, client: ui.Client) throws(Error) -> Bool {
+        return self.presentId(client) != Option<Int>.None();
+    }
+
+    fn presentId(self: Canvas, client: ui.Client) throws(Error) -> Option<Int> {
+        switch self.content {
+            case Content.Cells: {
+                return client.presentId(self.runs, self.textBytes);
+            }
+            case Content.Image(width, height, data): {
+                if rinzu.list.length(self.runs) != 0 {
+                    throw error(1, "a panel frame can contain either cells or a single image");
+                }
+                return client.presentPixelsId(width, height, data);
+            }
+        }
+    }
+
+    private fn room(self: Canvas, row: Int, x: Int, width: Int) -> Int {
+        if row < 0 || row >= self.rows || x < 0 {
+            return 0;
+        }
+        return rinzu.int.maximum(0, rinzu.int.minimum(width, self.columns - x));
+    }
+
+    private fn run(self: Canvas, row: Int, x: Int, width: Int, text: ByteArray, style: Style) {
+        self.runs = rinzu.list.append(
+            self.runs,
+            {
+                row = row,
+                column = x,
+                columns = width,
+                foreground = style.foreground,
+                background = style.background,
+                attributes = style.attrs,
+                text = text
+            }
+        );
+        self.textBytes = self.textBytes + rinzu.bytes.length(text);
+    }
+
+    fn fill(self: Canvas, row: Int, x: Int, width: Int, color: Int) {
+        let visible = self.room(row, x, width);
+        if visible > 0 {
+            self.run(row, x, visible, rinzu.bytes.from(b""), ink(color, color));
+        }
+    }
+
+    fn ascii(self: Canvas, row: Int, x: Int, width: Int, text: String, style: Style) {
+        let visible = self.room(row, x, width);
+        let data = rinzu.string.encodeUtf8(text);
+        let length = rinzu.int.minimum(visible, rinzu.bytes.length(data));
+        if length > 0 {
+            self.run(
+                row,
+                x,
+                length,
+                rinzu.option.require(rinzu.bytes.slice(data, 0, length), "invalid ASCII slice"),
+                style
+            );
+        }
+        self.fill(row, x + length, visible - length, style.background);
+    }
+
+    fn text(self: Canvas, row: Int, x: Int, width: Int, text: String, tail: Bool, style: Style) {
+        let visible = self.room(row, x, width);
+        let tables = unicode.Tables.create();
+        let clusters = unicode.graphemes(tables, text);
+        let count = rinzu.list.length(clusters);
+        var first = 0;
+        if tail {
+            var remaining = visible;
+            first = count;
+            while first > 0 {
+                let next = rinzu.option.require(rinzu.list.get(clusters, first - 1), "missing grapheme");
+                let precedingWidth = unicode.columns(tables, next.scalars);
+                if precedingWidth > remaining {
+                    break;
+                }
+                remaining = remaining - precedingWidth;
+                first = first - 1;
+            }
+        }
+        var index = first;
+        var used = 0;
+        while index < count {
+            let cluster = rinzu.option.require(rinzu.list.get(clusters, index), "missing grapheme");
+            let clusterWidth = unicode.columns(tables, cluster.scalars);
+            if clusterWidth + used > visible {
+                break;
+            }
+            if clusterWidth > 0 {
+                self.run(row, x + used, clusterWidth, rinzu.string.encodeUtf8(cluster.text), style);
+                used = used + clusterWidth;
+            }
+            index = index + 1;
+        }
+        self.fill(row, x + used, visible - used, style.background);
+    }
+
+    fn title(self: Canvas, text: String) {
+        self.ascii(0, 0, self.columns, text, bold(accent, toolbar));
+    }
+}
+
+export Canvas;
+export Style;
+export glyphs;
+export printable;
+export ink;
+export bold;
+export surface;
+export toolbar;
+export foreground;
+export muted;
+export accent;

@@ -1,0 +1,202 @@
+import rinzu.int;
+import rinzu.list;
+import rinzu.number;
+import rinzu_terminal.cell_ui as ui;
+
+// One velocity per 2x2 dye samples. Velocity is in sixteenths of a dye pixel.
+// The two pigment lanes are 16 bits apart so the four weights (sum 256)
+// cannot carry from one lane into the other.
+class Velocity {
+    u: Int,
+    v: Int,
+    nextU: Int,
+    nextV: Int
+}
+
+class Dye {
+    value: Int,
+    next: Int
+}
+
+fn velocity(grid: List<Velocity>, index: Int) throws(Error) -> Velocity {
+    switch rinzu.list.get(grid, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "flow index");
+        }
+    }
+}
+
+fn dye(grid: List<Dye>, index: Int) throws(Error) -> Dye {
+    switch rinzu.list.get(grid, index) {
+        case Option.Some(value): {
+            return value;
+        }
+        case Option.None: {
+            throw error(1, "dye index");
+        }
+    }
+}
+
+fn sample(grid: List<Dye>, index: Int) throws(Error) -> Int {
+    switch rinzu.list.get(grid, index) {
+        case Option.Some(point): {
+            return point.value;
+        }
+        case Option.None: {
+            throw error(1, "dye sample");
+        }
+    }
+}
+
+fn advect(grid: List<Dye>, x: Int, y: Int, u: Int, v: Int) throws(Error) -> Int {
+    // Backtrace through the previous field and clamp at the four walls.
+    let bx = rinzu.int.clamp(x * 16 - u, 0, 179 * 16);
+    let by = rinzu.int.clamp(y * 16 - v, 0, 179 * 16);
+    let ix = rinzu.int.minimum(178, bx / 16);
+    let iy = rinzu.int.minimum(178, by / 16);
+    let fx = bx - ix * 16;
+    let fy = by - iy * 16;
+    let i = ix + 180 * iy;
+    let top = sample(grid, i) * (16 - fx) + sample(grid, i + 1) * fx;
+    let bottom = sample(grid, i + 180) * (16 - fx) + sample(grid, i + 181) * fx;
+    return rinzu.number.bitAnd((top * (16 - fy) + bottom * fy) / 256, 0xff00ff);
+}
+
+class Fluid {
+    private const flow: List<Velocity>,
+    private const ink: List<Dye>,
+    private tick: Int,
+    private const offset: Int
+
+    fn create(seed: Int) throws(Error) -> Fluid {
+        var flow: List<Velocity> = [];
+        var ink: List<Dye> = [];
+        var i = 0;
+        while i < 8100 {
+            let x = i % 90 - 45;
+            let y = i / 90 - 45;
+            flow = rinzu.list.append(flow, Velocity(u: -y / 2, v: x / 2, nextU: 0, nextV: 0));
+            i = i + 1;
+        }
+        i = 0;
+        while i < 32400 {
+            ink = rinzu.list.append(ink, Dye(value: 0, next: 0));
+            i = i + 1;
+        }
+        let field = Fluid(flow: flow, ink: ink, tick: 0, offset: seed % 21 - 10);
+        field.inject(52, 84, 6, -8, true);
+        field.inject(133, 94, -6, 8, false);
+        return field;
+    }
+
+    fn inject(self: Fluid, x: Int, y: Int, dx: Int, dy: Int, warm: Bool) throws(Error) {
+        let ex = rinzu.int.clamp(dx, -24, 24);
+        let ey = rinzu.int.clamp(dy, -24, 24);
+        var row = rinzu.int.maximum(0, y - 12);
+        while row <= rinzu.int.minimum(179, y + 12) {
+            var col = rinzu.int.maximum(0, x - 12);
+            while col <= rinzu.int.minimum(179, x + 12) {
+                let a = col - x;
+                let b = row - y;
+                let strength = 144 - a * a - b * b;
+                if strength > 0 {
+                    let spot = dye(self.ink, row * 180 + col);
+                    let pigment = strength * 255 / 144;
+                    if warm {
+                        spot.value = rinzu.int.maximum(pigment, spot.value / 65536) * 65536 + spot.value % 256;
+                    }
+                    else {
+                        spot.value = spot.value / 65536 * 65536 + rinzu.int.maximum(pigment, spot.value % 256);
+                    }
+                    if col % 2 == 0 && row % 2 == 0 {
+                        let cell = velocity(self.flow, row / 2 * 90 + col / 2);
+                        cell.u = rinzu.int.clamp(cell.u + (ex - b) * strength / 42, -96, 96);
+                        cell.v = rinzu.int.clamp(cell.v + (ey + a) * strength / 42, -96, 96);
+                    }
+                }
+                col = col + 1;
+            }
+            row = row + 1;
+        }
+    }
+
+    private fn diffuse(self: Fluid) throws(Error) {
+        let flow = self.flow;
+        var i = 0;
+        for cell in flow {
+            let x = i % 90;
+            let y = i / 90;
+            if x == 0 || x == 89 || y == 0 || y == 89 {
+                cell.nextU = 0;
+                cell.nextV = 0;
+            }
+            else {
+                let a = velocity(flow, i - 1);
+                let b = velocity(flow, i + 1);
+                let c = velocity(flow, i - 90);
+                let d = velocity(flow, i + 90);
+                // Diffuse impulses and keep a gentle rotating background current.
+                cell.nextU = (10 * cell.u + a.u + b.u + c.u + d.u + 45 - y) / 15;
+                cell.nextV = (10 * cell.v + a.v + b.v + c.v + d.v + x - 45) / 15;
+            }
+            i = i + 1;
+        }
+        for cell in flow {
+            cell.u = cell.nextU;
+            cell.v = cell.nextV;
+        }
+    }
+
+    fn step(self: Fluid) throws(Error) {
+        if self.tick % 12 == 0 {
+            self.inject(56 + self.offset, 90, 0, -4, true);
+            self.inject(124 - self.offset, 90, 0, 4, false);
+        }
+        self.tick = (self.tick + 1) % 120;
+        self.diffuse();
+        let ink = self.ink;
+        var i = 0;
+        for spot in ink {
+            let x = i % 180;
+            let y = i / 180;
+            let cell = velocity(self.flow, y / 2 * 90 + x / 2);
+            let color = advect(ink, x, y, cell.u, cell.v);
+            spot.next = rinzu.number.bitAnd(color * 254 / 256, 0xff00ff);
+            i = i + 1;
+        }
+        for spot in ink {
+            spot.value = spot.next;
+        }
+    }
+
+    fn draw(self: Fluid, pixels: ui.PixelBuffer) throws(Error) {
+        let ink = self.ink;
+        pixels.shade(
+            fn (x: Int, y: Int) -> Int {
+                let color = sample(ink, y * 180 + x);
+                let red = rinzu.int.minimum(255, color / 65536 * 2);
+                let blue = rinzu.int.minimum(255, color % 256 * 2);
+                return (8 + red * 9 / 10 + blue / 16) * 65536 + (13 + red / 3 + blue / 2)
+                    * 256 + 32 + red / 5 + blue * 2 / 3;
+            }
+        );
+    }
+
+    fn check(self: Fluid) throws(Error) {
+        for cell in self.flow {
+            if !rinzu.int.between(cell.u, -96, 96) || !rinzu.int.between(cell.v, -96, 96) {
+                throw error(1, "unbounded velocity");
+            }
+        }
+        for spot in self.ink {
+            if spot.value != rinzu.number.bitAnd(spot.value, 0xff00ff) {
+                throw error(1, "unbounded dye");
+            }
+        }
+    }
+}
+
+export Fluid;

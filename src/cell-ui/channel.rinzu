@@ -1,0 +1,175 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.timer;
+import rinzu_terminal.pty as transport;
+import "../vt/support.rinzu" as util;
+import "protocol.rinzu" as protocol;
+
+let headerSize = 12;
+
+type Record = { kind: Int, body: ByteArray };
+
+class Channel {
+    const reader: transport.Endpoint,
+    const writer: transport.Endpoint,
+    private const readWatch: Option<transport.ReadWatch>,
+    private parts: List<ByteArray>,
+    private used: Int,
+    private since: Int,
+    private header: Option<protocol.Header>,
+    ended: Bool
+
+    fn create(pipes: transport.Pipes) -> Channel {
+        let reader = transport.Endpoint.owned(pipes.readFd);
+        var watch = Option<transport.ReadWatch>.None();
+        try {
+            watch = Option<transport.ReadWatch>.Some(value: transport.ReadWatch.create(reader));
+        }
+        catch errors {}
+        return Channel(
+            reader: reader,
+            writer: transport.Endpoint.owned(pipes.writeFd),
+            readWatch: watch,
+            parts: [],
+            used: 0,
+            since: 0,
+            header: Option<protocol.Header>.None(),
+            ended: false
+        );
+    }
+
+    async fn waitForRead(self: Channel) throws(Error) {
+        if !self.ended {
+            switch self.readWatch {
+                case Option.Some(watch): {
+                    await watch.readable(20);
+                }
+                case Option.None: {
+                    await rinzu.timer.sleep(3);
+                }
+            }
+        }
+    }
+
+    private fn readPart(self: Channel, target: Int) throws(Error) -> Bool {
+        if self.used == target {
+            return true;
+        }
+        let now = rinzu.io.monotonicMillis();
+        if self.since != 0 && now - self.since >= 1500 {
+            throw error(1, "partial cell UI record timed out");
+        }
+        switch self.reader.read(util.minimum(16384, target - self.used)) {
+            case transport.Read.Data(part): {
+                self.parts = rinzu.list.append(self.parts, part);
+                self.used = self.used + rinzu.bytes.length(part);
+                if self.since == 0 {
+                    self.since = now;
+                }
+            }
+            case transport.Read.End: {
+                self.ended = true;
+            }
+            case transport.Read.Pending: {}
+        }
+        return self.used == target;
+    }
+
+    private fn take(self: Channel) -> ByteArray {
+        let chunks = self.parts;
+        self.parts = [];
+        self.used = 0;
+        switch rinzu.list.get(chunks, 0) {
+            case Option.Some(first): {
+                if rinzu.list.length(chunks) == 1 {
+                    return first;
+                }
+            }
+            case Option.None: {}
+        }
+        return rinzu.bytes.concatAll(chunks);
+    }
+
+    fn poll(self: Channel, maximum: Int) throws(Error) -> Option<Record> {
+        switch self.header {
+            case Option.Some(message): {
+                return self.readBody(message);
+            }
+            case Option.None: {
+                if !self.readPart(headerSize) {
+                    return Option<Record>.None();
+                }
+            }
+        }
+        let head = protocol.header(self.take());
+        if head.size > maximum {
+            throw error(1, "cell UI record exceeds expected size");
+        }
+        self.header = Option<protocol.Header>.Some(value: head);
+        return self.readBody(head);
+    }
+
+    private fn readBody(self: Channel, head: protocol.Header) throws(Error) -> Option<Record> {
+        // Drain an already readable 180x180 RGBA frame without rearming
+        // the run-loop watch for every 16 KiB. Yield after at most 128 KiB.
+        var reads = 0;
+        while self.used < head.size {
+            let before = self.used;
+            if self.readPart(head.size) {
+                break;
+            }
+            reads = reads + 1;
+            if self.ended || self.used == before || reads >= 8 {
+                return Option<Record>.None();
+            }
+        }
+        self.header = Option<protocol.Header>.None();
+        self.since = 0;
+        return Option<Record>.Some(value: { kind = head.kind, body = self.take() });
+    }
+
+    fn send(self: Channel, kind: Int, body: ByteArray) -> Bool {
+        let message = protocol.packet(kind, body);
+        if self.writer.write(message, 0) != rinzu.bytes.length(message) {
+            self.ended = true;
+            return false;
+        }
+        return true;
+    }
+
+    fn close(self: Channel) {
+        self.ended = true;
+        switch self.readWatch {
+            case Option.Some(watch): {
+                watch.close();
+            }
+            case Option.None: {}
+        }
+        self.reader.close();
+        self.writer.close();
+    }
+}
+
+async fn readAttach(socket: transport.Endpoint) -> Bool {
+    let started = rinzu.io.monotonicMillis();
+    var data = rinzu.bytes.from(b"");
+    while rinzu.bytes.length(data) < 5 && rinzu.io.monotonicMillis() - started < 500 {
+        switch socket.read(5 - rinzu.bytes.length(data)) {
+            case transport.Read.Data(part): {
+                data = rinzu.bytes.concat(data, part);
+            }
+            case transport.Read.End: {
+                return false;
+            }
+            case transport.Read.Pending: {
+                await rinzu.timer.sleep(4);
+            }
+        }
+    }
+    return data == rinzu.bytes.from(b"RZUI\x01");
+}
+
+export Channel;
+export Record;
+export readAttach;

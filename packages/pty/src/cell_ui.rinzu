@@ -1,0 +1,233 @@
+import rinzu.bytes;
+import rinzu.native as bridge;
+import rinzu.string;
+
+native {
+    opaque ListenerHandle;
+
+    opaque ReadWatchHandle;
+
+    opaque Completion;
+
+    record Peer {
+        pid: Int,
+        session: Int,
+        group: Int,
+        tty: Int,
+        birth: Int,
+        micros: Int
+    }
+
+    record Pipes {
+        readFd: Int,
+        writeFd: Int
+    }
+
+    fn listen() -> ListenerHandle symbol "rinzu_cell_ui_listen";
+
+    fn path(handle: ListenerHandle) -> ByteArray symbol "rinzu_cell_ui_path";
+
+    fn unlisten(handle: ListenerHandle) -> Unit symbol "rinzu_cell_ui_unlisten";
+
+    fn accept(handle: ListenerHandle) -> CInt symbol "rinzu_cell_ui_accept";
+
+    fn peer(fd: CInt, result: Peer) -> CBool symbol "rinzu_cell_ui_peer";
+
+    fn live(pid: Int, birth: Int, micros: Int, session: Int, group: Int, tty: Int)
+        -> CBool symbol "rinzu_cell_ui_peer_live";
+
+    fn handoff(fd: CInt, result: Pipes) -> CInt symbol "rinzu_cell_ui_handoff";
+
+    fn connect(path: ByteArray, length: CSize) -> CInt symbol "rinzu_cell_ui_connect";
+
+    fn receivePipes(fd: CInt, result: Pipes) -> CInt symbol "rinzu_cell_ui_receive_pipes";
+
+    fn read(fd: CInt, maximum: CInt) -> CInt symbol "rinzu_cell_ui_read";
+
+    fn bytes() -> ByteArray symbol "rinzu_cell_ui_bytes";
+
+    fn write(fd: CInt, bytes: ByteArray, length: CSize, offset: CInt) -> CInt symbol "rinzu_cell_ui_write";
+
+    fn close(fd: CInt) -> Unit symbol "rinzu_cell_ui_close";
+
+    fn uptimeNanoseconds() -> Int symbol "rinzu_cell_ui_uptime_ns";
+
+    fn listenerFd(handle: ListenerHandle) -> CInt symbol "rinzu_cell_ui_listener_fd";
+
+    fn watchRead(fd: CInt) -> ReadWatchHandle symbol "rinzu_cell_ui_watch_read";
+
+    fn beginReadWait(watch: ReadWatchHandle, millis: Int) -> Completion symbol "rinzu_cell_ui_begin_read_wait";
+
+    fn endReadWait(watch: ReadWatchHandle) -> Unit symbol "rinzu_cell_ui_end_read_wait";
+
+    fn unwatchRead(watch: ReadWatchHandle) -> Unit symbol "rinzu_cell_ui_unwatch_read";
+}
+
+enum Read {
+    Pending,
+    End,
+    Data(data: ByteArray)
+}
+
+class Endpoint {
+    const fd: Int,
+    private closed: Bool
+
+    fn owned(fd: Int) -> Endpoint {
+        return Endpoint(fd: fd, closed: false);
+    }
+
+    fn connect(socketPath: String) throws(Error) -> Endpoint {
+        let data = rinzu.string.encodeUtf8(socketPath);
+        let fd = Int(connect(data, rinzu.bytes.byteLength(data)));
+        if fd < 0 {
+            throw error(1, f"cell UI socket connection failed (errno {0 - fd})");
+        }
+        return Endpoint.owned(fd);
+    }
+
+    fn read(self: Endpoint, maximum: Int) -> Read {
+        if self.closed {
+            return Read.End();
+        }
+        let result = Int(read(CInt(self.fd), CInt(maximum)));
+        // Darwin EAGAIN and EINTR leave the stream live.
+        if result == -35 || result == -4 {
+            return Read.Pending();
+        }
+        if result <= 0 {
+            return Read.End();
+        }
+        return Read.Data(data: bytes());
+    }
+
+    fn write(self: Endpoint, data: ByteArray, offset: Int) -> Int {
+        if self.closed {
+            return -1;
+        }
+        let result = Int(write(CInt(self.fd), data, rinzu.bytes.byteLength(data), CInt(offset)));
+        if result == -35 || result == -4 {
+            return 0;
+        }
+        return result;
+    }
+
+    fn identity(self: Endpoint) -> Option<Peer> {
+        let result = Peer(pid: 0, session: 0, group: 0, tty: 0, birth: 0, micros: 0);
+        if peer(CInt(self.fd), result) {
+            return Option<Peer>.Some(value: result);
+        }
+        return Option<Peer>.None();
+    }
+
+    fn handoff(self: Endpoint) throws(Error) -> Pipes {
+        let result = Pipes(readFd: -1, writeFd: -1);
+        let status = bridge.checkStatus(Int(handoff(CInt(self.fd), result)), "cellUI.handoff");
+        return result;
+    }
+
+    fn receivePipes(self: Endpoint) throws(Error) -> Option<Pipes> {
+        let pipes = Pipes(readFd: -1, writeFd: -1);
+        let status = Int(receivePipes(CInt(self.fd), pipes));
+        if status < 0 {
+            throw error(1, f"cell UI pipe handoff failed (errno {0 - status})");
+        }
+        if status == 1 {
+            return Option<Pipes>.Some(value: pipes);
+        }
+        return Option<Pipes>.None();
+    }
+
+    fn close(self: Endpoint) {
+        if !self.closed {
+            self.closed = true;
+            close(CInt(self.fd));
+        }
+    }
+}
+
+class Listener {
+    private const handle: ListenerHandle,
+    const path: String
+
+    fn create() -> Listener {
+        let handle = listen();
+        return Listener(handle: handle, path: rinzu.string.decodeUtf8(path(handle)));
+    }
+
+    fn watch(self: Listener) -> ReadWatch {
+        return ReadWatch.fromDescriptor(Int(listenerFd(self.handle)));
+    }
+
+    fn accept(self: Listener) -> Option<Endpoint> {
+        let fd = Int(accept(self.handle));
+        if fd >= 0 {
+            return Option<Endpoint>.Some(value: Endpoint.owned(fd));
+        }
+        return Option<Endpoint>.None();
+    }
+
+    fn close(self: Listener) {
+        unlisten(self.handle);
+    }
+}
+
+class ReadWatch {
+    private const handle: ReadWatchHandle,
+    private closed: Bool,
+    private waiting: Bool
+
+    fn fromDescriptor(fd: Int) -> ReadWatch {
+        return ReadWatch(handle: watchRead(CInt(fd)), closed: false, waiting: false);
+    }
+
+    fn create(reader: Endpoint) -> ReadWatch {
+        return ReadWatch.fromDescriptor(reader.fd);
+    }
+
+    async fn readable(self: ReadWatch, millis: Int) {
+        if self.closed {
+            return;
+        }
+        if self.waiting {
+            throw error(1, "cell UI read watch is already waiting");
+        }
+        let ready = beginReadWait(self.handle, millis);
+        self.waiting = true;
+        try {
+            await bridge.completed(ready);
+        }
+        finally {
+            endReadWait(self.handle);
+            self.waiting = false;
+            if self.closed {
+                unwatchRead(self.handle);
+            }
+        }
+    }
+
+    fn close(self: ReadWatch) {
+        if !self.closed {
+            self.closed = true;
+            if self.waiting {
+                endReadWait(self.handle);
+            }
+            else {
+                unwatchRead(self.handle);
+            }
+        }
+    }
+}
+
+fn peerLive(value: Peer) -> Bool {
+    return live(value.pid, value.birth, value.micros, value.session, value.group, value.tty);
+}
+
+export Endpoint;
+export Listener;
+export Peer;
+export Pipes;
+export Read;
+export peerLive;
+export uptimeNanoseconds;
+export ReadWatch;

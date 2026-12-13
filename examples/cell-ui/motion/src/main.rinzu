@@ -1,0 +1,253 @@
+import rinzu_terminal.cell_ui as ui;
+import rinzu.io;
+import rinzu.int;
+import rinzu.list;
+import rinzu.option;
+
+let playfield = 0x122436;
+
+let chart = 0x161e32;
+
+let waveBlue = 0x58c9f5;
+
+let wavePink = 0xf98fb5;
+
+let barHeights: List<String> = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+
+type Ball = {
+    x: Int,
+    y: Int,
+    color: Int
+};
+
+type Sample = { blue: Int, pink: Int };
+
+fn bounce(position: Int, extent: Int) -> Int {
+    let limit = rinzu.int.maximum(1, extent - 1);
+    let phase = position % (limit * 2);
+    return rinzu.int.minimum(phase, limit * 2 - phase);
+}
+
+fn wave(phase: Int) -> Int {
+    let half = 128;
+    let position = phase % (half * 2);
+    let x = position % half;
+    let amplitude = 400 * x * (half - x) / (half * half);
+    if position >= half {
+        return -amplitude;
+    }
+    return amplitude;
+}
+
+fn bands(frame: ui.Canvas, row: Int, start: Int, width: Int, colorAt: fn (Int) -> Int) {
+    if width < 1 {
+        return;
+    }
+    var edge = 0;
+    var color = colorAt(0);
+    var column = 1;
+    while column < width {
+        let next = colorAt(column);
+        if next != color {
+            frame.fill(row, start + edge, column - edge, color);
+            edge = column;
+            color = next;
+        }
+        column = column + 1;
+    }
+    frame.fill(row, start + edge, width - edge, color);
+}
+
+class Motion {
+    private const started: Int,
+    private markerX: Int,
+    private markerY: Int,
+    private accepted: List<Int>
+
+    fn create() -> Motion {
+        return Motion(started: rinzu.io.monotonicMillis(), markerX: 5, markerY: 3, accepted: []);
+    }
+
+    fn sample(self: Motion, time: Int) {
+        if rinzu.list.length(self.accepted) >= 61 {
+            switch rinzu.list.remove(self.accepted, 0) {
+                case Option.Some(recent): {
+                    self.accepted = recent;
+                }
+                case Option.None: {}
+            }
+        }
+        self.accepted = rinzu.list.append(self.accepted, time);
+    }
+
+    fn input(self: Motion, value: ui.Input, columns: Int, rows: Int) -> Bool {
+        let left = columns / 2;
+        if value.kind == ui.mouseDown && value.column < left && value.row >= 2 && value.row < rows - 2 {
+            self.markerX = value.column;
+            self.markerY = value.row - 2;
+            return true;
+        }
+        if value.kind != ui.keyDown {
+            return false;
+        }
+        if value.key == 123 {
+            self.markerX = rinzu.int.maximum(0, self.markerX - 1);
+        }
+        else if value.key == 124 {
+            self.markerX = rinzu.int.minimum(left - 1, self.markerX + 1);
+        }
+        else if value.key == 125 {
+            self.markerY = rinzu.int.minimum(rows - 5, self.markerY + 1);
+        }
+        else if value.key == 126 {
+            self.markerY = rinzu.int.maximum(0, self.markerY - 1);
+        }
+        else {
+            return false;
+        }
+        return true;
+    }
+
+    private fn footer(self: Motion, frame: ui.Canvas) {
+        let count = rinzu.list.length(self.accepted);
+        var rate = " - fps (accepted)";
+        var filled = 0;
+        let label = rinzu.int.minimum(22, frame.columns);
+        let track = frame.columns - label;
+        if count > 1 {
+            let elapsed = rinzu.option.require(rinzu.list.get(self.accepted, count - 1), "index outside the scene list")
+                - rinzu.option.require(rinzu.list.get(self.accepted, 0), "index outside the scene list");
+            if elapsed > 0 {
+                let fps = ((count - 1) * 1000 + elapsed / 2) / elapsed;
+                rate = f" {fps} fps (accepted)";
+                filled = rinzu.int.minimum(track, track * fps / 60);
+            }
+        }
+        frame.ascii(frame.rows - 2, 0, label, rate, ui.bold(ui.accent, ui.toolbar));
+        frame.fill(frame.rows - 2, label, filled, 0x346d76);
+        frame.fill(frame.rows - 2, label + filled, track - filled, ui.toolbar);
+        let history = rinzu.int.minimum(track, rinzu.int.maximum(0, count - 1));
+        frame.ascii(frame.rows - 1, 0, label, " Frame intervals", ui.ink(ui.muted, ui.surface));
+        var points = "";
+        var index = count - history;
+        while index < count {
+            let delta = rinzu.option.require(rinzu.list.get(self.accepted, index), "index outside the scene list")
+                - rinzu.option.require(rinzu.list.get(self.accepted, index - 1), "index outside the scene list");
+            let level = rinzu.int.clamp(delta / 5, 0, 7);
+            let point = rinzu.option.require(rinzu.list.get(barHeights, level), "index outside the scene list");
+            points = f"{points}{point}";
+            index = index + 1;
+        }
+        frame.text(frame.rows - 1, label, track, points, false, ui.ink(waveBlue, ui.surface));
+    }
+
+    fn draw(self: Motion, frame: ui.Canvas, now: Int) {
+        frame.title(" Motion   |   Arrows or click move the marker   Esc exit");
+        if frame.columns < 12 || frame.rows < 6 {
+            frame.ascii(1, 0, frame.columns, " Enlarge the pane", ui.ink(ui.muted, ui.surface));
+            return;
+        }
+        let height = frame.rows - 4;
+        let left = frame.columns / 2;
+        let rightStart = left + 1;
+        let right = frame.columns - rightStart;
+        let time = now - self.started;
+        self.markerX = rinzu.int.clamp(self.markerX, 0, left - 1);
+        self.markerY = rinzu.int.clamp(self.markerY, 0, height - 1);
+        frame.ascii(1, 0, left, " Bounce", ui.ink(ui.accent, playfield));
+        frame.ascii(1, rightStart, right, " Waves", ui.ink(waveBlue, chart));
+        let balls: List<Ball> = [
+            {
+                x = bounce(time / 42 + left / 4, left),
+                y = bounce(time / 87 + height / 3, height),
+                color = 0xf4b36e
+            },
+            {
+                x = bounce(time / 54 + left, left),
+                y = bounce(time / 62 + height / 2, height),
+                color = 0x67d4b0
+            },
+            {
+                x = bounce(time / 64 + left / 2, left),
+                y = bounce(time / 103, height),
+                color = 0xb79cf6
+            }
+        ];
+        var samples: List<Sample> = [];
+        var x = 0;
+        while x < right {
+            samples = rinzu.list.append(
+                samples,
+                {
+                    blue = (100 + wave(x * 11 + time / 8)) * (height - 1) / 200,
+                    pink = (100 + wave(x * 7 + time / 12 + 64) * 3 / 5) * (height - 1) / 200
+                }
+            );
+            x = x + 1;
+        }
+        var row = 0;
+        while row < height {
+            let y = row;
+            bands(
+                frame,
+                y + 2,
+                0,
+                left,
+                fn (column: Int) -> Int {
+                    if y == self.markerY && rinzu.int.between(column, self.markerX - 1, self.markerX + 1) {
+                        return 0xf1f5fb;
+                    }
+                    for ball in balls {
+                        let dx = column - ball.x;
+                        let dy = y - ball.y;
+                        if dx * dx + 4 * dy * dy <= 9 {
+                            return ball.color;
+                        }
+                    }
+                    return playfield;
+                }
+            );
+            bands(
+                frame,
+                y + 2,
+                rightStart,
+                right,
+                fn (column: Int) -> Int {
+                    let sample = rinzu.option.require(rinzu.list.get(samples, column), "index outside the scene list");
+                    if sample.blue == y {
+                        return waveBlue;
+                    }
+                    if sample.pink == y {
+                        return wavePink;
+                    }
+                    if y == height / 2 {
+                        return 0x232e48;
+                    }
+                    return chart;
+                }
+            );
+            row = row + 1;
+        }
+        self.footer(frame);
+    }
+}
+
+fn scene() -> ui.Program {
+    let animation = Motion.create();
+    return {
+        animated = true,
+        draw = fn (frame: ui.Canvas) {
+            animation.draw(frame, rinzu.io.monotonicMillis());
+        },
+        input = fn (event: ui.Input, screen: ui.Viewport) -> Bool {
+            return animation.input(event, screen.columns, screen.rows);
+        },
+        accepted = fn (time: Int) {
+            animation.sample(time);
+        }
+    };
+}
+
+async fn main() {
+    await ui.launch(scene);
+}

@@ -1,0 +1,266 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.option;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.timer;
+import rinzu_terminal.cell_ui as ui;
+import rinzu_terminal.pty as pty;
+import rinzu_terminal.simulations as scenes;
+
+let viewport: ui.Viewport = {
+    generation = 1,
+    columns = 36,
+    rows = 36
+};
+
+fn expect(condition: Bool, message: String) throws(Error) {
+    if !condition {
+        throw error(1, message);
+    }
+}
+
+fn event(kind: Int, x: Int, y: Int, key: Int) -> ui.Input {
+    return {
+        kind = kind,
+        column = x,
+        row = y,
+        key = key,
+        frameId = 1,
+        modifiers = 0,
+        text = ""
+    };
+}
+
+// This sequence, not the host clock, drives the reference images. Each entry
+// runs before the corresponding 1/60 s step. The second stroke changes pigment.
+fn replay(name: String, scene: scenes.Scene, step: Int) throws(Error) {
+    if step == 6 || step == 81 {
+        let pressed = scene.input(event(ui.mouseDown, 4, 8, 0), viewport);
+        expect(pressed, "missed click");
+    }
+    let phase = step % 75;
+    if phase >= 7 && phase <= 31 && step < 110 {
+        let moved = scene.input(event(ui.mouseMove, phase - 2, 3 + phase / 2, 0), viewport);
+        expect(moved, "lost drag");
+    }
+    if phase == 32 {
+        let released = scene.input(event(ui.mouseUp, 29, 18, 0), viewport);
+    }
+    if step == 36 {
+        let more = scene.input(event(ui.keyDown, 0, 0, 126), viewport);
+        expect(more == (name == "flock"), "increase population");
+    }
+    if step == 45 {
+        let faster = scene.input(event(ui.keyDown, 0, 0, 124), viewport);
+        expect(faster == (name == "flock"), "increase speed");
+    }
+    if step == 110 {
+        let less = scene.input(event(ui.keyDown, 0, 0, 125), viewport);
+        expect(less == (name == "flock"), "decrease population");
+    }
+    if step == 120 {
+        let slower = scene.input(event(ui.keyDown, 0, 0, 123), viewport);
+        expect(slower == (name == "flock"), "decrease speed");
+    }
+}
+
+fn pauseAndResize(scene: scenes.Scene, bytes: ByteArray) throws(Error) {
+    let space = event(ui.keyDown, 0, 0, 49);
+    let stopped = scene.input(space, viewport);
+    scene.update(500);
+    scene.resize();
+    scene.paint();
+    expect(scene.paused && scene.pixels.snapshot() == bytes, "pause or resize advanced the solver");
+    let stray = scene.input(
+        event(ui.mouseMove, 4, 4, 0),
+        {
+            generation = 2,
+            columns = 18,
+            rows = 18
+        }
+    );
+    expect(!stray, "drag survived resize");
+    let resumed = scene.input(space, viewport);
+    expect(!scene.paused, "failed to resume");
+}
+
+async fn generate(name: String, directory: String) throws(Error) {
+    let scene = scenes.Scene.create(name, scenes.seed);
+    let file = await rinzu.io.openWrite(f"{directory}/{name}.rgba");
+    try {
+        var i = 0;
+        while i < 180 {
+            let start = pty.uptimeNanoseconds();
+            replay(name, scene, i);
+            scene.step();
+            let updated = pty.uptimeNanoseconds();
+            scene.paint();
+            let drawn = pty.uptimeNanoseconds();
+            let bytes = scene.pixels.snapshot();
+            let packed = pty.uptimeNanoseconds();
+            scene.check();
+            expect(rinzu.bytes.length(bytes) == 129600, "incorrect image size");
+            if i == 31 {
+                pauseAndResize(scene, bytes);
+            }
+            let first = rinzu.option.require(rinzu.bytes.slice(bytes, 0, 64800), "top rows");
+            let second = rinzu.option.require(rinzu.bytes.slice(bytes, 64800, 129600), "bottom rows");
+            let top = await rinzu.io.writeAll(file, first);
+            let bottom = await rinzu.io.writeAll(file, second);
+            expect(top + bottom == 129600, "short reference frame");
+            let a = updated - start;
+            let b = drawn - updated;
+            let c = packed - drawn;
+            let line = rinzu.stdio.writeLine(f"SCENE {name} {i} {a} {b} {c}");
+            i = i + 1;
+        }
+    }
+    finally {
+        let closed = await rinzu.io.close(file);
+    }
+}
+
+fn gradient(x: Int, y: Int) -> Int {
+    return x * 65536 + y * 256 + (x + y) % 256;
+}
+
+fn compare() throws(Error) {
+    let sample = ui.PixelBuffer.create(3, 1);
+    sample.set(0, 0, 0x123456, 0);
+    sample.set(1, 0, 0xff00ff, 128);
+    sample.pixel(2, 0, 0x55aaff);
+    sample.pixel(3, 0, 0xff0000);
+    let frozen = sample.snapshot();
+    sample.clear(0);
+    expect(
+        frozen == rinzu.bytes.from(b"\x12\x34\x56\x00\xff\x00\xff\x80\x55\xaa\xff\xff"),
+        "alpha, clipping, odd width or aliasing"
+    );
+    let buffer = ui.PixelBuffer.create(180, 180);
+    let frame = ui.Canvas.create(viewport);
+    buffer.shade(gradient);
+    let ready = buffer.snapshot();
+    expect(
+        rinzu.bytes.slice(ready, 0, 4) == Option<ByteArray>.Some(value: rinzu.bytes.from(b"\x00\x00\x00\xff"))
+            && rinzu.bytes.slice(ready, 716, 720) == Option<ByteArray>.Some(
+                value: rinzu.bytes.from(b"\xb3\x00\xb3\xff")
+            )
+            && rinzu.bytes.slice(ready, 128880, 128884) == Option<ByteArray>.Some(
+                value: rinzu.bytes.from(b"\x00\xb3\xb3\xff")
+            )
+            && rinzu.bytes.slice(ready, 129596, 129600) == Option<ByteArray>.Some(
+                value: rinzu.bytes.from(b"\xb3\xb3\x66\xff")
+            ),
+        "gradient corners or orientation"
+    );
+    var i = 0;
+    while i < 60 {
+        let start = pty.uptimeNanoseconds();
+        frame.rgba(180, 180, ready);
+        let direct = pty.uptimeNanoseconds();
+        frame.pixels(180, 180, gradient);
+        let legacy = pty.uptimeNanoseconds();
+        expect(ready == frame.imageBytes(), "callback image differs");
+        let before = pty.uptimeNanoseconds();
+        buffer.shade(gradient);
+        let shaded = pty.uptimeNanoseconds();
+        frame.image(buffer);
+        let packed = pty.uptimeNanoseconds();
+        expect(ready == frame.imageBytes(), "buffer image differs");
+        let a = direct - start;
+        let b = legacy - direct;
+        let c = shaded - before;
+        let d = packed - shaded;
+        let line = rinzu.stdio.writeLine(f"PIXEL {i} {a} {b} {c} {d}");
+        i = i + 1;
+    }
+}
+
+// Use the example's actual callbacks, observing the ID of the first submission
+// containing the second press (flock) or drag (fluid). The first click focuses.
+async fn observe(name: String, client: ui.Client, directory: String) throws(Error) {
+    let scene = scenes.Scene.create(name, scenes.seed);
+    let program = scene.program();
+    var previous = 0;
+    var presses = 0;
+    var changed = false;
+    while true {
+        switch client.pollFrame() {
+            case Option.Some(packet): {
+                switch packet.event {
+                    case ui.Event.Resized: {
+                        previous = 0;
+                    }
+                    case ui.Event.Input(input): {
+                        if input.kind == ui.keyDown && input.key == 53 {
+                            return;
+                        }
+                        if input.kind == ui.mouseDown {
+                            presses = presses + 1;
+                        }
+                        if program.input(input, client.screen)
+                            && presses == 2
+                            && (
+                                (name == "flock" && input.kind == ui.mouseDown)
+                                    || (name == "fluid" && input.kind == ui.mouseMove)
+                            ) {
+                            changed = true;
+                        }
+                    }
+                    case ui.Event.Result(accepted): {
+                        expect(accepted, "live frame rejected");
+                    }
+                    case ui.Event.Closed: {
+                        return;
+                    }
+                }
+                continue;
+            }
+            case Option.None: {}
+        }
+        if client.ready() {
+            let now = rinzu.io.monotonicMillis();
+            var delta = 0;
+            if previous > 0 {
+                delta = now - previous;
+            }
+            let frame = ui.Canvas.atTime(client.screen, now, delta);
+            program.draw(frame);
+            let id = rinzu.option.require(frame.presentId(client), "live submission failed");
+            previous = now;
+            if changed {
+                let saved = await rinzu.io.replaceText(f"{directory}/response", f"{id}");
+                changed = false;
+            }
+        }
+        else {
+            await rinzu.timer.sleep(1);
+        }
+    }
+}
+
+async fn main() {
+    try {
+        let live = rinzu.process.setting("RINZU_UI_LIVE", "");
+        if live != "" {
+            let client = ui.Client.connectPanel(ui.right, 56);
+            try {
+                await observe(live, client, rinzu.process.setting("RINZU_UI_FPS_CAPTURE_DIR", ""));
+            }
+            finally {
+                client.close();
+            }
+        }
+        else {
+            let directory = rinzu.process.setting("RINZU_UI_REPLAY_DIR", "");
+            expect(directory != "", "set RINZU_UI_REPLAY_DIR");
+            compare();
+            await generate("flock", directory);
+            await generate("fluid", directory);
+        }
+    }
+    catch [problem: Error, ...rest] {
+        panic(problem.message);
+    }
+}

@@ -1,0 +1,29 @@
+#ifndef RINZU_TERMINAL_CELL_UI_CLIENT_ABI_H
+#define RINZU_TERMINAL_CELL_UI_CLIENT_ABI_H
+
+#include "rzui.h"
+#include <CoreFoundation/CoreFoundation.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+/* The Rinzu client borrows a raw buffer and reads these macOS ABI fields. */
+_Static_assert(sizeof(rzui_session *) == sizeof(void *), "pointer slot size");
+_Static_assert(sizeof(CFArrayCallBacks) == 40, "zero callback record size");
+_Static_assert(sizeof(rzui_event) == 1076, "event buffer size");
+_Static_assert(offsetof(rzui_event, kind) == 0, "event kind");
+_Static_assert(offsetof(rzui_event, frame_id) == 4, "frame id");
+_Static_assert(offsetof(rzui_event, accepted) == 8, "frame result");
+_Static_assert(offsetof(rzui_event, viewport.generation) == 12, "generation");
+_Static_assert(offsetof(rzui_event, viewport.columns) == 16, "columns");
+_Static_assert(offsetof(rzui_event, viewport.rows) == 20, "rows");
+_Static_assert(offsetof(rzui_event, input.kind) == 28, "input kind");
+_Static_assert(offsetof(rzui_event, input.key_code) == 32, "input key code");
+_Static_assert(offsetof(rzui_event, input.modifiers) == 36, "input modifiers");
+_Static_assert(offsetof(rzui_event, input.column) == 40, "input column");
+_Static_assert(offsetof(rzui_event, input.row) == 44, "input row");
+_Static_assert(offsetof(rzui_event, input.text_bytes) == 48,
+               "input text length");
+_Static_assert(offsetof(rzui_event, input.text) == 52, "input text");
+_Static_assert(RZUI_MAX_INPUT_BYTES == 1024, "input text capacity");
+
+#endif

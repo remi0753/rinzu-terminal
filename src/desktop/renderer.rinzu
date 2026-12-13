@@ -10,6 +10,7 @@ import rinzu.stdio;
 import rinzu.string;
 import "../terminal-session/session.rinzu" as terminal;
 import "../cell-mask/mask.rinzu" as cells;
+import "../cell-ui/wire.rinzu" as wire;
 import "../vt/support.rinzu" as util;
 import "../vt/vt.rinzu" as vt;
 import "shaping.rinzu" as shaping;
@@ -180,6 +181,7 @@ class Renderer {
     private buildingRows: List<damage.RowPaint>,
     private preparedKey: String,
     private preparedFirstRow: Int,
+    private panelImage: wire.Image,
     private imageIdentity: Int,
     private paintedBell: Bool,
     prepared: Int,
@@ -275,6 +277,7 @@ class Renderer {
                         buildingRows: [],
                         preparedKey: "",
                         preparedFirstRow: 0,
+                        panelImage: wire.Image.None(),
                         imageIdentity: 0,
                         paintedBell: false,
                         prepared: 0,
@@ -633,6 +636,17 @@ class Renderer {
         }
     }
 
+    fn updatePanel(self: Renderer, frame: terminal.Frame, image: wire.Image) throws(Error) {
+        // Direct images have no retained cell texture. Invalidate the plan
+        // on either transition, even if an intermediate draw is coalesced.
+        if (self.panelImage == wire.Image.None()) != (image == wire.Image.None()) {
+            self.imageIdentity = 0;
+            self.preparedKey = "";
+        }
+        let contentChanged = self.update(frame);
+        self.panelImage = image;
+    }
+
     fn update(self: Renderer, frame: terminal.Frame) throws(Error) -> Bool {
         return self.updateWithBase(frame, Option<terminal.Frame>.None());
     }
@@ -904,6 +918,23 @@ class Renderer {
         scheduler: admission.Scheduler,
         renderTexture: canvas.TextureRenderer
     ) throws(Error) -> canvas.PackedCanvas {
+        return self.makeCanvas(scope, frame, scheduler, renderTexture, false);
+    }
+
+    fn panelCanvas(self: Renderer, scope: macos.UiScope, frame: macos.Rect, scheduler: admission.Scheduler) throws(
+        Error
+    ) -> canvas.PackedCanvas {
+        return self.makeCanvas(scope, frame, scheduler, canvas.renderTexture, true);
+    }
+
+    private fn makeCanvas(
+        self: Renderer,
+        scope: macos.UiScope,
+        frame: macos.Rect,
+        scheduler: admission.Scheduler,
+        renderTexture: canvas.TextureRenderer,
+        pacedByClient: Bool
+    ) throws(Error) -> canvas.PackedCanvas {
         switch self.surface {
             case Option.Some(existing): {
                 throw error(1, "renderer already owns a canvas");
@@ -919,7 +950,8 @@ class Renderer {
                     self.device,
                     frame,
                     scheduler,
-                    renderTexture
+                    renderTexture,
+                    pacedByClient
                 )
             );
         }
@@ -950,6 +982,7 @@ class Renderer {
                 self.drawingFrame = Option<DrawnFrame>.None();
                 switch self.state.frame() {
                     case Option.Some(frame): {
+                        output.beginFrame(frame.revision);
                         self.drawingFrame = Option<DrawnFrame>.Some(
                             value: {
                                 frame = frame,
@@ -1612,6 +1645,22 @@ class Renderer {
                 return false;
             }
             case Option.Some(source): {
+                switch self.panelImage {
+                    case wire.Image.Rgba(width, height, pixels): {
+                        let grid = self.resources.grid;
+                        let x = grid.x(0, info.scale);
+                        let y = grid.y(0, info.scale);
+                        let area: geometry.Pixels = {
+                            x = x,
+                            y = y,
+                            width = grid.x(source.columns, info.scale) - x,
+                            height = grid.y(rinzu.list.length(source.rows), info.scale) - y
+                        };
+                        batch.rgbaImage(width, height, pixels, area, source.background);
+                        return true;
+                    }
+                    case wire.Image.None: {}
+                }
                 self.resources.cache.begin(info.scale);
                 let preedit = self.preeditState.plan(source);
                 var frame = source;
@@ -1761,6 +1810,7 @@ class Renderer {
         self.closed = true;
         self.presentationClock.close();
         self.state.close();
+        self.panelImage = wire.Image.None();
         self.drawingFrame = Option<DrawnFrame>.None();
         self.presentedFrame = Option<DrawnFrame>.None();
         self.searchState.close();

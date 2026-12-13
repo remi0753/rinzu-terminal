@@ -1,4 +1,32 @@
 native {
+    record CellPresentation {
+        drawables: Int,
+        presented: Int,
+        dropped: Int,
+        pending: Int,
+        width: Int,
+        height: Int,
+        displayHz: Int
+    }
+
+    record CellDrawable {
+        begin: Int,
+        acquired: Int,
+        shown: Int
+    }
+
+    fn startCellPresentation() -> Int symbol "rinzu_terminal_test_cell_presentation_start";
+
+    fn resetCellPresentation() -> Int symbol "rinzu_terminal_test_cell_presentation_reset";
+
+    fn stopCellPresentation() -> Int symbol "rinzu_terminal_test_cell_presentation_stop";
+
+    fn readCellPresentation(output: CellPresentation) -> Unit symbol "rinzu_terminal_test_cell_presentation";
+
+    fn cellPresentationTime(index: Int) -> Float symbol "rinzu_terminal_test_cell_presentation_time";
+
+    fn readCellDrawable(index: Int, output: CellDrawable) -> Unit symbol "rinzu_terminal_test_cell_drawable";
+
     fn workspace(operation: Int, value: Int, modifiers: Int, text: ByteArray, length: CSize)
         -> Int symbol "rinzu_terminal_test_workspace";
 
@@ -18,6 +46,8 @@ native {
         baseLength: CSize,
         repeat: Int
     ) -> Int symbol "rinzu_terminal_test_keyboard";
+
+    fn panelPointerAt(kind: Int, x: Float, y: Float, uptimeNs: Int) -> Int symbol "rinzu_terminal_test_panel_pointer";
 
     fn pointer(
         kind: Int,
@@ -66,6 +96,30 @@ native {
     fn accessibility(mode: Int) -> Int symbol "rinzu_terminal_test_accessibility";
 }
 
+fn cellPresentation() -> CellPresentation {
+    let snapshot = CellPresentation(
+        drawables: 0,
+        presented: 0,
+        dropped: 0,
+        pending: 0,
+        width: 0,
+        height: 0,
+        displayHz: 0
+    );
+    readCellPresentation(snapshot);
+    return snapshot;
+}
+
+fn panelPointer(kind: Int, x: Float, y: Float) -> Int {
+    return panelPointerAt(kind, x, y, 0);
+}
+
+fn cellDrawable(index: Int) -> CellDrawable {
+    let sample = CellDrawable(begin: 0, acquired: 0, shown: 0);
+    readCellDrawable(index, sample);
+    return sample;
+}
+
 export injectKey;
 export focused;
 export closeWindow;
@@ -81,6 +135,16 @@ export accessibility;
 export interaction;
 export transferFocus;
 export keyboard;
+export panelPointer;
+export panelPointerAt;
 export pointer;
 export quitProposal;
 export workspace;
+export CellPresentation;
+export CellDrawable;
+export startCellPresentation;
+export resetCellPresentation;
+export stopCellPresentation;
+export cellPresentation;
+export cellPresentationTime;
+export cellDrawable;

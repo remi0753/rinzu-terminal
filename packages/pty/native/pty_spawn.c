@@ -13,6 +13,10 @@
 static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
 _Atomic int64_t rz_pty_descriptors;
 
+void rz_pty_lock_descriptors(void) { pthread_mutex_lock(&spawn_lock); }
+
+void rz_pty_unlock_descriptors(void) { pthread_mutex_unlock(&spawn_lock); }
+
 void rz_pty_close_fd(int *fd) {
   if (*fd < 0)
     return;

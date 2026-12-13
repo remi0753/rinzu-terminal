@@ -4,7 +4,7 @@ import rinzu.string;
 import "rendition.rinzu" as rendition;
 import "state.rinzu" as model;
 import "support.rinzu" as util;
-import "unicode.rinzu" as unicode;
+import rinzu.unicode as unicode;
 
 fn find(data: ByteArray, set: ByteArray, start: Int) -> Int {
     switch rinzu.bytes.findAny(data, set, start) {
@@ -223,32 +223,17 @@ fn unsafe(scalar: Int, uri: Bool) -> Bool {
 }
 
 fn safe(data: ByteArray, uri: Bool) -> Bool {
-    let decoder = unicode.Decoder.create();
+    let decoder = unicode.Utf8Decoder.create();
     let size = rinzu.bytes.length(data);
     var index = 0;
-    var start = 0;
     while index < size {
-        let byte = util.byte(data, index);
-        if decoder.pending != 0 && !util.between(byte, 0x80, 0xbf) {
-            return false;
-        }
-        if decoder.pending == 0 {
-            start = index;
-        }
-        let scalar = decoder.add(byte);
-        if scalar >= 0
-            && (
-                unsafe(scalar, uri)
-                    || (
-                        scalar == unicode.replacement
-                            && util.bytes(data, start, index + 1) != rinzu.bytes.from(b"\xef\xbf\xbd")
-                    )
-            ) {
+        let scalar = decoder.add(util.byte(data, index));
+        if scalar == unicode.invalid || scalar == unicode.interrupted || (scalar >= 0 && unsafe(scalar, uri)) {
             return false;
         }
         index = index + 1;
     }
-    return decoder.pending == 0;
+    return !decoder.isPending();
 }
 
 fn title(state: model.State, command: Int, data: ByteArray) -> Bool {

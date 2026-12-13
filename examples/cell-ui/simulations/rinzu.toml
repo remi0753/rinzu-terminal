@@ -1,0 +1,8 @@
+[package]
+name = "rinzu_terminal.simulations"
+language = "0.5"
+kind = "sdk"
+entry = "src/scenes.rinzu"
+
+[dependencies]
+"rinzu_terminal.cell_ui" = { path = "../../../packages/cell-ui" }

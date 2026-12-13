@@ -1,0 +1,301 @@
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu_terminal.pty as pty;
+import "../cell-ui/protocol.rinzu" as protocol;
+import "../cell-ui/trace.rinzu" as telemetry;
+import "../frame-scheduler/scheduler.rinzu" as admission;
+import "../vt/support.rinzu" as util;
+import "../vt/vt.rinzu" as vt;
+import "font-configuration.rinzu" as font;
+import "geometry.rinzu" as geometry;
+import "packed-canvas.rinzu" as canvas;
+import "pointer.rinzu" as pointer;
+import "renderer.rinzu" as painting;
+
+type InputTarget = {
+    frame: Int,
+    column: Int,
+    row: Int
+};
+
+let attachSettleMillis = 50;
+
+let lastRetryMillis = 200;
+
+/// The cell plane is an owned surface behind the embedded PTY surface.
+class Panel {
+    const scope: macos.UiScope,
+    const output: canvas.PackedCanvas,
+    private const renderer: painting.Renderer,
+    private previous: List<vt.PaintRow>,
+    private generation: Int,
+    private firstRevision: Int,
+    private latestRevision: Int,
+    private const submissions: protocol.Submissions,
+    private pendingBounds: Option<macos.Rect>,
+    private retryMillis: Int,
+    private replayAt: Int
+
+    fn create(
+        scope: macos.UiScope,
+        device: macos.Device,
+        scheduler: admission.Scheduler,
+        bounds: macos.Rect,
+        configuration: font.FontConfiguration,
+        grid: geometry.Grid,
+        recorder: Option<telemetry.Recorder>
+    ) throws(Error) -> Panel {
+        let renderer = painting.Renderer.withPadding(
+            scope.session,
+            device,
+            configuration,
+            grid.inset,
+            grid.verticalInset
+        );
+        var adopted = false;
+        try {
+            let output = renderer.panelCanvas(scope, bounds, scheduler);
+            output.recorder = recorder;
+            let hides = output.view.setHidden(true);
+            let label = output.view.setAccessibility("Command UI", "", "cell-ui");
+            let result = Panel(
+                scope: scope,
+                output: output,
+                renderer: renderer,
+                previous: [],
+                generation: 0,
+                firstRevision: 0,
+                latestRevision: 0,
+                submissions: protocol.Submissions.create(),
+                pendingBounds: Option<macos.Rect>.None(),
+                retryMillis: 0,
+                replayAt: 0
+            );
+            adopted = true;
+            return result;
+        }
+        finally {
+            if !adopted {
+                renderer.close();
+            }
+        }
+    }
+
+    fn update(
+        self: Panel,
+        data: protocol.Decoded,
+        screen: protocol.Viewport,
+        frameId: Int,
+        foreground: Int,
+        background: Int
+    ) throws(Error) {
+        var rows: List<vt.PaintRow> = [];
+        var index = 0;
+        if self.generation != screen.generation {
+            self.previous = [];
+        }
+        for cells in data.rows {
+            var row = vt.PaintRow(id: index + 1, offset: 0, revision: frameId, cells: cells);
+            switch rinzu.list.get(self.previous, index) {
+                case Option.Some(old): {
+                    if old.cells == cells {
+                        row = old;
+                    }
+                }
+                case Option.None: {}
+            }
+            rows = rinzu.list.append(rows, row);
+            index = index + 1;
+        }
+        switch data.image {
+            case protocol.Image.Rgba(width, height, pixels): {
+                self.output.directImage = true;
+                // Hit-test rows describe geometry only. They cannot be a base
+                // for a subsequent (possibly entirely empty) cell frame.
+                self.previous = [];
+                while index < screen.rows {
+                    rows = rinzu.list.append(rows, vt.PaintRow(id: index + 1, offset: 0, revision: frameId, cells: []));
+                    index = index + 1;
+                }
+            }
+            case protocol.Image.None: {
+                self.output.directImage = false;
+                self.previous = rows;
+            }
+        }
+        let frame = vt.Frame(
+            generation: screen.generation,
+            revision: frameId,
+            columns: screen.columns,
+            firstRow: 0,
+            rows: rows,
+            background: background,
+            foreground: foreground,
+            synchronized: false,
+            bell: 0,
+            cursor: {
+                row = 0,
+                column = 0,
+                columns = 1,
+                shape = 0,
+                visible = false,
+                onscreen = false,
+                blink = false,
+                color = foreground
+            }
+        );
+        self.renderer.updatePanel(frame, data.image);
+        if self.generation != screen.generation {
+            self.generation = screen.generation;
+            self.firstRevision = frameId;
+        }
+        self.submissions.accept(screen.generation, frameId);
+        self.latestRevision = frameId;
+        self.retryMillis = attachSettleMillis;
+        self.replayAt = rinzu.io.monotonicMillis() + self.retryMillis;
+        telemetry.mark(self.output.recorder, frameId, "published");
+        // Identical pixels can name different items. Keep the retained texture,
+        // but give every submission a drawable tagged with its own frame ID.
+        let dirty = self.output.invalidate();
+    }
+
+    private fn displayed(self: Panel) -> Int {
+        let now = Float(pty.uptimeNanoseconds()) / 1000000000.0;
+        return self.output.view.presentedTag(now);
+    }
+
+    fn canAccept(self: Panel, generation: Int) -> Bool {
+        if self.submissions.full(generation) {
+            self.submissions.retireBefore(self.displayed());
+        }
+        return !self.submissions.full(generation);
+    }
+
+    fn awaitingPresentation(self: Panel) -> Bool {
+        if self.latestRevision == 0 {
+            return false;
+        }
+        switch self.renderer.lastPresented() {
+            case Option.Some(drawn): {
+                if drawn.frame.revision >= self.latestRevision {
+                    return false;
+                }
+            }
+            case Option.None: {}
+        }
+        let clock = self.output.clock.statistics();
+        return clock.visible;
+    }
+
+    fn place(self: Panel, bounds: macos.Rect) throws(Error) {
+        // AppKit cannot move a view while its Metal surface is leased.
+        // Hold off the next draw and coalesce splits and resizes until release.
+        switch self.pendingBounds {
+            case Option.Some(previous): {}
+            case Option.None: {
+                self.output.hold();
+            }
+        }
+        self.pendingBounds = Option<macos.Rect>.Some(value: bounds);
+    }
+
+    fn inputTarget(self: Panel, event: macos.UiEvent, generation: Int) -> Option<InputTarget> {
+        let pointerEvent = event.kind == macos.eventMouseDown
+            || event.kind == macos.eventMouseUp
+            || event.kind == macos.eventMouseMoved;
+        switch self.renderer.lastPresented() {
+            case Option.Some(presented): {
+                if presented.frame.generation != generation {
+                    return Option<InputTarget>.None();
+                }
+                if pointerEvent {
+                    // Geometry is constant within a viewport. Its frame IDs increase
+                    // even across resizes. Never retarget old events to newer pixels.
+                    let shown = self.output.view.presentedTag(event.pointerUptime());
+                    if self.generation != generation || shown < self.firstRevision || shown == 0 {
+                        return Option<InputTarget>.None();
+                    }
+                    // Raw AppKit view events use a bottom-left origin.
+                    let y = event.height - event.y;
+                    let hit = pointer.hit(presented.frame, presented.grid, event.x, y, event.scale);
+                    if !hit.inside {
+                        return Option<InputTarget>.None();
+                    }
+                    return Option<InputTarget>.Some(
+                        value: {
+                            frame = shown,
+                            column = hit.column,
+                            row = hit.row
+                        }
+                    );
+                }
+                return Option<InputTarget>.Some(
+                    value: {
+                        frame = presented.frame.revision,
+                        column = 0,
+                        row = 0
+                    }
+                );
+            }
+            case Option.None: {}
+        }
+        return Option<InputTarget>.None();
+    }
+
+    fn hide(self: Panel, hidden: Bool) {
+        if self.output.view.isHidden() != hidden {
+            let visibility = self.output.view.setHidden(hidden);
+            if !hidden {
+                let dirty = self.output.invalidate();
+            }
+        }
+    }
+
+    /// A window transition can retire multiple successive drawables. Each
+    /// submission postpones retries so only the last static frame is replayed.
+    fn settleAttachment(self: Panel) throws(Error) {
+        switch self.pendingBounds {
+            case Option.Some(bounds): {
+                if self.output.drawing {
+                    return;
+                }
+                self.pendingBounds = Option<macos.Rect>.None();
+                try {
+                    let placed = self.output.view.setFrame(bounds);
+                }
+                finally {
+                    self.output.release();
+                }
+            }
+            case Option.None: {}
+        }
+        if self.replayAt == 0 || self.output.view.isHidden() || rinzu.io.monotonicMillis() < self.replayAt {
+            return;
+        }
+        if self.output.drawing || self.awaitingPresentation() {
+            return;
+        }
+        self.replayAt = 0;
+        if self.displayed() < self.latestRevision {
+            let dirty = self.output.invalidate();
+            if self.retryMillis < lastRetryMillis {
+                self.retryMillis = self.retryMillis * 2;
+                self.replayAt = rinzu.io.monotonicMillis() + self.retryMillis;
+            }
+        }
+    }
+
+    async fn close(self: Panel) throws(Error) {
+        self.output.stop();
+        try {
+            let settled = await self.scope.close();
+        }
+        finally {
+            self.renderer.close();
+        }
+    }
+}
+
+export Panel;
+export InputTarget;

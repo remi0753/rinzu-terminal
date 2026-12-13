@@ -1,0 +1,68 @@
+import rinzu_terminal.cell_ui as ui;
+import rinzu.int;
+
+fn wave(phase: Int) -> Int {
+    let x = phase % 128;
+    return x * (128 - x) / 32;
+}
+
+class Water {
+    x: Int,
+    y: Int,
+    dragging: Bool
+
+    fn draw(self: Water, frame: ui.Canvas) {
+        let t = frame.timeMillis / 23 % 128;
+        let cx = self.x;
+        let cy = self.y;
+        frame.pixels(
+            48,
+            96,
+            fn (x: Int, y: Int) -> Int {
+                let dx = x - cx;
+                let dy = y - cy;
+                let distance = dx * dx + dy * dy;
+                let ring = wave(128 - t + distance / 5);
+                let flow = wave(3 * x + 2 * y + t);
+                let shine = rinzu.int.maximum(0, ring + flow - 204);
+                let red = 6 + shine * 4;
+                let green = 25 + ring + shine;
+                let blue = 57 + flow + shine;
+                return red * 65536 + green * 256 + blue;
+            }
+        );
+    }
+
+    fn input(self: Water, event: ui.Input, viewport: ui.Viewport) -> Bool {
+        if event.kind == ui.mouseDown {
+            self.dragging = true;
+        }
+        if event.kind == ui.mouseUp || event.kind == ui.mouseCancel {
+            self.dragging = false;
+        }
+        if event.kind == ui.mouseDown || (event.kind == ui.mouseMove && self.dragging) {
+            self.x = (2 * event.column + 1) * 24 / viewport.columns;
+            self.y = (2 * event.row + 1) * 48 / viewport.rows;
+            return true;
+        }
+        return false;
+    }
+}
+
+fn scene() -> ui.Program {
+    let water = Water(x: 24, y: 48, dragging: false);
+    return {
+        animated = true,
+        draw = fn (frame: ui.Canvas) {
+            water.draw(frame);
+        },
+        input = fn (event: ui.Input, viewport: ui.Viewport) -> Bool {
+            return water.input(event, viewport);
+        },
+        accepted = fn (time: Int) {}
+    };
+}
+
+async fn main() {
+    await ui.launchPanel(ui.right, 32, scene);
+}

@@ -1,0 +1,103 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.number;
+import rinzu.option;
+
+fn imageSize(width: Int, height: Int) throws(Error) {
+    if width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 262140 {
+        throw error(1, "image exceeds the panel frame budget");
+    }
+}
+
+fn packed(rgb: Int, alpha: Int) throws(Error) -> Int {
+    if rgb < 0 || rgb > 0xffffff || alpha < 0 || alpha > 255 {
+        throw error(1, "expected RGB and straight alpha");
+    }
+    return alpha * 16777216 + rgb / 65536 + rgb % 65536 / 256 * 256 + (rgb % 256) * 65536;
+}
+
+fn trim(data: ByteArray, count: Int) throws(Error) -> ByteArray {
+    if count % 2 == 0 {
+        return data;
+    }
+    return rinzu.option.require(rinzu.bytes.slice(data, 0, count * 4), "invalid pixel byte length");
+}
+
+// Mutate the two half words in place. No persistent List.set or byte-array
+// concatenation per pixel. Only a frozen ByteArray crosses the client boundary.
+class Pair {
+    low: Int,
+    high: Int
+}
+
+class PixelBuffer {
+    const width: Int,
+    const height: Int,
+    private const pairs: List<Pair>
+
+    fn create(width: Int, height: Int) throws(Error) -> PixelBuffer {
+        imageSize(width, height);
+        var pairs: List<Pair> = [];
+        var remaining = (width * height + 1) / 2;
+        while remaining > 0 {
+            pairs = rinzu.list.append(pairs, Pair(low: 0, high: 0));
+            remaining = remaining - 1;
+        }
+        return PixelBuffer(width: width, height: height, pairs: pairs);
+    }
+
+    fn clear(self: PixelBuffer, rgb: Int) throws(Error) {
+        let color = packed(rgb, 255);
+        for pair in self.pairs {
+            pair.low = color;
+            pair.high = color;
+        }
+    }
+
+    fn set(self: PixelBuffer, x: Int, y: Int, rgb: Int, alpha: Int) throws(Error) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return;
+        }
+        let offset = y * self.width + x;
+        let pair = rinzu.option.require(rinzu.list.get(self.pairs, offset / 2), "pixel outside buffer");
+        if offset % 2 == 0 {
+            pair.low = packed(rgb, alpha);
+        }
+        else {
+            pair.high = packed(rgb, alpha);
+        }
+    }
+
+    fn pixel(self: PixelBuffer, x: Int, y: Int, rgb: Int) throws(Error) {
+        self.set(x, y, rgb, 255);
+    }
+
+    fn shade(self: PixelBuffer, colorAt: fn (Int, Int) -> Int) throws(Error) {
+        let width = self.width;
+        let size = width * self.height;
+        var i = 0;
+        for pair in self.pairs {
+            pair.low = packed(colorAt(i % width, i / width), 255);
+            i = i + 1;
+            if i < size {
+                pair.high = packed(colorAt(i % width, i / width), 255);
+                i = i + 1;
+            }
+        }
+    }
+
+    fn snapshot(self: PixelBuffer) throws(Error) -> ByteArray {
+        let words = rinzu.list.map(
+            self.pairs,
+            fn (pair: Pair) -> Int {
+                return rinzu.number.bitOr(pair.low, rinzu.number.shiftLeft(pair.high, 32));
+            }
+        );
+        return trim(rinzu.bytes.packInt64LE(words), self.width * self.height);
+    }
+}
+
+export imageSize;
+export packed;
+export trim;
+export PixelBuffer;

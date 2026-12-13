@@ -6,7 +6,7 @@ import "frame.rinzu" as painting;
 import "state.rinzu" as model;
 import "strings.rinzu" as strings;
 import "support.rinzu" as util;
-import "unicode.rinzu" as unicode;
+import rinzu.unicode as unicode;
 import "vt_parser_table.rinzu" as table;
 
 let ground = 0;
@@ -51,7 +51,7 @@ class Parser {
     private const onEntry: ByteArray,
     private const onExit: ByteArray,
     private const printableAscii: ByteArray,
-    private const utf8: unicode.Decoder,
+    private const utf8: unicode.Utf8Decoder,
     private const header: model.Header,
     private dcs: model.Header,
     private state: Int,
@@ -83,7 +83,7 @@ class Parser {
             onEntry: table.onEntry(),
             onExit: table.onExit(),
             printableAscii: util.printableAscii(),
-            utf8: unicode.Decoder.create(),
+            utf8: unicode.Utf8Decoder.create(),
             header: model.Header.create(),
             dcs: model.Header.create(),
             state: ground,
@@ -299,6 +299,9 @@ class Parser {
         if scalar >= 0 {
             self.sink.print(scalar);
         }
+        else if scalar != unicode.needMore {
+            self.sink.print(unicode.replacement);
+        }
     }
 
     private fn transition(self: Parser, byte: Int, action: Int) {
@@ -414,7 +417,7 @@ class Parser {
         while index < length {
             let byte = util.byte(data, index);
             index = index + 1;
-            if self.state == ground && self.utf8.pending == 0 && util.between(byte, 32, 126) {
+            if self.state == ground && !self.utf8.isPending() && util.between(byte, 32, 126) {
                 if length - index >= 7 {
                     let screen = self.sink.screen();
                     if screen.acceptsAsciiRun() {
@@ -443,12 +446,12 @@ class Parser {
                 self.sink.print(byte);
                 continue;
             }
-            if self.utf8.pending != 0 {
-                if util.between(byte, 0x80, 0xbf) {
+            if self.utf8.isPending() {
+                if unicode.isContinuation(byte) {
                     self.utf8Byte(byte);
                     continue;
                 }
-                self.utf8.pending = 0;
+                self.utf8.reset();
                 self.sink.print(unicode.replacement);
             }
             if self.putStringUtf8(byte) {
@@ -484,8 +487,8 @@ class Parser {
     }
 
     fn finish(self: Parser) {
-        if self.utf8.pending != 0 {
-            self.utf8.pending = 0;
+        if self.utf8.isPending() {
+            self.utf8.reset();
             self.sink.print(unicode.replacement);
         }
         if self.state != ground || self.stringEscape {

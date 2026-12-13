@@ -17,6 +17,8 @@ import "../text-input/input.rinzu" as textInput;
 import "input.rinzu" as keyboard;
 import "renderer.rinzu" as painting;
 import "geometry.rinzu" as geometry;
+import "dock.rinzu" as dock;
+import "../cell-ui/wire.rinzu" as wire;
 import "font-configuration.rinzu" as configuration;
 import "native-input.rinzu" as nativeInput;
 import "text-document.rinzu" as document;
@@ -119,6 +121,8 @@ class Pane {
     private const integrated: Bool,
     private selected: Bool,
     private suppressed: Bool,
+    private cellView: Option<macos.View>,
+    private reservation: wire.Placement,
     private layoutTarget: macos.Rect,
     private layoutApplied: macos.Rect,
     private layoutScheduled: Bool,
@@ -136,11 +140,32 @@ class Pane {
         await self.applyLayout();
     }
 
+    fn panelLayout(self: Pane, spec: wire.Placement) -> dock.Split {
+        return dock.split(self.layoutTarget, self.grid(), spec);
+    }
+
+    private fn hostBounds(self: Pane) -> macos.Rect {
+        switch self.reservation {
+            case wire.Placement.Full: {
+                return self.layoutTarget;
+            }
+            case wire.Placement.Panel(spec): {
+                let split = self.panelLayout(self.reservation);
+                return split.host;
+            }
+        }
+    }
+
+    fn reservePanel(self: Pane, spec: wire.Placement) {
+        self.reservation = spec;
+        self.place(self.layoutTarget);
+    }
+
     /// A burst of native resize or divider events retains only its newest rectangle.
     fn place(self: Pane, rect: macos.Rect) {
         if self.closing
             || !validPaneRect(rect)
-            || (sameRect(rect, self.layoutTarget) && sameRect(rect, self.output.view.frame())) {
+            || (sameRect(rect, self.layoutTarget) && sameRect(self.hostBounds(), self.output.view.frame())) {
             return;
         }
         self.layoutTarget = rect;
@@ -166,7 +191,7 @@ class Pane {
         if self.closing || self.scope.isStopping() || !validPaneRect(self.layoutTarget) {
             return;
         }
-        let changingFrame = !sameRect(self.output.view.frame(), self.layoutTarget);
+        let changingFrame = !sameRect(self.output.view.frame(), self.hostBounds());
         if changingFrame {
             self.output.hold();
         }
@@ -177,7 +202,7 @@ class Pane {
             if self.closing || self.scope.isStopping() {
                 return;
             }
-            let rect = self.layoutTarget;
+            let rect = self.hostBounds();
             let moved = !sameRect(self.output.view.frame(), rect);
             let changed = !sameRect(self.layoutApplied, rect) || moved;
             if moved {
@@ -213,10 +238,55 @@ class Pane {
         self.selected = selected;
         if self.suppressed != hidden {
             self.suppressed = hidden;
-            let surface = self.output.view.setHidden(hidden);
-            let caption = self.status.view.setHidden(hidden || self.statusText == "");
+            self.applyVisibility();
         }
         self.schedulePresentation();
+    }
+
+    private fn applyVisibility(self: Pane) {
+        var hidden = self.suppressed;
+        switch self.cellView {
+            case Option.Some(view): {
+                hidden = true;
+            }
+            case Option.None: {}
+        }
+        let surface = self.output.view.setHidden(hidden);
+        let caption = self.status.view.setHidden(hidden || self.statusText == "");
+    }
+
+    fn cellMode(self: Pane, view: Option<macos.View>) {
+        if !self.closing {
+            self.cellView = view;
+            self.applyVisibility();
+            self.schedulePresentation();
+            if self.selected && !self.suppressed {
+                self.focusView();
+            }
+        }
+    }
+
+    fn focusView(self: Pane) {
+        switch self.cellView {
+            case Option.Some(view): {
+                let focused = view.focus();
+            }
+            case Option.None: {
+                let focused = self.output.view.focus();
+            }
+        }
+    }
+
+    fn paneBounds(self: Pane) -> macos.Rect {
+        return self.layoutTarget;
+    }
+
+    fn paneSelected(self: Pane) -> Bool {
+        return self.selected;
+    }
+
+    fn paneSuppressed(self: Pane) -> Bool {
+        return self.suppressed;
     }
 
     fn schedulePresentation(self: Pane) {
@@ -1272,8 +1342,8 @@ class Pane {
     private fn message(self: Pane, value: String) {
         if value != self.statusText {
             let changed = self.status.setText(value);
-            let visibility = self.status.view.setHidden(self.suppressed || value == "");
             self.statusText = value;
+            self.applyVisibility();
         }
     }
 
@@ -2606,6 +2676,8 @@ class Pane {
                         integrated: options.integrated,
                         selected: !options.integrated,
                         suppressed: false,
+                        cellView: Option<macos.View>.None(),
+                        reservation: wire.Placement.Full(),
                         layoutTarget: frame,
                         layoutApplied: frame,
                         layoutScheduled: false,

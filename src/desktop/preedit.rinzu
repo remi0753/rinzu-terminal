@@ -3,7 +3,7 @@ import rinzu.bytes;
 import rinzu.list;
 import rinzu.string;
 import "../vt/vt.rinzu" as vt;
-import "../vt/unicode.rinzu" as unicode;
+import rinzu.unicode as unicode;
 import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 
@@ -45,20 +45,21 @@ fn display(tables: unicode.Tables, scalars: List<Int>, start: Int, end: Int) -> 
         }
         visible = rinzu.list.append(visible, shown);
     }
-    let cluster = unicode.measure(tables, visible);
-    if cluster.width == 0 {
+    let text = unicode.fromScalars(visible);
+    let width = unicode.columns(tables, visible);
+    if width == 0 {
         return {
-            text = f"◌{cluster.text}",
+            text = f"◌{text}",
             start = start,
             end = end,
             columns = 1
         };
     }
     return {
-        text = cluster.text,
+        text = text,
         start = start,
         end = end,
-        columns = cluster.width
+        columns = width
     };
 }
 
@@ -83,7 +84,7 @@ class PreeditText {
         }
         let tables = unicode.Tables.create();
         let breaker = unicode.Breaker.create();
-        let decoder = unicode.Decoder.create();
+        let decoder = unicode.Utf8Decoder.create();
         var clusters: List<PreeditCluster> = [];
         var scalars: List<Int> = [];
         var offset = 0;

@@ -153,7 +153,7 @@ class Tab {
         return self.bounds();
     }
 
-    fn fit(self: Tab) {
+    fn fit(self: Tab) throws(Error) {
         if self.closing || self.tree.root == 0 {
             return;
         }
@@ -169,7 +169,8 @@ class Tab {
             if item.leaf {
                 let pane = self.terminal(item.id);
                 let focused = item.id == self.focused;
-                let hidden = self.zoomed && !focused;
+                // An unfocused split is still visible. A background tab is not.
+                let hidden = !self.selected || (self.zoomed && !focused);
                 pane.selectForPresentation(self.selected && focused, hidden);
                 if !hidden && self.selected {
                     var rect = item.bounds;
@@ -202,14 +203,14 @@ class Tab {
         let applied = self.window.setMinimumContentSize(width, height);
     }
 
-    fn focus(self: Tab, id: Int, nativeState: Bool) {
+    fn focus(self: Tab, id: Int, nativeState: Bool) throws(Error) {
         let pane = self.terminal(id);
         if self.focused != id {
             self.focused = id;
             self.fit();
         }
         if nativeState && self.selected {
-            let focused = pane.output.view.focus();
+            pane.focusView();
         }
         self.projectTitle();
     }

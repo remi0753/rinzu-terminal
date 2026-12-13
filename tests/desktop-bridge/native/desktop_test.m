@@ -316,7 +316,11 @@ int64_t rinzu_terminal_test_key(int64_t code, int64_t modifiers,
                                 int64_t repeat) {
   @autoreleasepool {
     NSWindow *window = test_window();
-    if (!window || !rinzu_terminal_test_focused() || code < 0 ||
+    NSResponder *responder = window.firstResponder;
+    BOOL panel = [responder isKindOfClass:NSView.class] &&
+                 [((NSView *)responder).accessibilityIdentifier
+                     isEqualToString:@"cell-ui"];
+    if (!window || (!panel && !rinzu_terminal_test_focused()) || code < 0 ||
         code > UINT16_MAX || length > 65536)
       return -1;
     NSString *characters =

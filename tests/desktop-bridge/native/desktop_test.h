@@ -30,6 +30,8 @@ int64_t rinzu_terminal_test_keyboard(int64_t kind, int64_t code,
                                      int64_t modifiers, const uint8_t *text,
                                      size_t length, const uint8_t *unmodified,
                                      size_t base_length, int64_t repeat);
+int64_t rinzu_terminal_test_panel_pointer(int64_t kind, double x, double y,
+                                          int64_t uptime_ns);
 int64_t rinzu_terminal_test_pointer(int64_t kind, double x, double y,
                                     int64_t button, int64_t modifiers,
                                     double dx, double dy, int64_t phase,
@@ -38,4 +40,20 @@ int64_t rinzu_terminal_test_pointer(int64_t kind, double x, double y,
 int64_t rinzu_terminal_test_workspace(int64_t operation, int64_t value,
                                       int64_t modifiers, const uint8_t *bytes,
                                       size_t length);
+
+struct RzCellPresentation {
+  int64_t drawables, presented, dropped, pending, width, height, displayHz;
+};
+
+struct RzCellDrawable {
+  int64_t begin, acquired, shown;
+};
+
+int64_t rinzu_terminal_test_cell_presentation_start(void);
+int64_t rinzu_terminal_test_cell_presentation_reset(void);
+int64_t rinzu_terminal_test_cell_presentation_stop(void);
+void rinzu_terminal_test_cell_presentation(struct RzCellPresentation *output);
+double rinzu_terminal_test_cell_presentation_time(int64_t index);
+void rinzu_terminal_test_cell_drawable(int64_t index,
+                                       struct RzCellDrawable *output);
 #endif

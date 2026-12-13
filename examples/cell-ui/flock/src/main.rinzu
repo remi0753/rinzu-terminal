@@ -1,0 +1,13 @@
+import rinzu_terminal.cell_ui as ui;
+import rinzu_terminal.simulations as scenes;
+
+async fn main() {
+    await ui.launchPanel(
+        ui.right,
+        56,
+        fn () -> ui.Program {
+            let scene = scenes.Scene.create("flock", scenes.seed);
+            return scene.program();
+        }
+    );
+}

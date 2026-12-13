@@ -42,11 +42,11 @@ int64_t rinzu_terminal_test_transfer_focus(int64_t pid) {
   }
 }
 
-static NSView *surface_in(NSView *root) {
-  if ([root.accessibilityIdentifier isEqualToString:@"terminal-output"])
+static NSView *surface_in(NSView *root, NSString *identifier) {
+  if ([root.accessibilityIdentifier isEqualToString:identifier])
     return root;
   for (NSView *child in root.subviews) {
-    NSView *result = surface_in(child);
+    NSView *result = surface_in(child, identifier);
     if (result)
       return result;
   }
@@ -56,7 +56,7 @@ static NSView *surface(void) {
   if (!NSThread.isMainThread)
     return nil;
   for (NSWindow *window in NSApp.windows) {
-    NSView *result = surface_in(window.contentView);
+    NSView *result = surface_in(window.contentView, @"terminal-output");
     if (result)
       return result;
   }
@@ -286,12 +286,11 @@ static NSUInteger pressed_buttons(id cls, SEL selector) {
   (void)selector;
   return injected_buttons;
 }
-int64_t rinzu_terminal_test_pointer(int64_t kind, double x, double y,
-                                    int64_t button, int64_t modifiers,
-                                    double dx, double dy, int64_t phase,
-                                    int64_t momentum, int64_t precise) {
+static int64_t dispatch_pointer(NSView *view, int64_t kind, double x, double y,
+                                int64_t button, int64_t modifiers, double dx,
+                                double dy, int64_t phase, int64_t momentum,
+                                int64_t precise, int64_t uptime_ns) {
   @autoreleasepool {
-    NSView *view = surface();
     if (!view || kind < 8 || kind > 11 || button < 0 || button > 2)
       return -1;
     NSPoint local =
@@ -320,16 +319,18 @@ int64_t rinzu_terminal_test_pointer(int64_t kind, double x, double y,
       type = NSEventTypeLeftMouseDragged;
     if (kind == 8)
       injected_buttons |= (1u << button);
-    NSEvent *event =
-        [NSEvent mouseEventWithType:type
-                           location:point
-                      modifierFlags:(NSEventModifierFlags)modifiers
-                          timestamp:NSProcessInfo.processInfo.systemUptime
-                       windowNumber:view.window.windowNumber
-                            context:nil
-                        eventNumber:1
-                         clickCount:1
-                           pressure:0.5];
+    NSEvent *event = [NSEvent
+        mouseEventWithType:type
+                  location:point
+             modifierFlags:(NSEventModifierFlags)modifiers
+                 timestamp:(uptime_ns > 0
+                                ? (double)uptime_ns / 1e9
+                                : NSProcessInfo.processInfo.systemUptime)
+              windowNumber:view.window.windowNumber
+                   context:nil
+               eventNumber:1
+                clickCount:1
+                  pressure:0.5];
     Method method =
         class_getClassMethod(NSEvent.class, @selector(pressedMouseButtons));
     IMP previous = method_setImplementation(method, (IMP)pressed_buttons);
@@ -349,6 +350,26 @@ int64_t rinzu_terminal_test_pointer(int64_t kind, double x, double y,
     }
     return 0;
   }
+}
+
+int64_t rinzu_terminal_test_pointer(int64_t kind, double x, double y,
+                                    int64_t button, int64_t modifiers,
+                                    double dx, double dy, int64_t phase,
+                                    int64_t momentum, int64_t precise) {
+  return dispatch_pointer(surface(), kind, x, y, button, modifiers, dx, dy,
+                          phase, momentum, precise, 0);
+}
+
+int64_t rinzu_terminal_test_panel_pointer(int64_t kind, double x, double y,
+                                          int64_t uptime_ns) {
+  if (!NSThread.isMainThread)
+    return -1;
+  for (NSWindow *window in NSApp.windows) {
+    NSView *view = surface_in(window.contentView, @"cell-ui");
+    if (view && !view.hidden)
+      return dispatch_pointer(view, kind, x, y, 0, 0, 0, 0, 0, 0, 0, uptime_ns);
+  }
+  return -1;
 }
 
 __attribute__((destructor)) static void release_test_pasteboard(void) {
