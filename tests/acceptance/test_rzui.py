@@ -261,9 +261,10 @@ class Packaged(ScriptInput, unittest.TestCase):
             path = ASSETS / f"rzui/{name}.rzui"
             self.assertEqual(path.read_bytes(), source)
             for arg in ("-", path):
-                with self.subTest(
-                    name=name, stdin=arg == "-"
-                ), tempfile.TemporaryFile() as stream:
+                with (
+                    self.subTest(name=name, stdin=arg == "-"),
+                    tempfile.TemporaryFile() as stream,
+                ):
                     result = self.invoke(
                         "check", arg, input=source if arg == "-" else None
                     )

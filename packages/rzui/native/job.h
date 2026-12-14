@@ -9,8 +9,7 @@
 
 int32_t rz_job_init(void);
 int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
-                   const char *diagnostics, int64_t timeout_ms,
-                   int32_t channel);
+                   const char *diagnostics, int64_t timeout_ms, int32_t channel);
 int32_t rz_job_status(void);
 int32_t rz_job_interrupted(void);
 void *rz_job_wait_input(int64_t timeout_ms);

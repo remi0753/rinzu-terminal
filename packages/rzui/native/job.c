@@ -48,15 +48,16 @@ int32_t rz_job_init(void) {
   return setenv("RINZU_EVIDENCE_OUTPUT", "/dev/null", 0);
 }
 
-int64_t rz_job_time(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+int64_t rz_job_time(void) {
+  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
 
 int32_t rz_job_remove(const char *directory) {
   return removefile(directory, NULL, REMOVEFILE_RECURSIVE);
 }
 
 int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
-                   const char *diagnostics, int64_t timeout_ms,
-                   int32_t channel) {
+                   const char *diagnostics, int64_t timeout_ms, int32_t channel) {
   if (!length || arguments[length - 1] || length > 65536 || interrupted)
     return -1;
   char *argv[48];
@@ -75,9 +76,8 @@ int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
     posix_spawn_file_actions_destroy(&actions);
     return -1;
   }
-  int error = posix_spawnattr_setflags(
-      &attr,
-      POSIX_SPAWN_CLOEXEC_DEFAULT | (timeout_ms ? POSIX_SPAWN_SETPGROUP : 0));
+  int error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT |
+                                                  (timeout_ms ? POSIX_SPAWN_SETPGROUP : 0));
   if (!error && *cwd)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -86,29 +86,25 @@ int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
   int input[2] = {-1, -1}, output[2] = {-1, -1};
   if (channel && !error) {
     if (pipe(input) || pipe(output) || fcntl(input[1], F_SETNOSIGPIPE, 1) < 0 ||
-        fcntl(input[1], F_SETFL, O_NONBLOCK) < 0 ||
-        fcntl(output[0], F_SETFL, O_NONBLOCK) < 0)
+        fcntl(input[1], F_SETFL, O_NONBLOCK) < 0 || fcntl(output[0], F_SETFL, O_NONBLOCK) < 0)
       error = errno;
   }
   for (int fd = 0; !error && fd < 3; fd++) {
     if (channel && fd < 2) {
-      error = posix_spawn_file_actions_adddup2(
-          &actions, fd == 0 ? input[0] : output[1], fd);
+      error = posix_spawn_file_actions_adddup2(&actions, fd == 0 ? input[0] : output[1], fd);
       continue;
     }
     if (fd == 2 && *diagnostics)
-      error = posix_spawn_file_actions_addopen(
-          &actions, fd, diagnostics, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      error = posix_spawn_file_actions_addopen(&actions, fd, diagnostics,
+                                               O_WRONLY | O_CREAT | O_TRUNC, 0600);
     else if (timeout_ms && fd != 2)
-      error = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null",
-                                               O_RDWR, 0);
+      error = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
     else
       error = posix_spawn_file_actions_addinherit_np(&actions, fd);
   }
   pid_t child;
   if (!error)
-    error =
-        posix_spawn(&child, argv[0], &actions, &attr, argv, *_NSGetEnviron());
+    error = posix_spawn(&child, argv[0], &actions, &attr, argv, *_NSGetEnviron());
   posix_spawnattr_destroy(&attr);
   posix_spawn_file_actions_destroy(&actions);
   if (channel) {
@@ -150,11 +146,9 @@ static int reap(pid_t child, int64_t ms) {
   int64_t deadline = rz_job_time() + ms * 1000000;
   int queue = kqueue();
   struct kevent watch[2], result;
-  EV_SET(&watch[0], child, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0,
-         NULL);
+  EV_SET(&watch[0], child, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
   EV_SET(&watch[1], wake[0], EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
-  struct timespec limit = {.tv_sec = ms / 1000,
-                           .tv_nsec = (ms % 1000) * 1000000};
+  struct timespec limit = {.tv_sec = ms / 1000, .tv_nsec = (ms % 1000) * 1000000};
   int n = kevent(queue, watch, 2, &result, 1, ms ? &limit : NULL);
   if (queue >= 0)
     close(queue);
@@ -165,8 +159,8 @@ static int reap(pid_t child, int64_t ms) {
   // Never infer the exit status from the failed registration.
   if (ms && (n < 0 || (n > 0 && (result.flags & EV_ERROR)))) {
     struct pollfd cancel = {wake[0], POLLIN, 0};
-    while ((collected == 0 || (collected < 0 && errno == EINTR)) &&
-           !interrupted && rz_job_time() < deadline) {
+    while ((collected == 0 || (collected < 0 && errno == EINTR)) && !interrupted &&
+           rz_job_time() < deadline) {
       poll(&cancel, 1, 1);
       collected = waitpid(child, &status, WNOHANG);
     }
@@ -197,13 +191,16 @@ void *rz_job_wait(int32_t child, int64_t timeout_ms) {
   rinzu_native_completion_v2_init(&pending.completion);
   pending.pid = child;
   pending.timeout = timeout_ms;
-  dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), NULL,
-                   wait_for_job);
+  dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), NULL, wait_for_job);
   return &pending.completion;
 }
 
-int32_t rz_job_status(void) { return pending.status; }
-int32_t rz_job_interrupted(void) { return interrupted; }
+int32_t rz_job_status(void) {
+  return pending.status;
+}
+int32_t rz_job_interrupted(void) {
+  return interrupted;
+}
 
 // The script reader exclusively owns stdin until EOF. Wait for either
 // descriptor before starting a Rinzu read, without changing the PTY flags.
@@ -221,14 +218,15 @@ static void wait_for_input(void *unused) {
 void *rz_job_wait_input(int64_t timeout_ms) {
   rinzu_native_completion_v2_init(&pending.completion);
   pending.timeout = timeout_ms;
-  dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), NULL,
-                   wait_for_input);
+  dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), NULL, wait_for_input);
   return &pending.completion;
 }
 
 // File descriptors never escape the manager. Either pipe can be short, or
 // close midway through a message. Each call consumes at most one packet.
-int32_t rz_channel_fd(void) { return receiver; }
+int32_t rz_channel_fd(void) {
+  return receiver;
+}
 void rz_channel_close(void) {
   renderer = 0;
   if (sender >= 0)
@@ -294,12 +292,14 @@ int32_t rz_channel_read(void) {
     received += n;
   }
 }
-const rinzu_native_byte_array_t *rz_channel_bytes(void) { return &span; }
+const rinzu_native_byte_array_t *rz_channel_bytes(void) {
+  return &span;
+}
 
 const rinzu_native_byte_array_t *rz_job_path(const char *path) {
   static _Thread_local char resolved[PATH_MAX];
   static _Thread_local rinzu_native_byte_array_t result;
-  result = (rinzu_native_byte_array_t){
-      (uint8_t *)resolved, realpath(path, resolved) ? strlen(resolved) : 0};
+  result = (rinzu_native_byte_array_t){(uint8_t *)resolved,
+                                       realpath(path, resolved) ? strlen(resolved) : 0};
   return &result;
 }
