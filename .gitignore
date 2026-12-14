@@ -34,6 +34,13 @@ __pycache__/
 !/docs/rzui-vm4-final-input.csv
 !/docs/rzui-vm4-final-costs.csv
 !/docs/rzui-display-queue.csv
+!/docs/rzui-display-permits.csv
+!/docs/rzui-4c-limits.csv
+!/docs/rzui-7c-control.csv
+!/docs/rzui-7c-costs.csv
+!/docs/rzui-7c-display.csv
+!/docs/rzui-7c-input.csv
+!/docs/rzui-7c-startup.csv
 !/docs/user-guide.md
 /tests/acceptance/cell-profile.rinzu
 /tests/acceptance/manual-input.rinzu
