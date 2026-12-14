@@ -156,3 +156,16 @@ python3 tests/acceptance/analyze_rzui_startup.py --compare build/paired/*.log
 集計時に `--csv build/measurements.csv` を追加すると、実表示の早い順に 1 起動 1 行を出力する。各行で exec から実表示までの区間の和が総時間と 1 ns 以内で一致することを確認する。アニメーションで初表示より前に提出された枚数は superseded に記録し、初表示の ID と一致する時刻を使う。
 
 子の処理内訳は上記の比較終了後、同じ環境変数のまま `python3 tests/acceptance/profile_rzui_startup.py` で別に測る。A は一時コピーしたエントリに時計を追加し、Rinzu のコンパイラ計測も有効にする。B は検査・命令生成・検証・初期化に時計を追加した試験専用の実行器を一時ビルドする。どちらも各 3 回、隔離下で同一の初回要求を与え、出力を照合する。補足試験の時間は実表示試験の区間に加算しない。
+
+### 配布資材、プロセス、入力の測定
+
+同じ AOT 表示試験と 2 つの配布物を使う。macOS の画面と試験用 PTY が必要になる。
+
+```sh
+python3 tests/acceptance/profile_rzui_resources.py --a "$RZUI_APP_JIT" --b "$RZUI_APP_VM" --measure input
+python3 tests/acceptance/profile_rzui_resources.py --a "$RZUI_APP_JIT" --b "$RZUI_APP_VM" --measure inventory reopen playback
+```
+
+input は tests/acceptance/rzui-input の Orbit を使い、8 枚で一時停止した後、再生開始の押下に続いて 10 回ずつ PTY 行入力とパネル押下を交互に送る。押下で色を切り替え、変更後の最初の画面にだけ press を付ける。1 組 30 秒、3 組の実表示と行受信を照合する。CPU や RSS の採取は行わない。
+
+inventory は通常ファイルの論理容量とリンク数、Mach-O の依存、直接設置と共有親のキャッシュを調べる。reopen は同じ右パネルを閉じて 3 回起動し、playback は input と同じ 1 組を別途再生する。ps はそれぞれ 10 ms、50 ms 間隔を目安に対象 PID のみを採取する。プロセスごとの CPU は proc_pid_rusage の最後の標本、RSS は観測した最大値。wait4 は回収済みの子孫を含むため、プロセスごとの値に加算しない。

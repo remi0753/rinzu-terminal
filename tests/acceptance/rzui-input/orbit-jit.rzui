@@ -1,0 +1,53 @@
+class State {
+    ctx: rzui.Context,
+    phase: Float,
+    cx: Float,
+    cy: Float,
+    count: Int,
+    marked: Bool,
+    ink: Int
+}
+
+fn setup(ctx: rzui.Context) -> State {
+    ctx.fps(60);
+    ctx.image(180, 180);
+    return State(ctx: ctx, phase: 0.0, cx: 90.0, cy: 90.0, count: 0, marked: false, ink: 0x75dbce);
+}
+
+fn onPointer(s: State, event: rzui.Pointer) {
+    if event.kind == rzui.down {
+        if s.count == 8 {
+            s.ctx.fps(60);
+        }
+        else {
+            if event.inside {
+                s.cx = event.x;
+                s.cy = event.y;
+            }
+            if s.ink == 0x75dbce {
+                s.ink = 0xf27935;
+            }
+            else {
+                s.ink = 0x75dbce;
+            }
+            s.marked = true;
+        }
+    }
+}
+
+fn update(s: State, dt: Float) {
+    s.phase = s.phase + dt;
+}
+
+fn draw(s: State, canvas: rzui.Canvas) {
+    canvas.clear(0x101722);
+    canvas.circle(s.cx + 32.0 * rzui.cos(s.phase), s.cy + 32.0 * rzui.sin(s.phase), 5.0, s.ink);
+    if s.marked {
+        canvas.target("press", 0, 0, 1, 1);
+        s.marked = false;
+    }
+    s.count = s.count + 1;
+    if s.count == 8 || s.count == 1808 {
+        s.ctx.fps(0);
+    }
+}

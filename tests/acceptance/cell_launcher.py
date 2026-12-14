@@ -1,12 +1,12 @@
 """Start a timed UI command in the foreground group of a simulated agent."""
 
 import os
-from pathlib import Path
 import select
 import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 directory = Path(os.environ["RINZU_UI_FPS_CAPTURE_DIR"])
 with (directory / "stderr").open("wb") as log:
@@ -59,7 +59,15 @@ if sys.argv[1] in ("--example", "--rzui"):
             count = int(sys.argv[-1])
             if count not in (60, 1800):
                 raise ValueError("unexpected field sample count")
-            source = Path(__file__).with_name("field.rzui").read_text()
+            orbit = os.environ.get("RINZU_RZUI_ORBIT_INPUT", "")
+            if orbit:
+                if orbit not in ("jit", "vm") or count != 1800:
+                    raise ValueError("unexpected Orbit input trial")
+                source = (
+                    Path(__file__).with_name("rzui-input") / f"orbit-{orbit}.rzui"
+                ).read_text()
+            else:
+                source = Path(__file__).with_name("field.rzui").read_text()
             path = directory / "field.rzui"
             path.write_text(
                 source.replace("let samples = 60;", f"let samples = {count};")
@@ -76,14 +84,32 @@ if sys.argv[1] in ("--example", "--rzui"):
     os.close(write_fd)
     stamp = int(os.read(read_fd, 32))
     os.close(read_fd)
-    (directory / "startup").write_text('{"exec":%d}' % stamp)
+    usage = os.environ.get("RINZU_RZUI_TEST_USAGE", "")
+    if usage:
+        usage = Path(usage)
+        with (usage / "children").open("a") as stream:
+            print(os.getpid(), child, stamp, file=stream)
+    (directory / "startup").write_text(f'{{"exec":{stamp}}}')
     # A failed focus/escape assertion must not leave the test waiting on a
     # quit-confirmation sheet. Only signal this launcher's own foreground job.
     deadline = time.monotonic() + (160 if script or bench else 12)
     keys = 0
     while True:
-        done, status = os.waitpid(child, os.WNOHANG)
+        if usage:
+            done, status, cost = os.wait4(child, os.WNOHANG)
+        else:
+            done, status = os.waitpid(child, os.WNOHANG)
         if done:
+            if usage:
+                with (usage / "exits").open("a") as stream:
+                    print(
+                        done,
+                        status,
+                        cost.ru_utime,
+                        cost.ru_stime,
+                        cost.ru_maxrss,
+                        file=stream,
+                    )
             sys.exit(os.waitstatus_to_exitcode(status))
         if time.monotonic() >= deadline:
             if os.getpgrp() == os.getpid():

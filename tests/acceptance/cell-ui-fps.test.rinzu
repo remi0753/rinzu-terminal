@@ -1496,6 +1496,8 @@ async fn displayFps() throws(Error) {
             pty.EnvEntry(name: "RINZU_RZUI_CADENCE", value: rinzu.process.setting("RINZU_TERMINAL_CELL_DETAIL", "")),
             pty.EnvEntry(name: "RINZU_RZUI_BENCH", value: rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "")),
             pty.EnvEntry(name: "RINZU_RZUI_TEST_INPUT", value: rinzu.process.setting("RINZU_RZUI_TEST_INPUT", "")),
+            pty.EnvEntry(name: "RINZU_RZUI_ORBIT_INPUT", value: rinzu.process.setting("RINZU_RZUI_ORBIT_INPUT", "")),
+            pty.EnvEntry(name: "RINZU_RZUI_TEST_USAGE", value: rinzu.process.setting("RINZU_RZUI_TEST_USAGE", "")),
             pty.EnvEntry(
                 name: "RINZU_TERMINAL_CELL_HANDOFF",
                 value: rinzu.process.setting("RINZU_TERMINAL_CELL_HANDOFF", "")

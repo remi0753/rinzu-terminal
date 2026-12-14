@@ -13,6 +13,7 @@ __pycache__/
 !/docs/rzui-results.md
 !/docs/rzui-script.md
 !/docs/rzui-todo.md
+!/docs/rzui-vm2-startup.csv
 !/docs/user-guide.md
 /tests/acceptance/cell-profile.rinzu
 /tests/acceptance/manual-input.rinzu

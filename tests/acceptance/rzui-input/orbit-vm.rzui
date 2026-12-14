@@ -1,0 +1,49 @@
+rzui 2;
+
+state phase = 0.0;
+state cx = 90.0;
+state cy = 90.0;
+state count = 0;
+state marked = false;
+state ink = #75dbce;
+
+on setup() {
+    fps(60);
+    image(180, 180);
+}
+
+on pointer(kind, x, y, inside, id) {
+    if kind == down {
+        if count == 8 {
+            fps(60);
+        } else {
+            if inside {
+                cx = x;
+                cy = y;
+            }
+            if ink == #75dbce {
+                ink = #f27935;
+            } else {
+                ink = #75dbce;
+            }
+            marked = true;
+        }
+    }
+}
+
+on update(dt) {
+    phase = phase + dt;
+}
+
+on draw() {
+    clear(#101722);
+    circle(point(cx + 32.0 * cos(phase), cy + 32.0 * sin(phase)), 5.0, ink);
+    if marked {
+        target("press", 0, 0, 1, 1);
+        marked = false;
+    }
+    count = count + 1;
+    if count == 8 || count == 1808 {
+        fps(0);
+    }
+}
