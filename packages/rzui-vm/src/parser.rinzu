@@ -1,3 +1,4 @@
+import rinzu_terminal.rzui_runtime as runtime;
 import "model.rinzu" as m;
 import "lexer.rinzu" as lexer;
 import rinzu.list;
@@ -152,7 +153,7 @@ class Parser {
     }
 
     fn emit(self: Parser, token: m.Token, op: String, kind: String, index: Int) throws(Error) -> m.Op {
-        if self.instructions >= 8192 {
+        if self.instructions >= runtime.limits.instructions {
             m.fail(token, "10", "too many instructions");
         }
         self.instructions = self.instructions + 1;
@@ -163,7 +164,7 @@ class Parser {
 
     fn bind(self: Parser, token: m.Token, kind: String) throws(Error) -> Int {
         let id = rinzu.list.length(self.slots);
-        if id >= 128 {
+        if id >= runtime.limits.locals {
             m.fail(token, "10", "too many locals");
         }
         self.slots = rinzu.list.append(self.slots, kind);
@@ -198,7 +199,7 @@ class Parser {
         var args: List<String> = [];
         if !self.accept(")") {
             while true {
-                if rinzu.list.length(args) >= 8 {
+                if rinzu.list.length(args) >= runtime.limits.arguments {
                     m.fail(token, "10", "too many arguments");
                 }
                 let arg = self.expression(1, depth + 1);
@@ -270,7 +271,7 @@ class Parser {
     // branch around their right operand, preserving one Bool at the join.
     fn expression(self: Parser, minimum: Int, depth: Int) throws(Error) -> String {
         self.expressions = self.expressions + 1;
-        if depth > 32 || self.expressions > 4096 {
+        if depth > runtime.limits.expressionDepth || self.expressions > runtime.limits.expressions {
             m.fail(self.peek(), "10", "expression limit");
         }
         var left = self.primary(depth);
@@ -313,7 +314,7 @@ class Parser {
     }
 
     fn block(self: Parser, level: Int) throws(Error) {
-        if level > 32 {
+        if level > runtime.limits.blockDepth {
             m.fail(self.peek(), "10", "block depth");
         }
         self.need("{");
@@ -349,7 +350,7 @@ class Parser {
                 if count.data.kind != "Int" {
                     m.fail(count, "09", "repeat requires a literal count");
                 }
-                if count.data.n > 1024 {
+                if count.data.n > runtime.limits.repeatCount {
                     m.fail(count, "10", "repeat limit");
                 }
                 self.pos = self.pos + 1;
@@ -414,7 +415,7 @@ class Parser {
         if token.data.kind != "Int" {
             m.fail(token, "07", "grid dimensions must be integer literals");
         }
-        if token.data.n < 1 || token.data.n > 8192 {
+        if token.data.n < 1 || token.data.n > runtime.limits.gridAxis {
             m.fail(token, "10", "grid dimension limit");
         }
         self.pos = self.pos + 1;
@@ -430,7 +431,7 @@ class Parser {
         while self.accept("state") {
             let name = self.name();
             let index = rinzu.list.length(self.initial);
-            if index >= 128 {
+            if index >= runtime.limits.states {
                 m.fail(name, "10", "state limit");
             }
             self.need("=");
@@ -443,7 +444,7 @@ class Parser {
                 let height = self.dimension();
                 self.need(")");
                 elements = elements + width * height;
-                if elements > m.maxElements {
+                if elements > runtime.limits.gridElements {
                     m.fail(literal, "10", "grid element limit");
                 }
                 data = {
@@ -473,7 +474,7 @@ class Parser {
         }
         while self.accept("fn") {
             let helper = self.name();
-            if rinzu.list.length(self.functions) >= 64 {
+            if rinzu.list.length(self.functions) >= runtime.limits.functions {
                 m.fail(helper, "10", "function limit");
             }
             self.function = helper.text;

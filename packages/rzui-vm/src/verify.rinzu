@@ -1,3 +1,4 @@
+import rinzu_terminal.rzui_runtime as runtime;
 import "bytecode.rinzu" as bc;
 import "model.rinzu" as m;
 import rinzu.bytes;
@@ -12,7 +13,9 @@ fn valid(kind: String) -> Bool {
 
 fn literal(v: m.Value) throws(Error) {
     bc.guard(valid(v.kind) && v.kind != "Point" && v.n >= -2147483648 && v.n <= 2147483647);
-    bc.guard(v.x >= -1.0e100 && v.x <= 1.0e100 && rinzu.string.utf8ByteLength(v.text) <= 4096);
+    bc.guard(
+        v.x >= -1.0e100 && v.x <= 1.0e100 && rinzu.string.utf8ByteLength(v.text) <= CUInt64(runtime.limits.literalBytes)
+    );
     if v.kind == "Bool" {
         bc.guard(v.n == 0 || v.n == 1);
     }
@@ -53,7 +56,7 @@ class Check {
     const size: Int
 
     fn push(self: Check, kind: String) throws(Error) {
-        bc.guard((valid(kind) || kind == "Grid") && rinzu.list.length(self.stack) < 128);
+        bc.guard((valid(kind) || kind == "Grid") && rinzu.list.length(self.stack) < runtime.limits.stack);
         self.stack = rinzu.list.append(self.stack, kind);
     }
 
@@ -194,8 +197,14 @@ class Check {
                 self.live = op != "jump";
             }
             else if op == "repeat" {
-                bc.guard(inst.token.data.kind == "Int" && inst.token.data.n >= 0 && inst.token.data.n <= 1024);
-                bc.guard(rinzu.list.length(self.stack) == 0 && rinzu.list.length(self.loops) < 32);
+                bc.guard(
+                    inst.token.data.kind == "Int"
+                        && inst.token.data.n >= 0
+                        && inst.token.data.n <= runtime.limits.repeatCount
+                );
+                bc.guard(
+                    rinzu.list.length(self.stack) == 0 && rinzu.list.length(self.loops) < runtime.limits.blockDepth
+                );
                 self.edge(pc, arg);
                 self.loops = rinzu.list.append(self.loops, pc);
             }
@@ -260,16 +269,24 @@ type VerifiedBlock = {
 // remain byte offsets, so diagnostics and fuel use do not change.
 fn verify(image: bc.Image) throws(Error) -> List<VerifiedBlock> {
     var verified: List<VerifiedBlock> = [];
-    bc.guard(rinzu.list.length(image.initial) <= 128 && rinzu.list.length(image.blocks) <= 72);
+    bc.guard(
+        rinzu.list.length(image.initial) <= runtime.limits.states
+            && rinzu.list.length(image.blocks) <= runtime.limits.functions + rinzu.list.length(m.hooks)
+    );
     var grids = 0;
     var elements = 0;
     for v in image.initial {
         if v.kind == "Grid" {
             bc.guard(v.n == grids && v.text == "");
-            bc.guard(v.x >= 1.0 && v.x <= 8192.0 && v.y >= 1.0 && v.y <= 8192.0);
+            bc.guard(
+                v.x >= 1.0
+                    && v.x <= Float(runtime.limits.gridAxis)
+                    && v.y >= 1.0
+                    && v.y <= Float(runtime.limits.gridAxis)
+            );
             bc.guard(Float(m.truncate(v.x)) == v.x && Float(m.truncate(v.y)) == v.y);
             elements = elements + Int(v.x) * Int(v.y);
-            bc.guard(elements <= m.maxElements);
+            bc.guard(elements <= runtime.limits.gridElements);
             grids = grids + 1;
         }
         else {
@@ -281,9 +298,14 @@ fn verify(image: bc.Image) throws(Error) -> List<VerifiedBlock> {
     var hooks: List<String> = [];
     for block in image.blocks {
         let size = rinzu.bytes.length(block.code);
-        bc.guard(size > 0 && size <= 24576 && size % 3 == 0 && rinzu.list.length(block.source) == size / 3);
+        bc.guard(
+            size > 0
+                && size <= 3 * runtime.limits.instructions
+                && size % 3 == 0
+                && rinzu.list.length(block.source) == size / 3
+        );
         total = total + size;
-        bc.guard(total <= 24576 && rinzu.list.length(block.slots) <= 128);
+        bc.guard(total <= 3 * runtime.limits.instructions && rinzu.list.length(block.slots) <= runtime.limits.locals);
         if block.sig.context == "hook" {
             bc.guard(!m.contains(hooks, block.sig.name));
             hooks = rinzu.list.append(hooks, block.sig.name);

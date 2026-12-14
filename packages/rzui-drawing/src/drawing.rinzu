@@ -1,3 +1,4 @@
+import "limits.rinzu" as policy;
 import "pixels.rinzu" as raster;
 import "frame.rinzu" as output;
 import "context.rinzu" as context;
@@ -77,10 +78,10 @@ class Canvas {
     fn limitWork(self: Canvas) {
         self.work = Option<Work>.Some(
             value: Work(
-                pixels: 1048576,
-                text: 1048576,
-                placements: 8192,
-                scans: 1048576,
+                pixels: policy.limits.pixelWrites,
+                text: policy.limits.textBytes,
+                placements: policy.limits.cellPlacements,
+                scans: policy.limits.cellScans,
                 lastText: "",
                 lastClusters: []
             )
@@ -155,7 +156,7 @@ class Canvas {
     }
 
     fn circle(self: Canvas, cx: Float, cy: Float, radius: Float, color: Int) throws(Error) {
-        if !(radius >= 0.0 && radius <= 8192.0) {
+        if !(radius >= 0.0 && radius <= Float(policy.limits.imageAxis)) {
             throw error(1, "invalid radius");
         }
         let left = rinzu.int.maximum(0, coordinate(cx - radius));
@@ -312,7 +313,9 @@ class Canvas {
             if size > 0 && column >= 0 {
                 let bytes = rinzu.string.encodeUtf8(cluster.text);
                 let count = rinzu.bytes.length(bytes);
-                if count > 64 || self.bytes + count > 1048576 || rinzu.list.length(self.runs) >= 8192 {
+                if count > policy.limits.clusterBytes
+                    || self.bytes + count > policy.limits.textBytes
+                    || rinzu.list.length(self.runs) >= policy.limits.cellPlacements {
                     throw error(1, "excessive cell text");
                 }
                 let run: output.Run = {
@@ -333,8 +336,8 @@ class Canvas {
 
     fn target(self: Canvas, id: String, x: Int, y: Int, w: Int, h: Int) throws(Error) {
         if id == ""
-            || rinzu.string.utf8ByteLength(id) > 128
-            || rinzu.list.length(self.targets) >= 256
+            || rinzu.string.utf8ByteLength(id) > CUInt64(policy.limits.targetBytes)
+            || rinzu.list.length(self.targets) >= policy.limits.targets
             || x < 0
             || y < 0
             || w <= 0
@@ -363,7 +366,7 @@ class Canvas {
     fn selection(self: Canvas, id: String, revision: Int) throws(Error) {
         if self.selected.id != ""
             || id == ""
-            || rinzu.string.utf8ByteLength(id) > 128
+            || rinzu.string.utf8ByteLength(id) > CUInt64(policy.limits.targetBytes)
             || !rinzu.int.between(revision, 1, 4294967295) {
             throw error(1, "invalid or duplicate selection");
         }
@@ -435,3 +438,5 @@ export context.cancel;
 export context.sin;
 export context.cos;
 export context.Parameter;
+export policy.Limits;
+export policy.limits;

@@ -1,0 +1,33 @@
+// Per-frame drawing and target budgets shared by the canvas and decoder.
+type Limits = {
+    frameBytes: Int,
+    maxFps: Int,
+    parameters: Int,
+    imageAxis: Int,
+    imagePixels: Int,
+    pixelWrites: Int,
+    textBytes: Int,
+    cellPlacements: Int,
+    cellScans: Int,
+    clusterBytes: Int,
+    targets: Int,
+    targetBytes: Int
+};
+
+let limits: Limits = {
+    frameBytes = 1048576,
+    maxFps = 60,
+    parameters = 64,
+    imageAxis = 8192,
+    imagePixels = 262140,
+    pixelWrites = 1048576,
+    textBytes = 1048576,
+    cellPlacements = 8192,
+    cellScans = 1048576,
+    clusterBytes = 64,
+    targets = 256,
+    targetBytes = 128
+};
+
+export Limits;
+export limits;

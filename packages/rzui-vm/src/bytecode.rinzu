@@ -1,3 +1,4 @@
+import rinzu_terminal.rzui_runtime as runtime;
 import "model.rinzu" as m;
 import rinzu.list;
 import rinzu.option;
@@ -108,7 +109,7 @@ fn lower(program: m.Program) throws(Error) -> Image {
                 arg = id(operators, item.token.text);
             }
             else if m.contains(["if", "jump", "&&", "||", "repeat", "next"], op) {
-                guard(arg >= 0 && arg <= 8192);
+                guard(arg >= 0 && arg <= runtime.limits.instructions);
                 arg = arg * 3;
             }
             chunks = rinzu.list.append(chunks, encode(op, arg));

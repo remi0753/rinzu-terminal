@@ -10,7 +10,7 @@ import rinzu.list;
 async fn source(path: String) throws(Error) -> ByteArray {
     if path != "-" {
         try {
-            return await rinzu.io.readBytes(path, 262144);
+            return await rinzu.io.readBytes(path, runtime.limits.sourceBytes);
         }
         catch [limit: rinzu.io.ReadLimitExceeded, ...rest] {
             throw error(1, "1:1: RZV10: source exceeds 256 KiB");
@@ -28,7 +28,7 @@ async fn source(path: String) throws(Error) -> ByteArray {
             break;
         }
         size = size + rinzu.bytes.length(part.data);
-        if size > 262144 {
+        if size > runtime.limits.sourceBytes {
             throw error(1, "1:1: RZV10: source exceeds 256 KiB");
         }
         parts = rinzu.list.append(parts, part.data);

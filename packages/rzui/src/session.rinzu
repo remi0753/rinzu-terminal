@@ -155,7 +155,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
     var waitStart = 0;
     var wake = 0;
     var requested = 0;
-    var deadline = job.now() + 4000000000;
+    var deadline = job.now() + runtime.limits.viewportMs * 1000000;
     let extra = Int(job.descriptor());
     while true {
         var count = 0;
@@ -208,7 +208,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
                         return;
                     }
                     if !client.hidden() {
-                        if rinzu.list.length(events) >= 256 {
+                        if rinzu.list.length(events) >= runtime.limits.pendingEvents {
                             throw error(1, "excessive pending script input");
                         }
                         events = rinzu.list.append(
@@ -321,7 +321,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
                 var batch: List<runtime.Input> = [];
                 var rest: List<runtime.Input> = [];
                 for item in events {
-                    if rinzu.list.length(batch) < 64 {
+                    if rinzu.list.length(batch) < runtime.limits.eventsPerFrame {
                         batch = rinzu.list.append(batch, item);
                     }
                     else {
@@ -359,7 +359,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
                 }
                 delta = request.elapsed;
                 job.send(runtime.request(request));
-                deadline = now + 2000000000;
+                deadline = now + runtime.limits.responseMs * 1000000;
                 waiting = Option<runtime.Permit>.Some(value: request.permit);
                 continue;
             }

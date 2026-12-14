@@ -1,3 +1,4 @@
+import rinzu_terminal.rzui_runtime as runtime;
 import "model.rinzu" as m;
 import "bytecode.rinzu" as bc;
 import "verify.rinzu" as validator;
@@ -271,7 +272,7 @@ class Machine {
                 }
             }
             else if op == "call" {
-                if depth >= 16 {
+                if depth >= runtime.limits.callDepth {
                     m.fail(t, "10", "call depth exceeded");
                 }
                 let target = bc.at(self.blocks, arg);
@@ -348,7 +349,7 @@ class Machine {
                     index = index + 1;
                 }
                 bc.guard(index == rinzu.list.length(block.sig.args));
-                self.fuel = 100000;
+                self.fuel = runtime.limits.instructionsPerHook;
                 self.calls = self.calls + 1;
                 let complete = self.execute(block, args, dispatch, 0);
                 self.failed = false;

@@ -1,3 +1,4 @@
+import rinzu_terminal.rzui_runtime as runtime;
 import rinzu.bytes;
 import rinzu.string;
 import rinzu.list;
@@ -65,7 +66,7 @@ fn remaining(stamp: Int, deadline: Int) -> Int {
 }
 
 fn overMemory(bytes: Int) -> Bool {
-    return bytes > 256 * 1024 * 1024;
+    return bytes > runtime.limits.workerRssBytes;
 }
 
 fn receive() throws(Error) -> Int {

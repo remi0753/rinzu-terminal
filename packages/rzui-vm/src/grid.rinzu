@@ -1,3 +1,4 @@
+import rinzu_terminal.rzui_runtime as runtime;
 import "model.rinzu" as m;
 import "execute.rinzu" as exec;
 import "bytecode.rinzu" as bc;
@@ -384,7 +385,7 @@ class Bank {
     }
 
     fn reset(self: Bank) {
-        self.left = m.maxAccesses;
+        self.left = runtime.limits.gridAccessesPerHook;
     }
 
     private fn charge(self: Bank, n: Int) throws(Error) {

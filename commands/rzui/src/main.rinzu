@@ -15,10 +15,7 @@ async fn command(args: List<String>) throws(Error) -> Int {
     if rinzu.list.length(args) == 2 {
         let verb = argument(args, 0);
         if verb == "capabilities" && argument(args, 1) == "--json" {
-            let script = r#"{"run":false,"version":2}"#;
-            let limits =
-                r#"{"sourceBytes":262144,"maxFps":60,"frameBytes":1048576,"targets":256,"eventsPerFrame":64,"pendingEvents":256,"responseMs":2000,"startupMs":5000}"#;
-            let printed = rinzu.stdio.writeLine(f"\{\"script\":{script},\"limits\":{limits}\}");
+            let printed = rinzu.stdio.writeLine(manager.capabilities());
             return 0;
         }
         if verb == "check" || verb == "run" {

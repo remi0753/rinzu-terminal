@@ -1,3 +1,4 @@
+import rinzu_terminal.rzui_runtime as runtime;
 import rinzu.string;
 import rinzu.list;
 import rinzu.bytes;
@@ -5,13 +6,11 @@ import rinzu.io;
 import rinzu.option;
 import "job.rinzu" as job;
 
-let sourceLimit = 262144;
-
 async fn read(path: String, check: Bool, deadline: Int) throws(Error) -> ByteArray {
     let excess = f"{path}:1:1: RZV10: source exceeds 256 KiB";
     if path != "-" {
         try {
-            return await rinzu.io.readBytes(path, sourceLimit);
+            return await rinzu.io.readBytes(path, runtime.limits.sourceBytes);
         }
         catch [limit: rinzu.io.ReadLimitExceeded, ...rest] {
             throw error(1, excess);
@@ -40,7 +39,7 @@ async fn read(path: String, check: Bool, deadline: Int) throws(Error) -> ByteArr
                 break;
             }
             size = size + rinzu.bytes.length(chunk.data);
-            if size > sourceLimit {
+            if size > runtime.limits.sourceBytes {
                 throw error(1, excess);
             }
             chunks = rinzu.list.append(chunks, chunk.data);

@@ -97,10 +97,6 @@ fn signature(name: String, args: List<String>, result: String, context: String) 
     };
 }
 
-let maxElements = 262144;
-
-let maxAccesses = 2097152;
-
 let hooks: List<Signature> = [
     {
         name = "setup",
@@ -470,8 +466,6 @@ type Program = {
     routines: List<Routine>
 };
 
-export maxElements;
-export maxAccesses;
 export Value;
 export value;
 export truncate;

@@ -67,8 +67,8 @@ class Permits {
         if self.current != 0
             || self.offered != 0
             || screen.generation == 0
-            || rinzu.list.length(events) > 64
-            || !rinzu.int.between(maxFrameBytes, 18, 1048576) {
+            || rinzu.list.length(events) > runtime.limits.eventsPerFrame
+            || !rinzu.int.between(maxFrameBytes, 18, draw.limits.frameBytes) {
             throw error(1, "invalid drawing permit");
         }
         self.serial = self.serial + 1;
@@ -103,7 +103,7 @@ class Permits {
             || self.validatedRate >= 0
             || reply.generation != permit.screen.generation
             || reply.revision != permit.revision
-            || !rinzu.int.between(reply.fps, 0, 60) {
+            || !rinzu.int.between(reply.fps, 0, draw.limits.maxFps) {
             throw error(1, "expired or mismatched drawing permit");
         }
         let frame = reply.frame;

@@ -1,3 +1,4 @@
+import "capabilities.rinzu" as policy;
 import "isolation.rinzu" as isolation;
 import "session.rinzu" as session;
 import "permits.rinzu" as permits;
@@ -16,7 +17,7 @@ fn ends(name: String, suffix: String) -> Bool {
 
 async fn report(work: String, path: String) throws(Error) {
     job.checkInterrupted();
-    let diagnostic = await rinzu.io.readText(f"{work}/diagnostics", 65536);
+    let diagnostic = await rinzu.io.readText(f"{work}/diagnostics", runtime.limits.diagnosticBytes);
     for line in rinzu.string.split(diagnostic, "\n") {
         if line != "" {
             var message = line;
@@ -73,7 +74,7 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
         throw error(1, "missing RINZU_RZUI_TOOL");
     }
     let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
-    let inputDeadline = started + 5000000000;
+    let inputDeadline = started + runtime.limits.inputMs * 1000000;
     let original = await sourceApi.read(path, check, inputDeadline);
     job.checkInterrupted();
     let input = job.now();
@@ -93,7 +94,7 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
     var grace = 1;
     try {
         try {
-            await ready(prepared + 5000000000);
+            await ready(prepared + runtime.limits.startupMs * 1000000);
             await trace(started, input, prepared);
             if !check {
                 await session.worker();
@@ -133,6 +134,7 @@ async fn launch(path: String, check: Bool) throws(Error) -> Int {
 }
 
 export job.start;
+export policy.capabilities;
 export job.remaining;
 export job.overMemory;
 export launch;

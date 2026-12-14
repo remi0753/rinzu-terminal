@@ -1,3 +1,4 @@
+import "limits.rinzu" as policy;
 import rinzu.bytes;
 import rinzu.bytes.endian as endian;
 import rinzu.list;
@@ -12,7 +13,9 @@ let maxBytes = 1114112;
 
 // 40-byte header + 64 events, each with 11 words, 1024 UTF-8
 // text bytes and two 128-byte IDs. Fits the 96 KiB channel cap.
-let maxRequest = 40 + 64 * (44 + 1024 + 128 + 128);
+fn maxRequest() -> Int {
+    return 40 + policy.limits.eventsPerFrame * (44 + policy.limits.eventTextBytes + 2 * draw.limits.targetBytes);
+}
 
 fn words(values: List<Int>) -> ByteArray {
     var chunks: List<ByteArray> = [];
@@ -74,7 +77,12 @@ fn readRequest(reader: Reader) throws(Error) -> scene.Request {
     let limit = reader.word();
     let elapsed = reader.word();
     let count = reader.word();
-    if count > 64 || cols < 1 || rows < 1 || pixels > 1 || limit < 18 || limit > 1048576 {
+    if count > policy.limits.eventsPerFrame
+        || cols < 1
+        || rows < 1
+        || pixels > 1
+        || limit < 18
+        || limit > draw.limits.frameBytes {
         throw error(1, "invalid drawing request");
     }
     var events: List<scene.Input> = [];
@@ -85,12 +93,12 @@ fn readRequest(reader: Reader) throws(Error) -> scene.Request {
         let flags = reader.word();
         let x = reader.word();
         let y = reader.word();
-        let text = rinzu.string.decodeUtf8(reader.field(1024));
-        let target = rinzu.string.decodeUtf8(reader.field(128));
+        let text = rinzu.string.decodeUtf8(reader.field(policy.limits.eventTextBytes));
+        let target = rinzu.string.decodeUtf8(reader.field(draw.limits.targetBytes));
         let origin = reader.word();
         let frame = reader.word();
         let version = reader.word();
-        let selected = rinzu.string.decodeUtf8(reader.field(128));
+        let selected = rinzu.string.decodeUtf8(reader.field(draw.limits.targetBytes));
         events = rinzu.list.append(
             events,
             {

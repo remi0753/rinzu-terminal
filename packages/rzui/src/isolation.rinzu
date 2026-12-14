@@ -1,3 +1,4 @@
+import rinzu_terminal.rzui_runtime as runtime;
 import rinzu.string;
 import rinzu.option;
 
@@ -26,7 +27,7 @@ fn vm(scene: String, work: String, check: Bool) throws(Error) -> List<String> {
         "RINZU_EVIDENCE_OUTPUT=/dev/null",
         "/bin/sh",
         "-c",
-        r#"ulimit -f 128 && ulimit -t 120 && exec "$@""#,
+        f"ulimit -f {runtime.limits.fileKiB} && ulimit -t {runtime.limits.cpuSeconds} && exec \"$@\"",
         "rzui-vm",
         "/usr/bin/sandbox-exec",
         "-D",

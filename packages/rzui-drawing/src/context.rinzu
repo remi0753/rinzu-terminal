@@ -1,3 +1,4 @@
+import "limits.rinzu" as policy;
 import rinzu.int;
 import rinzu.list;
 import rinzu.number;
@@ -192,7 +193,7 @@ class Context {
         if self.sealed
             || name == ""
             || rinzu.string.utf8ByteLength(name) > 128
-            || rinzu.list.length(self.parameters) >= 64
+            || rinzu.list.length(self.parameters) >= policy.limits.parameters
             || !(minimum >= -1.0e100 && maximum <= 1.0e100 && minimum <= value && value <= maximum) {
             throw error(1, "invalid numeric parameter");
         }
@@ -213,7 +214,7 @@ class Context {
     }
 
     fn fps(self: Context, rate: Int) throws(Error) {
-        if rate < 0 || rate > 60 {
+        if rate < 0 || rate > policy.limits.maxFps {
             throw error(1, "fps must be between 0 and 60");
         }
         self.rate = rate;

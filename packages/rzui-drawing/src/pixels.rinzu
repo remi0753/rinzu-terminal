@@ -1,16 +1,17 @@
+import "limits.rinzu" as policy;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.number;
 import rinzu.option;
 
 fn requirePixels(count: Int) throws(Error) {
-    if count < 1 || count > 262140 {
+    if count < 1 || count > policy.limits.imagePixels {
         throw error(1, "image exceeds the panel frame budget");
     }
 }
 
 fn imageSize(width: Int, height: Int) throws(Error) {
-    if width < 1 || height < 1 || width > 8192 || height > 8192 {
+    if width < 1 || height < 1 || width > policy.limits.imageAxis || height > policy.limits.imageAxis {
         throw error(1, "image exceeds the panel frame budget");
     }
     requirePixels(width * height);

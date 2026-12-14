@@ -1,5 +1,6 @@
 """Exercise the prebuilt VM through the normal broker and the macOS sandbox."""
 
+import ctypes
 import fcntl
 import json
 import os
@@ -72,6 +73,90 @@ class Manager(unittest.TestCase):
             peer.key(53)
             peer.finish()
         self.assertIn("worker vm", (self.cwd / "trace").read_text())
+
+    def test_policy(self):
+        advertised = self.invoke("capabilities", "--json")
+        self.assertEqual(advertised.returncode, 0, advertised.stderr)
+        limits = json.loads(advertised.stdout)["limits"]
+        self.assertEqual(
+            limits,
+            {
+                "sourceBytes": 262144,
+                "tokens": 8192,
+                "identifierBytes": 128,
+                "literalBytes": 4096,
+                "expressionDepth": 32,
+                "blockDepth": 32,
+                "expressions": 4096,
+                "instructions": 8192,
+                "states": 128,
+                "functions": 64,
+                "locals": 128,
+                "arguments": 8,
+                "repeatCount": 1024,
+                "callDepth": 16,
+                "stack": 128,
+                "instructionsPerHook": 100000,
+                "gridAxis": 8192,
+                "gridElements": 262144,
+                "gridAccessesPerHook": 2097152,
+                "eventsPerFrame": 64,
+                "pendingEvents": 256,
+                "eventTextBytes": 1024,
+                "inputMs": 5000,
+                "startupMs": 5000,
+                "viewportMs": 4000,
+                "responseMs": 2000,
+                "workerRssBytes": 256 * 1024 * 1024,
+                "cpuSeconds": 120,
+                "fileKiB": 128,
+                "diagnosticBytes": 65536,
+                "frameBytes": 1048576,
+                "maxFps": 60,
+                "parameters": 64,
+                "imageAxis": 8192,
+                "imagePixels": 262140,
+                "pixelWrites": 1048576,
+                "textBytes": 1048576,
+                "cellPlacements": 8192,
+                "cellScans": 1048576,
+                "clusterBytes": 64,
+                "targets": 256,
+                "targetBytes": 128,
+                "requestBytes": 40 + 64 * (44 + 1024 + 128 + 128),
+                "replyBytes": 1114112,
+            },
+        )
+        self.assertTrue(all(type(value) is int for value in limits.values()))
+        self.assertFalse((self.cwd / "trace").exists())
+        self.env.update(
+            RINZU_RZUI_TOOL=str(self.install_probe() / "rzui"),
+            RINZU_RZUI_DEVELOPMENT="1",
+        )
+        for mode in ("check", "run"):
+            # The fixed test probe reports the soft and hard limits, then exits.
+            probed = self.invoke(mode, "-", input=b"R")
+            self.assertNotEqual(probed.returncode, 0)
+            cpu = limits["cpuSeconds"]
+            size = limits["fileKiB"] * 1024
+            self.assertIn(f"limits {cpu} {cpu} {size} {size}\n".encode(), probed.stderr)
+        # Even an explicit development run cannot enable an agent capability.
+        self.assertEqual(
+            json.loads(self.invoke("capabilities", "--json").stdout),
+            json.loads(advertised.stdout),
+        )
+
+    def test_viewport_deadline(self):
+        with self.launch(EXAMPLES / "hello.rzui") as peer:
+            self.assertEqual(peer.read(), (9, struct.pack("<HH", 1, 56)))
+            start = time.monotonic()
+            _, err = peer.finish(1)
+            elapsed = time.monotonic() - start
+            self.assertIn(b"viewport deadline exceeded", err)
+            self.assertLess(elapsed, 4.25)
+            self.assertEqual(os.read(peer.reader, 1), b"")
+            print("viewport", round(elapsed * 1000, 2), "ms", flush=True)
+        self.hello()
 
     def test_panel(self):
         hello = EXAMPLES / "hello.rzui"
@@ -210,6 +295,7 @@ class Manager(unittest.TestCase):
                 with self.subTest(name=name, delta=delta):
                     path.write_text(source)
                     for arg in (path, "-"):
+                        start = time.monotonic()
                         result = self.invoke(
                             "check", arg, input=source.encode() if arg == "-" else b""
                         )
@@ -218,38 +304,112 @@ class Manager(unittest.TestCase):
                         )
                         if delta > 0:
                             self.assertIn(b"RZV10", result.stderr)
+                        print(
+                            "LIMIT",
+                            "pipe" if arg == "-" else "file",
+                            name,
+                            delta,
+                            round((time.monotonic() - start) * 1000, 3),
+                            flush=True,
+                        )
             for name, source in runtime_cases(delta):
-                if name not in (
-                    "fuel",
-                    "grid-work",
-                    "calls",
-                    "pixels",
-                    "circles",
-                    "targets",
-                    "placements",
-                    "text-bytes",
-                    "scans",
-                ):
-                    continue
                 with self.subTest(name=name, delta=delta):
                     path.write_text(source)
-                    with self.launch(path) as peer:
-                        self.assertEqual(peer.read(), (9, struct.pack("<HH", 1, 56)))
-                        peer.panel = True
-                        peer.resize(80, 24)
-                        if delta > 0:
-                            _, err = peer.finish(1)
-                            self.assertIn(b"RZV", err)
-                            self.assertEqual(os.read(peer.reader, 1), b"")
-                        else:
-                            peer.frame(
-                                pixels=name in ("pixels", "circles"),
-                                dimensions=(510, 514),
+                    start = time.monotonic()
+                    if delta > 0 and name in ("parameters", "fps", "image-width"):
+                        # setup fails before the worker can ask for a panel.
+                        self.env["RINZU_RZUI_DEVELOPMENT"] = "1"
+                        try:
+                            result = self.invoke("run", path)
+                        finally:
+                            del self.env["RINZU_RZUI_DEVELOPMENT"]
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(b"RZV", result.stderr)
+                    else:
+                        with self.launch(path) as peer:
+                            self.assertEqual(
+                                peer.read(), (9, struct.pack("<HH", 1, 56))
                             )
-                            peer.result()
-                            peer.key(53)
-                            peer.finish()
+                            peer.panel = True
+                            peer.resize(80, 24)
+                            if delta > 0:
+                                _, err = peer.finish(1)
+                                self.assertIn(b"RZV", err)
+                                self.assertEqual(os.read(peer.reader, 1), b"")
+                            else:
+                                peer.frame(
+                                    pixels=name in ("pixels", "circles", "image-width"),
+                                    dimensions=(8192 + delta, 1)
+                                    if name == "image-width"
+                                    else (510, 514),
+                                )
+                                # Queue the Result and Escape together so an
+                                # animating worker cannot race the next frame.
+                                end = peer.packet(6, peer.id, 0) + peer.packet(
+                                    7, peer.id, 6, 53, 0, 0, 0
+                                )
+                                self.assertEqual(os.write(peer.writer, end), len(end))
+                                peer.finish()
+                    print(
+                        "LIMIT",
+                        "draw",
+                        name,
+                        delta,
+                        round((time.monotonic() - start) * 1000, 3),
+                        flush=True,
+                    )
                     self.assertFalse(list(self.cwd.glob("rzui-*")))
+
+    def test_repeated_maximum_frame(self):
+        # Fill the entire ABI budget on every draw. Sample only our two
+        # processes while the parent is deliberately holding the Result.
+        proc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        path = self.cwd / "large.rzui"
+        path.write_text(dict(runtime_cases(0))["pixels"])
+        with self.launch(path) as peer:
+            peer.open(panel=True)
+            samples = []
+            worker = None
+            for n in range(97):
+                pixels = peer.frame(dimensions=(510, 514))
+                self.assertEqual(len(pixels) + 16, 1048576)
+                if n % 8 == 0:
+                    children = (ctypes.c_int * 2)()
+                    parent = peer.child.pid
+                    proc.proc_listchildpids(parent, children, ctypes.sizeof(children))
+                    (current,) = [x for x in children if x > 0]
+                    if worker is None:
+                        worker = current
+                    self.assertEqual(current, worker)
+                    output = subprocess.check_output(
+                        [
+                            "/bin/ps",
+                            "-p",
+                            f"{parent},{worker}",
+                            "-o",
+                            "pid=,ppid=,rss=",
+                        ],
+                        text=True,
+                    )
+                    stats = {
+                        pid: (ppid, rss)
+                        for pid, ppid, rss in (
+                            map(int, row.split()) for row in output.splitlines()
+                        )
+                    }
+                    self.assertEqual(stats[worker][0], parent)
+                    self.assertLessEqual(stats[worker][1] * 1024, 256 * 1024 * 1024)
+                    samples.append((stats[parent][1], stats[worker][1]))
+                if n < 96:
+                    peer.key(0)
+                peer.result()
+            peer.key(53)
+            peer.finish()
+            self.assertEqual(os.read(peer.reader, 1), b"")
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker, 0)
+            print("maximum frame RSS KiB", samples, flush=True)
+        self.hello()
 
     def test_return_to_pty(self):
         path = self.cwd / "stop.rzui"
@@ -279,8 +439,16 @@ class Manager(unittest.TestCase):
                     peer.result()
                     peer.key(53)
                 self.assertEqual(read_exact(peer.child.stdout.fileno(), 6), b"ready\n")
+                start = time.monotonic()
                 os.write(master, b"marker\n")
                 out, err = peer.finish()
+                print(
+                    "PTY",
+                    delta,
+                    round((time.monotonic() - start) * 1000, 3),
+                    "ms",
+                    flush=True,
+                )
                 self.assertEqual(out, f"{delta}-marker\n".encode())
                 if delta:
                     self.assertIn(b"RZV10", err)

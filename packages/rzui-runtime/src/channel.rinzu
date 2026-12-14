@@ -42,7 +42,7 @@ async fn play(model: scene.Scene, output: rinzu.io.File, timestamp: fn () -> Int
     while true {
         let header = wire.Reader(data: await exact(input, 4), offset: 0);
         let size = header.word();
-        if size < 4 || size > wire.maxRequest {
+        if size < 4 || size > wire.maxRequest() {
             throw error(1, "invalid drawing packet");
         }
         let reader = wire.Reader(data: await exact(input, size), offset: 0);

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -62,6 +63,15 @@ int main(int argc, char **argv) {
     return 4;
   int scenario = getc(source);
   fclose(source);
+  if (scenario == 'R') {
+    struct rlimit cpu, file;
+    if (getrlimit(RLIMIT_CPU, &cpu) != 0 || getrlimit(RLIMIT_FSIZE, &file) != 0)
+      return 13;
+    fprintf(stderr, "limits %llu %llu %llu %llu\n", (unsigned long long)cpu.rlim_cur,
+            (unsigned long long)cpu.rlim_max, (unsigned long long)file.rlim_cur,
+            (unsigned long long)file.rlim_max);
+    return 14;
+  }
   if (inspect || scenario == 'W') {
     fprintf(stderr, "fixture %c %d %llu\n", scenario, getpid(),
             (unsigned long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW));

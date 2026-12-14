@@ -1,3 +1,4 @@
+import "limits.rinzu" as policy;
 import rinzu.list;
 import rinzu.bytes;
 import "pixels.rinzu" as pixels;
@@ -38,7 +39,7 @@ fn frame(content: Content, runs: List<Run>, textBytes: Int, targets: List<Target
         case Content.Cells: {
             if rinzu.list.length(runs) > 65535
                 || textBytes < 0
-                || 18 + 17 * rinzu.list.length(runs) + textBytes > 1048576 {
+                || 18 + 17 * rinzu.list.length(runs) + textBytes > policy.limits.frameBytes {
                 throw error(1, "cell frame exceeds the panel budget");
             }
         }
@@ -49,7 +50,7 @@ fn frame(content: Content, runs: List<Run>, textBytes: Int, targets: List<Target
             }
         }
     }
-    if rinzu.list.length(targets) > 256 {
+    if rinzu.list.length(targets) > policy.limits.targets {
         throw error(1, "too many targets");
     }
     return {

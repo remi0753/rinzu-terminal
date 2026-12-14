@@ -1,3 +1,4 @@
+import "limits.rinzu" as policy;
 import "channel.rinzu" as channel;
 import rinzu.bytes;
 import rinzu.list;
@@ -6,8 +7,7 @@ import rinzu_terminal.rzui_drawing as draw;
 import "scene.rinzu" as scene;
 import "protocol.rinzu" as wire;
 
-// Only the manager encodes requests and validates replies. Keep this code
-// outside the fixed project checked on each script launch.
+// Only the manager encodes requests and validates replies.
 fn request(value: scene.Request) -> ByteArray {
     let permit = value.permit;
     let view = permit.screen;
@@ -49,7 +49,7 @@ fn request(value: scene.Request) -> ByteArray {
         );
         parts = rinzu.list.append(parts, id);
     }
-    return wire.packet(parts, wire.maxRequest);
+    return wire.packet(parts, wire.maxRequest());
 }
 
 type Received = { result: scene.Reply, completed: Int };
@@ -66,11 +66,11 @@ fn receive(data: ByteArray) throws(Error) -> Received {
     let seconds = reader.word();
     let nanos = reader.word();
     let count = reader.word();
-    if count > 256 || fps > 60 || nanos >= 1000000000 {
+    if count > draw.limits.targets || fps > draw.limits.maxFps || nanos >= 1000000000 {
         throw error(1, "invalid script reply");
     }
     let version = reader.word();
-    let selected = rinzu.string.decodeUtf8(reader.field(128));
+    let selected = rinzu.string.decodeUtf8(reader.field(draw.limits.targetBytes));
     var targets: List<draw.Target> = [];
     var i = 0;
     while i < count {
@@ -78,7 +78,7 @@ fn receive(data: ByteArray) throws(Error) -> Received {
         let y = reader.word();
         let width = reader.word();
         let height = reader.word();
-        let id = rinzu.string.decodeUtf8(reader.field(128));
+        let id = rinzu.string.decodeUtf8(reader.field(draw.limits.targetBytes));
         if id == "" {
             throw error(1, "empty target");
         }
@@ -111,7 +111,7 @@ fn receive(data: ByteArray) throws(Error) -> Received {
     }
     else if mode == 0 {
         let n = reader.word();
-        if n > 8192 {
+        if n > draw.limits.cellPlacements {
             throw error(1, "excessive cell count");
         }
         var j = 0;
@@ -122,7 +122,7 @@ fn receive(data: ByteArray) throws(Error) -> Received {
             let fg = reader.word();
             let bg = reader.word();
             let flags = reader.word();
-            let text = reader.field(64);
+            let text = reader.field(draw.limits.clusterBytes);
             let valid = rinzu.string.decodeUtf8(text);
             bytes = bytes + rinzu.bytes.length(text);
             runs = rinzu.list.append(
@@ -172,6 +172,9 @@ export receive;
 export wire.reply;
 export Received;
 export wire.maxBytes;
+export wire.maxRequest;
+export policy.Limits;
+export policy.limits;
 export wire.Reader;
 
 async fn play(model: scene.Scene, timestamp: fn () -> Int) throws(Error) {

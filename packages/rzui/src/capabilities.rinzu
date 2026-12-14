@@ -1,0 +1,68 @@
+import rinzu.json as json;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu_terminal.rzui_runtime as runtime;
+
+// Local policy only. Reporting the budgets never opens a pane or starts a worker.
+fn capabilities() throws(Error) -> String {
+    let limits = json.object(
+        {
+            "sourceBytes": json.intValue(runtime.limits.sourceBytes), "tokens": json.intValue(
+                runtime.limits.tokens
+            ), "identifierBytes": json.intValue(runtime.limits.identifierBytes), "literalBytes": json.intValue(
+                runtime.limits.literalBytes
+            ), "expressionDepth": json.intValue(runtime.limits.expressionDepth), "blockDepth": json.intValue(
+                runtime.limits.blockDepth
+            ), "expressions": json.intValue(runtime.limits.expressions), "instructions": json.intValue(
+                runtime.limits.instructions
+            ), "states": json.intValue(runtime.limits.states), "functions": json.intValue(
+                runtime.limits.functions
+            ), "locals": json.intValue(runtime.limits.locals), "arguments": json.intValue(
+                runtime.limits.arguments
+            ), "repeatCount": json.intValue(runtime.limits.repeatCount), "callDepth": json.intValue(
+                runtime.limits.callDepth
+            ), "stack": json.intValue(runtime.limits.stack), "instructionsPerHook": json.intValue(
+                runtime.limits.instructionsPerHook
+            ), "gridAxis": json.intValue(runtime.limits.gridAxis), "gridElements": json.intValue(
+                runtime.limits.gridElements
+            ), "gridAccessesPerHook": json.intValue(runtime.limits.gridAccessesPerHook), "eventsPerFrame":
+                json.intValue(runtime.limits.eventsPerFrame), "pendingEvents": json.intValue(
+                    runtime.limits.pendingEvents
+                ), "eventTextBytes": json.intValue(runtime.limits.eventTextBytes), "inputMs": json.intValue(
+                    runtime.limits.inputMs
+                ), "startupMs": json.intValue(runtime.limits.startupMs), "viewportMs": json.intValue(
+                    runtime.limits.viewportMs
+                ), "responseMs": json.intValue(runtime.limits.responseMs), "workerRssBytes": json.intValue(
+                    runtime.limits.workerRssBytes
+                ), "cpuSeconds": json.intValue(runtime.limits.cpuSeconds), "fileKiB": json.intValue(
+                    runtime.limits.fileKiB
+                ), "diagnosticBytes": json.intValue(runtime.limits.diagnosticBytes), "frameBytes": json.intValue(
+                    draw.limits.frameBytes
+                ), "maxFps": json.intValue(draw.limits.maxFps), "parameters": json.intValue(
+                    draw.limits.parameters
+                ), "imageAxis": json.intValue(draw.limits.imageAxis), "imagePixels": json.intValue(
+                    draw.limits.imagePixels
+                ), "pixelWrites": json.intValue(draw.limits.pixelWrites), "textBytes": json.intValue(
+                    draw.limits.textBytes
+                ), "cellPlacements": json.intValue(draw.limits.cellPlacements), "cellScans": json.intValue(
+                    draw.limits.cellScans
+                ), "clusterBytes": json.intValue(draw.limits.clusterBytes), "targets": json.intValue(
+                    draw.limits.targets
+                ), "targetBytes": json.intValue(draw.limits.targetBytes), "requestBytes": json.intValue(
+                    runtime.maxRequest()
+                ), "replyBytes": json.intValue(runtime.maxBytes)
+        }
+    );
+    return json.stringify(
+        json.object(
+            {
+                "script": json.object(
+                    {
+                        "run": json.boolean(false), "version": json.intValue(2)
+                    }
+                ), "limits": limits
+            }
+        )
+    );
+}
+
+export capabilities;
