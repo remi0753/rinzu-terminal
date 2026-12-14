@@ -12,8 +12,6 @@ let eventBytes = 1076;
 
 let inputTextOffset = 52;
 
-let arrayCallbackBytes = 40;
-
 native {
     opaque Session;
 
@@ -29,10 +27,6 @@ native {
 
     opaque Buffer;
 
-    opaque Allocator;
-
-    opaque CFObject;
-
     record ShellRectangle {
         column: CUInt32,
         row: CUInt32,
@@ -44,18 +38,9 @@ native {
 
     fn deallocate(buffer: Buffer) -> Unit symbol "free";
 
-    fn allocator() -> Allocator symbol "CFAllocatorGetDefault";
+    fn openedSession(buffer: Buffer) -> Session symbol "rzui_opened_session";
 
-    fn arrayOfPointers(allocator: Allocator, pointers: Buffer, count: Int, callbacks: Buffer)
-        -> CFObject symbol "CFArrayCreate";
-
-    fn sessionAt(array: CFObject, index: Int) -> Session symbol "CFArrayGetValueAtIndex";
-
-    fn copyData(allocator: Allocator, bytes: Buffer, length: Int) -> CFObject symbol "CFDataCreate";
-
-    fn dataBytes(data: CFObject) -> Bytes(eventBytes) symbol "CFDataGetBytePtr";
-
-    fn releaseCF(object: CFObject) -> Unit symbol "CFRelease";
+    fn eventData(buffer: Buffer) -> Bytes(eventBytes) symbol "rzui_event_data";
 
     fn abiVersion() -> CUInt32 symbol "rzui_abi_version";
 
@@ -151,37 +136,18 @@ fn check(status: CInt) throws(Error) {
 }
 
 fn openSession(buffer: Buffer, edge: Int, cells: Int) throws(Error) -> Session {
-    // An empty CFArrayCallBacks copies the pointer written to the output slot.
-    // The RZUI client owns the session and must close it.
-    let callbacks = allocate(1, CSize(arrayCallbackBytes));
-    try {
-        if edge == 0 {
-            check(open(buffer));
-        }
-        else {
-            check(openPanel(CUInt32(edge), CUInt32(cells), buffer));
-        }
-        let pointers = arrayOfPointers(allocator(), buffer, 1, callbacks);
-        try {
-            return sessionAt(pointers, 0);
-        }
-        finally {
-            releaseCF(pointers);
-        }
+    if edge == 0 {
+        check(open(buffer));
     }
-    finally {
-        deallocate(callbacks);
+    else {
+        check(openPanel(CUInt32(edge), CUInt32(cells), buffer));
     }
+    return openedSession(buffer);
 }
 
 fn readEvent(buffer: Buffer) -> ByteArray {
-    let data = copyData(allocator(), buffer, eventBytes);
-    try {
-        return rinzu.bytes.from(dataBytes(data));
-    }
-    finally {
-        releaseCF(data);
-    }
+    // Snapshot the borrowed storage before the next call reuses it.
+    return rinzu.bytes.from(eventData(buffer));
 }
 
 fn field(bytes: ByteArray, offset: Int) -> Int {

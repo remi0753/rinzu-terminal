@@ -9,7 +9,6 @@ sources = ["src/notify.c"]
 headers = ["include/client-abi.h"]
 objects = ["librzui.1.dylib"]
 libraries = ["System"]
-frameworks = ["CoreFoundation"]
 
 [dependencies]
 "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }

@@ -1,5 +1,6 @@
 // Only the Rinzu binding needs the completion ABI. Poll duplicates, never the
 // session itself, so a cancelled wait can safely retire on another thread.
+#include "../include/client-abi.h"
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -9,6 +10,16 @@
 #include <sys/event.h>
 #include <time.h>
 #include <unistd.h>
+
+// The binding cannot dereference opaque C output parameters. Both slots
+// are read synchronously after the corresponding ABI call succeeds.
+rzui_session *rzui_opened_session(rzui_session *const *slot) {
+  return *slot;
+}
+
+const uint8_t *rzui_event_data(const rzui_event *event) {
+  return (const uint8_t *)event;
+}
 
 struct Wait {
   rinzu_native_completion_v2_t completion;
@@ -43,14 +54,12 @@ static int wait_until(struct Wait *wait) {
       n++;
     }
   }
-  int64_t remaining = wait->deadline_us -
-                      (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000);
+  int64_t remaining = wait->deadline_us - (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000);
   int result = 0;
   if (remaining > 0) {
-    EV_SET(&changes[n], 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
-           NOTE_USECONDS | NOTE_CRITICAL, remaining, NULL);
-    if (kevent(queue, changes, n + 1, &event, 1, NULL) < 0 ||
-        (event.flags & EV_ERROR))
+    EV_SET(&changes[n], 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_USECONDS | NOTE_CRITICAL,
+           remaining, NULL);
+    if (kevent(queue, changes, n + 1, &event, 1, NULL) < 0 || (event.flags & EV_ERROR))
       result = -1;
   }
   close(queue);
@@ -67,8 +76,7 @@ static void observe(void *arg) {
   release_wait(wait);
 }
 
-void *rzui_notify_begin(int32_t fd, int32_t extra, int32_t timeout,
-                        int64_t deadline_us) {
+void *rzui_notify_begin(int32_t fd, int32_t extra, int32_t timeout, int64_t deadline_us) {
   struct Wait *wait = calloc(1, sizeof(*wait));
   int cancel[2];
   if (!wait || pipe(cancel)) {
@@ -81,8 +89,7 @@ void *rzui_notify_begin(int32_t fd, int32_t extra, int32_t timeout,
   wait->timeout = timeout;
   wait->deadline_us = deadline_us;
   wait->fds[0] = (struct pollfd){fcntl(fd, F_DUPFD_CLOEXEC, 3), POLLIN, 0};
-  wait->fds[1] = (struct pollfd){
-      extra < 0 ? -1 : fcntl(extra, F_DUPFD_CLOEXEC, 3), POLLIN, 0};
+  wait->fds[1] = (struct pollfd){extra < 0 ? -1 : fcntl(extra, F_DUPFD_CLOEXEC, 3), POLLIN, 0};
   wait->fds[2] = (struct pollfd){cancel[0], POLLIN, 0};
   atomic_init(&wait->references, 1);
   if (wait->fds[0].fd < 0 || (extra >= 0 && wait->fds[1].fd < 0)) {
@@ -91,8 +98,7 @@ void *rzui_notify_begin(int32_t fd, int32_t extra, int32_t timeout,
   }
   atomic_fetch_add(&wait->references, 1);
   rinzu_native_completion_v2_init(&wait->completion);
-  dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), wait,
-                   observe);
+  dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), wait, observe);
   return wait;
 }
 

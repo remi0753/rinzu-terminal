@@ -271,8 +271,33 @@ async fn exercise(client: ui.Client) throws(Error) {
     expect(accepted.frameId == 2 && accepted.event == ui.Event.Result(accepted: true), "accepted ID");
     let up = await receive(client);
     expect(up.frameId == 2 && up.event == ui.Event.Input(value: pointer(2, ui.mouseUp, 1)), "release order");
+    let full = await receive(client);
+    let short = await receive(client);
     let end = await receive(client);
     expect(end.event == ui.Event.Closed() && !client.ready(), "disconnected");
+    // Verify the snapshots after the native slot has been reused and freed.
+    var text = "界a";
+    var i = 0;
+    while i < 8 {
+        text = f"{text}{text}";
+        i = i + 1;
+    }
+    let key = {
+        ...pointer(2, ui.keyDown, 0),
+        column = 0,
+        text = text
+    };
+    expect(full.event == ui.Event.Input(value: key), "maximum input text");
+    expect(
+        short.event == ui.Event.Input(
+            value: {
+                ...key,
+                key = 1,
+                text = "b"
+            }
+        ),
+        "shorter input text"
+    );
 }
 
 async fn probe() throws(Error) {

@@ -43,16 +43,18 @@ class Client(unittest.TestCase):
         for fd in (self.writer, self.reader):
             self.addCleanup(os.close, fd)
         try:
-            with tempfile.TemporaryDirectory() as path, socket.socket(
-                socket.AF_UNIX
-            ) as listener:
+            with (
+                tempfile.TemporaryDirectory() as path,
+                socket.socket(socket.AF_UNIX) as listener,
+            ):
                 address = str(Path(path) / "broker")
                 listener.bind(address)
                 listener.listen()
                 listener.settimeout(2)
-                with patch.dict(
-                    os.environ, RINZU_UI_SOCKET=address
-                ), ThreadPoolExecutor(max_workers=1) as pool:
+                with (
+                    patch.dict(os.environ, RINZU_UI_SOCKET=address),
+                    ThreadPoolExecutor(max_workers=1) as pool,
+                ):
                     args = (
                         (self.lib.rzui_open_panel, 1, 24)
                         if panel
@@ -114,13 +116,16 @@ class Client(unittest.TestCase):
                 )
                 broker.send(6, 2, 0)
                 broker.send(7, 2, 9, 0, 0, 1, 1)
+                broker.key(0, 2, text="界a" * 256)
+                broker.key(1, 2, text="b")
                 broker.send(8)
                 broker.finish()
             for edge, number, cells in (("right", 1, 24), ("bottom", 2, 6)):
                 env = dict(os.environ, RINZU_UI_TRACKED_PANEL=edge)
-                with self.subTest(edge=edge), command(
-                    self, [program], env=env
-                ) as broker:
+                with (
+                    self.subTest(edge=edge),
+                    command(self, [program], env=env) as broker,
+                ):
                     broker.open(panel=True, edge=number, cells=cells)
                     broker.frame(pixels=False)
                     broker.result()
@@ -268,9 +273,10 @@ class Client(unittest.TestCase):
                     check=True,
                 )
                 for disconnect in (False, True):
-                    with self.subTest(name=name, disconnect=disconnect), command(
-                        self, [program]
-                    ) as broker:
+                    with (
+                        self.subTest(name=name, disconnect=disconnect),
+                        command(self, [program]) as broker,
+                    ):
                         broker.open(panel=True)
                         broker.frame()
                         broker.result()
