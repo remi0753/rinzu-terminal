@@ -1,3 +1,4 @@
+import "parameters.rinzu" as params;
 import "components.rinzu" as components;
 import "widgets.rinzu" as widgets;
 import "limits.rinzu" as policy;
@@ -181,9 +182,23 @@ export wire.Reader;
 
 async fn play(model: scene.Scene, timestamp: fn () -> Int) throws(Error) {
     let output = await channel.ready();
-    await channel.play(model, output, timestamp);
+    await channel.play(model, output, timestamp, Option<components.Controls>.None());
+}
+
+async fn playView(view: components.Controls, timestamp: fn () -> Int) throws(Error) {
+    let sceneView = view.open();
+    try {
+        let output = await channel.ready();
+        await channel.play(sceneView, output, timestamp, Option<components.Controls>.Some(value: view));
+    }
+    finally {
+        sceneView.close();
+    }
 }
 
 export play;
+export playView;
 export widgets.bounds;
 export components.Controls;
+export params.Bindings;
+export params.dataBounds;

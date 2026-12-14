@@ -1,0 +1,291 @@
+import rinzu.bytes;
+import rinzu.int;
+import rinzu.json as json;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.string;
+import rinzu_terminal.rzui_drawing as draw;
+
+let dataBounds: json.ParseLimits = {
+    maxInputBytes = 65536,
+    maxDepth = 16,
+    maxNodes = 4096
+};
+
+fn get(obj: json.Value, name: String) throws(Error) -> json.Value {
+    return rinzu.option.require(json.field(obj, name), "missing declared field");
+}
+
+fn parse(text: String) throws(Error) -> json.Value {
+    return json.parseStringWithLimits(
+        text,
+        {
+            maxInputBytes = 4096,
+            maxDepth = 12,
+            maxNodes = 256
+        }
+    );
+}
+
+fn checkName(name: String) throws(Error) {
+    if name == "" || rinzu.string.utf8ByteLength(name) > 128 || rinzu.string.find(name, "/", 0) != Option<Int>.None() {
+        throw error(1, "invalid data key");
+    }
+}
+
+// Declarations are a small closed subset of JSON Schema. Check nested
+// declarations even for empty arrays, and reject open-ended containers.
+fn schema(spec: json.Value, depth: Int) throws(Error) {
+    if depth > 5 {
+        throw error(1, "nested parameter schema too deep");
+    }
+    let kind = json.asString(get(spec, "type"));
+    var count = 1;
+    if kind == "number" {
+        count = 3;
+        let lo = json.asFloat(get(spec, "minimum"));
+        let hi = json.asFloat(get(spec, "maximum"));
+        if !(lo >= -1.0e100 && lo <= hi && hi <= 1.0e100) {
+            throw error(1, "invalid number bounds");
+        }
+    }
+    else if kind == "string" {
+        count = 2;
+        if !rinzu.int.between(json.asInt(get(spec, "maxBytes")), 0, 4096) {
+            throw error(1, "invalid string bound");
+        }
+    }
+    else if kind == "array" {
+        count = 3;
+        if !rinzu.int.between(json.asInt(get(spec, "maxItems")), 0, 1024) {
+            throw error(1, "invalid array bound");
+        }
+        schema(get(spec, "items"), depth + 1);
+    }
+    else if kind == "object" {
+        count = 2;
+        let fields = get(spec, "properties");
+        var index = 0;
+        if json.objectLength(fields) > 32 {
+            throw error(1, "record is too wide");
+        }
+        while index < json.objectLength(fields) {
+            let entry = rinzu.option.require(json.entryAt(fields, index), "missing record field");
+            checkName(entry.key);
+            schema(entry.value, depth + 1);
+            index = index + 1;
+        }
+    }
+    else if kind != "boolean" {
+        throw error(1, "unknown declaration type");
+    }
+    if json.objectLength(spec) != count {
+        throw error(1, "unknown declaration field");
+    }
+}
+
+fn validate(spec: json.Value, value: json.Value) throws(Error) {
+    let kind = json.asString(get(spec, "type"));
+    if kind == "number" {
+        let x = json.asFloat(value);
+        if x >= json.asFloat(get(spec, "minimum")) && x <= json.asFloat(get(spec, "maximum")) {
+            return;
+        }
+    }
+    else if kind == "boolean" {
+        let flag = json.asBool(value);
+        return;
+    }
+    else if kind == "string" {
+        if Int(rinzu.string.utf8ByteLength(json.asString(value))) <= json.asInt(get(spec, "maxBytes")) {
+            return;
+        }
+    }
+    else if kind == "array" {
+        let n = json.arrayLength(value);
+        if n <= json.asInt(get(spec, "maxItems")) {
+            let child = get(spec, "items");
+            var i = 0;
+            while i < n {
+                validate(child, rinzu.option.require(json.at(value, i), "missing element"));
+                i = i + 1;
+            }
+            return;
+        }
+    }
+    else if kind == "object" {
+        let fields = get(spec, "properties");
+        if json.objectLength(fields) == json.objectLength(value) {
+            var j = 0;
+            while j < json.objectLength(fields) {
+                let entry = rinzu.option.require(json.entryAt(fields, j), "missing field");
+                validate(entry.value, get(value, entry.key));
+                j = j + 1;
+            }
+            return;
+        }
+    }
+    throw error(1, "invalid data value");
+}
+
+class Bindings {
+    private specs: Map<String, json.Value>,
+    private values: Map<String, json.Value>,
+    private signals: Map<String, json.Value>,
+    private outbox: List<json.Value>,
+    private reads: Int,
+    private bytes: Int
+
+    fn create() -> Bindings {
+        return Bindings(specs: {}, values: {}, signals: {}, outbox: [], reads: 0, bytes: 0);
+    }
+
+    fn parameter(self: Bindings, name: String, spec: json.Value, initial: json.Value) throws(Error) {
+        if rinzu.map.length(self.specs) >= draw.limits.parameters {
+            throw error(1, "too many parameters");
+        }
+        switch rinzu.map.get(self.specs, name) {
+            case Option.Some(old): {
+                throw error(1, "duplicate parameter");
+            }
+            case Option.None: {}
+        }
+        schema(spec, 1);
+        validate(spec, initial);
+        self.specs = rinzu.map.insert(self.specs, name, spec);
+        self.values = rinzu.map.insert(self.values, name, initial);
+    }
+
+    fn declare(self: Bindings, name: String, definition: String, initial: String) throws(Error) {
+        checkName(name);
+        self.parameter(name, parse(definition), parse(initial));
+    }
+
+    fn signal(self: Bindings, name: String, definition: String) throws(Error) {
+        checkName(name);
+        if rinzu.map.length(self.signals) >= 16 {
+            throw error(1, "too many notification types");
+        }
+        switch rinzu.map.get(self.signals, name) {
+            case Option.Some(old): {
+                throw error(1, "duplicate notification");
+            }
+            case Option.None: {}
+        }
+        let spec = parse(definition);
+        schema(spec, 1);
+        self.signals = rinzu.map.insert(self.signals, name, spec);
+    }
+
+    fn publish(self: Bindings, name: String, value: json.Value) throws(Error) {
+        if rinzu.list.length(self.outbox) >= 16 {
+            throw error(1, "notification count limit");
+        }
+        validate(rinzu.option.require(rinzu.map.get(self.signals, name), "unknown notification"), value);
+        let item = json.object(
+            {
+                "name": json.text(name), "value": value
+            }
+        );
+        self.bytes = self.bytes + rinzu.bytes.length(json.encode(item)) + 1;
+        if self.bytes > 8190 {
+            throw error(1, "notification byte limit");
+        }
+        self.outbox = rinzu.list.append(self.outbox, item);
+    }
+
+    fn publishJson(self: Bindings, name: String, text: String) throws(Error) {
+        self.publish(name, parse(text));
+    }
+
+    fn hasMessages(self: Bindings) -> Bool {
+        return self.bytes > 0;
+    }
+
+    fn take(self: Bindings) -> json.Value {
+        let batch = json.array(self.outbox);
+        self.outbox = [];
+        self.bytes = 0;
+        return batch;
+    }
+
+    fn describe(self: Bindings) -> json.Value {
+        return json.object(
+            {
+                "parameters": json.object(self.specs), "signals": json.object(self.signals)
+            }
+        );
+    }
+
+    fn prepare(self: Bindings, defaults: draw.Data) throws(Error) {
+        for param in defaults.parameters {
+            self.parameter(
+                param.name,
+                json.object(
+                    {
+                        "type": json.text("number"), "minimum": json.floatValue(param.minimum), "maximum":
+                            json.floatValue(param.maximum)
+                    }
+                ),
+                json.floatValue(param.value)
+            );
+        }
+        if rinzu.map.length(self.specs) > 0 || rinzu.map.length(self.signals) > 0 {
+            let validated = json.parseWithLimits(json.encode(self.describe()), dataBounds);
+            let values = json.parseWithLimits(json.encode(json.object(self.values)), dataBounds);
+        }
+    }
+
+    // Build the entire replacement before changing any live binding. Once
+    // installed, a throwing data hook is fatal to this VM.
+    fn merge(self: Bindings, patch: json.Value, defaults: draw.Data) throws(Error) -> draw.Data {
+        let count = json.objectLength(patch);
+        if count < 1 || count > draw.limits.parameters {
+            throw error(1, "invalid patch");
+        }
+        var next = self.values;
+        var i = 0;
+        while i < count {
+            let entry = rinzu.option.require(json.entryAt(patch, i), "missing data entry");
+            let spec = rinzu.option.require(rinzu.map.get(self.specs, entry.key), "unknown parameter");
+            validate(spec, entry.value);
+            next = rinzu.map.insert(next, entry.key, entry.value);
+            i = i + 1;
+        }
+        let checked = json.parseWithLimits(json.encode(json.object(next)), dataBounds);
+        var params: List<draw.Parameter> = [];
+        for param in defaults.parameters {
+            let number = json.asFloat(get(checked, param.name));
+            params = rinzu.list.append(params, { ...param, value = number });
+        }
+        self.values = next;
+        self.reads = 0;
+        return draw.Data(parameters: params);
+    }
+
+    fn read(self: Bindings, path: String) throws(Error) -> json.Value {
+        self.reads = self.reads + 1;
+        if self.reads > 4096 || rinzu.string.utf8ByteLength(path) > 512 {
+            throw error(1, "parameter read limit");
+        }
+        let keys = rinzu.string.split(path, "/");
+        let key = rinzu.option.require(rinzu.list.get(keys, 0), "expected name");
+        var value = rinzu.option.require(rinzu.map.get(self.values, key), "unknown parameter");
+        var index = 1;
+        while index < rinzu.list.length(keys) {
+            let name = rinzu.option.require(rinzu.list.get(keys, index), "expected path element");
+            if json.kind(value) == json.Kind.Array() {
+                value = rinzu.option.require(json.at(value, json.asInt(json.parseString(name))), "out of bounds data");
+            }
+            else {
+                value = get(value, name);
+            }
+            index = index + 1;
+        }
+        return value;
+    }
+}
+
+export Bindings;
+export dataBounds;

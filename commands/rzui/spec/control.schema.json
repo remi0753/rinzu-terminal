@@ -1,0 +1,489 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rinzu:rzui:control:1",
+  "title": "RZUI conversation messages v1",
+  "description": "Requests and responses are at most 393216 UTF-8 bytes. Additional input limits and per-scene schemas are enforced by the manager and isolated VM.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    },
+    {
+      "$ref": "#/$defs/event"
+    }
+  ],
+  "$defs": {
+    "request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["version", "op", "requestId", "ui"],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "op": {
+              "const": "show"
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "ui": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["version", "op", "requestId", "script"],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "op": {
+              "const": "show"
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "script": {
+              "type": "string",
+              "maxLength": 262144
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["version", "op", "requestId", "id"],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "op": {
+              "const": "status"
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["version", "op", "requestId", "id"],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "op": {
+              "const": "close"
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["version", "op", "requestId", "id", "after"],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "op": {
+              "const": "events"
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854775807
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["version", "op", "requestId", "ui"],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "op": {
+              "const": "ask"
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "ui": {
+              "type": "object"
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 120000
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "version",
+            "op",
+            "requestId",
+            "id",
+            "ifRevision",
+            "data"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "op": {
+              "const": "update"
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "ifRevision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483646
+            },
+            "data": {
+              "type": "object",
+              "minProperties": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "response": {
+      "type": "object",
+      "required": ["version", "requestId", "id", "status"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "starting",
+            "active",
+            "hidden",
+            "closed",
+            "failed",
+            "applied",
+            "confirmed",
+            "cancelled",
+            "timeout",
+            "disconnected",
+            "expired",
+            "invalid",
+            "unknown",
+            "busy",
+            "conflict",
+            "unavailable",
+            "denied"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "acceptedFrame": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "acceptedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "displayedFrame": {
+          "type": "null"
+        },
+        "displayedRevision": {
+          "type": "null"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "mode": {
+          "enum": ["", "cells", "rgba", "layers"]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "selection": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\u0000]+$",
+            "description": "At most 128 UTF-8 bytes."
+          },
+          "maxItems": 256
+        },
+        "schema": {
+          "type": ["object", "null"]
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        },
+        "next": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "dropped": {
+          "type": "boolean"
+        },
+        "source": {
+          "const": "user"
+        },
+        "action": {
+          "const": "select"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000]+$",
+          "description": "At most 128 UTF-8 bytes."
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "status": {
+            "const": "confirmed"
+          }
+        }
+      },
+      "then": {
+        "required": ["source", "action", "itemId", "revision"]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": ["source"]
+            },
+            {
+              "required": ["action"]
+            },
+            {
+              "required": ["itemId"]
+            }
+          ]
+        }
+      }
+    },
+    "event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["version", "seq", "source", "revision", "status"],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "source": {
+              "const": "manager"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "status": {
+              "enum": ["closed", "applied", "failed"]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "version",
+            "seq",
+            "source",
+            "revision",
+            "action",
+            "itemId"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "source": {
+              "const": "user"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "action": {
+              "const": "select"
+            },
+            "itemId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["version", "seq", "source", "revision", "name", "value"],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "source": {
+              "const": "script"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$",
+              "description": "At most 128 UTF-8 bytes."
+            },
+            "value": {}
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

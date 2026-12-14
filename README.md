@@ -97,6 +97,9 @@ Start the foreground program with `rzui agent -- PROGRAM ARGS...` in a pane.
 Its subprocesses in the same foreground job can pipe a
 [component definition](docs/rzui-script.md#既製部品) to `rzui show --ui -`,
 then use the returned ID with `rzui status ID` and `rzui close ID`.
+Use `rzui update ID --if-revision N --data -` to apply JSON changes and
+`rzui events ID --after 0` to read selections. A one-time `rzui ask --ui -`
+closes the panel after an answer, cancellation or timeout.
 The owner releases the panel when the program exits or loses the foreground.
 Automatic script execution stays disabled.
 

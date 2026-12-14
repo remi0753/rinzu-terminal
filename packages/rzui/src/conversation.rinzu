@@ -1,266 +1,387 @@
 import "portal.rinzu" as portal;
 import "job.rinzu" as job;
-import "source.rinzu" as source;
-import rinzu_terminal.rzui_runtime as runtime;
+import "messages.rinzu" as api;
+import "live.rinzu" as live;
 import rinzu.bytes;
 import rinzu.json as json;
 import rinzu.list;
 import rinzu.map;
 import rinzu.option;
-import rinzu.stdio;
-import rinzu.string;
 
-fn field(obj: json.Value, key: String) throws(Error) -> json.Value {
-    return rinzu.option.require(json.field(obj, key), f"missing {key}");
-}
-
-fn text(obj: json.Value, key: String) throws(Error) -> String {
-    let value = json.asString(field(obj, key));
-    let size = rinzu.bytes.length(rinzu.string.encodeUtf8(value));
-    if size == 0 || size > 128 || rinzu.string.find(value, "\u{0}", 0) != Option<Int>.None() {
-        throw error(1, "invalid identifier");
-    }
-    return value;
-}
-
-fn envelope(body: ByteArray) throws(Error) -> json.Value {
-    let obj = json.parseWithLimits(
-        body,
-        {
-            maxInputBytes = portal.maximum,
-            maxNodes = 4128,
-            maxDepth = 18
-        }
-    );
-    if json.asInt(field(obj, "version")) != 1 {
-        throw error(1, "unsupported control version");
-    }
-    return obj;
-}
-
-type Reply = {
-    id: String,
-    status: String,
-    reason: String
+type Pending = {
+    peer: Option<portal.Peer>,
+    request: String,
+    raw: ByteArray
 };
 
-fn response(req: String, result: Reply) throws(Error) -> ByteArray {
-    return json.encode(
-        json.object(
-            {
-                "version": json.intValue(1), "requestId": json.text(req), "status": json.text(result.status), "id":
-                    json.text(result.id), "reason": json.text(result.reason)
-            }
-        )
-    );
-}
+type Saved = {
+    request: String,
+    raw: ByteArray,
+    result: api.Object,
+    expires: Int
+};
 
-fn reject(status: String, reason: String) -> Reply {
-    return {
-        id = "",
-        status = status,
-        reason = reason
-    };
-}
+type Edit = {
+    call: Pending,
+    patch: ByteArray,
+    deadline: Int
+};
 
-type Pending = { peer: portal.Peer, request: String };
-
-// The lifetime of this object is exactly one foreground conversation. No
-// lookup by ID can traverse to a different pane or a different owner.
+// A foreground conversation owns one scene. Keep the most recent terminal
+// result for status/events and a small separate window for exact retries.
 class Owner {
     const endpoint: portal.Portal,
-    private id: String,
-    private sourceText: ByteArray,
-    private state: String,
-    private closing: Option<Pending>,
-    private previous: Reply,
-    private expires: Int
+    private const sample: ByteArray,
+    state: live.State,
+    private previous: Option<live.State>,
+    private expires: Int,
+    private stop: Option<Pending>,
+    private ask: Option<Pending>,
+    private deadline: Int,
+    private edit: Option<Edit>,
+    private saved: List<Saved>,
+    private closing: Bool,
+    answer: ByteArray
 
-    fn create(args: List<String>) throws(Error) -> Owner {
+    fn create(endpoint: portal.Portal, sample: ByteArray) throws(Error) -> Owner {
         return Owner(
-            endpoint: portal.Portal.start(args),
-            id: "",
-            sourceText: rinzu.bytes.from(b""),
-            state: "",
-            closing: Option<Pending>.None(),
-            previous: reject("closed", ""),
-            expires: 0
+            endpoint: endpoint,
+            sample: sample,
+            state: live.State.create("", false, rinzu.bytes.from(b"")),
+            previous: Option<live.State>.None(),
+            expires: 0,
+            stop: Option<Pending>.None(),
+            ask: Option<Pending>.None(),
+            deadline: 0,
+            edit: Option<Edit>.None(),
+            saved: [],
+            closing: false,
+            answer: rinzu.bytes.from(b"")
         );
     }
 
     fn running(self: Owner) -> Bool {
-        return self.id != "" && self.state != "closing" && self.endpoint.valid();
+        return self.state.id != "" && !self.closing && self.endpoint.valid();
     }
 
-    fn initial(self: Owner) -> ByteArray {
-        let body = self.sourceText;
-        self.sourceText = rinzu.bytes.from(b"");
-        return body;
-    }
-
-    fn visible(self: Owner, hidden: Bool, accepted: Bool) {
-        if hidden {
-            self.state = "hidden";
+    private fn valid(self: Owner, call: Pending) -> Bool {
+        if !self.endpoint.valid() {
+            return false;
         }
-        else if accepted {
-            self.state = "active";
-        }
-        else if self.state == "hidden" {
-            self.state = "starting";
-        }
-    }
-
-    private fn dispatch(self: Owner, message: json.Value, pending: Pending) throws(Error) -> Reply {
-        let op = text(message, "op");
-        if json.objectLength(message) != 4 {
-            throw error(1, "unexpected request fields");
-        }
-        if op == "show" {
-            switch json.field(message, "script") {
-                case Option.Some(value): {
-                    return reject("unavailable", "script.run disabled");
-                }
-                case Option.None: {}
+        switch call.peer {
+            case Option.Some(peer): {
+                return peer.matches(self.endpoint.agent);
             }
-            let body = json.encode(field(message, "ui"));
-            if rinzu.bytes.length(body) > runtime.bounds.maxInputBytes {
-                throw error(1, "UI too large");
+            case Option.None: {
+                return self.endpoint.local();
             }
-            if self.id != "" {
-                return reject("busy", "panel in use");
-            }
-            self.id = portal.nonce();
-            self.sourceText = body;
-            self.state = "starting";
-            return {
-                id = self.id,
-                status = self.state,
-                reason = ""
-            };
         }
-        if op != "status" && op != "close" {
-            throw error(1, "unknown operation");
-        }
-        let id = text(message, "id");
-        if id == self.previous.id && job.now() < self.expires {
-            return self.previous;
-        }
-        if id != self.id {
-            return reject("unknown", "unknown session");
-        }
-        if op == "close" {
-            self.state = "closing";
-            self.closing = Option<Pending>.Some(value: pending);
-        }
-        return {
-            id = id,
-            status = self.state,
-            reason = ""
-        };
     }
 
-    private fn send(self: Owner, pending: Pending, result: Reply) {
+    private fn respond(self: Owner, call: Pending, result: api.Object, remember: Bool) {
         try {
-            if self.endpoint.valid() && pending.peer.matches(self.endpoint.agent) {
-                let delivered = pending.peer.write(response(pending.request, result), 5);
+            if remember && call.request != "" {
+                if rinzu.list.length(self.saved) == 32 {
+                    self.saved = rinzu.option.require(rinzu.list.remove(self.saved, 0), "missing request");
+                }
+                self.saved = rinzu.list.append(
+                    self.saved,
+                    {
+                        request = call.request,
+                        raw = call.raw,
+                        result = result,
+                        expires = job.now() + 60000000000
+                    }
+                );
+            }
+            let encoded = api.encode(call.request, result);
+            if self.valid(call) {
+                switch call.peer {
+                    case Option.Some(peer): {
+                        let delivered = peer.write(encoded, 5);
+                    }
+                    case Option.None: {
+                        self.answer = encoded;
+                    }
+                }
             }
         }
         catch errors {}
         finally {
-            pending.peer.close();
+            switch call.peer {
+                case Option.Some(connection): {
+                    connection.close();
+                }
+                case Option.None: {}
+            }
+        }
+    }
+
+    private fn replay(self: Owner, call: Pending) -> Bool {
+        for entry in self.saved {
+            if entry.request == call.request {
+                if entry.expires <= job.now() {
+                    self.respond(call, api.status("", "expired", "query the current state"), false);
+                }
+                else if entry.raw != call.raw {
+                    self.respond(call, api.status("", "invalid", "request ID reused"), false);
+                }
+                else {
+                    self.respond(call, entry.result, false);
+                }
+                return true;
+            }
+        }
+        switch self.ask {
+            case Option.Some(waiting): {
+                if waiting.request == call.request {
+                    self.respond(call, api.status("", "busy", "question pending"), false);
+                    return true;
+                }
+            }
+            case Option.None: {}
+        }
+        switch self.edit {
+            case Option.Some(pending): {
+                if pending.call.request == call.request {
+                    self.respond(call, api.status("", "busy", "update pending"), false);
+                    return true;
+                }
+            }
+            case Option.None: {}
+        }
+        return false;
+    }
+
+    private fn dispatch(self: Owner, cmd: api.Command, call: Pending) throws(Error) {
+        if self.replay(call) {
+            return;
+        }
+        if cmd.op == "show" || cmd.op == "ask" {
+            if !cmd.ui && (rinzu.bytes.length(self.sample) == 0 || self.sample != cmd.body) {
+                self.respond(call, api.status("", "unavailable", "script.run disabled"), true);
+                return;
+            }
+            if self.state.id != "" {
+                self.respond(call, api.status("", "busy", "panel in use"), true);
+                return;
+            }
+            let next = live.State.create(portal.nonce(), cmd.ui, cmd.body);
+            if !self.valid(call) {
+                throw error(1, "owner unavailable");
+            }
+            self.state = next;
+            if cmd.op == "ask" {
+                self.ask = Option<Pending>.Some(value: call);
+                self.deadline = job.now() + cmd.timeout * 1000000;
+            }
+            else {
+                self.respond(call, self.state.describe("starting"), true);
+            }
+            return;
+        }
+        var current = self.state;
+        if cmd.id != current.id {
+            switch self.previous {
+                case Option.Some(old): {
+                    if cmd.id == old.id && job.now() < self.expires {
+                        current = old;
+                    }
+                }
+                case Option.None: {}
+            }
+            if cmd.id != current.id {
+                self.respond(call, api.status("", "unknown", "unknown session"), true);
+                return;
+            }
+        }
+        if cmd.op == "events" {
+            self.respond(call, current.events(cmd.after), true);
+        }
+        else if cmd.op == "status" || current.id != self.state.id {
+            self.respond(call, current.describe(current.lifecycle), true);
+        }
+        else if cmd.op == "close" {
+            self.stop = Option<Pending>.Some(value: call);
+            self.closing = true;
+            self.state.complete = "cancelled";
+        }
+        else {
+            if self.deadline != 0 || self.state.revision == 0 {
+                self.respond(call, api.status(cmd.id, "busy", "scene not editable"), true);
+                return;
+            }
+            switch self.edit {
+                case Option.Some(pending): {
+                    self.respond(call, self.state.describe("conflict"), true);
+                    return;
+                }
+                case Option.None: {}
+            }
+            if cmd.revision != self.state.revision {
+                self.respond(call, self.state.describe("conflict"), true);
+                return;
+            }
+            var patch = cmd.body;
+            if self.state.ui {
+                patch = api.merge(self.state.initial(), patch);
+            }
+            self.edit = Option<Edit>.Some(
+                value: {
+                    call = call,
+                    patch = patch,
+                    deadline = job.now() + 2000000000
+                }
+            );
+        }
+    }
+
+    fn submit(self: Owner, peer: Option<portal.Peer>, raw: ByteArray) {
+        var request = "";
+        try {
+            let message = api.envelope(raw);
+            request = api.identifier(message, "requestId");
+            let cmd = api.decode(message);
+            let call: Pending = {
+                peer = peer,
+                request = request,
+                raw = raw
+            };
+            if !self.valid(call) {
+                throw error(1, "owner unavailable");
+            }
+            self.dispatch(cmd, call);
+        }
+        catch errors {
+            self.respond(
+                {
+                    peer = peer,
+                    request = request,
+                    raw = raw
+                },
+                api.status("", "invalid", "invalid control request"),
+                false
+            );
         }
     }
 
     fn pump(self: Owner) throws(Error) {
-        if !self.endpoint.valid() {
+        if self.closing || !self.endpoint.valid() {
+            return;
+        }
+        if job.now() >= self.expires {
+            self.previous = Option<live.State>.None();
+        }
+        switch self.ask {
+            case Option.Some(waiter): {
+                if !self.valid(waiter) || job.now() >= self.deadline {
+                    self.state.complete = "timeout";
+                    self.closing = true;
+                    return;
+                }
+            }
+            case Option.None: {}
+        }
+        switch self.edit {
+            case Option.Some(edit): {
+                if job.now() >= edit.deadline {
+                    self.respond(edit.call, api.status(self.state.id, "timeout", "frame still pending"), true);
+                    self.edit = Option<Edit>.None();
+                }
+            }
+            case Option.None: {}
+        }
+        if self.endpoint.local() {
             return;
         }
         switch self.endpoint.poll() {
             case Option.Some(item): {
-                var req = "";
-                var result = reject("invalid", "invalid control request");
-                try {
-                    let message = envelope(item.body);
-                    req = text(message, "requestId");
-                    if self.endpoint.valid() && item.peer.matches(self.endpoint.agent) {
-                        result = self.dispatch(message, { peer = item.peer, request = req });
-                    }
-                }
-                catch errors {}
-                if self.state != "closing" {
-                    self.send({ peer = item.peer, request = req }, result);
-                }
+                self.submit(Option<portal.Peer>.Some(value: item.peer), item.body);
             }
             case Option.None: {}
         }
     }
 
-    fn finish(self: Owner, reason: String) {
-        var state = "closed";
-        if reason != "" {
-            state = "failed";
+    async fn update(self: Owner) throws(Error) -> Bool {
+        switch self.edit {
+            case Option.Some(pending): {
+                if !self.valid(pending.call) {
+                    self.respond(pending.call, api.status(self.state.id, "disconnected", "client gone"), false);
+                    self.edit = Option<Edit>.None();
+                    return false;
+                }
+                let applied = await self.state.apply(pending.patch);
+                self.edit = Option<Edit>.None();
+                if applied {
+                    self.respond(pending.call, self.state.describe("applied"), true);
+                }
+                else {
+                    self.respond(pending.call, self.state.describe("invalid"), true);
+                }
+                return applied;
+            }
+            case Option.None: {
+                return false;
+            }
         }
-        self.previous = {
-            id = self.id,
-            status = state,
-            reason = reason
-        };
+    }
+
+    fn accepted(self: Owner, frame: Int) throws(Error) {
+        self.state.acceptedFrame(frame);
+        if self.deadline != 0 && self.state.choice != "" {
+            self.state.complete = "confirmed";
+            if job.now() >= self.deadline {
+                self.state.complete = "timeout";
+            }
+            self.closing = true;
+        }
+    }
+
+    fn finish(self: Owner, reason: String) throws(Error) {
+        let current = self.state;
+        current.finish(reason);
+        self.previous = Option<live.State>.Some(value: current);
         self.expires = job.now() + 60000000000;
-        self.id = "";
-        self.state = "";
-        switch self.closing {
-            case Option.Some(call): {
-                self.send(call, self.previous);
+        let result = current.describe(current.lifecycle);
+        switch self.edit {
+            case Option.Some(change): {
+                self.respond(change.call, result, true);
             }
             case Option.None: {}
         }
-        self.closing = Option<Pending>.None();
-    }
-}
-
-fn argument(args: List<String>, index: Int) -> String {
-    return rinzu.option.require(rinzu.list.get(args, index), "missing argument");
-}
-
-async fn request(args: List<String>) throws(Error) -> Int {
-    let op = argument(args, 0);
-    let req = portal.nonce();
-    var params: Map<String, json.Value> = {
-        "op": json.text(op), "requestId": json.text(req), "version": json.intValue(1)
-    };
-    var body = json.object(params);
-    if op == "show" && rinzu.list.length(args) == 3 {
-        let flag = argument(args, 1);
-        if flag == "--script" {
-            body = json.object(rinzu.map.insert(params, "script", json.text("")));
+        switch self.ask {
+            case Option.Some(call): {
+                var status = current.complete;
+                if status == "" {
+                    status = "disconnected";
+                }
+                if reason != "" {
+                    status = "failed";
+                }
+                var reply = api.status(current.id, status, reason);
+                reply = rinzu.map.insert(reply, "revision", json.intValue(current.revision));
+                if status == "confirmed" {
+                    reply = rinzu.map.insert(reply, "source", json.text("user"));
+                    reply = rinzu.map.insert(reply, "action", json.text("select"));
+                    reply = rinzu.map.insert(reply, "itemId", json.text(current.choice));
+                }
+                self.respond(call, reply, true);
+            }
+            case Option.None: {}
         }
-        else if flag == "--ui" {
-            let original = await source.read(
-                argument(args, 2),
-                false,
-                true,
-                job.now() + runtime.limits.inputMs * 1000000
-            );
-            let view = json.parseWithLimits(original, runtime.bounds);
-            body = json.object(rinzu.map.insert(params, "ui", view));
+        switch self.stop {
+            case Option.Some(stop): {
+                self.respond(stop, result, true);
+            }
+            case Option.None: {}
         }
-        else {
-            throw error(1, "expected --ui");
-        }
+        self.stop = Option<Pending>.None();
+        self.edit = Option<Edit>.None();
+        self.ask = Option<Pending>.None();
+        self.deadline = 0;
+        self.closing = false;
+        self.state = live.State.create("", false, rinzu.bytes.from(b""));
     }
-    else if (op == "status" || op == "close") && rinzu.list.length(args) == 2 {
-        body = json.object(rinzu.map.insert(params, "id", json.text(argument(args, 1))));
-    }
-    else {
-        throw error(1, "expected show --ui -, status ID or close ID");
-    }
-    let reply = envelope(await portal.call(json.encode(body), 11000));
-    if text(reply, "requestId") != req {
-        throw error(1, "control response mismatch");
-    }
-    let printed = rinzu.stdio.writeLine(json.stringify(reply));
-    return 0;
 }
 
 export Owner;
-export request;

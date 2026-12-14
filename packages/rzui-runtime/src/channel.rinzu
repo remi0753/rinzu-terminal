@@ -1,3 +1,6 @@
+import "components.rinzu" as component;
+import rinzu.string;
+import rinzu.json as json;
 import rinzu.bytes;
 import rinzu.int;
 import rinzu.io;
@@ -36,7 +39,50 @@ async fn ready() throws(Error) -> rinzu.io.File {
     return output;
 }
 
-async fn play(model: scene.Scene, output: rinzu.io.File, timestamp: fn () -> Int) throws(Error) {
+async fn acknowledge(output: rinzu.io.File, model: scene.Scene, kind: Int, revision: Int, ok: Bool) throws(Error) {
+    var schema = json.nullValue();
+    if kind == 4 {
+        schema = model.bindings.describe();
+    }
+    var applied = 0;
+    if ok {
+        applied = 1;
+    }
+    let body = json.encode(
+        json.object(
+            {
+                "schema": schema, "notifications": model.bindings.take()
+            }
+        )
+    );
+    await send(output, wire.packet([wire.words([kind, revision, applied, rinzu.bytes.length(body)]), body], 81920));
+}
+
+fn apply(model: scene.Scene, view: Option<component.Controls>, patch: ByteArray, revision: Int) throws(Error) -> Bool {
+    switch view {
+        case Option.Some(ui): {
+            try {
+                ui.replace(rinzu.string.decodeUtf8(patch), revision);
+                return true;
+            }
+            catch errors {
+                return false;
+            }
+        }
+        case Option.None: {
+            return model.patch(patch);
+        }
+    }
+}
+
+async fn play(
+    model: scene.Scene,
+    output: rinzu.io.File,
+    timestamp: fn () -> Int,
+    view: Option<component.Controls>
+) throws(Error) {
+    var controlled = false;
+    var revision = 1;
     let input = await rinzu.io.standardInput();
     var pending = 0;
     while true {
@@ -51,7 +97,25 @@ async fn play(model: scene.Scene, output: rinzu.io.File, timestamp: fn () -> Int
             reader.end();
             return;
         }
-        if kind == 2 {
+        if kind == 4 && !controlled && pending == 0 {
+            reader.end();
+            controlled = true;
+            await acknowledge(output, model, kind, revision, true);
+        }
+        else if kind == 3 && controlled && pending == 0 {
+            let base = reader.word();
+            let body = reader.field(65536);
+            reader.end();
+            if base != revision || revision >= 2147483647 {
+                throw error(1, "wrong patch revision");
+            }
+            let ok = apply(model, view, body, revision + 1);
+            if ok {
+                revision = revision + 1;
+            }
+            await acknowledge(output, model, kind, revision, ok);
+        }
+        else if kind == 2 {
             let ticket = reader.word();
             let outcome = reader.word();
             reader.end();
@@ -63,8 +127,22 @@ async fn play(model: scene.Scene, output: rinzu.io.File, timestamp: fn () -> Int
         else if kind == 1 && pending == 0 {
             let request = wire.readRequest(reader);
             pending = request.permit.ticket;
+            if controlled && request.permit.revision != revision {
+                throw error(1, "stale render permit");
+            }
             let reply = model.render(request);
-            await send(output, wire.reply(reply, timestamp()));
+            let completed = timestamp();
+            if model.bindings.hasMessages() {
+                let batch = model.bindings.take();
+                if controlled {
+                    let notices = json.encode(batch);
+                    await send(
+                        output,
+                        wire.packet([wire.words([0, pending, rinzu.bytes.length(notices)]), notices], 8210)
+                    );
+                }
+            }
+            await send(output, wire.reply(reply, completed));
         }
         else {
             throw error(1, "unexpected drawing request");

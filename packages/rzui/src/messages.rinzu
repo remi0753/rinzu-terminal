@@ -1,0 +1,218 @@
+import "portal.rinzu" as portal;
+import rinzu_terminal.rzui_runtime as runtime;
+import rinzu.bytes;
+import rinzu.json as json;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.string;
+
+type Object = Map<String, json.Value>;
+
+type Command = {
+    op: String,
+    request: String,
+    id: String,
+    ui: Bool,
+    body: ByteArray,
+    revision: Int,
+    after: Int,
+    timeout: Int
+};
+
+fn field(obj: json.Value, key: String) throws(Error) -> json.Value {
+    return rinzu.option.require(json.field(obj, key), f"missing {key}");
+}
+
+fn identifier(obj: json.Value, key: String) throws(Error) -> String {
+    let name = json.asString(field(obj, key));
+    if name == ""
+        || rinzu.string.utf8ByteLength(name) > 128
+        || rinzu.string.find(name, "\u{0}", 0) != Option<Int>.None() {
+        throw error(1, "invalid control identifier");
+    }
+    return name;
+}
+
+fn bounded(value: json.Value, low: Int, high: Int) throws(Error) -> Int {
+    let n = json.asInt(value);
+    if n < low || n > high {
+        throw error(1, "invalid control integer");
+    }
+    return n;
+}
+
+fn envelope(body: ByteArray) throws(Error) -> json.Value {
+    let obj = json.parseWithLimits(
+        body,
+        {
+            maxInputBytes = portal.maximum,
+            maxDepth = 20,
+            maxNodes = 8192
+        }
+    );
+    if json.asInt(field(obj, "version")) != 1 {
+        throw error(1, "unsupported control version");
+    }
+    return obj;
+}
+
+fn decode(obj: json.Value) throws(Error) -> Command {
+    let op = identifier(obj, "op");
+    let req = identifier(obj, "requestId");
+    var cmd: Command = {
+        op = op,
+        request = req,
+        id = "",
+        ui = true,
+        body = rinzu.bytes.from(b""),
+        revision = 0,
+        after = 0,
+        timeout = 30000
+    };
+    var count = 4;
+    if op == "show" || op == "ask" {
+        switch json.field(obj, "script") {
+            case Option.Some(code): {
+                if op != "show" {
+                    throw error(1, "ask requires controls");
+                }
+                let bytes = rinzu.string.encodeUtf8(json.asString(code));
+                if rinzu.bytes.length(bytes) > runtime.limits.sourceBytes {
+                    throw error(1, "script too large");
+                }
+                cmd = {
+                    ...cmd,
+                    ui = false,
+                    body = bytes
+                };
+            }
+            case Option.None: {
+                let data = json.encode(field(obj, "ui"));
+                let checked = json.parseWithLimits(data, runtime.bounds);
+                cmd = { ...cmd, body = data };
+            }
+        }
+        if op == "ask" {
+            switch json.field(obj, "timeoutMs") {
+                case Option.Some(t): {
+                    cmd = {
+                        ...cmd,
+                        timeout = bounded(t, 1, 120000)
+                    };
+                    count = 5;
+                }
+                case Option.None: {}
+            }
+        }
+    }
+    else {
+        cmd = { ...cmd, id = identifier(obj, "id") };
+        if op == "update" {
+            let patch = field(obj, "data");
+            if json.objectLength(patch) == 0 {
+                throw error(1, "empty update");
+            }
+            let encoded = json.encode(patch);
+            let validated = json.parseWithLimits(encoded, runtime.dataBounds);
+            cmd = {
+                ...cmd,
+                body = encoded,
+                revision = bounded(field(obj, "ifRevision"), 1, 2147483646)
+            };
+            count = 6;
+        }
+        else if op == "events" {
+            cmd = {
+                ...cmd,
+                after = bounded(field(obj, "after"), 0, 9223372036854775807)
+            };
+            count = 5;
+        }
+        else if op != "status" && op != "close" {
+            throw error(1, "unknown operation");
+        }
+    }
+    if json.objectLength(obj) != count {
+        throw error(1, "unexpected request fields");
+    }
+    return cmd;
+}
+
+fn status(id: String, name: String, reason: String) -> Object {
+    return {
+        "id": json.text(id), "status": json.text(name), "reason": json.text(reason)
+    };
+}
+
+fn encode(request: String, fields: Object) throws(Error) -> ByteArray {
+    let versioned = rinzu.map.insert(fields, "version", json.intValue(1));
+    return json.encode(json.object(rinzu.map.insert(versioned, "requestId", json.text(request))));
+}
+
+fn code(reply: json.Value) throws(Error) -> Int {
+    let state = identifier(reply, "status");
+    if state == "invalid" || state == "unknown" {
+        return 2;
+    }
+    if state == "unavailable" || state == "denied" {
+        return 3;
+    }
+    if state == "busy" || state == "conflict" {
+        return 4;
+    }
+    if state == "cancelled" {
+        return 5;
+    }
+    if state == "timeout" || state == "expired" {
+        return 6;
+    }
+    if state == "disconnected" || state == "failed" {
+        return 7;
+    }
+    return 0;
+}
+
+// Replace only complete top-level values. The widget decoder checks the
+// resulting document before either copy of a live control tree is updated.
+fn merge(original: ByteArray, patch: ByteArray) throws(Error) -> ByteArray {
+    let base = json.parseWithLimits(original, runtime.bounds);
+    let delta = json.parseWithLimits(patch, runtime.dataBounds);
+    var result: Object = {};
+    var seen = 0;
+    var i = 0;
+    while i < json.objectLength(base) {
+        let entry = rinzu.option.require(json.entryAt(base, i), "invalid document");
+        var value = entry.value;
+        switch json.field(delta, entry.key) {
+            case Option.Some(change): {
+                if entry.key == "version" || entry.key == "type" || entry.key == "id" {
+                    throw error(1, "immutable UI field");
+                }
+                value = change;
+                seen = seen + 1;
+            }
+            case Option.None: {}
+        }
+        result = rinzu.map.insert(result, entry.key, value);
+        i = i + 1;
+    }
+    if seen != json.objectLength(delta) {
+        throw error(1, "unknown UI field");
+    }
+    let bytes = json.encode(json.object(result));
+    let controls = runtime.Controls.create();
+    controls.replace(rinzu.string.decodeUtf8(bytes), 1);
+    return bytes;
+}
+
+export Command;
+export Object;
+export field;
+export identifier;
+export envelope;
+export decode;
+export status;
+export encode;
+export code;
+export merge;

@@ -13,9 +13,24 @@ async fn command(args: List<String>) throws(Error) -> Int {
         let action = argument(args, 0);
         if action == "agent" && rinzu.list.length(args) >= 3 && argument(args, 1) == "--" {
             let rest = rinzu.option.require(rinzu.list.remove(args, 0), "expected agent");
-            return await manager.agent(rinzu.option.require(rinzu.list.remove(rest, 0), "expected --"));
+            return await manager.agent(rinzu.option.require(rinzu.list.remove(rest, 0), "expected --"), "");
         }
-        if action == "show" || action == "status" || action == "close" {
+        if action == "agent"
+            && rinzu.list.length(args) >= 5
+            && argument(args, 1) == "--sample"
+            && argument(args, 3) == "--" {
+            var program = args;
+            for i in [0, 1, 2, 3] {
+                program = rinzu.option.require(rinzu.list.remove(program, 0), "missing program");
+            }
+            return await manager.agent(program, argument(args, 2));
+        }
+        if action == "show"
+            || action == "status"
+            || action == "close"
+            || action == "update"
+            || action == "ask"
+            || action == "events" {
             return await manager.request(args);
         }
     }

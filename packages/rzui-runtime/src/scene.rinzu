@@ -1,3 +1,5 @@
+import "parameters.rinzu" as params;
+import rinzu.json as json;
 import rinzu_terminal.rzui_drawing as draw;
 import rinzu.list;
 import rinzu.int;
@@ -78,15 +80,23 @@ class Scene {
     private const keyboard: draw.Keyboard,
     private const ctx: draw.Context,
     private const actions: Hooks,
+    const bindings: params.Bindings,
     private generation: Int,
     private pressed: Bool,
     private closed: Bool
 
     fn create(build: fn (draw.Context) -> Hooks) throws(Error) -> Scene {
+        return Scene.bound(params.Bindings.create(), build);
+    }
+
+    fn bound(bindings: params.Bindings, build: fn (draw.Context) -> Hooks) throws(Error) -> Scene {
         let ctx = draw.Context.create();
         let actions = build(ctx);
-        actions.data(ctx.defaults());
+        let defaults = ctx.defaults();
+        bindings.prepare(defaults);
+        actions.data(defaults);
         return Scene(
+            bindings: bindings,
             keyboard: draw.Keyboard.create(),
             ctx: ctx,
             actions: actions,
@@ -109,6 +119,18 @@ class Scene {
             }
         }
         self.actions.data(values);
+    }
+
+    fn patch(self: Scene, data: ByteArray) throws(Error) -> Bool {
+        var values = self.ctx.defaults();
+        try {
+            values = self.bindings.merge(json.parseWithLimits(data, params.dataBounds), values);
+        }
+        catch errors {
+            return false;
+        }
+        self.data(values);
+        return true;
     }
 
     private fn input(self: Scene, event: Input, screen: draw.Viewport) throws(Error) {

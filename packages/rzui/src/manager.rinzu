@@ -1,3 +1,10 @@
+import "operations.rinzu" as ops;
+import rinzu.list;
+import rinzu.option;
+import rinzu.json as json;
+import rinzu.stdio;
+import "live.rinzu" as live;
+import "messages.rinzu" as api;
 import "portal.rinzu" as portal;
 import "conversation.rinzu" as control;
 import rinzu.bytes;
@@ -32,6 +39,21 @@ async fn report(work: String, path: String) throws(Error) {
             let reported = rinzu.process.writeErrorLine(message);
         }
     }
+}
+
+async fn diagnostic(work: String, summary: String) -> String {
+    try {
+        let report = await rinzu.io.readText(f"{work}/diagnostics", runtime.limits.diagnosticBytes);
+        let prefix = f"{work}/entry:";
+        for line in rinzu.string.split(report, "\n") {
+            if rinzu.string.find(line, prefix, 0) == Option<Int>.Some(value: 0)
+                && rinzu.string.utf8ByteLength(line) <= 2048 {
+                return sourceApi.part(line, rinzu.string.length(prefix), rinzu.string.length(line));
+            }
+        }
+    }
+    catch errors {}
+    return summary;
 }
 
 async fn trace(start: Int, input: Int, prepared: Int) throws(Error) {
@@ -119,7 +141,11 @@ async fn execute(
                 switch owner {
                     case Option.Some(host): {
                         if host.running() {
-                            await session.worker(owner);
+                            await host.state.start();
+                            host.pump();
+                            if host.running() {
+                                await session.worker(owner);
+                            }
                         }
                     }
                     case Option.None: {
@@ -139,7 +165,10 @@ async fn execute(
     }
     catch [problem: Error, ...rest] {
         switch owner {
-            case Option.Some(host): {}
+            case Option.Some(managed): {
+                let detail = await diagnostic(work, problem.message);
+                throw error(1, detail);
+            }
             case Option.None: {
                 await report(work, path);
             }
@@ -166,38 +195,52 @@ async fn launch(path: String, check: Bool, ui: Bool) throws(Error) -> Int {
     }
 }
 
-async fn agent(args: List<String>) throws(Error) -> Int {
-    let owner = control.Owner.create(args);
+async fn owned(owner: control.Owner) throws(Error) {
+    var failure = "";
+    try {
+        let work = job.temporary();
+        try {
+            let begin = job.now();
+            let code = await execute(
+                job.canonical(work),
+                "-",
+                false,
+                owner.state.ui,
+                owner.state.initial(),
+                begin,
+                begin,
+                Option<control.Owner>.Some(value: owner)
+            );
+        }
+        finally {
+            await job.cleanup(work);
+        }
+    }
+    catch [problem: Error, ...rest] {
+        failure = problem.message;
+    }
+    owner.finish(failure);
+}
+
+// Only an explicit development invocation can pin one local sample before
+// the agent starts. Its bytes must match on every show. This never grants
+// permission for generated scripts.
+async fn agent(args: List<String>, samplePath: String) throws(Error) -> Int {
+    var sample = rinzu.bytes.from(b"");
+    if samplePath != "" {
+        if rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" || !ends(samplePath, ".rzui") {
+            throw error(1, "restricted development sample required");
+        }
+        sample = await sourceApi.read(samplePath, false, false, job.now() + runtime.limits.inputMs * 1000000);
+    }
+    let owner = control.Owner.create(portal.Portal.start(args), sample);
     var exit = 1;
     try {
         while owner.endpoint.valid() {
             await rinzu.timer.sleep(owner.endpoint.delay());
             owner.pump();
             if owner.running() {
-                var failure = "";
-                try {
-                    let work = job.temporary();
-                    try {
-                        let begin = job.now();
-                        let code = await execute(
-                            job.canonical(work),
-                            "-",
-                            false,
-                            true,
-                            owner.initial(),
-                            begin,
-                            begin,
-                            Option<control.Owner>.Some(value: owner)
-                        );
-                    }
-                    finally {
-                        await job.cleanup(work);
-                    }
-                }
-                catch [problem: Error, ...rest] {
-                    failure = problem.message;
-                }
-                owner.finish(failure);
+                await owned(owner);
             }
         }
     }
@@ -208,8 +251,51 @@ async fn agent(args: List<String>) throws(Error) -> Int {
     return exit;
 }
 
+async fn controlRequest(data: ByteArray) throws(Error) -> ByteArray {
+    let operation = api.decode(api.envelope(data));
+    if operation.op == "ask" && rinzu.process.setting("RINZU_RZUI_OWNER", "") == "" {
+        let single = control.Owner.create(portal.Portal.single(), rinzu.bytes.from(b""));
+        try {
+            single.submit(Option<portal.Peer>.None(), data);
+            if single.running() {
+                await owned(single);
+            }
+            return single.answer;
+        }
+        finally {
+            single.endpoint.close();
+        }
+    }
+    return await ops.remote(data);
+}
+
+async fn request(args: List<String>) throws(Error) -> Int {
+    let n = rinzu.list.length(args);
+    var req = portal.nonce();
+    var parts = args;
+    var reply = rinzu.bytes.from(b"");
+    try {
+        if n >= 3 && ops.arg(args, n - 2) == "--request-id" {
+            req = ops.arg(args, n - 1);
+            let short = rinzu.option.require(rinzu.list.remove(args, n - 1), "expected request ID");
+            parts = rinzu.option.require(rinzu.list.remove(short, n - 2), "expected request ID");
+        }
+        let body = await ops.parse(parts, req);
+        reply = await controlRequest(body);
+    }
+    catch errors {
+        if rinzu.string.utf8ByteLength(req) > 128 {
+            req = "";
+        }
+        reply = api.encode(req, api.status("", "invalid", "invalid control request"));
+    }
+    let obj = api.envelope(reply);
+    let printed = rinzu.stdio.writeLine(json.stringify(obj));
+    return api.code(obj);
+}
+
 export agent;
-export control.request;
+export request;
 export job.start;
 export policy.capabilities;
 export job.remaining;
@@ -220,3 +306,6 @@ export portal.Peer;
 export portal.Portal;
 export control.Owner;
 export portal.Message;
+export live.State;
+export api.Object;
+export api.Command;

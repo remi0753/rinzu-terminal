@@ -67,7 +67,7 @@
 
 --- a/packages/rzui-runtime/src/scene.rinzu
 +++ b/packages/rzui-runtime/src/scene.rinzu
-@@ -1,6 +1,8 @@
+@@ -4,6 +4,8 @@
  import rinzu_terminal.rzui_drawing as draw;
  import rinzu.list;
  import rinzu.int;
@@ -89,7 +89,7 @@
          return {
 --- a/packages/rzui-runtime/src/channel.rinzu
 +++ b/packages/rzui-runtime/src/channel.rinzu
-@@ -1,6 +1,7 @@
+@@ -4,6 +4,7 @@
  import rinzu.bytes;
  import rinzu.int;
  import rinzu.io;
@@ -97,12 +97,11 @@
  import rinzu.list;
  import rinzu.option;
  import "scene.rinzu" as scene;
-@@ -64,7 +65,14 @@
-             let request = wire.readRequest(reader);
-             pending = request.permit.ticket;
-             let reply = model.render(request);
--            await send(output, wire.reply(reply, timestamp()));
-+            let completed = timestamp();
+@@ -148,7 +149,13 @@
+                     );
+                 }
+             }
+-            await send(output, wire.reply(reply, completed));
 +            let packet = wire.reply(reply, completed);
 +            let sending = timestamp();
 +            await send(output, packet);

@@ -1,0 +1,92 @@
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.json as json;
+import rinzu.string;
+import rinzu.process;
+import rinzu.bytes;
+import rinzu_terminal.rzui_runtime as runtime;
+import "job.rinzu" as job;
+import "portal.rinzu" as portal;
+import "messages.rinzu" as api;
+import "source.rinzu" as source;
+
+fn arg(args: List<String>, index: Int) throws(Error) -> String {
+    return rinzu.option.require(rinzu.list.get(args, index), "missing argument");
+}
+
+async fn input(path: String, ui: Bool) throws(Error) -> ByteArray {
+    return await source.read(path, false, ui, job.now() + runtime.limits.inputMs * 1000000);
+}
+
+async fn parse(args: List<String>, req: String) throws(Error) -> ByteArray {
+    let op = arg(args, 0);
+    let n = rinzu.list.length(args);
+    var fields: api.Object = {
+        "op": json.text(op), "version": json.intValue(1), "requestId": json.text(req)
+    };
+    if op == "show" || op == "ask" {
+        let flag = arg(args, 1);
+        if op == "ask" && n == 5 && arg(args, 3) == "--timeout-ms" {
+            fields = rinzu.map.insert(fields, "timeoutMs", json.parseString(arg(args, 4)));
+        }
+        else if n != 3 {
+            throw error(1, "expected source");
+        }
+        if flag == "--ui" {
+            let original = await input(arg(args, 2), true);
+            fields = rinzu.map.insert(fields, "ui", json.parseWithLimits(original, runtime.bounds));
+        }
+        else if op == "show" && flag == "--script" {
+            let code = await input(arg(args, 2), false);
+            fields = rinzu.map.insert(fields, "script", json.text(rinzu.string.decodeUtf8(code)));
+        }
+        else {
+            throw error(1, "expected --ui");
+        }
+    }
+    else {
+        fields = rinzu.map.insert(fields, "id", json.text(arg(args, 1)));
+        if op == "update" && n == 6 && arg(args, 2) == "--if-revision" && arg(args, 4) == "--data" {
+            fields = rinzu.map.insert(fields, "ifRevision", json.parseString(arg(args, 3)));
+            let data = arg(args, 5);
+            var bytes = rinzu.string.encodeUtf8(data);
+            if data == "-" {
+                bytes = await input("-", true);
+            }
+            fields = rinzu.map.insert(fields, "data", json.parseWithLimits(bytes, runtime.dataBounds));
+        }
+        else if op == "events" && n == 4 && arg(args, 2) == "--after" {
+            fields = rinzu.map.insert(fields, "after", json.parseString(arg(args, 3)));
+        }
+        else if (op != "status" && op != "close") || n != 2 {
+            throw error(1, "invalid control options");
+        }
+    }
+    let obj = json.object(fields);
+    let checked = api.decode(obj);
+    return json.encode(obj);
+}
+
+async fn remote(data: ByteArray) throws(Error) -> ByteArray {
+    let cmd = api.decode(api.envelope(data));
+    var timeout = 11000;
+    if cmd.op == "ask" {
+        timeout = cmd.timeout + 11000;
+    }
+    var reply = rinzu.bytes.from(b"");
+    try {
+        reply = await portal.call(data, timeout);
+    }
+    catch errors {
+        return api.encode(cmd.request, api.status("", "unavailable", "no authorized foreground owner"));
+    }
+    if api.identifier(api.envelope(reply), "requestId") != cmd.request {
+        throw error(1, "response mismatch");
+    }
+    return reply;
+}
+
+export arg;
+export parse;
+export remote;

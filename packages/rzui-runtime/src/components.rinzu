@@ -12,10 +12,31 @@ class Controls {
     private focus: String,
     private pressed: String,
     private action: String,
-    private version: Int
+    private version: Int,
+    private watching: Bool,
+    private choices: List<String>
 
     fn create() -> Controls {
-        return Controls(tree: ui.empty(), focus: "", pressed: "", action: "", version: 0);
+        return Controls(tree: ui.empty(), focus: "", pressed: "", action: "", version: 0, watching: false, choices: []);
+    }
+
+    // Only the manager's independent copy records decisions. A Script
+    // never has a path to the user event queue.
+    fn watch(self: Controls) {
+        self.watching = true;
+    }
+
+    fn takeChoices(self: Controls) -> List<String> {
+        let choices = self.choices;
+        self.choices = [];
+        return choices;
+    }
+
+    private fn choose(self: Controls, id: String) {
+        self.action = id;
+        if self.watching && rinzu.list.length(self.choices) < 64 {
+            self.choices = rinzu.list.append(self.choices, id);
+        }
     }
 
     // A failed replacement must leave the old selection and layout intact.
@@ -100,7 +121,7 @@ class Controls {
                 }
                 if event.kind == draw.up {
                     self.pressed = "";
-                    self.action = item.id;
+                    self.choose(item.id);
                 }
             }
             case Option.None: {}
@@ -114,7 +135,7 @@ class Controls {
         let item = rinzu.option.require(rinzu.map.get(self.tree.items, self.focus), "unknown focus");
         if event.key == 36 || event.key == 76 {
             if event.confirm(item.id, self.version) {
-                self.action = item.id;
+                self.choose(item.id);
             }
             return;
         }

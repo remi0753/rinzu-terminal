@@ -106,6 +106,14 @@ class Portal {
     private revoked: Bool,
     private closed: Bool
 
+    fn single() -> Portal {
+        return Portal(path: "", listener: CInt(-1), agent: CInt(0), pending: [], revoked: false, closed: false);
+    }
+
+    fn local(self: Portal) -> Bool {
+        return self.listener < 0;
+    }
+
     fn start(args: List<String>) throws(Error) -> Portal {
         let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
         let path = f"{pane}.agent-{rinzu.process.identifier()}";
@@ -126,7 +134,7 @@ class Portal {
     fn valid(self: Portal) -> Bool {
         // Observing an ownership change is final, even if the job
         // returns to the foreground later.
-        if !self.closed && !self.revoked && alive(self.agent) == 0 {
+        if !self.local() && !self.closed && !self.revoked && alive(self.agent) == 0 {
             self.revoked = true;
         }
         return !self.closed && !self.revoked;
@@ -135,6 +143,9 @@ class Portal {
     fn close(self: Portal) {
         if !self.closed {
             self.closed = true;
+            if self.local() {
+                return;
+            }
             let stopped = release(self.listener);
             let removed = unlink(self.path);
             for peer in self.pending {

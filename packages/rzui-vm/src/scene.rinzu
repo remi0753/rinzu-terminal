@@ -1,3 +1,4 @@
+import rinzu.json as json;
 import "model.rinzu" as m;
 import "grid.rinzu" as grid;
 import "bytecode.rinzu" as bc;
@@ -12,6 +13,7 @@ fn string(text: String) -> m.Value {
 
 class Host {
     const machine: exec.Machine,
+    const bindings: runtime.Bindings,
     const fields: grid.Bank,
     const ctx: draw.Context,
     const controls: runtime.Controls,
@@ -30,6 +32,42 @@ class Host {
             let low = bc.at(args, 2);
             let high = bc.at(args, 3);
             self.ctx.number(a.text, value.x, low.x, high.x);
+        }
+        else if name == "parameter" {
+            let spec = bc.at(args, 1);
+            let initial = bc.at(args, 2);
+            self.bindings.declare(a.text, spec.text, initial.text);
+        }
+        else if name == "signal" {
+            let declaration = bc.at(args, 1);
+            self.bindings.signal(a.text, declaration.text);
+        }
+        else if name == "dataString" {
+            return string(json.asString(self.bindings.read(a.text)));
+        }
+        else if name == "dataNumber" {
+            return m.real(json.asFloat(self.bindings.read(a.text)));
+        }
+        else if name == "dataLength" {
+            return m.integer(json.arrayLength(self.bindings.read(a.text)));
+        }
+        else if name == "dataBool" {
+            return m.boolean(json.asBool(self.bindings.read(a.text)));
+        }
+        else if name == "emit" || name == "emitString" || name == "emitNumber" || name == "emitBool" {
+            let payload = bc.at(args, 1);
+            if name == "emit" {
+                self.bindings.publishJson(a.text, payload.text);
+            }
+            else if name == "emitString" {
+                self.bindings.publish(a.text, json.text(payload.text));
+            }
+            else if name == "emitNumber" {
+                self.bindings.publish(a.text, json.floatValue(payload.x));
+            }
+            else {
+                self.bindings.publish(a.text, json.boolean(payload.n != 0));
+            }
         }
         else if name == "fps" {
             self.ctx.fps(a.n);
@@ -127,10 +165,13 @@ class Host {
 fn open(machine: exec.Machine) throws(Error) -> runtime.Scene {
     let fields = grid.create(machine);
     try {
-        return runtime.Scene.create(
+        let parameters = runtime.Bindings.create();
+        return runtime.Scene.bound(
+            parameters,
             fn (ctx: draw.Context) -> runtime.Hooks {
                 let host = Host(
                     machine: machine,
+                    bindings: parameters,
                     fields: fields,
                     ctx: ctx,
                     controls: runtime.Controls.create(),

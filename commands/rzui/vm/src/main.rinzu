@@ -71,7 +71,7 @@ async fn main() nothrow {
         if ui {
             let view = controls(input);
             if mode == "run-ui" {
-                await play(view.open());
+                await runtime.playView(view, clock.timestamp);
                 return;
             }
         }

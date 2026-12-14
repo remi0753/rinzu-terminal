@@ -1,0 +1,400 @@
+import "job.rinzu" as job;
+import "messages.rinzu" as api;
+import rinzu_terminal.rzui_runtime as runtime;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu.bytes;
+import rinzu.json as json;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.string;
+import rinzu.timer;
+
+type Notice = { number: Int, value: json.Value };
+
+// Exchange data only between complete permits. No controls, paths or
+// terminal descriptors enter the VM. A missing/invalid reply is fatal.
+async fn exchange(kind: Int, revision: Int, body: ByteArray) throws(Error) -> json.Value {
+    let deadline = job.now() + runtime.limits.responseMs * 1000000;
+    if kind == 4 {
+        job.send(runtime.words([4, 4]));
+    }
+    else {
+        let n = rinzu.bytes.length(body);
+        job.send(rinzu.bytes.concat(runtime.words([n + 12, 3, revision, n]), body));
+    }
+    while job.now() < deadline {
+        job.checkInterrupted();
+        let status = job.receive();
+        if status < 0 {
+            throw error(1, "VM stopped while processing data");
+        }
+        if status == 1 {
+            let reader = runtime.Reader(data: job.packet(), offset: 0);
+            if reader.word() != kind {
+                throw error(1, "unexpected control reply");
+            }
+            let returned = reader.word();
+            let applied = reader.word();
+            var expected = revision;
+            if kind == 3 && applied == 1 {
+                expected = expected + 1;
+            }
+            if returned != expected || applied > 1 || (kind == 4 && applied != 1) {
+                throw error(1, "invalid update result");
+            }
+            let packet = reader.field(81920);
+            reader.end();
+            let message = json.parseWithLimits(
+                packet,
+                {
+                    maxInputBytes = 81920,
+                    maxDepth = 20,
+                    maxNodes = 8192
+                }
+            );
+            if applied == 0 {
+                if json.arrayLength(api.field(message, "notifications")) != 0 {
+                    throw error(1, "uncommitted notifications");
+                }
+                return json.nullValue();
+            }
+            return message;
+        }
+        await rinzu.timer.sleep(2);
+    }
+    throw error(1, "VM data deadline exceeded");
+}
+
+class State {
+    const id: String,
+    const ui: Bool,
+    private source: ByteArray,
+    private const controls: runtime.Controls,
+    private mirror: Option<runtime.Scene>,
+    private expected: ByteArray,
+    private pending: Option<runtime.Reply>,
+    private notices: Option<json.Value>,
+    private schema: json.Value,
+    private serial: Int,
+    private entries: List<Notice>,
+    private inputs: List<json.Value>,
+    private mode: String,
+    private width: Int,
+    private height: Int,
+    private columns: Int,
+    private rows: Int,
+    private generation: Int,
+    private accepted: Int,
+    private acceptedVersion: Int,
+    private selected: String,
+    private lastTicket: Int,
+    revision: Int,
+    lifecycle: String,
+    reason: String,
+    choice: String,
+    complete: String
+
+    fn create(id: String, ui: Bool, body: ByteArray) throws(Error) -> State {
+        let controls = runtime.Controls.create();
+        var mirror = Option<runtime.Scene>.None();
+        if ui {
+            controls.replace(rinzu.string.decodeUtf8(body), 1);
+            controls.watch();
+            mirror = Option<runtime.Scene>.Some(value: controls.open());
+        }
+        return State(
+            id: id,
+            ui: ui,
+            source: body,
+            controls: controls,
+            mirror: mirror,
+            expected: rinzu.bytes.from(b""),
+            pending: Option<runtime.Reply>.None(),
+            notices: Option<json.Value>.None(),
+            schema: json.nullValue(),
+            serial: 0,
+            entries: [],
+            inputs: [],
+            mode: "",
+            width: 0,
+            height: 0,
+            columns: 0,
+            rows: 0,
+            generation: 0,
+            accepted: 0,
+            acceptedVersion: 0,
+            selected: "",
+            lastTicket: 0,
+            revision: 0,
+            lifecycle: "starting",
+            reason: "",
+            choice: "",
+            complete: ""
+        );
+    }
+
+    fn initial(self: State) -> ByteArray {
+        return self.source;
+    }
+
+    private fn note(self: State, fields: api.Object) throws(Error) {
+        self.serial = self.serial + 1;
+        var item = rinzu.map.insert(fields, "seq", json.intValue(self.serial));
+        item = rinzu.map.insert(item, "version", json.intValue(1));
+        item = rinzu.map.insert(item, "revision", json.intValue(self.revision));
+        if rinzu.list.length(self.entries) == 64 {
+            self.entries = rinzu.option.require(rinzu.list.remove(self.entries, 0), "missing event");
+        }
+        self.entries = rinzu.list.append(
+            self.entries,
+            {
+                number = self.serial,
+                value = json.object(item)
+            }
+        );
+    }
+
+    private fn script(self: State, batch: json.Value) throws(Error) {
+        let count = json.arrayLength(batch);
+        if count > 16 || rinzu.bytes.length(json.encode(batch)) > 8192 || (self.ui && count != 0) {
+            throw error(1, "invalid notification batch");
+        }
+        var i = 0;
+        var staged: List<api.Object> = [];
+        while i < count {
+            let item = rinzu.option.require(json.at(batch, i), "missing signal");
+            let name = api.identifier(item, "name");
+            if json.objectLength(item) != 2 {
+                throw error(1, "unexpected signal fields");
+            }
+            staged = rinzu.list.append(
+                staged,
+                {
+                    "source": json.text("script"), "name": json.text(name), "value": api.field(item, "value")
+                }
+            );
+            i = i + 1;
+        }
+        for entry in staged {
+            self.note(entry);
+        }
+    }
+
+    async fn start(self: State) throws(Error) {
+        let reply = await exchange(4, 1, rinzu.bytes.from(b""));
+        let spec = api.field(reply, "schema");
+        let params = json.objectLength(api.field(spec, "parameters"));
+        let signals = json.objectLength(api.field(spec, "signals"));
+        if params > draw.limits.parameters || signals > 16 {
+            throw error(1, "invalid declarations");
+        }
+        self.schema = spec;
+        self.revision = 1;
+        self.script(api.field(reply, "notifications"));
+    }
+
+    async fn apply(self: State, body: ByteArray) throws(Error) -> Bool {
+        let update = await exchange(3, self.revision, body);
+        if json.kind(update) == json.Kind.Null() {
+            return false;
+        }
+        if self.ui {
+            self.controls.replace(rinzu.string.decodeUtf8(body), self.revision + 1);
+            self.source = body;
+        }
+        self.revision = self.revision + 1;
+        self.script(api.field(update, "notifications"));
+        self.note(
+            {
+                "source": json.text("manager"), "status": json.text("applied")
+            }
+        );
+        return true;
+    }
+
+    fn resize(self: State, hidden: Bool, generation: Int, columns: Int, rows: Int) {
+        if generation != self.generation {
+            self.inputs = [];
+            self.selected = "";
+        }
+        self.generation = generation;
+        self.rows = rows;
+        self.columns = columns;
+        if hidden {
+            self.lifecycle = "hidden";
+        }
+        else if self.accepted > 0 {
+            self.lifecycle = "active";
+        }
+        else {
+            self.lifecycle = "starting";
+        }
+    }
+
+    // Render the data-only controls independently. Nothing emitted by a
+    // Script can enter this path or supply a target for a user decision.
+    fn issue(self: State, request: runtime.Request) throws(Error) {
+        self.notices = Option<json.Value>.None();
+        self.lastTicket = request.permit.ticket;
+        switch self.mirror {
+            case Option.Some(model): {
+                self.expected = runtime.reply(model.render(request), 0);
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn notification(self: State, packet: ByteArray) throws(Error) -> Bool {
+        let reader = runtime.Reader(data: packet, offset: 0);
+        if reader.word() != 0 {
+            return false;
+        }
+        switch self.notices {
+            case Option.Some(old): {
+                throw error(1, "duplicate notification packet");
+            }
+            case Option.None: {}
+        }
+        if self.ui || reader.word() != self.lastTicket {
+            throw error(1, "unexpected notification packet");
+        }
+        let batch = json.parseWithLimits(
+            reader.field(8192),
+            {
+                maxInputBytes = 8192,
+                maxDepth = 16,
+                maxNodes = 4096
+            }
+        );
+        reader.end();
+        self.notices = Option<json.Value>.Some(value: batch);
+        return true;
+    }
+
+    fn verify(self: State, reply: runtime.Reply) throws(Error) {
+        if self.ui && runtime.reply(reply, 0) != self.expected {
+            throw error(1, "unverified control frame");
+        }
+        self.expected = rinzu.bytes.from(b"");
+    }
+
+    fn discard(self: State) {
+        self.pending = Option<runtime.Reply>.None();
+        let ignored = self.controls.takeChoices();
+        self.notices = Option<json.Value>.None();
+    }
+
+    fn acceptedFrame(self: State, frame: Int) throws(Error) {
+        let reply = rinzu.option.require(self.pending, "missing submitted frame");
+        self.pending = Option<runtime.Reply>.None();
+        self.publish(reply);
+        self.accepted = frame;
+        self.acceptedVersion = self.revision;
+        self.lifecycle = "active";
+    }
+
+    fn offered(self: State, reply: runtime.Reply) {
+        self.pending = Option<runtime.Reply>.Some(value: reply);
+    }
+
+    private fn publish(self: State, reply: runtime.Reply) throws(Error) {
+        self.mode = "cells";
+        self.width = 0;
+        self.height = 0;
+        switch reply.frame.content {
+            case draw.Content.Image(w, h, pixels): {
+                self.mode = "rgba";
+                if reply.frame.layered {
+                    self.mode = "layers";
+                }
+                self.width = w;
+                self.height = h;
+            }
+            case draw.Content.Cells: {}
+        }
+        self.inputs = [];
+        for target in reply.frame.targets {
+            self.inputs = rinzu.list.append(self.inputs, json.text(target.id));
+        }
+        self.selected = reply.selection.id;
+        switch self.notices {
+            case Option.Some(batch): {
+                self.script(batch);
+            }
+            case Option.None: {}
+        }
+        for id in self.controls.takeChoices() {
+            self.note(
+                {
+                    "source": json.text("user"), "action": json.text("select"), "itemId": json.text(id)
+                }
+            );
+            if self.choice == "" {
+                self.choice = id;
+            }
+        }
+    }
+
+    fn events(self: State, after: Int) throws(Error) -> api.Object {
+        var batch: List<json.Value> = [];
+        var last = after;
+        var size = 0;
+        for item in self.entries {
+            if item.number > after {
+                size = size + rinzu.bytes.length(json.encode(item.value));
+                if rinzu.list.length(batch) >= 16 || size > 24576 {
+                    break;
+                }
+                batch = rinzu.list.append(batch, item.value);
+                last = item.number;
+            }
+        }
+        return {
+            "id": json.text(self.id), "status": json.text(self.lifecycle), "events": json.array(batch), "next":
+                json.intValue(last), "more": json.boolean(last < self.serial), "dropped": json.boolean(
+                    after < self.serial - rinzu.list.length(self.entries)
+                )
+        };
+    }
+
+    fn describe(self: State, status: String) -> api.Object {
+        return {
+            "id": json.text(self.id), "status": json.text(status), "reason": json.text(self.reason), "revision":
+                json.intValue(self.revision), "acceptedRevision": json.intValue(self.acceptedVersion), "acceptedFrame":
+                json.intValue(self.accepted), "generation": json.intValue(self.generation), "displayedFrame":
+                json.nullValue(), "displayedRevision": json.nullValue(), "columns": json.intValue(self.columns), "rows":
+                json.intValue(self.rows), "mode": json.text(self.mode), "width": json.intValue(self.width), "height":
+                json.intValue(self.height), "schema": self.schema, "selection": json.text(self.selected), "inputs":
+                json.array(self.inputs)
+        };
+    }
+
+    fn finish(self: State, reason: String) throws(Error) {
+        self.reason = reason;
+        self.lifecycle = "closed";
+        if reason != "" {
+            self.lifecycle = "failed";
+        }
+        self.note(
+            {
+                "source": json.text("manager"), "status": json.text(self.lifecycle), "reason": json.text(reason)
+            }
+        );
+        self.source = rinzu.bytes.from(b"");
+        self.expected = rinzu.bytes.from(b"");
+        self.inputs = [];
+        self.selected = "";
+        self.schema = json.nullValue();
+        self.discard();
+        switch self.mirror {
+            case Option.Some(model): {
+                model.close();
+            }
+            case Option.None: {}
+        }
+        self.mirror = Option<runtime.Scene>.None();
+    }
+}
+
+export State;

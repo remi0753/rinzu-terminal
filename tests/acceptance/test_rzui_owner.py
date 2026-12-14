@@ -30,6 +30,19 @@ VIEW = {
 }
 
 
+SCHEMA = ROOT / "commands/rzui/spec/control.schema.json"
+
+
+def validator():
+    if os.environ.get("RZUI_TEST_SCHEMA") != "1":
+        return None
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(SCHEMA.read_text())
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
+
 def driver():
     # No test channel inherited across the wrapper. The agent's only
     # connection to the test runner is its real conversation PTY.
@@ -93,6 +106,7 @@ def command(*args, view=None, **opts):
 
 class Owner(unittest.TestCase):
     def setUp(self):
+        self.schema = validator()
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.broker = broker_directory(self)
         self.path = self.broker / "attach"
@@ -111,7 +125,7 @@ class Owner(unittest.TestCase):
         )
         self.start()
 
-    def start(self):
+    def start(self, sample=None):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.master = master
@@ -122,6 +136,7 @@ class Owner(unittest.TestCase):
                     [
                         CLI,
                         "agent",
+                        *(["--sample", sample] if sample else []),
                         "--",
                         sys.executable,
                         Path(__file__).resolve(),
@@ -163,7 +178,12 @@ class Owner(unittest.TestCase):
             self.buffer.extend(part)
         line, _, self.buffer = self.buffer.partition(b"\n")
         try:
-            return json.loads(line)
+            data = json.loads(line)
+            if self.schema and isinstance(data, list):
+                for row in data:
+                    if isinstance(row, list) and row[1] is not None:
+                        self.schema.validate(row[1])
+            return data
         except ValueError:
             self.fail(line.decode(errors="replace"))
 
@@ -178,7 +198,21 @@ class Owner(unittest.TestCase):
 
     def reply(self, item):
         code, data, err = self.send(item)[0]
-        self.assertEqual((code, err), (0, ""), (item, data, err))
+        expect = {
+            "unknown": 2,
+            "invalid": 2,
+            "unavailable": 3,
+            "busy": 4,
+            "conflict": 4,
+            "cancelled": 5,
+            "timeout": 6,
+            "failed": 7,
+            "disconnected": 7,
+        }
+        self.assertIsInstance(data, dict, (item, code, err))
+        self.assertEqual(
+            (code, err), (expect.get(data["status"], 0), ""), (item, data, err)
+        )
         self.assertEqual(data["version"], 1)
         self.assertTrue(data["requestId"])
         return data
@@ -189,7 +223,7 @@ class Owner(unittest.TestCase):
         return result["id"]
 
     @contextmanager
-    def panel(self):
+    def panel(self, expected="first"):
         client, _ = self.listener.accept()
         with client:
             client.settimeout(3)
@@ -207,7 +241,7 @@ class Owner(unittest.TestCase):
                     os.close(outgoing)
                 peer = Broker(self, self.owner, reader, writer)
                 peer.open(panel=True)
-                self.assertIn("first", peer.text_frame())
+                self.assertIn(expected, peer.text_frame())
                 peer.result()
                 yield peer
             finally:
@@ -286,7 +320,7 @@ class Owner(unittest.TestCase):
                     timeout=5,
                 )
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, b"")
+                self.assertEqual(json.loads(result.stdout)["status"], "unavailable")
             finally:
                 os.close(master)
                 os.close(slave)
@@ -317,6 +351,213 @@ class Owner(unittest.TestCase):
             self.assertFalse(Path(self.address).exists())
             self.assertNotEqual(self.send(command("status", current))[0][0], 0)
             self.finish()
+
+    def sample(self):
+        self.finish()
+        scene = ROOT / "tests/acceptance/rzui-input/data.rzui"
+        self.env["RINZU_RZUI_DEVELOPMENT"] = "1"
+        self.start(scene)
+        self.assertEqual(
+            self.reply(
+                command("show", "--script", str(ROOT / "examples/rzui-vm/hello.rzui"))
+            )["status"],
+            "unavailable",
+        )
+        result = self.reply(command("show", "--script", str(scene)))
+        self.assertEqual(result["status"], "starting", result)
+        return result["id"]
+
+    def change(self, peer, session, revision, values):
+        self.write(
+            command(
+                "update",
+                session,
+                "--if-revision",
+                str(revision),
+                "--data",
+                "-",
+                view=values,
+            )
+        )
+        while True:
+            ready = select.select([peer.reader, self.master], [], [], 5)[0]
+            self.assertTrue(ready)
+            if self.master in ready:
+                return self.line()[0]
+            peer.text_frame()
+            peer.result()
+
+    def worker(self):
+        rows = subprocess.check_output(
+            ["/bin/ps", "-axo", "pid=,ppid=,comm="], text=True
+        )
+        workers = []
+        for row in rows.splitlines():
+            if "rzui-vm" in row and row.split()[1] == str(self.owner.pid):
+                workers.append(int(row.split()[0]))
+        self.assertEqual(len(workers), 1, workers)
+        return workers[0]
+
+    def test_script(self):
+        session = self.sample()
+        with self.panel() as peer:
+            worker = self.worker()
+            code, applied, err = self.change(peer, session, 1, {"speed": 0})
+            self.assertEqual((code, err), (0, ""), applied)
+            self.assertEqual((applied["status"], applied["revision"]), ("applied", 2))
+            self.assertEqual(applied["schema"]["parameters"]["speed"]["maximum"], 4)
+            self.assertIn("first", peer.text_frame())
+            peer.result()
+            code, next_result, err = self.change(
+                peer, session, 2, {"rows": [{"name": "updated", "x": 0}]}
+            )
+            self.assertEqual((code, next_result["revision"]), (0, 3), err)
+            self.assertIn("updated", peer.text_frame())
+            peer.result()
+            self.assertEqual(self.worker(), worker)
+            events = self.reply(command("events", session, "--after", "0"))["events"]
+            scripted = [e for e in events if e["source"] == "script"]
+            self.assertEqual([e["name"] for e in scripted].count("confirmed"), 1)
+            self.assertFalse(any(e["source"] == "user" for e in events))
+            phases = [
+                (e["revision"], e["value"]) for e in scripted if e["name"] == "phase"
+            ]
+            at_change = next(v for r, v in phases if r == 2)
+            self.assertGreater(at_change, 0)
+            self.assertEqual(at_change, max(v for r, v in phases if r == 1))
+            self.assertTrue(all(v == at_change for r, v in phases if r > 1))
+            print("data", phases, "same worker and connection", flush=True)
+            self.assertFalse(select.select([self.listener], [], [], 0)[0])
+            self.assertEqual(self.reply(command("close", session))["status"], "closed")
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker, 0)
+        self.finish()
+
+    def test_update(self):
+        session = self.show()
+        with self.panel() as peer:
+            status = self.reply(command("status", session))
+            self.assertEqual(
+                (
+                    status["acceptedFrame"],
+                    status["revision"],
+                    status["acceptedRevision"],
+                ),
+                (1, 1, 1),
+            )
+            self.assertIsNone(status["displayedFrame"])
+            self.assertIsNone(status["displayedRevision"])
+            patch = {"rows": [{"id": "b", "cells": ["new"]}, VIEW["rows"][0]]}
+            result = self.reply(
+                command(
+                    "update", session, "--if-revision", "1", "--data", "-", view=patch
+                )
+            )
+            self.assertEqual(
+                (
+                    result["status"],
+                    result["revision"],
+                    result["acceptedFrame"],
+                    result["acceptedRevision"],
+                ),
+                ("applied", 2, 1, 1),
+            )
+            self.assertIn("new", peer.text_frame())
+            peer.result()
+            current = self.reply(command("status", session))
+            self.assertEqual(
+                (
+                    current["acceptedFrame"],
+                    current["acceptedRevision"],
+                    current["selection"],
+                ),
+                (2, 2, "a"),
+            )
+            peer.key(36)
+            peer.text_frame()
+            peer.result()
+            result = self.reply(command("events", session, "--after", "0"))
+            self.assertEqual(
+                [item["source"] for item in result["events"]], ["manager", "user"]
+            )
+            self.assertEqual(result["events"][-1]["itemId"], "a")
+            self.assertFalse(
+                self.reply(command("events", session, "--after", "2"))["events"]
+            )
+            self.assertEqual(self.reply(command("close", session))["status"], "closed")
+            self.closed(peer)
+        self.finish()
+
+    def test_ask(self):
+        self.write(command("ask", "--ui", "-", view=VIEW))
+        with self.panel() as peer:
+            peer.key(125)
+            peer.text_frame()
+            peer.result()
+            peer.keys(36, 36)
+            peer.text_frame()
+            peer.result()
+            code, result, error = self.line()[0]
+            self.assertEqual((code, error), (0, ""))
+            self.assertEqual(
+                (
+                    result["status"],
+                    result["source"],
+                    result["itemId"],
+                    result["revision"],
+                ),
+                ("confirmed", "user", "b", 1),
+            )
+            self.closed(peer)
+        self.finish()
+
+    def test_schema(self):
+        definitions = json.loads(SCHEMA.read_text())["$defs"]
+        ops = {
+            kind["properties"]["op"]["const"]
+            for kind in definitions["request"]["oneOf"]
+        }
+        self.assertEqual(ops, {"ask", "show", "status", "close", "events", "update"})
+        for kind in definitions["request"]["oneOf"]:
+            self.assertFalse(kind["additionalProperties"])
+            self.assertEqual(kind["properties"]["version"]["const"], 1)
+        if self.schema:
+            common = dict(version=1, requestId="client")
+            for fields in (
+                dict(op="show", ui=VIEW),
+                dict(op="show", script=""),
+                dict(op="ask", ui=VIEW, timeoutMs=500),
+                dict(op="status", id="s"),
+                dict(op="close", id="s"),
+                dict(op="update", id="s", ifRevision=1, data={"speed": 1}),
+                dict(op="events", id="s", after=0),
+            ):
+                example = {**common, **fields}
+                self.schema.validate(example)
+                for defect in ({"version": 2}, {"requestId": ""}, {"unused": 0}):
+                    self.assertFalse(self.schema.is_valid({**example, **defect}))
+        self.finish()
+
+    def test_single(self):
+        self.finish()
+        from cell_broker import command as single
+
+        scene = self.root / "question.json"
+        scene.write_text(json.dumps(VIEW))
+        with single(
+            self,
+            [CLI, "ask", "--ui", scene],
+            env=self.env,
+            directory=broker_directory(self),
+        ) as panel:
+            panel.open(panel=True)
+            panel.text_frame()
+            panel.result()
+            panel.key(36)
+            panel.text_frame()
+            panel.result()
+            out, err = panel.finish()
+            self.assertEqual((json.loads(out)["itemId"], err), ("a", b""))
 
     def test_agent_signal(self):
         self.show()

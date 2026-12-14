@@ -1,0 +1,35 @@
+rzui 2;
+
+// A known local test sample. No input is interpreted as source.
+state phase = 0.0;
+state speed = 1.0;
+state caption = "";
+
+on setup() {
+    number("speed", 1.0, 0.0, 4.0);
+    parameter("enabled", "{\"type\":\"boolean\"}", "true");
+    parameter("rows", "{\"type\":\"array\",\"maxItems\":2,\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"maxBytes\":32},\"x\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100}}}}", "[{\"name\":\"first\",\"x\":1}]");
+    signal("phase", "{\"type\":\"number\",\"minimum\":0,\"maximum\":1000000}");
+    signal("confirmed", "{\"type\":\"boolean\"}");
+    emitBool("confirmed", true);
+    fps(30);
+}
+
+on data() {
+    speed = value("speed");
+    caption = dataString("rows/0/name");
+    emitNumber("phase", phase);
+    if dataLength("rows") == 1 && 0.0 < dataNumber("rows/0/x") && !dataBool("enabled") {
+        emitBool("confirmed", true);
+        let invalid = 1.0 / speed;
+    }
+}
+
+on update(dt) {
+    phase = phase + speed;
+    emitNumber("phase", phase);
+}
+
+on draw() {
+    text(0, 0, caption, #ffffff);
+}

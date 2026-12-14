@@ -150,6 +150,66 @@ let hooks: List<Signature> = [
 
 let builtins: List<Signature> = [
     {
+        name = "parameter",
+        args = ["String", "String", "String"],
+        result = "Unit",
+        context = "setup"
+    },
+    {
+        name = "signal",
+        args = ["String", "String"],
+        result = "Unit",
+        context = "setup"
+    },
+    {
+        name = "dataString",
+        args = ["String"],
+        result = "String",
+        context = "data"
+    },
+    {
+        name = "dataBool",
+        args = ["String"],
+        result = "Bool",
+        context = "data"
+    },
+    {
+        name = "dataNumber",
+        args = ["String"],
+        result = "Float",
+        context = "data"
+    },
+    {
+        name = "dataLength",
+        args = ["String"],
+        result = "Int",
+        context = "data"
+    },
+    {
+        name = "emit",
+        args = ["String", "String"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "emitString",
+        args = ["String", "String"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "emitNumber",
+        args = ["String", "Float"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "emitBool",
+        args = ["String", "Bool"],
+        result = "Unit",
+        context = "any"
+    },
+    {
         name = "number",
         args = ["String", "Float", "Float", "Float"],
         result = "Unit",

@@ -97,6 +97,31 @@ on draw() {
 }
 ```
 
+### 更新と通知
+
+[前景ジョブの制御](../../docs/rzui-script.md#前景ジョブの制御)からの更新には、[宣言と制限](../rzui-runtime/src/parameters.rinzu)を使う。
+[動作例](../../tests/acceptance/rzui-input/data.rzui)は既知の入力を使う開発試験用。自動実行は無効。
+
+| 関数 | フックと内容 |
+| --- | --- |
+| `number(String, Float, Float, Float)` / `value(String)` | 数値の初期値と範囲を setup で宣言し、data で読み取る。 |
+| `parameter(String, String, String)` | setup で名前、型定義の JSON、初期値の JSON を宣言する。 |
+| `dataBool(String)`、`dataNumber(String)`、`dataString(String)` | data で値を Bool、Float、String として読み取る。 |
+| `dataLength(String)` | data で配列の要素数を Int で返す。 |
+| `signal(String, String)` | setup で通知名と値の型定義を宣言する。最大 16 名。 |
+| `emit(String, String)` | 名前と JSON 文字列で通知する。文字列はデータとしてのみ解析する。 |
+| `emitBool(String, Bool)`、`emitNumber(String, Float)`、`emitString(String, String)` | 各型の値を通知する。 |
+
+型定義は `{"type":"boolean"}`、`{"type":"string","maxBytes":32}`、`{"type":"number","minimum":0,"maximum":4}`、
+`{"type":"array","maxItems":2,"items":{"type":"boolean"}}`、`{"type":"object","properties":{"enabled":{"type":"boolean"}}}` の形式。
+未知のキーを拒否し、レコードはすべてのフィールドを必須とする。階層 5 段、文字列 4096 バイト、配列 1024 要素、レコード 32 項目まで。
+名前は 1〜128 バイト。複合値はスラッシュで区切ったパスで参照する。例は `dataString("rows/0/name")`。1 回の data で 4096 参照まで。
+
+更新は最上位キー単位で置き換え、合計 65536 バイト、深さ 16、4096 ノードを再検査する。
+すべての検証が通ると同じ VM の `on data()` を 1 回呼ぶ。例外時はシーンを停止し、新版や未確定の通知を返さない。
+初期化・更新・各描画の通知は 1 バッチに最大 16 件、8192 バイト。管理側が `source` を `script` に固定する。
+宣言は実行時に検査する。静的な `check` は関数の引数、型、フックを検査し、setup を実行しない。
+
 ### 数値配列と画素
 
 `state a = grid(w,h);` はシーンが開始するときに 0 で初期化する行優先の Int 配列。w と h は整数リテラル。各辺 1〜8192、全宣言の合計 262144 要素。検査時に配列は確保しない。型 Grid は参照であり、宣言された配列と let の別名だけを使える。配列そのものの代入、整数からの変換、関数の引数・戻り値への指定はできない。組み込みによる要素の変更と、同じ寸法の配列の中身の交換ができる。

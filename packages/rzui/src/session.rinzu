@@ -168,13 +168,24 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
     var requested = 0;
     var deadline = job.now() + runtime.limits.viewportMs * 1000000;
     let extra = Int(job.descriptor());
-    var acceptedFrame = false;
+    var dataRevision = 1;
     while true {
         var pollMs = 0;
         switch owner {
             case Option.Some(host): {
-                host.visible(client.hidden(), acceptedFrame);
                 host.pump();
+                if !host.running() {
+                    return;
+                }
+                if !client.inFlight() && waiting == Option<runtime.Permit>.None() {
+                    if await host.update() {
+                        history.reset();
+                        events = [];
+                        dataRevision = host.state.revision;
+                        revision = dataRevision;
+                        dirty = true;
+                    }
+                }
                 if !host.running() {
                     return;
                 }
@@ -199,6 +210,18 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                     return;
                 }
                 case ui.Event.Resized: {
+                    switch owner {
+                        case Option.Some(resizing): {
+                            resizing.state.resize(
+                                client.hidden(),
+                                client.screen.generation,
+                                client.screen.columns,
+                                client.screen.rows
+                            );
+                            resizing.state.discard();
+                        }
+                        case Option.None: {}
+                    }
                     history.reset();
                     let ticket = permits.invalidate();
                     if waiting != Option<runtime.Permit>.None() {
@@ -229,6 +252,12 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                 case ui.Event.Input(value): {
                     if value.kind == ui.keyDown
                         && (value.key == 53 || (value.key == 8 && rinzu.number.bitAnd(value.modifiers, 0x40000) != 0)) {
+                        switch owner {
+                            case Option.Some(cancelled): {
+                                cancelled.state.complete = "cancelled";
+                            }
+                            case Option.None: {}
+                        }
                         return;
                     }
                     if !client.hidden() {
@@ -263,7 +292,14 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                             case Option.None: {}
                         }
                         if ticket != 0 {
-                            acceptedFrame = true;
+                            switch owner {
+                                case Option.Some(accepting): {
+                                    accepting.accepted(event.frameId);
+                                }
+                                case Option.None: {
+                                    dataRevision = revision;
+                                }
+                            }
                         }
                         result(ticket, queue.accepted);
                     }
@@ -295,6 +331,14 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                     if status == 1 {
                         let arrived = job.now();
                         let data = job.packet();
+                        switch owner {
+                            case Option.Some(listening): {
+                                if listening.state.notification(data) {
+                                    continue;
+                                }
+                            }
+                            case Option.None: {}
+                        }
                         let received = runtime.receive(data);
                         waiting = Option<runtime.Permit>.None();
                         if stale {
@@ -304,6 +348,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                         else {
                             switch owner {
                                 case Option.Some(currentOwner): {
+                                    currentOwner.state.verify(received.result);
                                     if !currentOwner.running() {
                                         return;
                                     }
@@ -312,6 +357,12 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                             }
                             let frame = offer(client, history, permits, permit, received.result);
                             submitted = frame.id;
+                            switch owner {
+                                case Option.Some(publishing): {
+                                    publishing.state.offered(received.result);
+                                }
+                                case Option.None: {}
+                            }
                             var timing = "";
                             if frameDetail {
                                 switch received.result.frame.content {
@@ -369,7 +420,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                 let issued = job.now() / 1000;
                 let request = permits.issue(
                     client.screen,
-                    revision,
+                    dataRevision,
                     client.supportsPixels(),
                     client.maxFrameBytes(),
                     issued,
@@ -393,6 +444,15 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                     requested = 0;
                 }
                 delta = request.elapsed;
+                switch owner {
+                    case Option.Some(issuing): {
+                        if !issuing.running() {
+                            return;
+                        }
+                        issuing.state.issue(request);
+                    }
+                    case Option.None: {}
+                }
                 job.send(runtime.request(request));
                 deadline = now + runtime.limits.responseMs * 1000000;
                 waiting = Option<runtime.Permit>.Some(value: request.permit);
