@@ -7,10 +7,27 @@ import "../../../src/vt/config.rinzu" as settings;
 import "../../../src/vt/frame.rinzu" as painting;
 import "../../../src/vt/parser.rinzu" as parsing;
 import "../../../src/vt/reflow.rinzu" as reflow;
+import "../../../src/vt/screen.rinzu" as grid;
 import "../../../src/vt/state.rinzu" as model;
 import "../../../src/vt/support.rinzu" as util;
 import "../../../src/vt/view.rinzu" as view;
 import rinzu.testing;
+
+fn untouchedRowExtent() {
+    let empty = grid.blank(0);
+    let styled = grid.blank(2);
+    let row = grid.Row.create(108, 1, empty);
+    rinzu.testing.assertTrue(row.extent() == 0, "default fill has no content");
+    row.put(42, styled);
+    rinzu.testing.assertTrue(row.extent() == 43, "single edit before materialization");
+    row.clear(2, styled);
+    rinzu.testing.assertTrue(row.extent() == 108, "background is content even on a uniform row");
+    row.clear(3, empty);
+    rinzu.testing.assertTrue(row.extent() == 0, "clear drops the previous edit");
+    row.put(3, styled);
+    row.put(99, styled);
+    rinzu.testing.assertTrue(row.extent() == 100, "last edit in grouped storage");
+}
 
 fn selectionSnapshotCopyWideGraphemeAndLogicalAnchors() throws(Error) {
     let core = subject.Terminal.create(3, 8);
@@ -655,6 +672,7 @@ fn displayedHistoryCopyPreservesConcealmentBudgetAndSource() {
 }
 
 fn main() {
+    rinzu.testing.runCase("untouched and edited row extents during reflow", untouchedRowExtent);
     rinzu.testing.runCase(
         "selection snapshot copy wide grapheme and logical anchors",
         selectionSnapshotCopyWideGraphemeAndLogicalAnchors

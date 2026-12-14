@@ -505,6 +505,11 @@ class Row {
     }
 
     fn extent(self: Row) -> Int {
+        // Reflow examines every trailing row of both screens. An untouched
+        // default row has no content, regardless of the old viewport width.
+        if self.editedColumn == noEditedColumn && self.fillCell == blank(0) {
+            return 0;
+        }
         var column = self.columns - 1;
         while column >= 0 {
             let cell = self.at(column);
