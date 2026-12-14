@@ -1,0 +1,15 @@
+(version 1)
+(deny default)
+(import "dyld-support.sb")
+(allow process-exec (literal (param "SCENE")))
+(allow sysctl-read)
+(allow file-read* file-map-executable
+    (subpath "/usr/lib") (subpath "/System/Library") (literal (param "SCENE")))
+(allow file-read* (literal (param "INPUT")) (literal "/dev/null") (literal "/dev/urandom"))
+(allow file-write* (literal "/dev/null"))
+(allow file-read-metadata (path-ancestors (param "SCENE")))
+; AOT startup verifies and loads the worker's own runtime libraries.
+(allow file-read* (subpath (string-append (param "SCENE") ".source-packages")))
+(allow file-map-executable
+    (require-all (subpath (string-append (param "SCENE") ".source-packages"))
+        (regex #"^.+/sdk-[a-f0-9]+/(source|native)-[a-f0-9]+\.dylib$")))

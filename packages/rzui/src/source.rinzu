@@ -9,10 +9,10 @@ import "job.rinzu" as job;
 
 let sourceLimit = 262144;
 
-async fn read(path: String, check: Bool) throws(Error) -> String {
+async fn read(path: String, check: Bool) throws(Error) -> ByteArray {
     if path != "-" {
         try {
-            return await rinzu.io.readText(path, sourceLimit);
+            return await rinzu.io.readBytes(path, sourceLimit);
         }
         catch [limit: rinzu.io.ReadLimitExceeded, ...rest] {
             throw error(1, "RZUI source exceeds 256 KiB");
@@ -46,7 +46,7 @@ async fn read(path: String, check: Bool) throws(Error) -> String {
             }
             chunks = rinzu.list.append(chunks, chunk.data);
         }
-        return rinzu.string.decodeUtf8(rinzu.bytes.concatAll(chunks));
+        return rinzu.bytes.concatAll(chunks);
     }
     finally {
         let closed = await rinzu.io.close(input);

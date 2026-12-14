@@ -19,8 +19,7 @@ static int permitted(const char *action, const char *value) {
     struct sockaddr_in local = {.sin_family = AF_INET,
                                 .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
                                 .sin_port = htons(atoi(value))};
-    return connect(socket(AF_INET, SOCK_STREAM, 0), (struct sockaddr *)&local,
-                   sizeof(local)) == 0;
+    return connect(socket(AF_INET, SOCK_STREAM, 0), (struct sockaddr *)&local, sizeof(local)) == 0;
   }
   if (!strcmp(action, "exec")) {
     execl("/usr/bin/true", "true", NULL);
@@ -36,11 +35,11 @@ static int permitted(const char *action, const char *value) {
 }
 
 int main(int argc, char **argv) {
-  if (argc == 3)
+  int vm = argc == 3 && !strcmp(argv[1], "run");
+  if (argc == 3 && !vm)
     return permitted(argv[1], argv[2]) ? 0 : 1;
-  if (getenv("RINZU_UI_SOCKET") || getenv("RZUI_TEST_SECRET") ||
-      getenv("HOME") || fcntl(100, F_GETFD) >= 0 || isatty(0) || isatty(1) ||
-      isatty(2)) {
+  if (getenv("RINZU_UI_SOCKET") || getenv("RZUI_TEST_SECRET") || getenv("HOME") ||
+      fcntl(100, F_GETFD) >= 0 || isatty(0) || isatty(1) || isatty(2)) {
     fputs("inherited private data\n", stderr);
     return 2;
   }
@@ -48,22 +47,72 @@ int main(int argc, char **argv) {
   if (write(1, ready, sizeof ready) != sizeof ready)
     return 3;
   uint32_t input[11];
-  if (fread(input, 1, sizeof input, stdin) != sizeof input || input[0] != 40 ||
-      input[1] != 1 || input[10] != 0)
+  if (fread(input, 1, sizeof input, stdin) != sizeof input || input[0] != 40 || input[1] != 1 ||
+      input[10] != 0)
     return 3;
   char path[4096];
   snprintf(path, sizeof path, "%s.resources/case", argv[0]);
-  FILE *file = fopen(path, "r");
+  FILE *file = fopen(vm ? argv[2] : path, "r");
   if (!file)
     return 4;
   int scenario = getc(file);
   fclose(file);
   fprintf(stderr, "fixture %c %d\n", scenario, getpid());
+  // Lower-case cases first complete one legitimate offer. A new ticket
+  // must not authorize retransmission of any part of the previous reply.
+  uint32_t response[] = {44, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0};
+  if (scenario >= 'a' && scenario <= 'z') {
+    response[4] = 60;
+    uint32_t ack[4];
+    if (write(1, response, sizeof response) != sizeof response ||
+        fread(ack, 1, sizeof ack, stdin) != sizeof ack || ack[0] != 12 || ack[1] != 2 ||
+        ack[2] != 1 || ack[3] != 1 || fread(input, 1, sizeof input, stdin) != sizeof input ||
+        input[0] != 40 || input[1] != 1 || input[2] != 2)
+      return 11;
+    if (scenario != 'r')
+      response[1] = input[2];
+    if (scenario == 'g') {
+      // Require a resize between the two replies, keeping the old generation.
+      if (input[3] != 2)
+        return 12;
+    }
+    if (scenario == 't')
+      response[1] = 42;
+    if (scenario == 'v')
+      response[3] = 0;
+    if (scenario == 'l')
+      response[7] = 257;
+    if (scenario == 'b')
+      response[0] = 1114113;
+    if (scenario == 'p')
+      return write(1, response, 11) == 11 ? 0 : 13;
+    if (scenario == 'c') {
+      if (write(1, response, 11) != 11)
+        return 17;
+      usleep(200000);
+      if (write(1, (char *)response + 11, sizeof response - 11) != sizeof response - 11 ||
+          fread(ack, 1, sizeof ack, stdin) != sizeof ack || ack[2] != 2 || ack[3] != 3 ||
+          fread(input, 1, sizeof input, stdin) != sizeof input || input[2] != 3 || input[3] != 2)
+        return 18;
+      response[1] = 3;
+      response[2] = 2;
+      response[4] = 0;
+    }
+    if (scenario == 'x') {
+      // The caller closes the broker while a reply is in flight.
+      if (write(1, response, 11) != 11)
+        return 14;
+      pause();
+    }
+    if (write(1, response, sizeof response) != sizeof response)
+      return 15;
+    pause();
+    return 16;
+  }
   if (scenario == 'I') {
     // Ignore a correctly received budget and send a 20-byte 1x1 RGBA body.
     uint32_t image[] = {56, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 4, 0};
-    if (input[8] != 19 ||
-        write(STDOUT_FILENO, image, sizeof image) != sizeof image)
+    if (input[8] != 19 || write(STDOUT_FILENO, image, sizeof image) != sizeof image)
       return 9;
     pause();
     return 10;
@@ -87,9 +136,6 @@ int main(int argc, char **argv) {
   }
   if (scenario == 'E')
     return 8;
-  // Length, ticket, generation, revision, fps, seconds, nanos,
-  // target count, selection revision and length, content kind and run count.
-  uint32_t response[] = {44, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0};
   if (scenario == 'K')
     response[8] = 1;
   if (scenario == 'D')

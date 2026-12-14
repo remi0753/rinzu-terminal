@@ -74,3 +74,32 @@ fn render(scene: String, work: String, check: Bool) throws(Error) -> List<String
 
 export parser;
 export render;
+
+// No compiler, SDK sources, session directory or parent environment.
+fn vm(scene: String, work: String, check: Bool) throws(Error) -> List<String> {
+    var mode = "run";
+    if check {
+        mode = "check";
+    }
+    return [
+        "/usr/bin/env",
+        "-i",
+        "RINZU_EVIDENCE_OUTPUT=/dev/null",
+        "/bin/sh",
+        "-c",
+        r#"ulimit -f 128 && ulimit -t 120 && exec "$@""#,
+        "rzui-vm",
+        "/usr/bin/sandbox-exec",
+        "-D",
+        f"SCENE={scene}",
+        "-D",
+        f"INPUT={work}/entry",
+        "-f",
+        profile("vm"),
+        scene,
+        mode,
+        f"{work}/entry"
+    ];
+}
+
+export vm;

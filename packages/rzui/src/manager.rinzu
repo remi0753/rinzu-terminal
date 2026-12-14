@@ -17,12 +17,20 @@ fn ends(name: String, suffix: String) -> Bool {
     return offset >= 0 && rinzu.string.find(name, suffix, offset) == Option<Int>.Some(value: offset);
 }
 
-async fn report(log: String, path: String, script: Bool) throws(Error) {
+async fn report(work: String, path: String, script: Bool, vm: Bool) throws(Error) {
     job.checkInterrupted();
-    let diagnostic = await rinzu.io.readText(log, 65536);
+    let diagnostic = await rinzu.io.readText(f"{work}/diagnostics", 65536);
     for line in rinzu.string.split(diagnostic, "\n") {
         if line != "" {
-            let reported = rinzu.process.writeErrorLine(sourceApi.location(line, path, script));
+            var message = sourceApi.location(line, path, script);
+            if vm {
+                let entry = f"{work}/entry:";
+                if rinzu.string.find(line, entry, 0) == Option<Int>.Some(value: 0) {
+                    let suffix = sourceApi.part(line, rinzu.string.length(entry), rinzu.string.length(line));
+                    message = f"{path}:{suffix}";
+                }
+            }
+            let reported = rinzu.process.writeErrorLine(message);
         }
     }
 }
@@ -58,7 +66,7 @@ async fn ready() throws(Error) {
     throw error(1, "script startup deadline exceeded");
 }
 
-async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> Int {
+async fn scriptEntry(work: String, path: String, check: Bool, vm: Bool) throws(Error) -> Int {
     let started = job.now();
     if path != "-" && !ends(path, ".rzui") {
         throw error(1, "expected a .rzui file or -");
@@ -71,16 +79,30 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
     let original = await sourceApi.read(path, check);
     job.checkInterrupted();
     let input = job.now();
-    let source = await sourceApi.generate(work, path, original, job.canonical(f"{directory}/rinzu-declarations"));
-    let file = await rinzu.io.replaceText(f"{work}/entry", source);
     let log = f"{work}/diagnostics";
-    let args = isolation.render(job.canonical(f"{directory}/rinzu-script"), work, check);
+    var args: List<String> = [];
+    var engine = "jit";
+    if vm {
+        let raw = await rinzu.io.replaceBytes(f"{work}/entry", original);
+        args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check);
+        engine = "vm";
+    }
+    else {
+        let source = await sourceApi.generate(
+            work,
+            path,
+            rinzu.string.decodeUtf8(original),
+            job.canonical(f"{directory}/rinzu-declarations")
+        );
+        let file = await rinzu.io.replaceText(f"{work}/entry", source);
+        args = isolation.render(job.canonical(f"{directory}/rinzu-script"), work, check);
+    }
     let prepared = job.now();
     if check {
         let status = await job.run(args, work, log, 5000);
         await trace(started, input, prepared, "embedded", "check");
         if status != 0 {
-            await report(log, path, true);
+            await report(work, path, true, vm);
         }
         return status;
     }
@@ -91,7 +113,7 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
     try {
         try {
             await ready();
-            await trace(started, input, prepared, "embedded", "jit");
+            await trace(started, input, prepared, "embedded", engine);
             await session.worker();
         }
         finally {
@@ -100,7 +122,7 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
         }
     }
     catch [problem: Error, ...rest] {
-        await report(log, path, true);
+        await report(work, path, true, vm);
         throw problem;
     }
     return 0;
@@ -151,13 +173,13 @@ async fn trustedEntry(work: String, path: String, tool: String) throws(Error) ->
         await trace(started, input, readyAt, mode, action);
     }
     if status != 0 {
-        await report(log, path, false);
+        await report(work, path, false, false);
         return status;
     }
     return await job.run([scene], "", "", 0);
 }
 
-async fn launch(path: String, script: Bool, check: Bool) throws(Error) -> Int {
+async fn launch(path: String, script: Bool, check: Bool, vm: Bool) throws(Error) -> Int {
     let tool = rinzu.process.setting("RINZU_CELL_UI_TOOL", "");
     if !ends(tool, "/tool.sh") {
         throw error(1, "launch rzui from a Rinzu Terminal pane");
@@ -171,7 +193,7 @@ async fn launch(path: String, script: Bool, check: Bool) throws(Error) -> Int {
     let work = job.temporary();
     try {
         if script {
-            return await scriptEntry(job.canonical(work), path, check);
+            return await scriptEntry(job.canonical(work), path, check, vm);
         }
         return await trustedEntry(job.canonical(work), path, tool);
     }
