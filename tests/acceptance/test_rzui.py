@@ -349,13 +349,15 @@ class Packaged(ScriptInput, unittest.TestCase):
                 peer.finish()
             self.assertFalse((self.broker / "toolchain").exists())
             self.assertFalse(list(self.broker.glob("drawing-*/scene")))
-            replay(
-                self,
-                name,
-                self.cli.parent / "rinzu-script",
-                ASSETS / "cell-ui/drawing.sb",
-                source,
-            )
+            cases = ("fluid", "fluid-edges") if name == "fluid" else ("flock",)
+            for case in cases:
+                replay(
+                    self,
+                    case,
+                    self.cli.parent / "rinzu-script",
+                    ASSETS / "cell-ui/drawing.sb",
+                    source,
+                )
 
     def test_cache_inputs(self):
         # Stage isolated, synthetic resources, with concurrent publishers.

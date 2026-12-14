@@ -342,8 +342,10 @@ async fn serve(renderer: Renderer) throws(Error) {
             await play(renderer, client, Option<rinzu.io.File>.None());
         }
         else {
+            let connected = job.now();
             let metrics = await rinzu.io.openWrite(path);
             try {
+                let written = await rinzu.io.writeAll(metrics, rinzu.string.encodeUtf8(f"B {connected}\n"));
                 await play(renderer, client, Option<rinzu.io.File>.Some(value: metrics));
             }
             finally {

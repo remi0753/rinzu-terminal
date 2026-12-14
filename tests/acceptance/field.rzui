@@ -5,7 +5,8 @@ let samples = 60;
 class State {
     ctx: rzui.Context,
     images: List<ByteArray>,
-    index: Int
+    index: Int,
+    mark: Bool
 }
 
 fn setup(ctx: rzui.Context) -> State {
@@ -25,17 +26,27 @@ fn setup(ctx: rzui.Context) -> State {
         images = rinzu.list.append(images, buffer.snapshot());
         i = i + 1;
     }
-    return State(ctx: ctx, images: images, index: 0);
+    return State(ctx: ctx, images: images, index: 0, mark: false);
 }
 
 fn onPointer(s: State, event: rzui.Pointer) {
     if event.kind == rzui.down && s.index == 8 {
         s.ctx.fps(60);
     }
+    else if event.kind == rzui.down && s.index > 8 && s.index < samples + 8 {
+        s.mark = true;
+    }
 }
 
 fn draw(s: State, canvas: rzui.Canvas) {
-    let frame = rinzu.option.require(rinzu.list.get(s.images, s.index % 180), "missing field");
+    var image = s.index % 180;
+    if s.mark {
+        // Change the image visibly and tag only the first affected reply.
+        image = (image + 90) % 180;
+        canvas.target("press", 0, 0, 1, 1);
+        s.mark = false;
+    }
+    let frame = rinzu.option.require(rinzu.list.get(s.images, image), "missing field");
     canvas.rgba(180, 180, frame);
     s.index = s.index + 1;
     if s.index == 8 || s.index == samples + 8 {

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import subprocess
 import sys
 import time
 
@@ -26,6 +27,19 @@ if sys.argv[1] in ("--example", "--rzui"):
         os.environ["RINZU_EVIDENCE_OUTPUT"] = "/dev/null"
     if script:
         os.environ["RINZU_RZUI_TRACE"] = str(directory / "build")
+        if bench and sys.argv[-2] == "--startup":
+            mode = sys.argv[-1]
+            path = directory.parent / f"{mode}.rzui"
+            label = time.monotonic_ns() if mode == "edited" else "identical"
+            if mode == "edited" or not path.exists():
+                path.write_text(
+                    f'fn draw(c: rzui.Canvas) {{ c.text(1,1,"{label}",0x75dbce); }}\n'
+                )
+            sys.argv[-2:] = [str(path)]
+            if mode == "checked":
+                started = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+                subprocess.run([sys.argv[2], "check", path], check=True)
+                (directory / "check").write_text(str(started))
         if bench and sys.argv[-2] == "--field-samples":
             count = int(sys.argv[-1])
             if count not in (60, 1800):
@@ -51,6 +65,7 @@ if sys.argv[1] in ("--example", "--rzui"):
     # A failed focus/escape assertion must not leave the test waiting on a
     # quit-confirmation sheet. Only signal this launcher's own foreground job.
     deadline = time.monotonic() + (160 if script or bench else 12)
+    keys = 0
     while True:
         done, status = os.waitpid(child, os.WNOHANG)
         if done:
@@ -63,7 +78,18 @@ if sys.argv[1] in ("--example", "--rzui"):
                 os.kill(child, signal.SIGINT)
             os.waitpid(child, 0)
             sys.exit(1)
-        time.sleep(0.01)
+        if bench and os.environ.get("RINZU_RZUI_TEST_INPUT") == "1":
+            if select.select([0], [], [], 0.01)[0]:
+                line = os.read(0, 80)
+                received = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+                if line != b"k\n":
+                    raise ValueError(f"unexpected PTY input {line!r}")
+                keys += 1
+                pending = directory / "key.pending"
+                pending.write_text(str(received))
+                pending.replace(directory / f"key{keys}")
+        else:
+            time.sleep(0.01)
 
 if "--panel" not in sys.argv:
     launch()

@@ -1,0 +1,5 @@
+native {
+    fn timestamp() -> Int symbol "rz_scene_time";
+}
+
+export timestamp;

@@ -28,10 +28,15 @@ rinzu build "$work/commands/rzui" --output "$out/rzui"
 host="$work/rinzu-script"
 package="$host.resources/jit-entry.resources"
 mkdir -p "$package"
-cp -R "$root/commands/rzui/scene/rinzu.toml" "$root/commands/rzui/scene/src" "$package/"
-for sdk in rzui-runtime rzui-drawing; do
-	mkdir "$package/$sdk"
-	cp -R "$root/packages/$sdk/rinzu.toml" "$root/packages/$sdk/src" "$package/$sdk/"
+scene="$root/commands/rzui/scene"
+cp -R "$scene/rinzu.toml" "$scene/src" "$scene/clock" "$package/"
+# Check the pure drawing and scene modules once, in the entry's module
+# graph. Only the native clock needs a separate SDK. Keep the same sources
+# and wire format as the manager, including full Unicode text handling.
+cp "$root/packages/rzui-drawing/src/"*.rinzu "$package/src/"
+for module in scene protocol; do
+	sed 's/^import rinzu_terminal\.rzui_drawing as draw;$/import "drawing.rinzu" as draw;/' \
+		"$root/packages/rzui-runtime/src/$module.rinzu" >"$package/src/$module.rinzu"
 done
 rinzu __script-host prepare "$host.resources"
 cp "$(command -v rinzu)" "$host"

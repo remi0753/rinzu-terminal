@@ -1,0 +1,9 @@
+[package]
+name = "rinzu_terminal.rzui_clock"
+language = "0.5"
+kind = "sdk"
+entry = "src/clock.rinzu"
+
+[native.platform.macos]
+headers = ["src/clock.h"]
+sources = ["src/clock.c"]

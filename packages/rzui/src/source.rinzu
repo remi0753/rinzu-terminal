@@ -10,7 +10,7 @@ import "job.rinzu" as job;
 let sourceLimit = 262144;
 
 let imports =
-    "import rinzu_terminal.rzui_drawing as rzui; import rinzu_terminal.rzui_runtime as rzuiRunner; import rinzu.list; import rinzu.int; import rinzu.number; import rinzu.option;\n";
+    "import \"drawing.rinzu\" as rzui; import \"worker.rinzu\" as rzuiRunner; import rinzu.list; import rinzu.int; import rinzu.number; import rinzu.option;\n";
 
 async fn read(path: String, check: Bool) throws(Error) -> String {
     if path != "-" {

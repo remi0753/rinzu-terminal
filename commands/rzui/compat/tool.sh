@@ -106,9 +106,20 @@ session_directory() {
 verified_tree() (
 	[ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] && [ -f "$2" ] || exit 1
 	cd -P "$1" || exit 1
-	[ -z "$(/usr/bin/find . ! -type d ! -type f -print -quit)" ] &&
-		[ "$(/usr/bin/find . -type f | /usr/bin/wc -l)" -eq "$(/usr/bin/wc -l <"$2")" ] &&
+	special=$(/usr/bin/find . ! -type d ! -type f -print -quit) || exit 1
+	[ -z "$special" ] && [ "$(/usr/bin/find . -type f | /usr/bin/wc -l)" -eq "$(/usr/bin/wc -l <"$2")" ] || exit 1
+	if [ "$2" = "$tool_dir/rzui.sha256" ] && [ -x /usr/bin/openssl ]; then
+		# Batch the system SHA-256 implementation on the shell startup path.
+		# Compare the complete sorted (digest, relative path) pairs. Never
+		# open filenames supplied by the manifest or execute staged tools.
+		export LC_ALL=C
+		hashes=$(/usr/bin/find . -type f -exec /usr/bin/openssl dgst -sha256 -r {} +) || exit 1
+		actual=$(printf '%s\n' "$hashes" | /usr/bin/sed 's/ \*\.\//  /' | /usr/bin/sort) || exit 1
+		expected=$(/usr/bin/sort "$2") || exit 1
+		[ -n "$expected" ] && [ "$actual" = "$expected" ]
+	else
 		/usr/bin/shasum -a 256 -cs "$2"
+	fi
 )
 
 # Called once by the workspace, before publishing the command on PATH.

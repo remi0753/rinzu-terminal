@@ -45,10 +45,28 @@ fn sample(grid: List<Dye>, index: Int) throws(Error) -> Int {
 
 fn advect(grid: List<Dye>, x: Int, y: Int, u: Int, v: Int) throws(Error) -> Int {
     // Backtrace through the previous field and clamp at the four walls.
-    let bx = rinzu.int.clamp(x * 16 - u, 0, 179 * 16);
-    let by = rinzu.int.clamp(y * 16 - v, 0, 179 * 16);
-    let ix = rinzu.int.minimum(178, bx / 16);
-    let iy = rinzu.int.minimum(178, by / 16);
+    var bx = x * 16 - u;
+    if bx < 0 {
+        bx = 0;
+    }
+    else if bx > 179 * 16 {
+        bx = 179 * 16;
+    }
+    var by = y * 16 - v;
+    if by < 0 {
+        by = 0;
+    }
+    else if by > 179 * 16 {
+        by = 179 * 16;
+    }
+    var ix = bx / 16;
+    if ix == 179 {
+        ix = 178;
+    }
+    var iy = by / 16;
+    if iy == 179 {
+        iy = 178;
+    }
     let fx = bx - ix * 16;
     let fy = by - iy * 16;
     let i = ix + 180 * iy;
@@ -60,6 +78,12 @@ fn advect(grid: List<Dye>, x: Int, y: Int, u: Int, v: Int) throws(Error) -> Int 
 class Fluid {
     private const flow: List<Velocity>,
     private const ink: List<Dye>,
+    // A backtrace moves at most 96/16 = 6 pixels in either axis.
+    // Outside that margin all contributing dye values are exactly zero.
+    private left: Int,
+    private right: Int,
+    private top: Int,
+    private bottom: Int,
     private tick: Int,
     private const offset: Int
 
@@ -78,13 +102,26 @@ class Fluid {
             ink = rinzu.list.append(ink, Dye(value: 0, next: 0));
             i = i + 1;
         }
-        let field = Fluid(flow: flow, ink: ink, tick: 0, offset: seed % 21 - 10);
+        let field = Fluid(
+            flow: flow,
+            ink: ink,
+            left: 180,
+            right: -1,
+            top: 180,
+            bottom: -1,
+            tick: 0,
+            offset: seed % 21 - 10
+        );
         field.inject(52, 84, 6, -8, true);
         field.inject(133, 94, -6, 8, false);
         return field;
     }
 
     fn inject(self: Fluid, x: Int, y: Int, dx: Int, dy: Int, warm: Bool) throws(Error) {
+        self.left = rinzu.int.minimum(self.left, x - 12);
+        self.right = rinzu.int.maximum(self.right, x + 12);
+        self.top = rinzu.int.minimum(self.top, y - 12);
+        self.bottom = rinzu.int.maximum(self.bottom, y + 12);
         let ex = rinzu.int.clamp(dx, -24, 24);
         let ey = rinzu.int.clamp(dy, -24, 24);
         var row = rinzu.int.maximum(0, y - 12);
@@ -150,15 +187,50 @@ class Fluid {
         self.tick = (self.tick + 1) % 120;
         self.diffuse();
         let ink = self.ink;
-        var i = 0;
-        for spot in ink {
-            let x = i % 180;
-            let y = i / 180;
-            let cell = velocity(self.flow, y / 2 * 90 + x / 2);
-            let color = advect(ink, x, y, cell.u, cell.v);
-            spot.next = rinzu.number.bitAnd(color * 254 / 256, 0xff00ff);
-            i = i + 1;
+        let flow = self.flow;
+        let x0 = rinzu.int.maximum(0, self.left - 6);
+        let x1 = rinzu.int.minimum(179, self.right + 6);
+        var y = rinzu.int.maximum(0, self.top - 6);
+        let last = rinzu.int.minimum(179, self.bottom + 6);
+        var left = 180;
+        var right = -1;
+        var top = 180;
+        var bottom = -1;
+        var u = 0;
+        var v = 0;
+        while y <= last {
+            var x = x0;
+            while x <= x1 {
+                // One velocity cell covers a 2 x 2 block. The first column may be odd.
+                if x == x0 || x % 2 == 0 {
+                    let cell = velocity(flow, y / 2 * 90 + x / 2);
+                    u = cell.u;
+                    v = cell.v;
+                }
+                let color = advect(ink, x, y, u, v);
+                let value = rinzu.number.bitAnd(color * 254 / 256, 0xff00ff);
+                let output = dye(ink, y * 180 + x);
+                output.next = value;
+                if value != 0 {
+                    if x < left {
+                        left = x;
+                    }
+                    if x > right {
+                        right = x;
+                    }
+                    if y < top {
+                        top = y;
+                    }
+                    bottom = y;
+                }
+                x = x + 1;
+            }
+            y = y + 1;
         }
+        self.left = left;
+        self.right = right;
+        self.top = top;
+        self.bottom = bottom;
         for spot in ink {
             spot.value = spot.next;
         }
@@ -166,15 +238,25 @@ class Fluid {
 
     fn draw(self: Fluid, pixels: rzui.PixelBuffer) throws(Error) {
         let ink = self.ink;
-        pixels.shade(
-            fn (x: Int, y: Int) -> Int {
-                let color = sample(ink, y * 180 + x);
-                let red = rinzu.int.minimum(255, color / 65536 * 2);
-                let blue = rinzu.int.minimum(255, color % 256 * 2);
-                return (8 + red * 9 / 10 + blue / 16) * 65536 + (13 + red / 3 + blue / 2)
+        pixels.clear(0x080d20);
+        var i = 0;
+        for spot in ink {
+            let color = spot.value;
+            if color != 0 {
+                var red = color / 65536 * 2;
+                if red > 255 {
+                    red = 255;
+                }
+                var blue = color % 256 * 2;
+                if blue > 255 {
+                    blue = 255;
+                }
+                let rgb = (8 + red * 9 / 10 + blue / 16) * 65536 + (13 + red / 3 + blue / 2)
                     * 256 + 32 + red / 5 + blue * 2 / 3;
+                pixels.pixel(i % 180, i / 180, rgb);
             }
-        );
+            i = i + 1;
+        }
     }
 
     fn check(self: Fluid) throws(Error) {

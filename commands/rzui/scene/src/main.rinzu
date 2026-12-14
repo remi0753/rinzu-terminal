@@ -1,7 +1,7 @@
 // Only used to prepare the fixed native dependencies. At execution the
 // complete checked script takes the place of this entry in memory.
-import rinzu_terminal.rzui_drawing as rzui;
-import rinzu_terminal.rzui_runtime as rzuiRunner;
+import "drawing.rinzu" as rzui;
+import "worker.rinzu" as rzuiRunner;
 import rinzu.list;
 import rinzu.int;
 import rinzu.number;

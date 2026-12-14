@@ -6,7 +6,3 @@ entry = "src/runtime.rinzu"
 
 [dependencies]
 "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }
-
-[native.platform.macos]
-headers = ["src/clock.h"]
-sources = ["src/clock.c"]

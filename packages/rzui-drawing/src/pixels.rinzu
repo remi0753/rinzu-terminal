@@ -59,12 +59,19 @@ class PixelBuffer {
             return;
         }
         let offset = y * self.width + x;
-        let pair = rinzu.option.require(rinzu.list.get(self.pairs, offset / 2), "pixel outside buffer");
-        if offset % 2 == 0 {
-            pair.low = packed(rgb, alpha);
-        }
-        else {
-            pair.high = packed(rgb, alpha);
+        switch rinzu.list.get(self.pairs, offset / 2) {
+            case Option.Some(pair): {
+                let color = packed(rgb, alpha);
+                if offset % 2 == 0 {
+                    pair.low = color;
+                }
+                else {
+                    pair.high = color;
+                }
+            }
+            case Option.None: {
+                throw error(1, "pixel outside buffer");
+            }
         }
     }
 

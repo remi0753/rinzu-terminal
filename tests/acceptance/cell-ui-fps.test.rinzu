@@ -720,7 +720,13 @@ async fn trackedGestures(pane: desktop.Pane, directory: String, mode: String, re
     }
 }
 
-async fn fixedMeasure(output: TraceOutput, recorder: telemetry.Recorder, directory: String, frames: Int) throws(Error) {
+async fn fixedMeasure(
+    pane: desktop.Pane,
+    output: TraceOutput,
+    recorder: telemetry.Recorder,
+    directory: String,
+    frames: Int
+) throws(Error) {
     let deadline = rinzu.io.monotonicMillis() + 6000;
     while true {
         let warmup = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/metrics"));
@@ -736,7 +742,38 @@ async fn fixedMeasure(output: TraceOutput, recorder: telemetry.Recorder, directo
     let begin = pty.uptimeNanoseconds();
     expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "start fixed input");
     // Hold the final image until the presentation callbacks settle.
-    if frames == 60 {
+    if rinzu.process.setting("RINZU_RZUI_TEST_INPUT", "") == "1" {
+        expect(frames == 1800, "input sampling requires a 30-second playback");
+        var i = 1;
+        while i <= 10 {
+            await rinzu.timer.sleep(1343);
+            expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release before returning to the PTY");
+            pane.focusView();
+            await waitUntil(
+                fn () -> Bool {
+                    return pane.inputEligible();
+                },
+                "return to original PTY"
+            );
+            let key = pty.uptimeNanoseconds();
+            exampleKey(40, rinzu.bytes.from(b"k"));
+            exampleKey(36, rinzu.bytes.from(b"\r"));
+            let received = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/key{i}"));
+            output.line(f"RZUI-KEY {key} {received}");
+            await rinzu.timer.sleep(1391);
+            let press = pty.uptimeNanoseconds();
+            expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "press during playback");
+            output.line(f"RZUI-PRESS {press}");
+            i = i + 1;
+        }
+        // Let delayed results settle after focus switches. The analyzer
+        // still counts distinct presentations in exactly the first 30 s.
+        let remaining = 32000 - (pty.uptimeNanoseconds() - begin) / 1000000;
+        if remaining > 0 {
+            await rinzu.timer.sleep(remaining);
+        }
+    }
+    else if frames == 60 {
         await rinzu.timer.sleep(1650);
     }
     else {
@@ -815,7 +852,14 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
         var command = f"{script} --shell=/bin/zsh --frames {frames} {panel}";
         if example == "rzui" {
             let label = rinzu.stdio.writeLine(f"RZUI-SCENE {workload}");
-            if workload == "script-field" {
+            if workload == "bundled" {
+                let helloPath = shellPath(f"{support.resourceRoot()}/assets/rzui/hello.rzui");
+                command = f"--rzui \"$RINZU_RZUI_TOOL\" run {helloPath}";
+            }
+            else if workload == "edited" || workload == "identical-script" || workload == "checked" {
+                command = f"--rzui \"$RINZU_RZUI_TOOL\" run --startup {workload}";
+            }
+            else if workload == "script-field" {
                 command = f"--rzui \"$RINZU_RZUI_TOOL\" run --field-samples {frames}";
             }
             else if workload == "script-flock" || workload == "script-fluid" {
@@ -928,9 +972,22 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
             if example == "trusted"
                 || workload == "script-flock"
                 || workload == "script-fluid"
-                || workload == "script-field" {
+                || workload == "script-field"
+                || rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "") != "" {
                 let buildMarks = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/build"));
-                let stages = rinzu.stdio.writeLine(f"RZUI-TIMING {buildMarks}");
+                let stages = rinzu.stdio.writeLine(f"RZUI-TIMING {buildMarks}exec {stamp}");
+            }
+            if rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "") != "" {
+                if workload == "checked" {
+                    let check = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/check"));
+                    let checkedLine = rinzu.stdio.writeLine(f"RZUI-CHECK {check}");
+                }
+                let metrics = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/metrics"));
+                let submissionLine = rinzu.stdio.writeLine(f"RZUI-STARTUP {metrics}");
+                expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "focus startup sample");
+                expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release startup sample");
+                exampleKey(53, rinzu.bytes.from(b"\x1b"));
+                return;
             }
             if example == "table" {
                 await waitUntil(
@@ -955,7 +1012,7 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
                 return;
             }
             if workload == "script-field" {
-                await fixedMeasure(sceneTrace, recorder, directory, frames);
+                await fixedMeasure(pane, sceneTrace, recorder, directory, frames);
                 return;
             }
             if example == "trusted"
@@ -1245,6 +1302,16 @@ async fn trialsOf(
                 else if fixed == "1" {
                     workloads = ["script-field"];
                 }
+                let startup = rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "");
+                if startup != "" {
+                    workloads = ["bundled", "edited", "identical-script", "checked"];
+                    if startup == "reverse" {
+                        workloads = ["identical-script", "edited", "bundled", "checked"];
+                    }
+                    else if startup == "edited" {
+                        workloads = ["edited", "bundled", "identical-script", "checked"];
+                    }
+                }
             }
             if fieldMode == "compare" {
                 workloads = ["rgba", "cells"];
@@ -1317,6 +1384,19 @@ async fn displayFps() throws(Error) {
             );
         }
         let fixed = rinzu.process.setting("RINZU_RZUI_TEST_FIXED", "");
+        let startupMode = rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "");
+        if startupMode != "" {
+            expect(
+                (startupMode == "startup" || startupMode == "reverse" || startupMode == "edited")
+                    && rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "") == "rzui"
+                    && fixed == ""
+                    && tracing,
+                "startup timing requires a traced rzui example"
+            );
+        }
+        if rinzu.process.setting("RINZU_RZUI_TEST_INPUT", "") == "1" {
+            expect(fixed == "1" && sampleCount() == 1800, "input requires a 30-second fixed script");
+        }
         if fixed != "" {
             expect(
                 (fixed == "1" || fixed == "compare")
@@ -1347,6 +1427,7 @@ async fn displayFps() throws(Error) {
             pty.EnvEntry(name: "PATH", value: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
             pty.EnvEntry(name: "RINZU_TERMINAL_CELL_TRACE", value: traceSetting),
             pty.EnvEntry(name: "RINZU_RZUI_BENCH", value: rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "")),
+            pty.EnvEntry(name: "RINZU_RZUI_TEST_INPUT", value: rinzu.process.setting("RINZU_RZUI_TEST_INPUT", "")),
             pty.EnvEntry(
                 name: "RINZU_TERMINAL_CELL_HANDOFF",
                 value: rinzu.process.setting("RINZU_TERMINAL_CELL_HANDOFF", "")
@@ -1359,6 +1440,7 @@ async fn displayFps() throws(Error) {
             "Rinzu Terminal Cell FPS",
             options,
             async fn (app: macos.UiApplication) {
+                let sessionStart = pty.uptimeNanoseconds();
                 await workspace.Workspace.serveWithListener(
                     app,
                     ["--config", config, "--state", f"{home}/workspace.json", "--no-restore"],
@@ -1370,6 +1452,23 @@ async fn displayFps() throws(Error) {
                         return listener.watch();
                     },
                     async fn (controller: workspace.Workspace) {
+                        if rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "") != "" {
+                            let pane = firstPane(controller);
+                            pane.focusView();
+                            await waitUntil(
+                                fn () -> Bool {
+                                    return pane.inputEligible();
+                                },
+                                "shell key focus"
+                            );
+                            let ready = pty.uptimeNanoseconds();
+                            let path = shellPath(f"{home}/ready");
+                            pane.submit(rinzu.string.encodeUtf8(f"echo ok >{path}"));
+                            exampleKey(36, rinzu.bytes.from(b"\r"));
+                            let received = await waitForFile(f"{home}/ready");
+                            let processed = pty.uptimeNanoseconds();
+                            let line = rinzu.stdio.writeLine(f"RZUI-SESSION {sessionStart} {ready} {processed}");
+                        }
                         await trialsOf(controller, home, repeats, fieldMode, tracing, listenerMode, failure);
                     }
                 );

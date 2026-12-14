@@ -6,7 +6,8 @@ import unittest
 from collections import defaultdict
 
 from analyze_cell_fps import measure, trials
-from analyze_rzui import series
+from analyze_rzui import queue_depth, series
+from analyze_rzui_startup import launches, compiler
 
 
 def sample(count=2, interval=16_666_667):
@@ -140,6 +141,32 @@ class ScriptTrace(unittest.TestCase):
         self.assertFalse(late["passed"])
         self.assertFalse(series(trace.replace(" 60 900", " 30 900"))["passed"])
 
+    def test_queue_counts_missed_cycles_and_late_gpu_callbacks(self):
+        draws = [
+            {"surface-done": 1, "shown": 100000000},
+            {"surface-done": 2, "shown": 133333333},
+            {"surface-done": 150000001, "shown": 150000000},
+            {"surface-done": 155000000, "shown": 166666667},
+        ]
+        self.assertEqual([n for _, n in queue_depth(draws, 60)], [2, 1, 1, 0, 1])
+
+    def test_input_must_reach_the_marked_image_and_pty(self):
+        trace, _ = self.fixed_trace(60, 1500000000)
+        trace = trace.replace(
+            "RZUI-FRAMES",
+            "RZUI-PRESS 350000000\nRZUI-KEY 360000000 361000000\nRZUI-FRAMES",
+        )
+        with self.assertRaises(ValueError):
+            series(trace)
+        trace = trace.replace("129648\nA 9 ", "129673\nA 9 ")
+        r = series(trace)
+        self.assertEqual(r["keys"], [1])
+        self.assertAlmostEqual(r["panel"][0], 17.000003)
+        self.assertEqual(r["phases"]["surface-done_to_shown"], [2] * 60)
+        self.assertEqual(r["phases"]["submit_return_to_offer"], [-2] * 60)
+        with self.assertRaises(ValueError):
+            series(trace.replace("RZUI-PRESS 350000000", "RZUI-PRESS 360000000"))
+
     def test_drain_does_not_extend_the_30_second_window(self):
         trace, shown = self.fixed_trace(1800, 30_745_000_000, 16_700_000)
         result = series(trace)
@@ -149,6 +176,54 @@ class ScriptTrace(unittest.TestCase):
         lost = series(trace.replace("30745000000", str(shown)))
         self.assertFalse(lost["passed"])
         self.assertEqual((lost["missing"], lost["late"]), (1, 1))
+
+
+class StartupTrace(unittest.TestCase):
+    def test_first_session_check_and_repeated_exec(self):
+        record = """RZUI-SCENE checked
+CELL-FIRST 10 100
+RZUI-TIMING start 55
+input 56
+prepared 70
+built 80
+exec 50
+RZUI-CHECK 20
+RZUI-STARTUP B 82
+F 1 1 1 85 90 95 301
+"""
+        start = "RZUI-SESSION 1 6 8\n"
+        repeat = """RZUI-SCENE checked
+CELL-FIRST 110 200
+RZUI-TIMING start 155
+input 156
+prepared 170
+built 180
+exec 150
+RZUI-CHECK 120
+RZUI-STARTUP F 1 1 1 185 190 195 301
+"""
+        (first,) = launches(start + record)
+        self.assertFalse(first[1])
+        self.assertEqual(first[2]["session-shown"], 99 / 1e6)
+        self.assertEqual(first[2]["check-shown"], 80 / 1e6)
+        self.assertEqual(first[2]["exec-shown"], 50 / 1e6)
+        _, second = launches(start + record + repeat)
+        self.assertTrue(second[1])
+        self.assertNotIn("session-shown", second[2])
+        self.assertEqual(second[2]["built-done"], 5 / 1e6)
+        for bad in (
+            record.replace("built 80", ""),
+            record.replace("B 82", "B 99"),
+            record + record,
+        ):
+            with self.assertRaises(ValueError):
+                list(launches(start + bad))
+
+    def test_compiler_does_not_double_count_nested_spans(self):
+        timings = """RINZU_COMPILE_TIMING={"id":1,"phase":"driver.command","parent":null}
+RINZU_COMPILE_TIMING={"id":2,"phase":"frontend.package","parent":1,"elapsed_ns":9000000}
+RINZU_COMPILE_TIMING={"id":3,"phase":"frontend.package","parent":2,"elapsed_ns":4000000}"""
+        self.assertEqual(compiler(timings)["frontend.package"], 9)
 
 
 class Trace(unittest.TestCase):

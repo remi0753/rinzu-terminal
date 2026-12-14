@@ -1,6 +1,7 @@
 """Exercise packaged command reuse without requiring the full app bundle."""
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
@@ -79,6 +80,47 @@ class PackagedCommand(unittest.TestCase):
         self.assertFalse(self.launch().parent.exists())
         (self.slot / ".ready").touch()
         self.assertFalse(self.launch().parent.exists())
+
+    def test_install_rzui_verifies_paths_and_every_digest(self):
+        files = ["rzui", "rinzu-script", "rinzu-declarations", "a file"]
+        sample = self.root / "hello"
+        digest = hashlib.sha256(sample.read_bytes()).hexdigest()
+        seal = self.tool.with_name("rzui.sha256")
+        archive = self.tool.with_name("rzui.tar")
+
+        def install():
+            return subprocess.run(
+                ["/bin/sh", self.tool, "install-rzui", self.broker / "attach"],
+                capture_output=True,
+                timeout=5,
+            ).returncode
+
+        for fault in ("digest", "renamed", "extra", "symlink", "duplicate", "valid"):
+            with self.subTest(fault=fault):
+                manifest = files.copy()
+                if fault == "duplicate":
+                    manifest[-1] = manifest[0]
+                seal.write_text("".join(f"{digest}  {name}\n" for name in manifest))
+                with tarfile.open(archive, "w") as tar:
+                    for name in reversed(files[:3]):
+                        tar.add(sample, name)
+                    item = self.root / fault
+                    if fault == "symlink":
+                        item.symlink_to("rzui")
+                    else:
+                        item.write_bytes(
+                            b"changed" if fault == "digest" else sample.read_bytes()
+                        )
+                    tar.add(item, "renamed" if fault == "renamed" else files[-1])
+                    if fault == "extra":
+                        tar.add(sample, "unexpected")
+                if fault == "valid":
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        results = list(pool.map(lambda _: install(), range(2)))
+                    self.assertEqual(results.count(0), 1)
+                else:
+                    self.assertNotEqual(install(), 0)
+                shutil.rmtree(self.broker / "bin", ignore_errors=False)
 
 
 class RealCommands(unittest.TestCase):
