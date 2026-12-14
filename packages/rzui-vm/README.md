@@ -169,3 +169,30 @@ python3 tests/acceptance/profile_rzui_resources.py --a "$RZUI_APP_JIT" --b "$RZU
 input は tests/acceptance/rzui-input の Orbit を使い、8 枚で一時停止した後、再生開始の押下に続いて 10 回ずつ PTY 行入力とパネル押下を交互に送る。押下で色を切り替え、変更後の最初の画面にだけ press を付ける。1 組 30 秒、3 組の実表示と行受信を照合する。CPU や RSS の採取は行わない。
 
 inventory は通常ファイルの論理容量とリンク数、Mach-O の依存、直接設置と共有親のキャッシュを調べる。reopen は同じ右パネルを閉じて 3 回起動し、playback は input と同じ 1 組を別途再生する。ps はそれぞれ 10 ms、50 ms 間隔を目安に対象 PID のみを採取する。プロセスごとの CPU は proc_pid_rusage の最後の標本、RSS は観測した最大値。wait4 は回収済みの子孫を含むため、プロセスごとの値に加算しない。
+
+### 方式ごとの隔離と停止の確認
+
+A の開発用 CLI は A で `scripts/build-rzui.sh` を実行して準備する。配布版は前節の両アプリを使う。以下は専用の作業コピーで実行する。
+
+```sh
+# A のルート
+python3 tests/acceptance/test_rzui_dev.py Development.test_input_interrupt Development.test_script_input \
+  Development.test_missing_policy Development.test_unresponsive Development.test_frame_limits \
+  Development.test_static_and_targets Development.test_press_sequence -v
+python3 tests/acceptance/test_rzui.py Packaged -v
+
+# B のルート。開発版は「試作版の実行と上限」の手順を実施する
+jit="$RZUI_APP_JIT/Contents/Resources/app/assets/cell-ui"
+vm="$RZUI_APP_VM/Contents/Resources/app/assets/cell-ui"
+RZUI_TEST_PROFILE_ROOT="$jit" RZUI_TEST_PROFILE_VARIANT=jit python3 tests/acceptance/rzui-isolation/test_profiles.py -v
+RZUI_TEST_PROFILE_ROOT="$vm" RZUI_TEST_PROFILE_VARIANT=vm python3 tests/acceptance/rzui-isolation/test_profiles.py -v
+python3 tests/acceptance/test_rzui_pair.py -v
+(
+  export RZUI_VM_TOOLS="$vm/rzui-tools" RZUI_VM_TOOL="$vm/tool.sh" RZUI_VM="$vm/rzui-tools/rzui-vm"
+  python3 tests/acceptance/test_rzui_vm.py -v
+  python3 tests/acceptance/test_rzui_vm_limits.py -v
+  python3 tests/acceptance/test_rzui_vm_manager.py -v
+)
+```
+
+プロファイルの試験は、隔離外で対照操作が成功してから拒否を数える。読み取りには配布物の実ファイルも含め、書き込み先は試験用ディレクトリに限定する。プロファイル欠損や異常な子の模擬は一時コピーに限定し、配布物を変更しない。test_vm_only は CLI、VM とそれぞれのランタイムだけを新しい場所に配置して、従来例への移行診断と新しい両例の描画を確認する。

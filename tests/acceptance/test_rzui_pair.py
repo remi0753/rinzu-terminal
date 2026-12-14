@@ -18,6 +18,48 @@ LAUNCHER = Path(__file__).with_name("cell_launcher.py")
 
 
 class Pair(unittest.TestCase):
+    def isolation_failures(self, engine, sdk, cli, env, directory):
+        # Omit or corrupt one profile in a private staging area. Restore
+        # the signed profiles for the following session in this very pane.
+        sample = sdk.parent / "rzui/hello.rzui"
+        profiles = ("vm",) if engine == "vm" else ("parse", "drawing")
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            tool = folder / "tool.sh"
+            tool.write_text('#!/bin/sh\n: > "$HOME/fallback"\nexit 42\n')
+            options = dict(
+                env, RINZU_CELL_UI_TOOL=str(tool), RINZU_RZUI_DEVELOPMENT="1"
+            )
+            for stage in profiles:
+                for name in profiles:
+                    (folder / f"{name}.sb").write_bytes(
+                        (sdk / f"{name}.sb").read_bytes()
+                    )
+                path = folder / f"{stage}.sb"
+                path.unlink()
+                for broken in (False, True):
+                    if broken:
+                        path.write_text("(invalid policy)")
+                    for verb in ("check", "run"):
+                        with self.subTest(stage=stage, broken=broken, verb=verb):
+                            result = subprocess.run(
+                                [cli, verb, sample],
+                                env=options,
+                                capture_output=True,
+                                cwd=folder,
+                                timeout=10,
+                                check=False,
+                            )
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertTrue(
+                                b"sandbox" in result.stderr
+                                or path.name.encode() in result.stderr,
+                                result.stderr,
+                            )
+                            self.assertFalse((directory / "attach").exists())
+                            self.assertFalse((Path(env["HOME"]) / "fallback").exists())
+                            self.assertFalse(list(Path(env["TMPDIR"]).glob("rzui-*")))
+
     def session(self, engine, sample):
         app = Path(os.environ[f"RZUI_APP_{engine.upper()}"]).resolve(strict=True)
         root = app / "Contents/Resources/app"
@@ -45,6 +87,8 @@ class Pair(unittest.TestCase):
                 )
             address.unlink()
             self.assertTrue(cli.samefile(sdk / "rzui-tools/rzui"))
+            if sample == "hello":
+                self.isolation_failures(engine, sdk, cli, env, directory)
             for condition in ("initial", "again", "modified", "checked"):
                 capture = Path(work) / condition
                 capture.mkdir()

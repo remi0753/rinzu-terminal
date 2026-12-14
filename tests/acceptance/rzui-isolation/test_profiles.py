@@ -1,5 +1,6 @@
 """A control run must succeed before a sandbox denial is counted."""
 
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -7,7 +8,14 @@ from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
-PROFILES = HERE.parents[2] / "commands/rzui/compat"
+PROFILES = Path(
+    os.environ.get("RZUI_TEST_PROFILE_ROOT", HERE.parents[2] / "commands/rzui/compat")
+).resolve()
+STAGES = {
+    "dev": {"parse", "drawing", "vm"},
+    "jit": {"parse", "drawing"},
+    "vm": {"vm"},
+}[os.environ.get("RZUI_TEST_PROFILE_VARIANT", "dev")]
 
 
 def compile_probe(output):
@@ -26,6 +34,38 @@ class Profiles(unittest.TestCase):
             compile_probe(probe)
             outside = root / "outside"
             outside.write_text("fixture")
+            self.assertEqual({p.stem for p in PROFILES.glob("*.sb")}, STAGES)
+            inaccessible = [outside]
+            for name in (
+                "toolchain.tar.gz",
+                "rinzu-script",
+                "rinzu-declarations",
+                "config.toml",
+                "rzui.source-packages/runtime",
+                "session/credential",
+            ):
+                path = work / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("fixture")
+                inaccessible.append(path)
+            if STAGES != {"vm", "parse", "drawing"}:
+                # Use the actual signed archive, manager and adjacent SDK, too.
+                inaccessible.extend(
+                    [
+                        PROFILES / "toolchain.tar.gz",
+                        PROFILES / "rzui-tools/rzui",
+                        next(
+                            (PROFILES / "rzui-tools/rzui.source-packages").rglob(
+                                "*.dylib"
+                            )
+                        ),
+                    ]
+                )
+                if "parse" in STAGES:
+                    inaccessible.extend(
+                        PROFILES / "rzui-tools" / name
+                        for name in ("rinzu-script", "rinzu-declarations")
+                    )
             resources = work / "probe.resources"
             resources.mkdir()
             inside = resources / "fixture"
@@ -56,6 +96,8 @@ class Profiles(unittest.TestCase):
                 ("drawing", {"SCENE": probe, "INPUT": entry}),
                 ("vm", {"SCENE": probe, "INPUT": entry}),
             ):
+                if stage not in STAGES:
+                    continue
                 args = ["/usr/bin/sandbox-exec"]
                 for k, v in params.items():
                     args.extend(("-D", f"{k}={v}"))
@@ -65,7 +107,8 @@ class Profiles(unittest.TestCase):
                     ("read", inside, stage == "drawing"),
                     ("read", component, stage == "vm"),
                     ("write", runtime / "unrelated", False),
-                    ("read", outside, False),
+                    *(("read", path, False) for path in inaccessible),
+                    ("write", work / "session" / "new", False),
                     ("write", output, stage == "parse"),
                     ("write", work / "unrelated", False),
                     ("write", root / "output", False),

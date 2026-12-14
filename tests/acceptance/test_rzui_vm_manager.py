@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import shutil
 import struct
 from pathlib import Path
 import subprocess
@@ -282,6 +283,73 @@ class Manager(unittest.TestCase):
                 if delta:
                     self.assertIn(b"RZV10", err)
                 self.assertEqual(os.read(peer.reader, 1), b"")
+
+    def test_vm_only(self):
+        # No toolchain, language front end, trusted entry point or cache.
+        # The script can only use the VM and its own deployed runtime files.
+        isolated = self.cwd / "vm-only"
+        isolated.mkdir()
+        for base in ("rzui", "rzui-vm"):
+            shutil.copy2(TOOLS / base, isolated / base)
+            for suffix in (".resources", ".source-packages"):
+                shutil.copytree(TOOLS / (base + suffix), isolated / (base + suffix))
+        self.cli = isolated / "rzui"
+        self.env["RINZU_RZUI_TOOL"] = str(self.cli)
+        shutil.copyfile(TOOL.with_name("vm.sb"), isolated / "vm.sb")
+        tool = isolated / "tool.sh"
+        tool.write_text('#!/bin/sh\n: > "$HOME/fallback"\nexit 42\n')
+        self.env.update(RINZU_CELL_UI_TOOL=str(tool), RINZU_RZUI_DEVELOPMENT="1")
+        legacy = ROOT / "examples/rzui"
+        for name in ("hello", "orbit"):
+            source = legacy / f"{name}.rzui"
+            for mode in ("check", "run"):
+                for arg in (source, "-"):
+                    with self.subTest(mode=mode, arg=arg, name=name):
+                        result = self.invoke(
+                            mode, arg, input=source.read_bytes() if arg == "-" else b""
+                        )
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(b"RZV01: migrate to rzui 2;", result.stderr)
+                        self.assertFalse((self.cwd / "trace").exists())
+            self.assertIn(
+                b"--trusted requires", self.invoke("run", "--trusted", source).stderr
+            )
+        self.assertIn(
+            b"RZV02", self.invoke("check", "-", input=b"rzui 3; on draw(){}").stderr
+        )
+        self.assertFalse((self.cwd / "fallback").exists())
+        self.assertFalse((self.cwd / "Library").exists())
+        self.hello()
+        with self.launch(EXAMPLES / "orbit.rzui") as peer:
+            peer.open(panel=True)
+            peer.frame()
+            peer.result()
+            peer.key(53)
+            peer.finish()
+        self.assertFalse((self.cwd / "fallback").exists())
+        self.assertFalse((self.cwd / "Library").exists())
+
+    def test_missing_worker(self):
+        # A legacy sibling must never serve as the missing VM.
+        directory = self.cwd / "commands"
+        directory.mkdir()
+        for name in ("rinzu-script", "rinzu-declarations"):
+            sentinel = directory / name
+            sentinel.write_text(
+                '#!/bin/sh\necho "unexpected legacy worker" >&2\nexit 42\n'
+            )
+            sentinel.chmod(0o700)
+        self.env.update(
+            RINZU_RZUI_TOOL=str(directory / "rzui"), RINZU_RZUI_DEVELOPMENT="1"
+        )
+        for mode in ("check", "run"):
+            result = self.invoke(mode, EXAMPLES / "hello.rzui")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(b"unexpected legacy worker", result.stderr)
+            self.assertFalse((self.cwd / "trace").exists())
+            self.assertFalse(list(self.cwd.glob("rzui-*")))
+        self.env["RINZU_RZUI_TOOL"] = str(self.cli)
+        self.hello()
 
     def test_missing_policy(self):
         folder = self.cwd / "policy"
