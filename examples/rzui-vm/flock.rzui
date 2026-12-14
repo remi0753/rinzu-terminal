@@ -15,6 +15,12 @@ state alignY = grid(64, 1);
 state repelX = grid(64, 1);
 state repelY = grid(64, 1);
 state brush = grid(7, 12);
+state dx = grid(64, 1);
+state dy = grid(64, 1);
+state tx = grid(64, 1);
+state ty = grid(64, 1);
+state term = grid(64, 1);
+state scale = grid(64, 1);
 state count = 32;
 state speed = 2;
 state seed = 1729;
@@ -23,8 +29,8 @@ state goalY = 90;
 state paused = false;
 state dragging = false;
 state remainder = 0.0;
+state pending = 0;
 
-fn magnitude(n: Int) -> Int = max(n, -n);
 
 on setup() {
     image(180, 180);
@@ -88,11 +94,16 @@ on pointer(kind, x, y, inside, id) {
 }
 
 on update(dt) {
-    if !paused {
+    if !paused && 0.0 < dt {
         if 0.05 < dt { remainder = remainder + 3.0; }
         else { remainder = remainder + dt * 60.0; }
+        // Prefer one step for small changes in delivery time. Keep the
+        // signed residual so the simulation never gains a tick per frame.
+        pending = clamp(integer(remainder + 0.5), 0, 3);
+        if !(remainder < 0.25) && remainder < 1.75 { pending = 1; }
         repeat 3 {
-            if !(remainder < 1.0) {
+            if 0 < pending {
+                pending = pending - 1;
                 remainder = remainder - 1.0;
                 // Finish reading the old school before moving any point.
                 distances(d2, xs, ys, count);
@@ -103,30 +114,36 @@ on update(dt) {
                 rowDeltas(alignY, d2, vs, 1, 2560000, 1, 6, 0);
                 rowDeltas(repelX, d2, xs, 1, 409600, -32000, 32000, 1);
                 rowDeltas(repelY, d2, ys, 1, 409600, -32000, 32000, 1);
-                repeat 64 as i {
-                    if i < count {
-                        let x = get(xs, i);
-                        let y = get(ys, i);
-                        let dx = goalX * 64 - x;
-                        let dy = goalY * 64 - y;
-                        let n = get(nearby, i) + 1;
-                        let tx = (dx * 3 - dy) / 800 + (get(offsetX, i) + get(alignX, i)) / n + get(repelX, i) / 4;
-                        let ty = (dy * 3 + dx) / 800 + (get(offsetY, i) + get(alignY, i)) / n + get(repelY, i) / 4;
-                        let u = get(us, i) + clamp(tx, -12, 12);
-                        let v = get(vs, i) + clamp(ty, -12, 12);
-                        let scale = max(100, max(magnitude(u), magnitude(v)));
-                        let du = u * 100 / scale;
-                        let dv = v * 100 / scale;
-                        let nx = x + du * speed / 2;
-                        let ny = y + dv * speed / 2;
-                        let cx = clamp(nx, 128, 11328);
-                        let cy = clamp(ny, 128, 11328);
-                        put(xs, i, cx);
-                        put(ys, i, cy);
-                        if nx == cx { put(us, i, du); } else { put(us, i, -du); }
-                        if ny == cy { put(vs, i, dv); } else { put(vs, i, -dv); }
-                    }
-                }
+                combine(dx, xs, xs, -1, 0, goalX * 64, 1, count);
+                combine(dy, ys, ys, -1, 0, goalY * 64, 1, count);
+                combine(tx, dx, dy, 3, -1, 0, 800, count);
+                combine(ty, dy, dx, 3, 1, 0, 800, count);
+                combine(term, offsetX, alignX, 1, 1, 0, 1, count);
+                quotient(term, term, nearby, 1, count);
+                combine(tx, tx, term, 1, 1, 0, 1, count);
+                combine(term, repelX, repelX, 1, 0, 0, 4, count);
+                combine(tx, tx, term, 1, 1, 0, 1, count);
+                bound(tx, tx, -12, 12, count);
+                combine(us, us, tx, 1, 1, 0, 1, count);
+                combine(term, offsetY, alignY, 1, 1, 0, 1, count);
+                quotient(term, term, nearby, 1, count);
+                combine(ty, ty, term, 1, 1, 0, 1, count);
+                combine(term, repelY, repelY, 1, 0, 0, 4, count);
+                combine(ty, ty, term, 1, 1, 0, 1, count);
+                bound(ty, ty, -12, 12, count);
+                combine(vs, vs, ty, 1, 1, 0, 1, count);
+                // Normalize both velocities against the same maximum.
+                peak(scale, us, vs, 100, count);
+                combine(term, us, us, 100, 0, 0, 1, count);
+                quotient(us, term, scale, 0, count);
+                combine(term, us, us, speed, 0, 0, 2, count);
+                combine(xs, xs, term, 1, 1, 0, 1, count);
+                reflect(xs, us, 128, 11328, count);
+                combine(term, vs, vs, 100, 0, 0, 1, count);
+                quotient(vs, term, scale, 0, count);
+                combine(term, vs, vs, speed, 0, 0, 2, count);
+                combine(ys, ys, term, 1, 1, 0, 1, count);
+                reflect(ys, vs, 128, 11328, count);
             }
         }
     }

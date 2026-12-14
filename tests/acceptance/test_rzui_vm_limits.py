@@ -247,6 +247,35 @@ on draw(){
             ),
         )
 
+    def test_stamp_reuses_only_unmodified_rows(self):
+        for rows in (1, 64, 65):
+            with self.subTest(rows=rows):
+                source = script(
+                    """
+                    clear(#000000);
+                    stamp(a,0,0,0,0,#000001);
+                    stamp(a,1,0,0,0,#000002);
+                    put(a,INDEX,3);
+                    stamp(a,2,0,0,0,#000000);
+                    swap(b,a);
+                    stamp(a,3,0,0,0,#000000);
+                    """.replace("INDEX", str(7 * rows - 1)),
+                    declarations=f"state a=grid(7,{rows}); state b=grid(7,{rows});",
+                    setup=f"""
+                    image(4,1);
+                    repeat {rows} as i {{
+                        put(a,7*i+3,1); put(a,7*i+5,1); put(a,7*i+6,-1);
+                        put(b,7*i+3,1); put(b,7*i+5,1); put(b,7*i+6,4);
+                    }}
+                    """,
+                )
+                result = self.invoke(source, request())
+                self.assert_frame(result, True)
+                self.assertEqual(
+                    result.stdout[64:],
+                    b"".join(bytes([0, 0, x, 255]) for x in (1, 2, 3, 4)),
+                )
+
     def test_grid_brush_and_palette(self):
         source = """rzui 2;
 state a=grid(3,1); state b=grid(3,1);
@@ -265,6 +294,33 @@ on draw(){
         self.assert_frame(result, True)
         self.assertEqual(
             result.stdout[64:], bytes([2, 0, 7, 255, 3, 2, 7, 255, 2, 2, 7, 255])
+        )
+
+    def test_vector_prefix(self):
+        source = """rzui 2;
+state a=grid(4,1);state b=grid(4,1);state c=grid(4,1);
+on setup(){image(12,1);}
+on draw(){
+  ramp(a,3,0,-4,1);ramp(b,0,0,3,1);ramp(c,0,0,7,1);
+  combine(c,a,b,-2,3,-3,2,3);
+  quotient(c,c,b,-1,3);
+  peak(a,a,c,2,3);
+  reflect(a,b,1,3,3);
+  bound(c,c,0,2,3);
+  combine(a,b,b,1,1,0,1,0);
+  repeat 4 as i {
+    pixel(i,0,rgb(get(a,i)));
+    pixel(i+4,0,rgb(4+get(b,i)));
+    pixel(i+8,0,rgb(get(c,i)));
+  }
+}"""
+        result = self.invoke(source, request())
+        self.assert_frame(result, True)
+        self.assertEqual(
+            result.stdout[64:],
+            b"".join(
+                bytes([0, 0, x, 255]) for x in (3, 2, 2, 5, 1, 7, 7, 7, 2, 2, 0, 7)
+            ),
         )
 
     def test_packed_overlays(self):
@@ -293,6 +349,15 @@ on draw(){
     def test_invalid_grids_do_not_publish(self):
         declarations = "state a=grid(2,1);state b=grid(1,1);state c=grid(2,1);"
         for code in [
+            "combine(a,a,c,1,1,0,1,3);",
+            "combine(a,a,c,1,1,0,0,1);",
+            "put(a,0,2147483647);combine(a,a,a,2,-2,0,1,1);",
+            "quotient(a,a,c,0,2);",
+            "peak(a,a,b,1,2);",
+            "bound(a,c,2,1,1);",
+            "reflect(a,a,1,2,1);",
+            "reflect(a,c,1,2,-1);",
+            "put(c,0,-2147483647-1);reflect(a,c,1,2,2);",
             "roll(a,0);",
             "stamp(a,0,0,1,1,#ff0000);",
             "put(a,-1,0);",

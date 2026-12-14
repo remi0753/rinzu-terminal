@@ -340,6 +340,36 @@ let builtins: List<Signature> = [
         context = "any"
     },
     {
+        name = "combine",
+        args = ["Grid", "Grid", "Grid", "Int", "Int", "Int", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "quotient",
+        args = ["Grid", "Grid", "Grid", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "peak",
+        args = ["Grid", "Grid", "Grid", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "bound",
+        args = ["Grid", "Grid", "Int", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "reflect",
+        args = ["Grid", "Grid", "Int", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
         name = "freeze",
         args = ["Grid", "Grid"],
         result = "Unit",

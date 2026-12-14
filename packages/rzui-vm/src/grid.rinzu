@@ -59,6 +59,33 @@ fn arg(args: List<m.Value>, index: Int) throws(Error) -> Int {
     return v.n;
 }
 
+// A single, small brush per scene. Never retain grid handles in the cache.
+type Dot = {
+    dx: Int,
+    dy: Int,
+    along: Int,
+    length: Int,
+    across: Int,
+    scale: Int,
+    ink: Int
+};
+
+class Brush {
+    id: Int,
+    rows: List<Dot>
+}
+
+fn paint(dot: Dot, x: Int, y: Int, u: Int, v: Int, color: Int, canvas: draw.Canvas) throws(Error) {
+    var ink = dot.ink;
+    if ink == -1 {
+        ink = color;
+    }
+    // The rational projections must be rounded and checked independently.
+    let px = x + dot.dx + signed(u * dot.along / dot.length) + signed(v * dot.across / dot.scale);
+    let py = y + dot.dy + signed(v * dot.along / dot.length) - signed(u * dot.across / dot.scale);
+    canvas.pixel(signed(px), signed(py), ink);
+}
+
 class Grid {
     const id: Int,
     const width: Int,
@@ -207,26 +234,96 @@ class Grid {
         );
     }
 
-    // Each row describes one point in a local (direction, normal)
-    // basis. Keep the two rational projections separate before rounding.
-    fn stamp(self: Grid, x: Int, y: Int, u: Int, v: Int, color: Int, canvas: draw.Canvas) throws(Error) {
+    // Prefix operations read only the element about to be written.
+    // In-place updates have the same overflow and rounding rules as
+    // individual Int expressions. Leave the unused suffix untouched.
+    fn combine(self: Grid, a: Grid, b: Grid, k: Int, l: Int, base: Int, divisor: Int, count: Int) throws(Error) {
+        require(divisor != 0 && count <= self.size && count <= a.size && count <= b.size);
+        var i = 0;
+        while i < count {
+            let x = signed(a.read(i) * k);
+            let y = signed(b.read(i) * l);
+            let value = signed(signed(x + y) + base);
+            self.write(i, signed(value / divisor));
+            i = i + 1;
+        }
+    }
+
+    fn pairwise(self: Grid, a: Grid, b: Grid, offset: Int, count: Int, divide: Bool) throws(Error) {
+        require(count <= self.size && count <= a.size && count <= b.size);
+        var i = 0;
+        while i < count {
+            let x = a.read(i);
+            let y = b.read(i);
+            if divide {
+                let divisor = signed(y + offset);
+                require(divisor != 0);
+                self.write(i, signed(x / divisor));
+            }
+            else {
+                let ax = rinzu.int.maximum(x, -x);
+                let ay = rinzu.int.maximum(y, -y);
+                self.write(i, signed(rinzu.int.maximum(offset, rinzu.int.maximum(ax, ay))));
+            }
+            i = i + 1;
+        }
+    }
+
+    fn bounds(self: Grid, other: Grid, low: Int, high: Int, count: Int, reflect: Bool) throws(Error) {
+        require(count <= self.size && count <= other.size && low <= high && (!reflect || self.id != other.id));
+        var i = 0;
+        while i < count {
+            if reflect {
+                let x = self.read(i);
+                if x < low || x > high {
+                    other.write(i, signed(-other.read(i)));
+                    self.write(i, rinzu.int.clamp(x, low, high));
+                }
+            }
+            else {
+                self.write(i, rinzu.int.clamp(other.read(i), low, high));
+            }
+            i = i + 1;
+        }
+    }
+
+    private fn dot(self: Grid, i: Int) throws(Error) -> Dot {
+        let length = self.read(i + 3);
+        let scale = self.read(i + 5);
+        let ink = self.read(i + 6);
+        require(length > 0 && scale > 0 && ink >= -1 && ink <= 16777215);
+        return {
+            dx = self.read(i),
+            dy = self.read(i + 1),
+            along = self.read(i + 2),
+            length = length,
+            across = self.read(i + 4),
+            scale = scale,
+            ink = ink
+        };
+    }
+
+    fn stamp(self: Grid, brush: Brush, x: Int, y: Int, u: Int, v: Int, color: Int, canvas: draw.Canvas) throws(Error) {
         require(self.width == 7);
+        if brush.id == self.id {
+            for dot in brush.rows {
+                paint(dot, x, y, u, v, color, canvas);
+            }
+            return;
+        }
+        var rows: List<Dot> = [];
         var i = 0;
         while i < self.size {
-            let along = self.read(i + 2);
-            let length = self.read(i + 3);
-            let across = self.read(i + 4);
-            let scale = self.read(i + 5);
-            var ink = self.read(i + 6);
-            require(length > 0 && scale > 0 && ink >= -1 && ink <= 16777215);
-            if ink == -1 {
-                ink = color;
+            let row = self.dot(i);
+            paint(row, x, y, u, v, color, canvas);
+            if self.height <= 64 {
+                rows = rinzu.list.append(rows, row);
             }
-            // Limit each individual offset to i32 before adding offsets.
-            let px = x + self.read(i) + signed(u * along / length) + signed(v * across / scale);
-            let py = y + self.read(i + 1) + signed(v * along / length) - signed(u * across / scale);
-            canvas.pixel(signed(px), signed(py), ink);
             i = i + 7;
+        }
+        if self.height <= 64 {
+            brush.rows = rows;
+            brush.id = self.id;
         }
     }
 
@@ -255,6 +352,7 @@ class Grid {
 // any data. Loop iteration over a destination is one write per element.
 class Bank {
     private const grids: List<Grid>,
+    private const brush: Brush,
     private closed: Bool,
     private left: Int
 
@@ -266,7 +364,7 @@ class Bank {
                     grids = rinzu.list.append(grids, Grid.create(value));
                 }
             }
-            return Bank(grids: grids, left: 0, closed: false);
+            return Bank(grids: grids, brush: Brush(id: -1, rows: []), left: 0, closed: false);
         }
         catch problems {
             for item in grids {
@@ -308,6 +406,11 @@ class Bank {
         if name == "get" {
             self.charge(1);
             return m.integer(dst.read(arg(args, 1)));
+        }
+        // A mutation can affect more than its first argument (swap,
+        // reflect). Only get and stamp can reuse a previously read brush.
+        if name != "stamp" {
+            self.brush.id = -1;
         }
         if name == "put" {
             self.charge(1);
@@ -382,6 +485,37 @@ class Bank {
             self.charge(7 * dst.size);
             dst.warp(self.grid(args, 1), self.grid(args, 2), self.grid(args, 3), arg(args, 4), arg(args, 5));
         }
+        else if name == "combine" {
+            let prefix = arg(args, 7);
+            require(prefix >= 0);
+            self.charge(3 * prefix);
+            dst.combine(
+                self.grid(args, 1),
+                self.grid(args, 2),
+                arg(args, 3),
+                arg(args, 4),
+                arg(args, 5),
+                arg(args, 6),
+                prefix
+            );
+        }
+        else if name == "quotient" || name == "peak" {
+            let pairs = arg(args, 4);
+            require(pairs >= 0);
+            self.charge(3 * pairs);
+            dst.pairwise(self.grid(args, 1), self.grid(args, 2), arg(args, 3), pairs, name == "quotient");
+        }
+        else if name == "bound" || name == "reflect" {
+            let length = arg(args, 4);
+            require(length >= 0);
+            if name == "reflect" {
+                self.charge(4 * length);
+            }
+            else {
+                self.charge(2 * length);
+            }
+            dst.bounds(self.grid(args, 1), arg(args, 2), arg(args, 3), length, name == "reflect");
+        }
         else if name == "freeze" {
             self.charge(5 * dst.size);
             dst.freeze(self.grid(args, 1));
@@ -393,6 +527,7 @@ class Bank {
         else if name == "stamp" {
             self.charge(dst.size);
             dst.stamp(
+                self.brush,
                 arg(args, 1),
                 arg(args, 2),
                 arg(args, 3),

@@ -20,6 +20,7 @@ state warm = false;
 state lastX = 0;
 state lastY = 0;
 state remainder = 0.0;
+state pending = 0;
 
 on setup() {
     image(180, 180);
@@ -81,12 +82,15 @@ on pointer(kind, x, y, inside, id) {
 }
 
 on update(dt) {
-    if !paused {
+    if !paused && 0.0 < dt {
         if 0.05 < dt { remainder = remainder + 3.0; }
         else { remainder = remainder + dt * 60.0; }
-        if !(remainder < 1.0) {
-            // Run at most one step and keep the fractional time.
-            remainder = remainder - float(integer(remainder));
+        // Absorb jitter with the same signed remainder as the flock.
+        // Discard excess whole ticks instead of running a second step.
+        pending = clamp(integer(remainder + 0.5), 0, 3);
+        if !(remainder < 0.25) && remainder < 1.75 { pending = 1; }
+        if 0 < pending {
+            remainder = remainder - float(pending);
             if mod(tick, 12) == 0 {
                 let a = point(float(56 + offset), 90.0);
                 let b = point(float(124 - offset), 90.0);

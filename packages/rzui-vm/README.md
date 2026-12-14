@@ -96,10 +96,19 @@ literal = integer | decimal | "true" | "false" | string | color
 | impulse(dst,p,q,k,r,h,d,limit) | 格子間隔 h、中心からの差が (a,b) なら z = a²+b²。半径内で (k + q.x×a + q.y×b)×(r²−z)/d を加算し ±limit に制限。d は正、limit は非負 |
 | stencil(dst,src,bias,k,d) | 同寸法の格子に (中心×k + 上下左右の合計 + bias の同一位置の値) / d を格納。外周は 0。7N 回 |
 | warp(dst,src,u,v,unit,gain) | 同寸法の入力の (x−u/unit, y−v/unit) を四辺に制限し双一次補間。整数化後に gain/256 を掛け再度整数化。u、v は同寸法で両辺が出力を割り切る格子。各区画で同じ変位を使う。unit は 1〜8192、gain は 0〜256。7N 回 |
+| combine(dst,a,b,k,l,base,d,n) | 先頭 n 個について (a[i]×k+b[i]×l+base)/d、d は 0 以外。各積と各加算も Int で検査。3n 回 |
+| quotient(dst,a,b,k,n) | a[i]/(b[i]+k)。分母は 0 以外。3n 回 |
+| peak(dst,a,b,k,n) | k と a[i]、b[i] の絶対値の最大値。3n 回 |
+| bound(dst,src,lo,hi,n) | src[i] を閉区間 [lo,hi] に制限して格納。2n 回 |
+| reflect(a,b,lo,hi,n) | a[i] が閉区間 [lo,hi] の外なら、a[i] をその範囲に制限し b[i] の符号を反転。異なる 2 配列を使う。4n 回 |
 | stamp(g,x,y,u,v,ink) | draw で 7 列の各行 (dx,dy,k,d,l,s,c) から、(x+dx+u×k/d+v×l/s, y+dy+v×k/d−u×l/s) に点を描く。d と s は正。各商と座標は Int 範囲。c は RGB 整数または −1 で Color の ink を使用。1 行 7 読出しと 1 画素 |
 | freeze(g,pa) | setup で g の各要素 i に pa[i] を適用し、不透明な RGBA の画像を g に 1 回だけ記録。元の格子の変更・交換は記録済み画像に影響しない。5N 回を予約 |
 | roll(g,y) | draw で記録済み画像の y 行目を先頭にし、末尾から先頭に折り返して描く。y は 0 以上で高さ未満。宣言した画像と同寸法。最大 4N 回と N 画素 |
 | palette(a,b,pa,pb,base) | draw で同寸法の a、b の全要素について Color の base の RGB 整数値と pa[a[i]]、pb[b[i]] の和を不透明な RGB として描く。5N 回に加えて N 画素 |
+
+combine、quotient、peak、bound、reflect は各配列の先頭 n 個を処理し、残りは変えない。n は 0 以上、各配列の長さ以下。reflect 以外の 4 操作は添字ごとに読み終えてから書き込むため、入力と出力に同じ配列を指定できる。
+
+stamp は 64 行以下の格子 1 個に限り、検査済みの 7 列を再利用できる。get と stamp 以外の格子操作では、swap や reflect の第 2 引数の変更も含めて再利用を停止する。再利用時も 1 行あたり 7 読出しと 1 画素の消費は変わらない。
 
 [検証器](src/verify.rinzu)が合流点の型とスタック位置を検査し、各命令の読み書き先を結び付ける。反復時も命令の予算を毎回消費する。各シーンは連続した i32 の領域を所有する。範囲と演算の検査は [Rinzu](src/grid.rinzu) と [配列演算](src/plane.c) で行う。1 MiB の数値領域に加え、色変換用の作業領域と保存画像はそれぞれ全格子合計で最大 1 MiB。作業用の画素はシーン内で使い回し、確定後の配列は独立したバイト列にする。初期化中の失敗、フックの失敗、正常終了のいずれも領域を解放する。
 
