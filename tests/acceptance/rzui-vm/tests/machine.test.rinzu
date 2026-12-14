@@ -1,0 +1,186 @@
+import rinzu_terminal.rzui_vm as vm;
+import rinzu.testing as test;
+import rinzu.string;
+import rinzu.io;
+import rinzu.process;
+import rinzu.bytes;
+import rinzu.option;
+import rinzu.list;
+import rinzu.number;
+
+fn at<T>(items: List<T>, index: Int) -> T {
+    return rinzu.option.require(rinzu.list.get(items, index), "missing test value");
+}
+
+fn program(text: String) -> vm.Image {
+    return vm.compile(rinzu.string.encodeUtf8(text));
+}
+
+fn invalid(base: vm.Block, parts: List<ByteArray>, values: List<vm.Value>) throws(Error) -> Bool {
+    var source: List<vm.Token> = [];
+    let token = at(base.source, 0);
+    for item in values {
+        source = rinzu.list.append(source, { ...token, data = item });
+    }
+    let block: vm.Block = {
+        ...base,
+        code = rinzu.bytes.concatAll(parts),
+        source = source
+    };
+    var failed = false;
+    try {
+        vm.verify({ initial = [], blocks = [block] });
+    }
+    catch [problem: Error, ...rest] {
+        failed = rinzu.string.find(problem.message, "RZV12", 0) != Option<Int>.None();
+    }
+    return failed;
+}
+
+fn reject(base: vm.Block, parts: List<ByteArray>, values: List<vm.Value>) throws(Error) {
+    test.assertTrue(invalid(base, parts, values), "invalid bytecode accepted");
+}
+
+fn malformed() throws(Error) {
+    let img = program("rzui 2; on draw() {}");
+    let block = at(img.blocks, 0);
+    let v = vm.integer(1);
+    let flag = vm.boolean(true);
+    let end = vm.encode("end", 0);
+    let push = vm.encode("const", 0);
+    let add = vm.encode("binary", 0);
+    reject(block, [rinzu.bytes.from([CUInt8(255), CUInt8(0), CUInt8(0)]), end], [v, v]);
+    reject(block, [rinzu.bytes.from([CUInt8(0)])], [v]);
+    reject(block, [vm.encode("jump", 4), end], [v, v]);
+    reject(block, [vm.encode("jump", 0), end], [v, v]);
+    reject(block, [vm.encode("jump", 6), end], [v, v]);
+    reject(block, [add, end], [v, v]);
+    reject(block, [push, push, add, end], [v, flag, v, v]);
+    reject(block, [vm.encode("state", 1), end], [v, v]);
+    reject(block, [vm.encode("call", 0), end], [v, v]);
+    reject(block, [vm.encode("next", 0), end], [v, v]);
+    // A Bool at the join is consumed by if. An Int from the other arm
+    // must be rejected even when the input flag is a literal true.
+    reject(
+        block,
+        [push, vm.encode("if", 12), push, vm.encode("jump", 15), push, vm.encode("if", 18), end],
+        [flag, v, v, v, flag, v, v]
+    );
+    reject(block, [push, end], [vm.real(rinzu.number.sqrt(-1.0)), v]);
+    for depth in [127, 128, 129] {
+        var parts: List<ByteArray> = [];
+        var values: List<vm.Value> = [];
+        var i = 0;
+        while i < depth {
+            parts = rinzu.list.append(parts, push);
+            values = rinzu.list.append(values, v);
+            i = i + 1;
+        }
+        while i > 1 {
+            parts = rinzu.list.append(parts, add);
+            values = rinzu.list.append(values, v);
+            i = i - 1;
+        }
+        parts = rinzu.list.append(parts, vm.encode("let", 0));
+        values = rinzu.list.append(values, v);
+        let rejected = invalid(
+            { ...block, slots = ["Int"] },
+            rinzu.list.append(parts, end),
+            rinzu.list.append(values, v)
+        );
+        test.assertTrue(rejected == (depth > 128), "stack depth");
+    }
+}
+
+class Capture {
+    names: String,
+    args: List<vm.Value>
+
+    fn accept(self: Capture, name: String, values: List<vm.Value>) -> vm.Value {
+        self.names = f"{self.names}/{name}";
+        self.args = values;
+        if name == "value" {
+            return vm.real(1.0);
+        }
+        return vm.value("Unit");
+    }
+}
+
+async fn examples() throws(Error) {
+    let root = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", "../../..");
+    let seen = Capture(names: "", args: []);
+    let host = fn (name: String, values: List<vm.Value>) -> vm.Value {
+        return seen.accept(name, values);
+    };
+    let hello = vm.Machine.create(vm.compile(await rinzu.io.readBytes(f"{root}/examples/rzui-vm/hello.rzui", 262144)));
+    let orbit = vm.Machine.create(vm.compile(await rinzu.io.readBytes(f"{root}/examples/rzui-vm/orbit.rzui", 262144)));
+    test.assertTrue(hello.count() == 0 && orbit.count() == 0 && seen.names == "", "check ran a hook");
+    hello.invoke("draw", [], host);
+    let label = at(seen.args, 2);
+    let color = at(seen.args, 3);
+    test.assertTrue(label.text == "Hello, 世界" && color.n == 0x75dbce, "hello");
+    orbit.invoke("setup", [], host);
+    orbit.invoke("data", [], host);
+    orbit.invoke("update", [vm.real(0.0)], host);
+    orbit.invoke("draw", [], host);
+    let center = at(seen.args, 0);
+    test.assertTrue(
+        center.x == 122.0 && center.y == 90.0 && seen.names == "/text/number/fps/image/value/clear/circle",
+        "orbit start"
+    );
+    orbit.invoke("pointer", [vm.integer(8), vm.real(48.0), vm.real(64.0), vm.boolean(true), vm.value("String")], host);
+    orbit.invoke("update", [vm.real(0.016667)], host);
+    orbit.invoke("draw", [], host);
+    let moved = at(seen.args, 0);
+    test.assertTrue(moved.x > 79.99 && moved.x < 80.0 && moved.y > 64.53 && moved.y < 64.54, "orbit moved");
+}
+
+fn effects(name: String, args: List<vm.Value>) -> vm.Value {
+    return vm.value("Unit");
+}
+
+fn calculations() throws(Error) {
+    let math = vm.Machine.create(
+        program(
+            "rzui 2; state n = 0; on draw(){repeat 2 {repeat 3 {n = n + 2 * 4 - 1;}} if true || (1 / 0 == 0) {n = n / 2;} else {n = 0;} }"
+        )
+    );
+    math.invoke("draw", [], effects);
+    test.assertTrue(math.state(0) == vm.integer(21), "arithmetic and branches");
+    for term in ["2147483647 + 1", "(0 - 2147483647 - 1) / -1", "1 / 0", "1.0 / 0.0", "point(0.0,1.0)[1 + 1]"] {
+        let image = program(f"rzui 2; on draw() \{ let x = {term}; \}");
+        let machine = vm.Machine.create(image);
+        var rejected = false;
+        try {
+            machine.invoke("draw", [], effects);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = rinzu.string.find(problem.message, "RZV11", 0) != Option<Int>.None();
+        }
+        test.assertTrue(rejected, term);
+    }
+    let overflow = vm.Machine.create(program("rzui 2; state n = 1000000.0; on draw(){repeat 8 {n = n * n;}}"));
+    var stopped = false;
+    try {
+        overflow.invoke("draw", [], effects);
+    }
+    catch errors {
+        stopped = true;
+    }
+    test.assertTrue(stopped, "floating point overflow");
+    let probe = vm.Machine.create(program("rzui 2; on update(dt) {} on draw() {}"));
+    var badInput = false;
+    try {
+        probe.invoke("update", [vm.real(rinzu.number.sqrt(-1.0))], effects);
+    }
+    catch [failure: Error, ...remaining] {
+        badInput = rinzu.string.find(failure.message, "RZV11", 0) != Option<Int>.None();
+    }
+    test.assertTrue(badInput, "NaN hook input");
+}
+
+async fn main() {
+    test.runCase("reject malformed instructions and control flow", malformed);
+    test.runCase("arithmetic, limits and short circuit", calculations);
+    await test.runAsyncCase("execute the two reference programs", examples);
+}

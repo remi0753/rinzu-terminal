@@ -1,0 +1,230 @@
+import "bytecode.rinzu" as bc;
+import "model.rinzu" as m;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.string;
+
+fn valid(kind: String) -> Bool {
+    return m.contains(["Int", "Bool", "Float", "String", "Color", "Point"], kind);
+}
+
+fn literal(v: m.Value) throws(Error) {
+    bc.guard(valid(v.kind) && v.kind != "Point" && v.n >= -2147483648 && v.n <= 2147483647);
+    bc.guard(v.x >= -1.0e100 && v.x <= 1.0e100 && rinzu.string.utf8ByteLength(v.text) <= 4096);
+    if v.kind == "Bool" {
+        bc.guard(v.n == 0 || v.n == 1);
+    }
+    if v.kind == "Color" {
+        bc.guard(v.n >= 0 && v.n <= 0xffffff);
+    }
+}
+
+type Flow = {
+    stack: List<String>,
+    loops: List<Int>
+};
+
+// All explicit edges are forward except paired, bounded repeat/next.
+// Compare the incoming stack at every join, including loop exits and the
+// short-circuit edge that retains its left operand.
+class Check {
+    stack: List<String>,
+    loops: List<Int>,
+    joins: Map<Int, Flow>,
+    live: Bool,
+    const size: Int
+
+    fn push(self: Check, kind: String) throws(Error) {
+        bc.guard(valid(kind) && rinzu.list.length(self.stack) < 128);
+        self.stack = rinzu.list.append(self.stack, kind);
+    }
+
+    fn pop(self: Check) throws(Error) -> String {
+        let i = rinzu.list.length(self.stack) - 1;
+        let kind = bc.at(self.stack, i);
+        self.stack = rinzu.option.require(rinzu.list.remove(self.stack, i), "1:1: RZV12: invalid stack");
+        return kind;
+    }
+
+    fn edge(self: Check, pc: Int, to: Int) throws(Error) {
+        bc.guard(to > pc && to < self.size && to % 3 == 0);
+        let flow: Flow = {
+            stack = self.stack,
+            loops = self.loops
+        };
+        switch rinzu.map.get(self.joins, to) {
+            case Option.Some(previous): {
+                bc.guard(previous == flow);
+            }
+            case Option.None: {
+                self.joins = rinzu.map.insert(self.joins, to, flow);
+            }
+        }
+    }
+
+    fn arrive(self: Check, pc: Int) throws(Error) {
+        switch rinzu.map.get(self.joins, pc) {
+            case Option.Some(flow): {
+                bc.guard(flow.loops == self.loops && (!self.live || flow.stack == self.stack));
+                self.stack = flow.stack;
+                self.live = true;
+            }
+            case Option.None: {
+                bc.guard(self.live);
+            }
+        }
+    }
+
+    fn call(self: Check, sig: m.Signature) throws(Error) {
+        var j = rinzu.list.length(sig.args);
+        while j > 0 {
+            j = j - 1;
+            bc.guard(self.pop() == bc.at(sig.args, j));
+        }
+        if sig.result != "Unit" {
+            self.push(sig.result);
+        }
+    }
+
+    fn check(self: Check, image: bc.Image, index: Int, block: bc.Block) throws(Error) {
+        let pure = block.sig.context == "pure";
+        if pure {
+            bc.guard(rinzu.list.length(block.sig.args) == 1 && valid(block.sig.result));
+        }
+        else {
+            bc.guard(block.sig == m.lookup(m.hooks, block.sig.name) && block.sig.context == "hook");
+        }
+        var slot = 0;
+        for param in block.sig.args {
+            bc.guard(bc.at(block.slots, slot) == param);
+            slot = slot + 1;
+        }
+        for kind in block.slots {
+            bc.guard(valid(kind));
+        }
+        var pc = 0;
+        while pc < self.size {
+            self.arrive(pc);
+            let inst = bc.read(block, pc);
+            let op = inst.op;
+            let arg = inst.arg;
+            if op == "const" {
+                bc.guard(arg == 0);
+                literal(inst.token.data);
+                self.push(inst.token.data.kind);
+            }
+            else if op == "local" {
+                self.push(bc.at(block.slots, arg));
+            }
+            else if op == "let" {
+                bc.guard(arg >= rinzu.list.length(block.sig.args) && self.pop() == bc.at(block.slots, arg));
+            }
+            else if op == "state" || op == "set" {
+                bc.guard(!pure);
+                let state = bc.at(image.initial, arg);
+                if op == "set" {
+                    bc.guard(state.kind == self.pop());
+                }
+                else {
+                    self.push(state.kind);
+                }
+            }
+            else if op == "unary" {
+                let unary = bc.at(bc.operators, arg);
+                let operand = self.pop();
+                bc.guard((unary == "-" && m.numeric(operand)) || (unary == "!" && operand == "Bool"));
+                self.push(operand);
+            }
+            else if op == "binary" || op == "index" {
+                var operator = "index";
+                if op == "binary" {
+                    bc.guard(arg < 6);
+                    operator = bc.at(bc.operators, arg);
+                }
+                else {
+                    bc.guard(arg == 0);
+                }
+                let right = self.pop();
+                let left = self.pop();
+                self.push(m.binary(operator, left, right));
+            }
+            else if op == "builtin" {
+                let api = bc.at(m.builtins, arg);
+                bc.guard(api.context == "pure" || (!pure && (api.context == "any" || api.context == block.sig.name)));
+                self.call(api);
+            }
+            else if op == "call" {
+                let target = bc.at(image.blocks, arg);
+                bc.guard(arg < index && target.sig.context == "pure");
+                self.call(target.sig);
+            }
+            else if op == "&&" || op == "||" {
+                self.edge(pc, arg);
+                bc.guard(self.pop() == "Bool");
+            }
+            else if op == "if" || op == "jump" {
+                if op == "if" {
+                    bc.guard(self.pop() == "Bool");
+                }
+                self.edge(pc, arg);
+                self.live = op != "jump";
+            }
+            else if op == "repeat" {
+                bc.guard(inst.token.data.kind == "Int" && inst.token.data.n >= 0 && inst.token.data.n <= 1024);
+                bc.guard(rinzu.list.length(self.stack) == 0 && rinzu.list.length(self.loops) < 32);
+                self.edge(pc, arg);
+                self.loops = rinzu.list.append(self.loops, pc);
+            }
+            else if op == "next" {
+                let last = rinzu.list.length(self.loops) - 1;
+                bc.guard(bc.at(self.loops, last) == arg && rinzu.list.length(self.stack) == 0);
+                let loop = bc.read(block, arg);
+                bc.guard(loop.arg == pc + 3);
+                self.loops = rinzu.option.require(rinzu.list.remove(self.loops, last), "1:1: RZV12: invalid loop");
+            }
+            else {
+                bc.guard(op == "end" && arg == 0 && pc + 3 == self.size && rinzu.list.length(self.loops) == 0);
+                if pure {
+                    bc.guard(self.pop() == block.sig.result);
+                }
+                bc.guard(rinzu.list.length(self.stack) == 0);
+            }
+            bc.guard(pc + 3 < self.size || op == "end");
+            pc = pc + 3;
+        }
+    }
+}
+
+fn verify(image: bc.Image) throws(Error) {
+    bc.guard(rinzu.list.length(image.initial) <= 128 && rinzu.list.length(image.blocks) <= 72);
+    for v in image.initial {
+        literal(v);
+    }
+    var total = 0;
+    var index = 0;
+    var hooks: List<String> = [];
+    for block in image.blocks {
+        let size = rinzu.bytes.length(block.code);
+        bc.guard(size > 0 && size <= 24576 && size % 3 == 0 && rinzu.list.length(block.source) == size / 3);
+        total = total + size;
+        bc.guard(total <= 24576 && rinzu.list.length(block.slots) <= 128);
+        if block.sig.context == "hook" {
+            bc.guard(!m.contains(hooks, block.sig.name));
+            hooks = rinzu.list.append(hooks, block.sig.name);
+        }
+        let joins: Map<Int, Flow> = {};
+        let check = Check(stack: [], loops: [], joins: joins, live: true, size: size);
+        check.check(image, index, block);
+        index = index + 1;
+    }
+    bc.guard(m.contains(hooks, "draw"));
+}
+
+export verify;
+export bc.Image;
+export bc.Block;
+export bc.Token;
+export bc.Signature;
+export bc.Value;

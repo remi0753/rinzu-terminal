@@ -1,4 +1,8 @@
 import "parser.rinzu" as parser;
+import "bytecode.rinzu" as bc;
+import "verify.rinzu" as validator;
+import "execute.rinzu" as executor;
+import "model.rinzu" as model;
 
 export parser.check;
 export parser.Program;
@@ -7,3 +11,21 @@ export parser.Op;
 export parser.Token;
 export parser.Signature;
 export parser.Value;
+
+fn compile(source: ByteArray) throws(Error) -> bc.Image {
+    let image = bc.lower(parser.check(source));
+    validator.verify(image);
+    return image;
+}
+
+export compile;
+export validator.verify;
+export bc.Image;
+export bc.Block;
+export bc.encode;
+export executor.Machine;
+export executor.Dispatch;
+export model.value;
+export model.integer;
+export model.real;
+export model.boolean;

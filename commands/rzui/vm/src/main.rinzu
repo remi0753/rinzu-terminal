@@ -44,7 +44,7 @@ async fn main() nothrow {
             throw error(1, "invalid worker arguments");
         }
         let input = await source(path);
-        let program = vm.check(input);
+        let program = vm.compile(input);
         if mode == "run" {
             throw error(1, "drawing worker unavailable");
         }

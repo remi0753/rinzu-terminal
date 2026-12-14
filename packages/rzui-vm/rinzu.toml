@@ -3,3 +3,6 @@ name = "rinzu_terminal.rzui_vm"
 language = "0.5"
 kind = "sdk"
 entry = "src/vm.rinzu"
+
+[dependencies]
+"rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }

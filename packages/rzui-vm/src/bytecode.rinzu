@@ -1,0 +1,147 @@
+import "model.rinzu" as m;
+import rinzu.list;
+import rinzu.option;
+import rinzu.bytes;
+
+// Each instruction is one opcode and a little-endian u16. Branch operands
+// are byte offsets within a single routine. The side table never holds code.
+let names: List<String> = [
+    "const",
+    "local",
+    "let",
+    "state",
+    "set",
+    "unary",
+    "binary",
+    "index",
+    "builtin",
+    "call",
+    "if",
+    "jump",
+    "&&",
+    "||",
+    "repeat",
+    "next",
+    "end"
+];
+
+let operators: List<String> = ["+", "-", "*", "/", "<", "==", "index", "!"];
+
+type Block = {
+    sig: m.Signature,
+    slots: List<String>,
+    code: ByteArray,
+    source: List<m.Token>
+};
+
+type Image = {
+    initial: List<m.Value>,
+    blocks: List<Block>
+};
+
+type Instruction = {
+    op: String,
+    arg: Int,
+    token: m.Token
+};
+
+fn guard(good: Bool) throws(Error) {
+    if !good {
+        throw error(1, "1:1: RZV12: invalid drawing bytecode");
+    }
+}
+
+fn at<T>(items: List<T>, index: Int) throws(Error) -> T {
+    return rinzu.option.require(rinzu.list.get(items, index), "1:1: RZV12: invalid bytecode index");
+}
+
+fn byte(code: ByteArray, offset: Int) throws(Error) -> Int {
+    return Int(rinzu.option.require(rinzu.bytes.get(code, offset), "1:1: RZV12: truncated instruction"));
+}
+
+fn read(block: Block, pc: Int) throws(Error) -> Instruction {
+    guard(pc >= 0 && pc % 3 == 0 && pc < rinzu.bytes.length(block.code));
+    return {
+        op = at(names, byte(block.code, pc)),
+        arg = byte(block.code, pc + 1) + 256 * byte(block.code, pc + 2),
+        token = at(block.source, pc / 3)
+    };
+}
+
+fn id(items: List<String>, name: String) throws(Error) -> Int {
+    var i = 0;
+    for item in items {
+        if item == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    throw error(1, "1:1: RZV12: unknown operation");
+}
+
+fn encode(op: String, arg: Int) throws(Error) -> ByteArray {
+    guard(arg >= 0 && arg <= 65535);
+    return rinzu.bytes.from([CUInt8(id(names, op)), CUInt8(arg % 256), CUInt8(arg / 256)]);
+}
+
+fn lower(program: m.Program) throws(Error) -> Image {
+    var blocks: List<Block> = [];
+    var functions: List<String> = [];
+    var builtins: List<String> = [];
+    for api in m.builtins {
+        builtins = rinzu.list.append(builtins, api.name);
+    }
+    for routine in program.routines {
+        var chunks: List<ByteArray> = [];
+        var source: List<m.Token> = [];
+        for item in routine.ops {
+            let op = item.name;
+            var arg = item.index;
+            if op == "builtin" {
+                arg = id(builtins, item.token.text);
+            }
+            else if op == "call" {
+                arg = id(functions, item.token.text);
+            }
+            else if op == "binary" || op == "unary" {
+                arg = id(operators, item.token.text);
+            }
+            else if m.contains(["if", "jump", "&&", "||", "repeat", "next"], op) {
+                guard(arg >= 0 && arg <= 8192);
+                arg = arg * 3;
+            }
+            chunks = rinzu.list.append(chunks, encode(op, arg));
+            source = rinzu.list.append(source, item.token);
+        }
+        functions = rinzu.list.append(functions, routine.sig.name);
+        blocks = rinzu.list.append(
+            blocks,
+            {
+                sig = routine.sig,
+                slots = routine.slots,
+                code = rinzu.bytes.concatAll(chunks),
+                source = source
+            }
+        );
+    }
+    return {
+        initial = program.initial,
+        blocks = blocks
+    };
+}
+
+export at;
+export guard;
+export encode;
+export lower;
+export read;
+export operators;
+export Block;
+export Image;
+export Instruction;
+export m.Program;
+export m.Routine;
+export m.Op;
+export m.Token;
+export m.Signature;
+export m.Value;
