@@ -30,6 +30,10 @@ class Profiles(unittest.TestCase):
             resources.mkdir()
             inside = resources / "fixture"
             inside.write_text("permitted")
+            runtime = work / "probe.source-packages"
+            runtime.mkdir()
+            component = runtime / "manifest"
+            component.write_text("runtime")
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             listener.settimeout(1)
@@ -50,6 +54,7 @@ class Profiles(unittest.TestCase):
             for stage, params in (
                 ("parse", {"PARSER": probe, "INPUT": entry, "OUTPUT": output}),
                 ("drawing", {"SCENE": probe, "INPUT": entry}),
+                ("vm", {"SCENE": probe, "INPUT": entry}),
             ):
                 args = ["/usr/bin/sandbox-exec"]
                 for k, v in params.items():
@@ -58,6 +63,8 @@ class Profiles(unittest.TestCase):
                 for action, value, allowed in [
                     ("read", entry, True),
                     ("read", inside, stage == "drawing"),
+                    ("read", component, stage == "vm"),
+                    ("write", runtime / "unrelated", False),
                     ("read", outside, False),
                     ("write", output, stage == "parse"),
                     ("write", work / "unrelated", False),

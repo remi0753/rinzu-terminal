@@ -111,6 +111,7 @@ fn open(machine: exec.Machine) throws(Error) -> runtime.Scene {
                     host.invoke("update", [m.real(dt)]);
                 },
                 fn (canvas: draw.Canvas) {
+                    canvas.limitWork();
                     host.canvas = Option<draw.Canvas>.Some(value: canvas);
                     try {
                         host.invoke("draw", []);

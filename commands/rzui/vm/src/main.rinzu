@@ -42,11 +42,16 @@ async fn main() nothrow {
         let args = rinzu.process.arguments();
         let mode = rinzu.option.require(rinzu.list.get(args, 0), "missing mode");
         path = rinzu.option.require(rinzu.list.get(args, 1), "missing script");
-        if rinzu.list.length(args) != 2 || (mode != "check" && mode != "run") {
+        if rinzu.list.length(args) != 2 || (mode != "check" && mode != "inspect" && mode != "run") {
             throw error(1, "invalid worker arguments");
         }
         let input = await source(path);
         let program = vm.compile(input);
+        // Managed checks share the monitored channel. No hooks or panel.
+        if mode == "inspect" {
+            let output = await rinzu.io.standardOutput();
+            let sent = await rinzu.io.writeAll(output, runtime.words([4, 0]));
+        }
         if mode == "run" {
             let model = vm.open(vm.Machine.create(program));
             try {

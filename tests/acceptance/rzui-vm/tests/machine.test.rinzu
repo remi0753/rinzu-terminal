@@ -92,6 +92,34 @@ fn malformed() throws(Error) {
     }
 }
 
+fn instructionLimit() throws(Error) {
+    let img = program("rzui 2; on draw() {}");
+    let block = at(img.blocks, 0);
+    let push = vm.encode("const", 0);
+    let negate = vm.encode("unary", 1);
+    let store = vm.encode("let", 0);
+    let end = vm.encode("end", 0);
+    let v = vm.integer(1);
+    for size in [8191, 8192, 8193] {
+        var parts = [push];
+        var values = [v];
+        var i = 1;
+        while i < size - 2 {
+            parts = rinzu.list.append(parts, negate);
+            values = rinzu.list.append(values, v);
+            i = i + 1;
+        }
+        parts = rinzu.list.append(parts, store);
+        values = rinzu.list.append(values, v);
+        let rejected = invalid(
+            { ...block, slots = ["Int"] },
+            rinzu.list.append(parts, end),
+            rinzu.list.append(values, v)
+        );
+        test.assertTrue(rejected == (size > 8192), "instruction count");
+    }
+}
+
 class Capture {
     names: String,
     args: List<vm.Value>
@@ -180,6 +208,7 @@ fn calculations() throws(Error) {
 }
 
 async fn main() {
+    test.runCase("verified instruction count", instructionLimit);
     test.runCase("reject malformed instructions and control flow", malformed);
     test.runCase("arithmetic, limits and short circuit", calculations);
     await test.runAsyncCase("execute the two reference programs", examples);

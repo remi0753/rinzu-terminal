@@ -94,12 +94,21 @@ fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch
         }
         return m.real(draw.cos(a.x));
     }
-    let v = dispatch(name, args);
-    bc.guard(v.kind == api.result);
-    if v.kind == "Float" {
-        return floatResult(t, v.x);
+    try {
+        let v = dispatch(name, args);
+        bc.guard(v.kind == api.result);
+        if v.kind == "Float" {
+            return floatResult(t, v.x);
+        }
+        return v;
     }
-    return v;
+    catch [problem: Error, ...rest] {
+        if problem.message == "drawing work limit" {
+            m.fail(t, "10", problem.message);
+        }
+        m.fail(t, "11", problem.message);
+    }
+    throw error(1, "unreachable builtin");
 }
 
 class Stack {

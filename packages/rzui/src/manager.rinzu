@@ -48,14 +48,16 @@ async fn trace(start: Int, input: Int, prepared: Int, mode: String, action: Stri
 
 // Wait for a typed, linked worker before connecting to a panel. A diagnostic
 // must not create an empty panel. The normal frame deadline starts separately.
-async fn ready() throws(Error) {
-    let deadline = job.now() + 5000000000;
-    while job.now() < deadline {
-        let status = Int(job.receive());
+async fn ready(deadline: Int) throws(Error) {
+    while job.remaining(job.now(), deadline) > 0 {
+        let status = job.receive();
         if status < 0 {
             throw error(1, "restricted script did not start");
         }
         if status == 1 {
+            if job.remaining(job.now(), deadline) == 0 {
+                break;
+            }
             if job.packet() != runtime.words([0]) {
                 throw error(1, "invalid script startup packet");
             }
@@ -76,9 +78,16 @@ async fn scriptEntry(work: String, path: String, check: Bool, vm: Bool) throws(E
         throw error(1, "missing RINZU_RZUI_TOOL");
     }
     let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
-    let original = await sourceApi.read(path, check);
+    var inputDeadline = 0;
+    if vm {
+        inputDeadline = started + 5000000000;
+    }
+    let original = await sourceApi.read(path, check, inputDeadline);
     job.checkInterrupted();
     let input = job.now();
+    if vm && job.remaining(input, inputDeadline) == 0 {
+        throw error(1, "script input deadline exceeded");
+    }
     let log = f"{work}/diagnostics";
     var args: List<String> = [];
     var engine = "jit";
@@ -98,7 +107,7 @@ async fn scriptEntry(work: String, path: String, check: Bool, vm: Bool) throws(E
         args = isolation.render(job.canonical(f"{directory}/rinzu-script"), work, check);
     }
     let prepared = job.now();
-    if check {
+    if check && !vm {
         let status = await job.run(args, work, log, 5000);
         await trace(started, input, prepared, "embedded", "check");
         if status != 0 {
@@ -110,15 +119,30 @@ async fn scriptEntry(work: String, path: String, check: Bool, vm: Bool) throws(E
     if child <= 0 {
         throw error(1, "cannot start restricted script process");
     }
+    var exitCode = 0;
+    var grace = 250;
+    if vm {
+        // A failed operation must stop immediately. On normal cancellation
+        // reserve 100 ms for the channel write and 50 ms for reaping.
+        grace = 1;
+    }
     try {
         try {
-            await ready();
+            await ready(prepared + 5000000000);
             await trace(started, input, prepared, "embedded", engine);
-            await session.worker();
+            if !check {
+                await session.worker();
+            }
+            if vm {
+                grace = 100;
+            }
         }
         finally {
             job.disconnect();
-            let exitCode = await job.finish(child, 250);
+            exitCode = await job.finish(child, grace);
+        }
+        if check && exitCode != 0 {
+            throw error(1, "script check failed to exit");
         }
     }
     catch [problem: Error, ...rest] {
@@ -198,11 +222,13 @@ async fn launch(path: String, script: Bool, check: Bool, vm: Bool) throws(Error)
         return await trustedEntry(job.canonical(work), path, tool);
     }
     finally {
-        job.cleanup(work);
+        await job.cleanup(work);
     }
 }
 
 export job.start;
+export job.remaining;
+export job.overMemory;
 export launch;
 export permits.Permits;
 export session.local;

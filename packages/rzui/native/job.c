@@ -147,6 +147,7 @@ static struct {
 static int reap(pid_t child, int64_t ms) {
   if (child <= 0)
     return interrupted ? 128 + interrupted : -1;
+  int64_t deadline = rz_job_time() + ms * 1000000;
   int queue = kqueue();
   struct kevent watch[2], result;
   EV_SET(&watch[0], child, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0,
@@ -158,7 +159,21 @@ static int reap(pid_t child, int64_t ms) {
   if (queue >= 0)
     close(queue);
   int status;
-  if (waitpid(child, &status, WNOHANG) != child) {
+  pid_t collected = waitpid(child, &status, WNOHANG);
+  // A short-lived worker can exit while EVFILT_PROC is being installed.
+  // The process may already be gone from kqueue but not yet waitable.
+  // Never infer the exit status from the failed registration.
+  if (ms && (n < 0 || (n > 0 && (result.flags & EV_ERROR)))) {
+    struct pollfd cancel = {wake[0], POLLIN, 0};
+    while ((collected == 0 || (collected < 0 && errno == EINTR)) &&
+           !interrupted && rz_job_time() < deadline) {
+      poll(&cancel, 1, 1);
+      collected = waitpid(child, &status, WNOHANG);
+    }
+  }
+  if (collected < 0 && errno == ECHILD)
+    return -1;
+  if (collected != child) {
     bool failed = n <= 0 || (result.flags & EV_ERROR) || interrupted;
     if (failed)
       kill(ms ? -child : child, SIGKILL);
@@ -197,14 +212,15 @@ static void wait_for_input(void *unused) {
   struct pollfd fds[] = {{STDIN_FILENO, POLLIN, 0}, {wake[0], POLLIN, 0}};
   int n;
   do {
-    n = poll(fds, 2, -1);
+    n = poll(fds, 2, (int)pending.timeout);
   } while (n < 0 && errno == EINTR && !interrupted);
-  pending.status = n > 0 && (fds[0].revents & (POLLIN | POLLHUP)) ? 0 : -1;
+  pending.status = n == 0 ? 124 : (n > 0 && (fds[0].revents & (POLLIN | POLLHUP)) ? 0 : -1);
   rinzu_native_completion_v2_publish(&pending.completion);
 }
 
-void *rz_job_wait_input(void) {
+void *rz_job_wait_input(int64_t timeout_ms) {
   rinzu_native_completion_v2_init(&pending.completion);
+  pending.timeout = timeout_ms;
   dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), NULL,
                    wait_for_input);
   return &pending.completion;
@@ -244,14 +260,16 @@ int32_t rz_channel_write(const uint8_t *data, size_t length) {
   }
   return 0;
 }
+int64_t rz_job_resident(void) {
+  struct proc_taskinfo task;
+  if (renderer > 0 &&
+      proc_pidinfo(renderer, PROC_PIDTASKINFO, 0, &task, sizeof(task)) == sizeof(task))
+    return (int64_t)task.pti_resident_size;
+  return 0;
+}
 int32_t rz_channel_read(void) {
   if (interrupted || receiver < 0)
     return -1;
-  struct proc_taskinfo task;
-  if (proc_pidinfo(renderer, PROC_PIDTASKINFO, 0, &task, sizeof(task)) ==
-          sizeof(task) &&
-      task.pti_resident_size > 256ULL * 1024 * 1024)
-    return -2;
   for (;;) {
     size_t need = 4;
     if (received >= 4) {

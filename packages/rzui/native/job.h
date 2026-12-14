@@ -13,7 +13,8 @@ int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
                    int32_t channel);
 int32_t rz_job_status(void);
 int32_t rz_job_interrupted(void);
-void *rz_job_wait_input(void);
+void *rz_job_wait_input(int64_t timeout_ms);
+int64_t rz_job_resident(void);
 void *rz_job_wait(int32_t child, int64_t timeout_ms);
 int32_t rz_job_remove(const char *directory);
 int64_t rz_job_time(void);

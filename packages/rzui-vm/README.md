@@ -91,3 +91,29 @@ literal = integer | decimal | "true" | "false" | string | color
 | RZV10  | 入力、命令、描画などの上限を減らす                                                                                                                  |
 | RZV11  | 実行中の数値、添字、描画条件を修正する                                                                                                              |
 | RZV12  | 内部命令の検証失敗。実行を止め、処理系を確認する                                                                                                    |
+
+## 試作版の実行と上限
+
+macOS でリポジトリのルートから `scripts/build-rzui-vm.sh` を実行すると、`build/vm` に管理側と実行器を作る。通常のビルドと出力先を分け、実行方式はビルド時に固定する。開発時に確認済みの例だけを単発で起動する。公開する `script.run` は false のまま。
+
+```sh
+export RZUI_VM="$PWD/build/vm/rzui-vm"
+python3 tests/acceptance/test_rzui_vm.py -v
+python3 tests/acceptance/test_rzui_vm_limits.py -v
+python3 tests/acceptance/test_rzui_vm_manager.py -v
+python3 tests/acceptance/rzui-isolation/test_profiles.py -v
+export RINZU_RZUI_TEST_ROOT="$PWD"
+(cd tests/acceptance/rzui-vm && rinzu test tests --timeout-ms 600000)
+(cd tests/acceptance/rzui-state && rinzu test tests --timeout-ms 600000)
+```
+
+| 適用範囲     | 上限                                                                                                                              |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| ソース       | 256 KiB、8192 トークン、識別子 128 バイト、文字列 4096 バイト、式とブロック各 32 段、式 4096、命令 8192                           |
+| 状態と呼出し | 状態 128、関数 64、局所変数と引数の合計 128 / 関数、引数 8、呼出し 16 段、評価スタック 128 / 関数、フックごとに 10 万命令         |
+| 画像         | 各辺 8192、面積 262140 画素、clear とクリップ後の円の外接矩形の累計 1048576 画素 / 枚                                             |
+| セル         | 上書き込みで 8192 区間、描画する文字列の累計 1 MiB、重なり処理の走査 1048576 区間 / 枚                                            |
+| 入出力       | 操作対象 256、入力 64 件 / 要求、待機 256 件、本文 1 MiB、子の返信 1114112 バイト                                                 |
+| 監視         | 読込、検査・起動はそれぞれ 5 秒、描画要求 2 秒、取消から回収 250 ms。管理側が観測した子の RSS が 256 MiB を超えた場合にも停止する |
+
+`check` は入力を静的に検査し、隔離された子で命令の検証までを行う。実行時の上限超過で作りかけの画面を公開しない。OS の RSS は標本値であり、検査間隔内の瞬間的な最大値を保証するものではない。

@@ -79,7 +79,7 @@ export render;
 fn vm(scene: String, work: String, check: Bool) throws(Error) -> List<String> {
     var mode = "run";
     if check {
-        mode = "check";
+        mode = "inspect";
     }
     return [
         "/usr/bin/env",

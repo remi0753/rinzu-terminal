@@ -9,13 +9,17 @@ import "job.rinzu" as job;
 
 let sourceLimit = 262144;
 
-async fn read(path: String, check: Bool) throws(Error) -> ByteArray {
+async fn read(path: String, check: Bool, deadline: Int) throws(Error) -> ByteArray {
+    var excess = "RZUI source exceeds 256 KiB";
+    if deadline > 0 {
+        excess = f"{path}:1:1: RZV10: source exceeds 256 KiB";
+    }
     if path != "-" {
         try {
             return await rinzu.io.readBytes(path, sourceLimit);
         }
         catch [limit: rinzu.io.ReadLimitExceeded, ...rest] {
-            throw error(1, "RZUI source exceeds 256 KiB");
+            throw error(1, excess);
         }
         catch errors {
             rethrow errors;
@@ -27,7 +31,10 @@ async fn read(path: String, check: Bool) throws(Error) -> ByteArray {
             verb = "check";
         }
         let examples = f"cat scene.rzui | rzui {verb} -\nrzui {verb} scene.rzui\nrzui {verb} - <<'RZUI'\n";
-        let hello = "fn draw(c: rzui.Canvas) { c.text(0, 0, \"Hello\", 0xffffff); }\nRZUI";
+        var hello = "fn draw(c: rzui.Canvas) { c.text(0, 0, \"Hello\", 0xffffff); }\nRZUI";
+        if deadline > 0 {
+            hello = "rzui 2; on draw() { text(0, 0, \"Hello\", #ffffff); }\nRZUI";
+        }
         throw error(1, f"Standard input is a terminal. Use a pipe, file or heredoc.\n{examples}{hello}");
     }
     let input = await rinzu.io.standardInput();
@@ -35,14 +42,14 @@ async fn read(path: String, check: Bool) throws(Error) -> ByteArray {
         var chunks: List<ByteArray> = [];
         var size = 0;
         while true {
-            await job.inputReady();
+            await job.inputReady(deadline);
             let chunk = await rinzu.io.read(input, 65536);
             if chunk.eof {
                 break;
             }
             size = size + rinzu.bytes.length(chunk.data);
             if size > sourceLimit {
-                throw error(1, "RZUI source exceeds 256 KiB");
+                throw error(1, excess);
             }
             chunks = rinzu.list.append(chunks, chunk.data);
         }

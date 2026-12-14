@@ -23,12 +23,15 @@ fn words(values: List<Int>) -> ByteArray {
 }
 
 fn packet(chunks: List<ByteArray>, limit: Int) throws(Error) -> ByteArray {
-    let body = rinzu.bytes.concatAll(chunks);
-    let n = rinzu.bytes.length(body);
-    if n > limit {
-        throw error(1, "excessive script packet");
+    var n = 0;
+    for chunk in chunks {
+        let size = rinzu.bytes.length(chunk);
+        if size > limit - n {
+            throw error(1, "excessive script packet");
+        }
+        n = n + size;
     }
-    return rinzu.bytes.concat(words([n]), body);
+    return rinzu.bytes.concat(words([n]), rinzu.bytes.concatAll(chunks));
 }
 
 class Reader {

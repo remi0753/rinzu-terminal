@@ -148,7 +148,39 @@ fn cadence() throws(Error) {
     rinzu.testing.assertTrue(resumed.elapsed == 0, "resume with dt zero");
 }
 
+fn boundaries() throws(Error) {
+    let stamp = 9000000001;
+    for interval in [5000000000, 2000000000, 250000000] {
+        let deadline = stamp + interval;
+        rinzu.testing.assertTrue(manager.remaining(stamp, deadline) == interval / 1000000, "deadline in ms");
+        rinzu.testing.assertTrue(manager.remaining(deadline - 1, deadline) == 1, "last nanosecond");
+        rinzu.testing.assertTrue(manager.remaining(deadline, deadline) == 0, "at deadline");
+        rinzu.testing.assertTrue(manager.remaining(deadline + 1, deadline) == 0, "past deadline");
+    }
+    for delta in [-1, 0, 1] {
+        rinzu.testing.assertTrue(manager.overMemory(268435456 + delta) == (delta > 0), "RSS bytes");
+        var body = true;
+        try {
+            runtime.requireBody(1048576 + delta, 1048576);
+        }
+        catch errors {
+            body = false;
+        }
+        rinzu.testing.assertTrue(body == (delta <= 0), "frame bytes");
+        // Neither adjacent count has a factor pair within the 8192 side cap.
+        var pixels = true;
+        try {
+            draw.requirePixels(262140 + delta);
+        }
+        catch errors {
+            pixels = false;
+        }
+        rinzu.testing.assertTrue(pixels == (delta <= 0), "image area");
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("synthetic time, memory and frame boundaries", boundaries);
     rinzu.testing.runCase("absolute cadence under late wakes", cadence);
     rinzu.testing.runCase("script permit lifecycle under a synthetic clock", permits);
     rinzu.testing.runCase("cell clipping and paint order", snapshot);

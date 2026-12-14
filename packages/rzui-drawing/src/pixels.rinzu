@@ -3,10 +3,17 @@ import rinzu.list;
 import rinzu.number;
 import rinzu.option;
 
-fn imageSize(width: Int, height: Int) throws(Error) {
-    if width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 262140 {
+fn requirePixels(count: Int) throws(Error) {
+    if count < 1 || count > 262140 {
         throw error(1, "image exceeds the panel frame budget");
     }
+}
+
+fn imageSize(width: Int, height: Int) throws(Error) {
+    if width < 1 || height < 1 || width > 8192 || height > 8192 {
+        throw error(1, "image exceeds the panel frame budget");
+    }
+    requirePixels(width * height);
 }
 
 fn packed(rgb: Int, alpha: Int) throws(Error) -> Int {
@@ -105,6 +112,7 @@ class PixelBuffer {
 }
 
 export imageSize;
+export requirePixels;
 export packed;
 export trim;
 export PixelBuffer;

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static int permitted(const char *action, const char *value) {
@@ -34,14 +35,40 @@ static int permitted(const char *action, const char *value) {
   return 0;
 }
 
+static int exhaust_memory(void) {
+  volatile unsigned char *bytes = malloc(270 * 1024 * 1024);
+  if (!bytes)
+    return 6;
+  for (size_t i = 0; i < 270 * 1024 * 1024; i += 4096)
+    bytes[i] = 1;
+  pause();
+  return 7;
+}
+
 int main(int argc, char **argv) {
-  int vm = argc == 3 && !strcmp(argv[1], "run");
+  int inspect = argc == 3 && !strcmp(argv[1], "inspect");
+  int vm = inspect || (argc == 3 && !strcmp(argv[1], "run"));
   if (argc == 3 && !vm)
     return permitted(argv[1], argv[2]) ? 0 : 1;
   if (getenv("RINZU_UI_SOCKET") || getenv("RZUI_TEST_SECRET") || getenv("HOME") ||
       fcntl(100, F_GETFD) >= 0 || isatty(0) || isatty(1) || isatty(2)) {
     fputs("inherited private data\n", stderr);
     return 2;
+  }
+  if (vm) {
+    FILE *source = fopen(argv[2], "r");
+    if (!source)
+      return 4;
+    int code = getc(source);
+    fclose(source);
+    if (inspect || code == 'W') {
+      fprintf(stderr, "fixture %c %d %llu\n", code, getpid(),
+              (unsigned long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+      if (code == 'M')
+        return exhaust_memory();
+      pause();
+      return 5;
+    }
   }
   uint32_t ready[2] = {4, 0};
   if (write(1, ready, sizeof ready) != sizeof ready)
@@ -125,14 +152,24 @@ int main(int argc, char **argv) {
     for (;;) {
     }
   }
-  if (scenario == 'M') {
-    volatile unsigned char *bytes = malloc(270 * 1024 * 1024);
-    if (!bytes)
-      return 6;
-    for (size_t i = 0; i < 270 * 1024 * 1024; i += 4096)
-      bytes[i] = 1;
+  if (scenario == 'M')
+    return exhaust_memory();
+  if (scenario == 'N' || scenario == 'A') {
+    // A packet within the channel limit must reach body validation.
+    response[0] = scenario == 'N' ? 1114111 : 1114112;
+    size_t size = response[0] + 4;
+    char *body = calloc(1, size);
+    if (!body)
+      return 19;
+    memcpy(body, response, sizeof response);
+    for (size_t i = 0; i < size;) {
+      ssize_t sent = write(1, body + i, size - i);
+      if (sent <= 0)
+        return 20;
+      i += (size_t)sent;
+    }
     pause();
-    return 7;
+    return 21;
   }
   if (scenario == 'E')
     return 8;

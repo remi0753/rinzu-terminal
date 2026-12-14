@@ -26,6 +26,23 @@ fn coordinate(value: Float) throws(Error) -> Int {
     return low;
 }
 
+// Optional per-frame limits for interpreted drawing. Count work before the
+// expensive loop, even when a later command overwrites the same area.
+class Work {
+    pixels: Int,
+    text: Int,
+    placements: Int,
+    scans: Int,
+    lastText: String,
+    lastClusters: List<unicode.Grapheme>
+
+    fn check(self: Work) throws(Error) {
+        if self.pixels < 0 || self.text < 0 || self.placements < 0 || self.scans < 0 {
+            throw error(1, "drawing work limit");
+        }
+    }
+}
+
 class Canvas {
     const columns: Int,
     const rows: Int,
@@ -36,7 +53,8 @@ class Canvas {
     private runs: List<output.Run>,
     private targets: List<output.Target>,
     private selected: context.Selection,
-    private bytes: Int
+    private bytes: Int,
+    private work: Option<Work>
 
     fn create(screen: context.Viewport, ctx: context.Context) -> Canvas {
         return Canvas(
@@ -49,8 +67,32 @@ class Canvas {
             runs: [],
             targets: [],
             selected: context.noSelection,
-            bytes: 0
+            bytes: 0,
+            work: Option<Work>.None()
         );
+    }
+
+    fn limitWork(self: Canvas) {
+        self.work = Option<Work>.Some(
+            value: Work(
+                pixels: 1048576,
+                text: 1048576,
+                placements: 8192,
+                scans: 1048576,
+                lastText: "",
+                lastClusters: []
+            )
+        );
+    }
+
+    private fn charge(self: Canvas, pixels: Int) throws(Error) {
+        switch self.work {
+            case Option.Some(budget): {
+                budget.pixels = budget.pixels - pixels;
+                budget.check();
+            }
+            case Option.None: {}
+        }
     }
 
     private fn pixels(self: Canvas) throws(Error) -> raster.PixelBuffer {
@@ -73,11 +115,13 @@ class Canvas {
     }
 
     fn clear(self: Canvas, color: Int) throws(Error) {
+        self.charge(self.width * self.height);
         let canvasBuffer = self.pixels();
         canvasBuffer.clear(color);
     }
 
     fn pixel(self: Canvas, x: Int, y: Int, color: Int) throws(Error) {
+        self.charge(1);
         let canvasBuffer = self.pixels();
         canvasBuffer.pixel(x, y, color);
     }
@@ -91,6 +135,10 @@ class Canvas {
         var y = rinzu.int.maximum(0, coordinate(cy - radius));
         let bottom = rinzu.int.minimum(self.height - 1, coordinate(cy + radius));
         let buffer = self.pixels();
+        if left > right || y > bottom {
+            return;
+        }
+        self.charge((right - left + 1) * (bottom - y + 1));
         while y <= bottom {
             var x = left;
             while x <= right {
@@ -132,9 +180,23 @@ class Canvas {
     // wide grapheme removes the whole grapheme.
     private fn place(self: Canvas, value: output.Run) throws(Error) {
         let n = rinzu.list.length(self.runs);
+        switch self.work {
+            case Option.Some(budget): {
+                budget.placements = budget.placements - 1;
+                budget.check();
+            }
+            case Option.None: {}
+        }
         if n > 0 {
             let last = rinzu.option.require(rinzu.list.get(self.runs, n - 1), "missing cell run");
             if last.row > value.row || (last.row == value.row && last.column + last.columns > value.column) {
+                switch self.work {
+                    case Option.Some(work): {
+                        work.scans = work.scans - n;
+                        work.check();
+                    }
+                    case Option.None: {}
+                }
                 var merged: List<output.Run> = [];
                 var inserted = false;
                 for item in self.runs {
@@ -168,8 +230,25 @@ class Canvas {
             return;
         }
         let tables = unicode.Tables.create();
+        var clusters: List<unicode.Grapheme> = [];
+        switch self.work {
+            case Option.Some(budget): {
+                budget.text = budget.text - Int(rinzu.string.utf8ByteLength(text));
+                budget.check();
+                // Repeated labels share at most one bounded segmentation.
+                // Charge every invocation, including clipped graphemes.
+                if text != budget.lastText {
+                    budget.lastClusters = unicode.graphemes(tables, text);
+                    budget.lastText = text;
+                }
+                clusters = budget.lastClusters;
+            }
+            case Option.None: {
+                clusters = unicode.graphemes(tables, text);
+            }
+        }
         var column = x;
-        for cluster in unicode.graphemes(tables, text) {
+        for cluster in clusters {
             let size = unicode.columns(tables, cluster.scalars);
             if column + size > self.columns {
                 break;
@@ -270,6 +349,7 @@ export output.Run;
 export output.frame;
 export raster.PixelBuffer;
 export raster.imageSize;
+export raster.requirePixels;
 export raster.packed;
 export raster.trim;
 export context.Context;

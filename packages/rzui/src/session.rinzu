@@ -268,13 +268,13 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
             delay = (deadline - now + 999999) / 1000000;
         }
         if extra >= 0 {
-            let status = Int(job.receive());
+            let status = job.receive();
             if status < 0 {
                 throw error(1, "script stopped or sent an invalid drawing packet");
             }
             switch waiting {
                 case Option.Some(permit): {
-                    if now >= deadline {
+                    if job.remaining(job.now(), deadline) == 0 {
                         throw error(1, "script frame deadline exceeded");
                     }
                     if status == 1 {
@@ -301,7 +301,7 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                         }
                         continue;
                     }
-                    delay = rinzu.int.minimum(50, (deadline - now + 999999) / 1000000);
+                    delay = rinzu.int.minimum(50, job.remaining(now, deadline));
                 }
                 case Option.None: {
                     if status != 0 {

@@ -3,16 +3,18 @@
 import fcntl
 import json
 import os
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
 import time
 import unittest
 
-from cell_broker import ROOT, command
+from cell_broker import ROOT, command, read_exact
 from rzui_language import EXAMPLES, cases
 from test_cell_tool import broker_directory
 from test_rzui_dev import ScriptInput
+from test_rzui_vm_limits import runtime_cases, static_cases
 
 TOOLS = Path(os.environ.get("RZUI_VM_TOOLS", ROOT / "build/vm"))
 TOOL = Path(os.environ.get("RZUI_VM_TOOL", ROOT / "commands/rzui/compat/tool.sh"))
@@ -113,7 +115,7 @@ class Manager(unittest.TestCase):
                             self.assertIn(f"{arg}:{expected}:".encode(), result.stderr)
                         self.assertFalse(list(self.cwd.glob("rzui-*")))
 
-    def test_permits(self):
+    def install_probe(self):
         # Install a probe in place of the VM in this test session only.
         directory = self.cwd / "faults"
         directory.mkdir()
@@ -128,6 +130,10 @@ class Manager(unittest.TestCase):
             ],
             check=True,
         )
+        return directory
+
+    def test_permits(self):
+        directory = self.install_probe()
         case = self.cwd / "fault.rzui"
         with tempfile.TemporaryFile() as private:
             fd = fcntl.fcntl(private, fcntl.F_DUPFD, 100)
@@ -171,6 +177,234 @@ class Manager(unittest.TestCase):
                     self.assertFalse(list(self.cwd.glob("rzui-*")))
                     self.env["RINZU_RZUI_TOOL"] = str(self.cli)
                     self.hello()
+
+    def test_input_deadline(self):
+        with subprocess.Popen(
+            [self.cli, "check", "-"],
+            cwd=self.cwd,
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as child:
+            start = time.monotonic()
+            child.stdin.write(b"rzui 2;")
+            child.stdin.flush()
+            try:
+                self.assertEqual(child.wait(timeout=7), 1)
+                self.assertIn(b"input deadline", child.stderr.read())
+                self.assertGreaterEqual(time.monotonic() - start, 5)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        path = self.cwd / "pipe.rzui"
+        os.mkfifo(path)
+        self.assertNotEqual(self.invoke("check", path).returncode, 0)
+
+    def test_managed_limits(self):
+        path = self.cwd / "limit.rzui"
+        for delta in (-1, 0, 1):
+            for name, source in static_cases(delta):
+                with self.subTest(name=name, delta=delta):
+                    path.write_text(source)
+                    for arg in (path, "-"):
+                        result = self.invoke(
+                            "check", arg, input=source.encode() if arg == "-" else b""
+                        )
+                        self.assertEqual(
+                            result.returncode, int(delta > 0), result.stderr
+                        )
+                        if delta > 0:
+                            self.assertIn(b"RZV10", result.stderr)
+            for name, source in runtime_cases(delta):
+                if name not in (
+                    "fuel",
+                    "calls",
+                    "pixels",
+                    "circles",
+                    "targets",
+                    "placements",
+                    "text-bytes",
+                    "scans",
+                ):
+                    continue
+                with self.subTest(name=name, delta=delta):
+                    path.write_text(source)
+                    with self.launch(path) as peer:
+                        self.assertEqual(peer.read(), (9, struct.pack("<HH", 1, 56)))
+                        peer.panel = True
+                        peer.resize(80, 24)
+                        if delta > 0:
+                            _, err = peer.finish(1)
+                            self.assertIn(b"RZV", err)
+                            self.assertEqual(os.read(peer.reader, 1), b"")
+                        else:
+                            peer.frame(
+                                pixels=name in ("pixels", "circles"),
+                                dimensions=(510, 514),
+                            )
+                            peer.result()
+                            peer.key(53)
+                            peer.finish()
+                    self.assertFalse(list(self.cwd.glob("rzui-*")))
+
+    def test_return_to_pty(self):
+        path = self.cwd / "stop.rzui"
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        for delta in (0, 1):
+            path.write_text(dict(runtime_cases(delta))["fuel"])
+            with command(
+                self,
+                [
+                    "/bin/sh",
+                    "-c",
+                    '"$1" run "$2"\nstatus=$?\necho ready\nread -r input\necho "$status-$input"',
+                    "pty",
+                    self.cli,
+                    path,
+                ],
+                env=dict(self.env, RINZU_RZUI_DEVELOPMENT="1"),
+                directory=self.broker,
+                cwd=self.cwd,
+                stdin=slave,
+            ) as peer:
+                peer.open(panel=True)
+                if not delta:
+                    peer.text_frame()
+                    peer.result()
+                    peer.key(53)
+                self.assertEqual(read_exact(peer.child.stdout.fileno(), 6), b"ready\n")
+                os.write(master, b"marker\n")
+                out, err = peer.finish()
+                self.assertEqual(out, f"{delta}-marker\n".encode())
+                if delta:
+                    self.assertIn(b"RZV10", err)
+                self.assertEqual(os.read(peer.reader, 1), b"")
+
+    def test_missing_policy(self):
+        folder = self.cwd / "policy"
+        folder.mkdir()
+        self.env.update(
+            RINZU_CELL_UI_TOOL=str(folder / "tool.sh"), RINZU_RZUI_DEVELOPMENT="1"
+        )
+        for policy in (None, "(invalid policy)"):
+            if policy:
+                (folder / "vm.sb").write_text(policy)
+            for mode in ("check", "run"):
+                with self.subTest(policy=policy, mode=mode):
+                    result = self.invoke(mode, EXAMPLES / "hello.rzui")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"sandbox", result.stderr)
+                    self.assertFalse((self.cwd / "trace").exists())
+                    self.assertFalse(list(self.cwd.glob("rzui-*")))
+
+    def test_supervision(self):
+        directory = self.install_probe()
+        case = self.cwd / "fault.rzui"
+        self.env["RINZU_RZUI_DEVELOPMENT"] = "1"
+        for mode, fault in (
+            ("check", "W"),
+            ("check", "M"),
+            ("run", "W"),
+            *(("run", c) for c in "SHMENAB"),
+        ):
+            with self.subTest(mode=mode, fault=fault):
+                self.env["RINZU_RZUI_TOOL"] = str(directory / "rzui")
+                case.write_text(fault)
+                if mode == "check" or fault == "W":
+                    start = time.monotonic()
+                    result = self.invoke(mode, case)
+                    duration = time.monotonic() - start
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    err = result.stderr
+                else:
+                    with self.launch(case) as peer:
+                        start = time.monotonic()
+                        peer.open(panel=True)
+                        _, err = peer.finish(1)
+                        duration = time.monotonic() - start
+                        self.assertEqual(os.read(peer.reader, 1), b"")
+                print(mode, fault, round(duration * 1000, 2), "ms", flush=True)
+                marker = f"fixture {fault} ".encode()
+                self.assertIn(marker, err)
+                pid = int(err.split(marker)[1].split()[0])
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+                if fault in "WSH":
+                    deadline = 5 if fault == "W" else 2
+                    self.assertIn(b"deadline exceeded", err)
+                    self.assertGreaterEqual(duration, deadline)
+                    elapsed = duration
+                    if fault == "W":
+                        # The CLI can be cold. The 5 s deadline applies to the
+                        # child, so also bound the interval since its entry.
+                        entered = int(err.split(marker)[1].split()[1])
+                        elapsed = (
+                            time.clock_gettime_ns(time.CLOCK_UPTIME_RAW) - entered
+                        ) / 1e9
+                        print(
+                            "since worker start",
+                            round(elapsed * 1000, 2),
+                            "ms",
+                            flush=True,
+                        )
+                    self.assertLess(elapsed, deadline + 0.25)
+                elif fault == "M":
+                    self.assertIn(b"memory limit", err)
+                    self.assertLess(duration, 2)
+                elif fault in "NA":
+                    self.assertIn(b"trailing script data", err)
+                elif fault == "B":
+                    self.assertIn(b"invalid drawing packet", err)
+                self.assertFalse(list(self.cwd.glob("rzui-*")))
+                self.env["RINZU_RZUI_TOOL"] = str(self.cli)
+                self.hello()
+
+    def test_cancel(self):
+        self.env["RINZU_RZUI_TOOL"] = str(self.install_probe() / "rzui")
+        case = self.cwd / "fault.rzui"
+        case.write_text("S")
+        with self.launch(case) as peer:
+            peer.open(panel=True)
+            peer.quiet(0.1)
+            log = next(self.cwd.glob("rzui-*/diagnostics")).read_text()
+            pid = int(log.split("fixture S ")[1].split()[0])
+            start = time.monotonic()
+            peer.key(53, frame=0)
+            peer.finish()
+            elapsed = time.monotonic() - start
+            print("cancel", round(elapsed * 1000, 2), "ms", flush=True)
+            self.assertLess(elapsed, 0.25)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+            self.assertEqual(os.read(peer.reader, 1), b"")
+        self.env["RINZU_RZUI_TOOL"] = str(self.cli)
+        self.hello()
+
+    def test_pending_input(self):
+        for count in (255, 256, 257):
+            with (
+                self.subTest(count=count),
+                self.launch(EXAMPLES / "hello.rzui") as peer,
+            ):
+                peer.open(panel=True)
+                peer.text_frame()
+                # Withhold the ABI Result until all keys have arrived.
+                for i in range(0, count, 32):
+                    peer.keys(*([0] * min(32, count - i)))
+                if count > 256:
+                    _, err = peer.finish(1)
+                    self.assertIn(b"excessive pending", err)
+                else:
+                    peer.quiet(0.1)
+                    peer.result()
+                    for i in range(0, count, 64):
+                        self.assertEqual(peer.text_frame(), "Hello, 世界")
+                        peer.result()
+                    peer.key(53)
+                    peer.finish()
 
     test_input_interrupt = ScriptInput.test_input_interrupt
 

@@ -3,6 +3,7 @@ import rinzu.string;
 import rinzu.list;
 import rinzu.process;
 import rinzu.native as bridge;
+import rinzu.timer;
 
 native {
     fn resolvePath(path: String) -> ByteArray symbol "rz_job_path";
@@ -16,7 +17,9 @@ native {
 
     fn sendPacket(data: ByteArray, length: CSize) -> CInt symbol "rz_channel_write";
 
-    fn receive() -> CInt symbol "rz_channel_read";
+    fn readPacket() -> CInt symbol "rz_channel_read";
+
+    fn resident() -> Int symbol "rz_job_resident";
 
     fn packet() -> ByteArray symbol "rz_channel_bytes";
 
@@ -30,7 +33,7 @@ native {
 
     fn isTerminal(fd: CInt) -> CInt symbol "isatty";
 
-    fn waitInput() -> Completion symbol "rz_job_wait_input";
+    fn waitInput(timeout: Int) -> Completion symbol "rz_job_wait_input";
 
     fn waitJob(pid: CInt, timeout: Int) -> Completion symbol "rz_job_wait";
 
@@ -55,10 +58,38 @@ fn checkInterrupted() throws(Error) {
     }
 }
 
-async fn inputReady() throws(Error) {
+fn remaining(stamp: Int, deadline: Int) -> Int {
+    if stamp >= deadline {
+        return 0;
+    }
+    return (deadline - stamp + 999999) / 1000000;
+}
+
+fn overMemory(bytes: Int) -> Bool {
+    return bytes > 256 * 1024 * 1024;
+}
+
+fn receive() throws(Error) -> Int {
+    if overMemory(resident()) {
+        throw error(1, "script memory limit exceeded");
+    }
+    return Int(readPacket());
+}
+
+async fn inputReady(deadline: Int) throws(Error) {
     checkInterrupted();
-    await bridge.completed(waitInput());
+    var timeout = -1;
+    if deadline > 0 {
+        timeout = remaining(now(), deadline);
+        if timeout == 0 {
+            throw error(1, "script input deadline exceeded");
+        }
+    }
+    await bridge.completed(waitInput(timeout));
     checkInterrupted();
+    if jobStatus() == 124 {
+        throw error(1, "script input deadline exceeded");
+    }
     if jobStatus() != 0 {
         throw error(1, "could not wait for script input");
     }
@@ -81,9 +112,15 @@ fn temporary() throws(Error) -> String {
     return path;
 }
 
-fn cleanup(path: String) throws(Error) {
-    if remove(path) != 0 {
-        throw error(1, f"could not remove {path}");
+async fn cleanup(path: String) throws(Error) {
+    // A cancelled staging job can still be closing files in its private tree.
+    var retry = 0;
+    while remove(path) != 0 {
+        if retry == 3 {
+            throw error(1, f"could not remove {path}");
+        }
+        retry = retry + 1;
+        await rinzu.timer.sleep(10);
     }
 }
 
@@ -124,6 +161,8 @@ async fn finish(pid: CInt, timeout: Int) throws(Error) -> Int {
 }
 
 export start;
+export remaining;
+export overMemory;
 export isTerminal;
 export checkInterrupted;
 export inputReady;
