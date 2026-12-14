@@ -85,6 +85,29 @@ fn gridDocumentMatchesExplicitSpansAfterScrollAndEdits() throws(Error) {
     }
 }
 
+fn blankLinesAfterFocusChange() throws(Error) {
+    let terminal = vt.Terminal.create(8, 12);
+    let cache = subject.GridCache.create();
+    try {
+        let noPlan = preedit.PreeditPlan.empty();
+        let noMark = Option<editing.Composition>.None();
+        for text in [
+            "\u{1b}[2;1H            \u{1b}[5;12HX",
+            "\u{1b}[5;1H\u{1b}[2K\u{1b}[6;11H\u{1b}[8m界\u{1b}[0m",
+            "\u{1b}[4;12He\u{301}\u{1b}[7;5H"
+        ] {
+            terminal.feed(rinzu.string.encodeUtf8(text));
+            let selection = Option<vt.SelectionSnapshot>.Some(value: terminal.selection(1, 3, 6, 9));
+            assertGridDocument(cache, terminal.frame(), noPlan, noMark, selection);
+            cache.clear();
+            assertGridDocument(cache, terminal.frame(), noPlan, noMark, selection);
+        }
+    }
+    finally {
+        terminal.close();
+    }
+}
+
 fn visibleDocumentUtf16ConcealmentAndWideSelection() {
     let terminal = vt.Terminal.create(2, 8);
     try {
@@ -287,6 +310,7 @@ fn visibleDocumentWrapGapHiddenCursorAndLimit() {
 }
 
 fn main() {
+    rinzu.testing.runCase("blank line metrics across focus loss and edits", blankLinesAfterFocusChange);
     rinzu.testing.runCase(
         "grid document matches explicit spans after scroll and edits",
         gridDocumentMatchesExplicitSpansAfterScrollAndEdits

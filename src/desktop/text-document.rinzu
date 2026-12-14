@@ -73,9 +73,40 @@ class GridRow {
     const source: vt.PaintRow,
     const data: ByteArray,
     const metrics: ByteArray,
-    const length: Int
+    const length: Int,
+    const blank: Bool
 
-    fn create(source: vt.PaintRow) throws(Error) -> GridRow {
+    private fn blankWidth(source: vt.PaintRow) -> Int {
+        var width = 0;
+        for cell in source.cells {
+            if cell.columns != 1 || (cell.text != "" && cell.text != " ") {
+                return -1;
+            }
+            width = width + 1;
+        }
+        return width;
+    }
+
+    fn create(source: vt.PaintRow, rows: List<GridRow>, y: Int) throws(Error) -> GridRow {
+        // Focus revocation drops the entire projection. Adjacent blank lines
+        // in a fresh snapshot can share the immutable UTF-16 grid encoding.
+        let width = GridRow.blankWidth(source);
+        if width >= 0 {
+            switch rinzu.list.get(rows, y - 1) {
+                case Option.Some(row): {
+                    if row.blank && row.length == width {
+                        return GridRow(
+                            source: source,
+                            data: row.data,
+                            metrics: row.metrics,
+                            length: row.length,
+                            blank: true
+                        );
+                    }
+                }
+                case Option.None: {}
+            }
+        }
         var parts: List<ByteArray> = [];
         var metrics: List<CUInt8> = [];
         var length = 0;
@@ -94,7 +125,8 @@ class GridRow {
             source: source,
             data: rinzu.bytes.concatAll(parts),
             metrics: rinzu.bytes.from(metrics),
-            length: length
+            length: length,
+            blank: width >= 0
         );
     }
 
@@ -152,7 +184,8 @@ class GridCache {
         self.rows = [];
     }
 
-    private fn row(self: GridCache, frame: vt.Frame, source: vt.PaintRow, y: Int) throws(Error) -> GridRow {
+    private fn row(self: GridCache, frame: vt.Frame, source: vt.PaintRow, y: Int, rows: List<GridRow>) throws(Error)
+        -> GridRow {
         if self.generation == frame.generation && self.columns == frame.columns {
             switch rinzu.list.get(self.rows, frame.firstRow + y - self.firstRow) {
                 case Option.Some(row): {
@@ -164,7 +197,7 @@ class GridCache {
                 case Option.None: {}
             }
         }
-        return GridRow.create(source);
+        return GridRow.create(source, rows, y);
     }
 
     fn project(
@@ -192,7 +225,7 @@ class GridCache {
             var markedStart = -1;
             var y = 0;
             for source in frame.rows {
-                let row = self.row(frame, source, y);
+                let row = self.row(frame, source, y, rows);
                 rows = rinzu.list.append(rows, row);
                 switch rinzu.list.get(mark.lines, y - frame.cursor.row) {
                     case Option.Some(metrics): {
