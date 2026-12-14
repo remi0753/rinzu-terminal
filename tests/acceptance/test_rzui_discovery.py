@@ -158,6 +158,49 @@ class Discovery(unittest.TestCase):
                 result = invoke(*args, env=self.env, data=data.encode())
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(os.environ.get("RZUI_TEST_SCHEMA"), "needs jsonschema")
+    def test_component_schema(self):
+        from jsonschema import Draft202012Validator
+
+        schema = topic("components")["inputSchema"]
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        examples = [
+            item["ui"] for item in topic("examples")["examples"] if "ui" in item
+        ]
+        children = [
+            dict(type="button", id="x", label="OK"),
+            dict(type="slider", id="y", value=100),
+            dict(type="graph", values=[0, 80]),
+            dict(type="text", text="説明", wrap=True),
+        ]
+        view = dict(version=1, type="column", padding=32, gap=1, children=children)
+        invalid = [
+            dict(view, gap=-1),
+            dict(view, onclick="code"),
+            dict(view, version=2),
+            dict(view, children=examples),
+            dict(view, children=[dict(children[0], id="")]),
+            dict(view, children=[dict(children[1], value=101)]),
+            dict(view, children=[dict(children[0], id="a\tb")]),
+            dict(view, children=[dict(children[3], wrap=0)]),
+            dict(examples[0], selection="multiple"),
+        ]
+        for allowed, inputs in ((True, [view, *examples]), (False, invalid)):
+            for item in inputs:
+                with self.subTest(item=item):
+                    self.assertEqual(validator.is_valid(item), allowed)
+                    result = invoke(
+                        "check",
+                        "--ui",
+                        "-",
+                        env=self.env,
+                        data=json.dumps(item).encode(),
+                    )
+                    self.assertEqual(
+                        result.returncode, 0 if allowed else 1, result.stderr
+                    )
+
     def test_unicode_diagnostics(self):
         example = topic("diagnostics")["example"]
         line = example["invalid"].splitlines()[example["line"] - 1]

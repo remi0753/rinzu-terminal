@@ -33,21 +33,168 @@
       "context": "any"
     }
   ],
-  "required": {
-    "row": ["children"],
-    "column": ["children"],
-    "text": ["text"],
-    "table": ["columns", "rows", "selection"],
-    "button": ["id", "label"],
-    "progress": ["id", "value"],
-    "graph": ["values"],
-    "slider": ["id", "value"]
-  },
   "rules": [
     "Use version 1 on the root object only. Each object needs a type. Send data, never executable source or file paths.",
     "Rows and columns contain component objects in children. Optional padding and gap are integers in 0..32. Text may include a boolean wrap.",
     "Use selection single and 1..32 column titles for tables. Each row needs a stable id and a cells string array of matching length. IDs are unique nonempty strings of up to 128 UTF-8 bytes.",
     "Values are integers in 0..100. For graphs provide an array. Buttons and sliders use an id.",
     "Use ask for one answer. Use show, status, update, events and close to keep the panel during a conversation."
-  ]
+  ],
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:rinzu:rzui:components:1",
+    "description": "Use this inputSchema as a standalone schema. The VM also enforces equal column and cell counts, globally unique IDs, 256 targets, UTF-8 byte limits, integer spelling, depth and node budgets.",
+    "type": "object",
+    "required": ["version"],
+    "properties": {
+      "version": {
+        "const": 1
+      }
+    },
+    "$ref": "#/$defs/node",
+    "unevaluatedProperties": false,
+    "$defs": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+        "description": "1 to 128 UTF-8 bytes."
+      },
+      "labels": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "maxItems": 32
+      },
+      "node": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["type", "children"],
+            "properties": {
+              "type": {
+                "enum": ["row", "column"]
+              },
+              "padding": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 32
+              },
+              "gap": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 32
+              },
+              "children": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/node",
+                  "unevaluatedProperties": false
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "text"],
+            "properties": {
+              "type": {
+                "enum": ["text"]
+              },
+              "text": {
+                "type": "string"
+              },
+              "wrap": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "columns", "rows", "selection"],
+            "properties": {
+              "type": {
+                "enum": ["table"]
+              },
+              "columns": {
+                "$ref": "#/$defs/labels"
+              },
+              "rows": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                  "type": "object",
+                  "required": ["id", "cells"],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/$defs/id"
+                    },
+                    "cells": {
+                      "$ref": "#/$defs/labels"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "selection": {
+                "const": "single"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "id", "label"],
+            "properties": {
+              "type": {
+                "enum": ["button"]
+              },
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "label": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "id", "value"],
+            "properties": {
+              "type": {
+                "enum": ["progress", "slider"]
+              },
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "value": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["type", "values"],
+            "properties": {
+              "type": {
+                "enum": ["graph"]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
 }
