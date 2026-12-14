@@ -37,7 +37,7 @@ class Check {
     const size: Int
 
     fn push(self: Check, kind: String) throws(Error) {
-        bc.guard(valid(kind) && rinzu.list.length(self.stack) < 128);
+        bc.guard((valid(kind) || kind == "Grid") && rinzu.list.length(self.stack) < 128);
         self.stack = rinzu.list.append(self.stack, kind);
     }
 
@@ -102,7 +102,7 @@ class Check {
             slot = slot + 1;
         }
         for kind in block.slots {
-            bc.guard(valid(kind));
+            bc.guard(valid(kind) || kind == "Grid");
         }
         var pc = 0;
         while pc < self.size {
@@ -125,7 +125,7 @@ class Check {
                 bc.guard(!pure);
                 let state = bc.at(image.initial, arg);
                 if op == "set" {
-                    bc.guard(state.kind == self.pop());
+                    bc.guard(state.kind != "Grid" && state.kind == self.pop());
                 }
                 else {
                     self.push(state.kind);
@@ -177,6 +177,10 @@ class Check {
                 self.edge(pc, arg);
                 self.loops = rinzu.list.append(self.loops, pc);
             }
+            else if op == "counter" {
+                bc.guard(arg == 0 && rinzu.list.length(self.loops) > 0);
+                self.push("Int");
+            }
             else if op == "next" {
                 let last = rinzu.list.length(self.loops) - 1;
                 bc.guard(bc.at(self.loops, last) == arg && rinzu.list.length(self.stack) == 0);
@@ -199,8 +203,20 @@ class Check {
 
 fn verify(image: bc.Image) throws(Error) {
     bc.guard(rinzu.list.length(image.initial) <= 128 && rinzu.list.length(image.blocks) <= 72);
+    var grids = 0;
+    var elements = 0;
     for v in image.initial {
-        literal(v);
+        if v.kind == "Grid" {
+            bc.guard(v.n == grids && v.text == "");
+            bc.guard(v.x >= 1.0 && v.x <= 8192.0 && v.y >= 1.0 && v.y <= 8192.0);
+            bc.guard(Float(m.truncate(v.x)) == v.x && Float(m.truncate(v.y)) == v.y);
+            elements = elements + Int(v.x) * Int(v.y);
+            bc.guard(elements <= m.maxElements);
+            grids = grids + 1;
+        }
+        else {
+            literal(v);
+        }
     }
     var total = 0;
     var index = 0;

@@ -17,6 +17,11 @@ def script(draw="", *, setup="", declarations=""):
 def static_cases(delta):
     n = 262144 + delta
     yield "bytes", script().ljust(n)
+    yield "grid-axis", script(declarations=f"state a=grid(1,{8192 + delta});")
+    yield (
+        "grid-total",
+        script(declarations=f"state a=grid(511,512); state b=grid({512 + delta},1);"),
+    )
     # The wrapper has 9 tokens. Empty repeats use four and locals five.
     count = 8192 + delta - 9
     locals_ = count % 4
@@ -57,6 +62,16 @@ def runtime_cases(delta):
     n = 16 + delta
     funcs = "fn f0(x:Int)->Int=x;" + "".join(
         f"fn f{i}(x:Int)->Int=f{i - 1}(x);" for i in range(1, n)
+    )
+    # Each ramp charges one write per element. Charge the final few
+    # accesses individually so that the allocation size stays fixed.
+    yield (
+        "grid-work",
+        script(
+            "repeat 8 {ramp(a,1,0,0,1);}repeat 7 {ramp(b,0,1,0,1);}"
+            + f"repeat {512 + delta} {{let v=get(a,0);}}",
+            declarations="state a=grid(511,512); state b=grid(512,1);",
+        ),
     )
     yield "calls", script(f"let a=f{n - 1}(0);", declarations=funcs)
     # One repeat, 1024 * (repeat + 95 next + next), repeat, n next, end.
@@ -159,7 +174,7 @@ class Limits(unittest.TestCase):
                         if delta > 0:
                             self.assertIn(b"RZV10", result.stderr)
                         self.assertEqual(result.stdout, b"")
-            # No builtin accepts seven or eight arguments. These still reach
+            # Invalid arities up to eight for clear still reach
             # type checking, while nine must stop before checking the call.
             result = self.invoke(
                 script("clear(" + ",".join(["0"] * (8 + delta)) + ");")
@@ -189,6 +204,7 @@ class Limits(unittest.TestCase):
                         if name in (
                             "calls",
                             "fuel",
+                            "grid-work",
                             "pixels",
                             "circles",
                             "placements",
@@ -196,6 +212,93 @@ class Limits(unittest.TestCase):
                             "text-bytes",
                         ):
                             self.assertIn(b"RZV10", result.stderr)
+
+    def test_grid_arithmetic(self):
+        source = """rzui 2;
+state xs=grid(3,1); state ys=grid(3,1); state d=grid(3,3);
+state weights=grid(3,1); state src=grid(3,3); state dst=grid(3,3);
+state bias=grid(3,3); state u=grid(1,1); state v=grid(1,1);
+on setup(){
+  image(12,1);
+  repeat 3 as i {put(xs,i,i*2);}
+  distances(d,xs,ys,3);
+}
+on draw(){
+  clear(#ff0000);
+  repeat 3 as i { repeat 2 as j {pixel(i*2+j,0,rgb(get(d,i*3+j)));} }
+  rowCounts(weights,d,1,5); pixel(6,0,rgb(get(weights,1)));
+  rowDeltas(weights,d,xs,1,5,10,1,1); pixel(7,0,rgb(get(weights,0)));
+  ramp(src,1,3,0,1); ramp(bias,0,0,1,1);
+  stencil(dst,src,bias,2,5); pixel(8,0,rgb(get(dst,4)));
+  ramp(src,2,6,0,1); put(u,0,8);
+  warp(dst,src,u,v,16,256); swap(dst,src);
+  pixel(9,0,rgb(get(src,4)));
+  pixel(10,0,rgb(mod(nextSeed(1),256)));
+  pixel(11,0,rgb(clamp(min(9,max(5,integer(6.9))),3,7)));
+  pixel(12,0,#ffffff);
+}
+"""
+        result = self.invoke(source, request())
+        self.assert_frame(result, True)
+        self.assertEqual(
+            result.stdout[64:],
+            b"".join(
+                bytes([0, 0, x, 255]) for x in (0, 4, 4, 0, 16, 4, 2, 4, 5, 7, 143, 6)
+            ),
+        )
+
+    def test_grid_brush_and_palette(self):
+        source = """rzui 2;
+state a=grid(3,1); state b=grid(3,1);
+state x=grid(4,1); state y=grid(4,1);
+on setup(){
+  image(3,1);
+  splat(a,point(1.0,0.0),2,3);
+  impulse(b,point(1.0,0.0),point(1.0,0.0),2,2,1,4,3);
+  ramp(x,65536,0,0,1); ramp(y,256,0,0,1);
+}
+on draw(){
+  palette(a,b,x,y,#000007);
+}
+"""
+        result = self.invoke(source, request())
+        self.assert_frame(result, True)
+        self.assertEqual(
+            result.stdout[64:], bytes([2, 0, 7, 255, 3, 2, 7, 255, 2, 2, 7, 255])
+        )
+
+    def test_invalid_grids_do_not_publish(self):
+        declarations = "state a=grid(2,1);state b=grid(1,1);state c=grid(2,1);"
+        for code in [
+            "put(a,-1,0);",
+            "let x=get(a,2);",
+            "swap(a,b);",
+            "distances(b,a,c,2);",
+            "rowCounts(a,b,0,2);",
+            "rowDeltas(b,b,a,0,1,1,1,1);",
+            "impulse(a,point(0.0,0.0),point(0.0,0.0),1,1,0,1,1);",
+            "stencil(a,a,c,1,1);",
+            "warp(c,a,b,b,0,0);",
+            "warp(c,a,a,b,1,1);",
+            "ramp(a,1,0,2147483647,1);",
+            "put(a,0,1);palette(a,c,b,b,#000000);",
+            "splat(a,point(1.5,0.0),1,1);",
+            "let x=mod(1,0);",
+            "let x=integer(-6.9); if x == -6 { put(a, 2, 1); }",
+            "let x=integer(3000000000.0);",
+            "let x=nextSeed(0);",
+            "let x=rgb(16777216);",
+            "let x=clamp(1,2,1);",
+        ]:
+            with self.subTest(code=code):
+                source = script(
+                    "clear(#ffffff);" + code,
+                    setup="image(2,1);",
+                    declarations=declarations,
+                )
+                result = self.invoke(source, request())
+                self.assert_frame(result, False)
+                self.assertIn(b"RZV11", result.stderr)
 
     def test_channel(self):
         for delta in (-1, 0, 1):

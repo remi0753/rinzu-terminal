@@ -220,6 +220,7 @@ class Manager(unittest.TestCase):
             for name, source in runtime_cases(delta):
                 if name not in (
                     "fuel",
+                    "grid-work",
                     "calls",
                     "pixels",
                     "circles",

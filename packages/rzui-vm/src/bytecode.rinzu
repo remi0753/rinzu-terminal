@@ -22,7 +22,8 @@ let names: List<String> = [
     "||",
     "repeat",
     "next",
-    "end"
+    "end",
+    "counter"
 ];
 
 let operators: List<String> = ["+", "-", "*", "/", "<", "==", "index", "!"];

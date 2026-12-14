@@ -21,6 +21,30 @@ fn value(kind: String) -> Value {
     };
 }
 
+// Host Int(Float) rejects fractional operands. Callers check the signed
+// 32-bit range first, then search the magnitude with a fixed upper bound.
+fn truncate(x: Float) -> Int {
+    var magnitude = x;
+    if x < 0.0 {
+        magnitude = -x;
+    }
+    var low = 0;
+    var high = 2147483649;
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        if Float(mid) <= magnitude {
+            low = mid;
+        }
+        else {
+            high = mid;
+        }
+    }
+    if x < 0.0 {
+        return -low;
+    }
+    return low;
+}
+
 fn integer(n: Int) -> Value {
     return { ...value("Int"), n = n };
 }
@@ -72,6 +96,10 @@ fn signature(name: String, args: List<String>, result: String, context: String) 
         context = context
     };
 }
+
+let maxElements = 262144;
+
+let maxAccesses = 2097152;
 
 let hooks: List<Signature> = [
     {
@@ -196,6 +224,126 @@ let builtins: List<Signature> = [
         args = ["Float"],
         result = "Float",
         context = "pure"
+    },
+    {
+        name = "integer",
+        args = ["Float"],
+        result = "Int",
+        context = "pure"
+    },
+    {
+        name = "mod",
+        args = ["Int", "Int"],
+        result = "Int",
+        context = "pure"
+    },
+    {
+        name = "min",
+        args = ["Int", "Int"],
+        result = "Int",
+        context = "pure"
+    },
+    {
+        name = "max",
+        args = ["Int", "Int"],
+        result = "Int",
+        context = "pure"
+    },
+    {
+        name = "clamp",
+        args = ["Int", "Int", "Int"],
+        result = "Int",
+        context = "pure"
+    },
+    {
+        name = "nextSeed",
+        args = ["Int"],
+        result = "Int",
+        context = "pure"
+    },
+    {
+        name = "rgb",
+        args = ["Int"],
+        result = "Color",
+        context = "pure"
+    },
+    {
+        name = "pixel",
+        args = ["Int", "Int", "Color"],
+        result = "Unit",
+        context = "draw"
+    },
+    {
+        name = "get",
+        args = ["Grid", "Int"],
+        result = "Int",
+        context = "any"
+    },
+    {
+        name = "put",
+        args = ["Grid", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "swap",
+        args = ["Grid", "Grid"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "ramp",
+        args = ["Grid", "Int", "Int", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "distances",
+        args = ["Grid", "Grid", "Grid", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "rowCounts",
+        args = ["Grid", "Grid", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "rowDeltas",
+        args = ["Grid", "Grid", "Grid", "Int", "Int", "Int", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "splat",
+        args = ["Grid", "Point", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "impulse",
+        args = ["Grid", "Point", "Point", "Int", "Int", "Int", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "stencil",
+        args = ["Grid", "Grid", "Grid", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "warp",
+        args = ["Grid", "Grid", "Grid", "Grid", "Int", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
+        name = "palette",
+        args = ["Grid", "Grid", "Grid", "Grid", "Color"],
+        result = "Unit",
+        context = "draw"
     }
 ];
 
@@ -256,8 +404,11 @@ type Program = {
     routines: List<Routine>
 };
 
+export maxElements;
+export maxAccesses;
 export Value;
 export value;
+export truncate;
 export integer;
 export real;
 export boolean;

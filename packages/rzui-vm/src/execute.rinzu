@@ -3,6 +3,7 @@ import "bytecode.rinzu" as bc;
 import "verify.rinzu" as validator;
 import rinzu_terminal.rzui_drawing as draw;
 import rinzu.list;
+import rinzu.int;
 import rinzu.option;
 
 type Dispatch = fn (String, List<m.Value>) -> m.Value;
@@ -82,6 +83,44 @@ fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch
             y = b.x
         };
     }
+    if name == "integer" {
+        if !(a.x >= -2147483648.0 && a.x <= 2147483647.0) {
+            m.fail(t, "11", "integer conversion out of range");
+        }
+        return m.integer(m.truncate(a.x));
+    }
+    if name == "nextSeed" {
+        if a.n < 1 || a.n >= 2147483647 {
+            m.fail(t, "11", "seed out of range");
+        }
+        return m.integer(a.n * 48271 % 2147483647);
+    }
+    if name == "rgb" {
+        if a.n < 0 || a.n > 16777215 {
+            m.fail(t, "11", "invalid color");
+        }
+        return { ...m.value("Color"), n = a.n };
+    }
+    if name == "min" || name == "max" || name == "mod" || name == "clamp" {
+        let rightArg = bc.at(args, 1);
+        if name == "mod" {
+            if rightArg.n == 0 {
+                m.fail(t, "11", "division by zero");
+            }
+            return m.integer(a.n % rightArg.n);
+        }
+        if name == "min" {
+            return m.integer(rinzu.int.minimum(a.n, rightArg.n));
+        }
+        if name == "max" {
+            return m.integer(rinzu.int.maximum(a.n, rightArg.n));
+        }
+        let c = bc.at(args, 2);
+        if rightArg.n > c.n {
+            m.fail(t, "11", "inverted bounds");
+        }
+        return m.integer(rinzu.int.clamp(a.n, rightArg.n, c.n));
+    }
     if name == "float" {
         return m.real(Float(a.n));
     }
@@ -103,7 +142,7 @@ fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch
         return v;
     }
     catch [problem: Error, ...rest] {
-        if problem.message == "drawing work limit" {
+        if problem.message == "drawing work limit" || problem.message == "grid work limit" {
             m.fail(t, "10", problem.message);
         }
         m.fail(t, "11", problem.message);
@@ -141,6 +180,7 @@ class Stack {
 }
 
 class Counter {
+    index: Int,
     left: Int
 }
 
@@ -164,6 +204,10 @@ class Machine {
 
     fn count(self: Machine) -> Int {
         return self.calls;
+    }
+
+    fn declarations(self: Machine) -> List<m.Value> {
+        return self.image.initial;
     }
 
     fn state(self: Machine, index: Int) throws(Error) -> m.Value {
@@ -268,12 +312,17 @@ class Machine {
                     pc = arg;
                 }
                 else {
-                    loops = rinzu.list.append(loops, Counter(left: t.data.n));
+                    loops = rinzu.list.append(loops, Counter(index: 0, left: t.data.n));
                 }
+            }
+            else if op == "counter" {
+                let counterValue = bc.at(loops, rinzu.list.length(loops) - 1);
+                stack.push(m.integer(counterValue.index));
             }
             else if op == "next" {
                 let last = rinzu.list.length(loops) - 1;
                 let loop = bc.at(loops, last);
+                loop.index = loop.index + 1;
                 loop.left = loop.left - 1;
                 if loop.left > 0 {
                     pc = arg + 3;

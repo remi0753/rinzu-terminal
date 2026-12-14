@@ -1,4 +1,4 @@
-# RZUI 2 の言語仕様（VM1）
+# RZUI 2 の言語仕様
 
 [Hello](../../examples/rzui-vm/hello.rzui) はセル、[Orbit](../../examples/rzui-vm/orbit.rzui) は RGBA の完全なプログラム。
 移行中は試作版で読む。VM4-04 で旧実装をすべて削除した後は、開発、配布、試験のすべてでこの VM を使う。ファイルと標準入力の規則は同じ。
@@ -12,7 +12,7 @@ LF と CRLF をそれぞれ改行 1 個と数える。空白、タブ、改行�
 空入力も同じ。旧マーカーの他の版、`rzui 3;` など未知の版は RZV02。互換実行への自動移行はない。
 
 識別子は `[A-Za-z_][A-Za-z0-9_]*` で大文字と小文字を区別する。
-予約語は `rzui state fn on let if else repeat true false`、型名、ポインター定数と組み込み関数名。
+予約語は `rzui state fn on let if else repeat as grid Grid true false`、型名、ポインター定数と組み込み関数名。
 `import native file socket process thread async await while for class return` は未対応の予約語。
 フック名は `on` の直後だけ特別扱いする。文の末尾のセミコロンは必須。
 
@@ -20,12 +20,12 @@ LF と CRLF をそれぞれ改行 1 個と数える。空白、タブ、改行�
 
 ```ebnf
 program = "rzui" "2" ";" { state } { function } { hook }
-state = "state" name "=" literal ";"
+state = "state" name "=" ( literal | "grid" "(" integer "," integer ")" ) ";"
 function = "fn" name "(" name ":" type ")" "->" type "=" expr ";"
 hook = "on" name "(" [ name { "," name } ] ")" block
 block = "{" { statement } "}"
 statement = "let" name "=" expr ";" | name "=" expr ";" | call ";"
-          | "if" expr block [ "else" block ] | "repeat" integer block
+          | "if" expr block [ "else" block ] | "repeat" integer [ "as" name ] block
 call = name "(" [ expr { "," expr } ] ")"
 primary = literal | name | call | "(" expr ")"
 expr = primary | expr "[" expr "]" | ( "!" | "-" ) expr | expr binary expr
@@ -36,7 +36,7 @@ literal = integer | decimal | "true" | "false" | string | color
 
 - 整数は十進数字 1 個以上。Int は符号付き 32 ビット、正のリテラルは 2147483647 まで。小数は整数部・小数点・小数部が必須で計 15 桁まで。十進整数を 10 の小数桁乗で割った Float（有限の倍精度、絶対値 1e100 以下）とする。負号は単項演算。文字列は二重引用符で囲み、生の制御文字は禁止。エスケープは `\n`、`\t`、`\"`、`\\`。Color は `#` と 16 進 6 桁の RGB。Point は Float 2 個、添字 0 が x、1 が y。
 - 優先順位は強い順に添字、単項、`* /`、`+ -`、`<`、`==`、`&&`、`||`。二項は左結合、左から評価。算術・比較は同じ数値型、整数除算は 0 方向に切り捨てる。等値は同じ型、論理は Bool で短絡評価。暗黙変換なし。添字は Int。桁あふれ、非有限値、ゼロ除算、範囲外添字は停止する。
-- state の型はリテラルから決める。各シーンに別々に確保し、代入先は state のみ。let は宣言以後の同一ブロック内で有効。引数と let は不変、可視名の再宣言は禁止。関数は 1 引数の純粋な式で、引数、定数、純粋な組み込み、先に定義した関数のみを参照する。再帰と前方参照は禁止。if は Bool、repeat は 0〜1024 の十進リテラル。ブロック内でも上限を共有する。
+- state の型はリテラルか格子宣言から決める。各シーンに別々に確保し、代入先は state のみ。let は宣言以後の同一ブロック内で有効。引数と let は不変、可視名の再宣言は禁止。関数は 1 引数の純粋な式で、引数、定数、純粋な組み込み、先に定義した関数のみを参照する。再帰と前方参照は禁止。if は Bool、repeat は 0〜1024 の十進リテラル。ブロック内でも上限を共有する。
 - 例として `state n = 0;` と `on draw() { repeat 2 { n = n + 1; } }` が使える。`repeat n {}`、`let n = 0;` に続く `n = 1;` は拒否する。
 
 ## フックと組み込み
@@ -71,6 +71,34 @@ literal = integer | decimal | "true" | "false" | string | color
 | sin(Float), cos(Float)              | 純粋。ラジアンを受け取り Float を返す。絶対値 1e9 まで        |
 
 文として呼べるのは戻り値なしの組み込みだけ。画像モードの text、セルモードの clear / circle は実行時に拒否する。
+
+### 数値配列と画素
+
+`state a = grid(w,h);` はシーンが開始するときに 0 で初期化する行優先の Int 配列。w と h は整数リテラル。各辺 1〜8192、全宣言の合計 262144 要素。検査時に配列は確保しない。型 Grid は参照であり、宣言された配列と let の別名だけを使える。配列そのものの代入、整数からの変換、関数の引数・戻り値への指定はできない。組み込みによる要素の変更と、同じ寸法の配列の中身の交換ができる。
+
+`repeat 4 as i { put(a,i,i*2); }` の i はそのブロック内だけで使える読み取り専用の Int で、0 から 3 までを取る。回数 0 なら実行しない。添字は 0 から w×h−1 まで。読み書きの範囲外、ゼロ除算、結果の Int 範囲外、不正な寸法の組み合わせは実行を停止する。点描は画像外をクリップする。
+
+以下の表で g、dst、src、a、b、u、v、xs、ys、matrix、bias、pa、pb は Grid、中心 p と傾き q は成分が −8192〜8192 の整数である Point。引数はほかに指定しなければ Int。結果のない操作は文として書く。配列演算は各フックで使える。配列演算以外の純粋な数値処理は関数内でも使える。数式中の除算は 0 方向に切り捨てる。
+
+| 組み込み | 動作 |
+| --- | --- |
+| integer(x) | Int 範囲内の Float を 0 方向へ切り捨てる |
+| min(x,y)、max(x,y)、clamp(x,low,high)、mod(x,y) | 小さい値、大きい値、両端を含む制限、切り捨て除算の剰余。low ≤ high、剰余の y は 0 以外 |
+| nextSeed(seed) | 1〜2147483646 の種を 48271 倍し、2147483647 で割った余りを返す。状態に保存するのは呼出側 |
+| rgb(n)、pixel(x,y,color) | 0〜16777215 を Color に変換。pixel は draw で指定した Color の 1 点を描く |
+| get(g,i)、put(g,i,n) | i 番目の Int の取得、設定。各 1 要素 |
+| swap(a,b) | 同じ寸法の配列の内容を参照交換。要素のコピーは 0 |
+| ramp(dst,dx,dy,k,d) | 各座標 (x,y) に (k + dx×x + dy×y) / d を格納。出力 N 要素で N 回 |
+| distances(dst,xs,ys,n) | 正方行列に先頭 n 点の全組のユークリッド距離の二乗を設定。n は 0 以上で、各入力の長さと行数以下。残りは 0。5N 回 |
+| rowCounts(dst,matrix,low,high) | low 以上 high 未満の要素数を各行で数える。出力の長さは行数と同じ。行列の要素数 M + N 回 |
+| rowDeltas(dst,matrix,src,low,high,k,b,s) | 上と同じ区間で、行 i、列 j、値 z ごとの (src[j] − src[i]) × k / (b + s×z) の和を出力。正方行列の一辺が両配列の長さ。3M + N 回 |
+| splat(dst,p,r,k) | 距離の二乗を z とし、半径 r の内側で現在値と k×(r²−z)/r² の大きい方を格納 |
+| impulse(dst,p,q,k,r,h,d,limit) | 格子間隔 h、中心からの差が (a,b) なら z = a²+b²。半径内で (k + q.x×a + q.y×b)×(r²−z)/d を加算し ±limit に制限。d は正、limit は非負 |
+| stencil(dst,src,bias,k,d) | 同寸法の格子に (中心×k + 上下左右の合計 + bias の同一位置の値) / d を格納。外周は 0。7N 回 |
+| warp(dst,src,u,v,unit,gain) | 同寸法の入力の (x−u/unit, y−v/unit) を四辺に制限し双一次補間。整数化後に gain/256 を掛け再度整数化。u、v は同寸法で両辺が出力を割り切る格子。各区画で同じ変位を使う。unit は 1〜8192、gain は 0〜256。7N 回 |
+| palette(a,b,pa,pb,base) | draw で同寸法の a、b の全要素について Color の base の RGB 整数値と pa[a[i]]、pb[b[i]] の和を不透明な RGB として描く。5N 回に加えて N 画素 |
+
+splat と impulse の半径と間隔は 1〜8192。中心付近の走査範囲を各辺の長さと 2r+1 の小さい方で見積もり、その積の 2 倍を予約する。出力専用の dst は、同じ操作で読むほかの配列と異なること。各要素は 4 バイトとして、1 フックで計 2097152 回（8 MiB）まで。各操作の前に上限を確認し、実際に読まなかった分も予約を戻さない。10 万命令、描画量、RSS、実時間の上限も維持する。
 
 ## 診断と移行
 

@@ -1,4 +1,5 @@
 import "model.rinzu" as m;
+import "grid.rinzu" as grid;
 import "bytecode.rinzu" as bc;
 import "execute.rinzu" as exec;
 import rinzu_terminal.rzui_runtime as runtime;
@@ -11,12 +12,16 @@ fn string(text: String) -> m.Value {
 
 class Host {
     const machine: exec.Machine,
+    const fields: grid.Bank,
     const ctx: draw.Context,
     data: Option<draw.Data>,
     canvas: Option<draw.Canvas>
 
     fn dispatch(self: Host, name: String, args: List<m.Value>) throws(Error) -> m.Value {
         let a = bc.at(args, 0);
+        if a.kind == "Grid" {
+            return grid.apply(self.fields, name, args, self.canvas);
+        }
         if name == "number" {
             let value = bc.at(args, 1);
             let low = bc.at(args, 2);
@@ -38,6 +43,11 @@ class Host {
             let c = rinzu.option.require(self.canvas, "missing canvas");
             if name == "clear" {
                 c.clear(a.n);
+            }
+            else if name == "pixel" {
+                let py = bc.at(args, 1);
+                let rgb = bc.at(args, 2);
+                c.pixel(a.n, py.n, rgb.n);
             }
             else if name == "circle" {
                 let radius = bc.at(args, 1);
@@ -65,6 +75,7 @@ class Host {
     }
 
     fn invoke(self: Host, hook: String, args: List<m.Value>) throws(Error) {
+        grid.reset(self.fields);
         self.machine.invoke(
             hook,
             args,
@@ -80,6 +91,7 @@ fn open(machine: exec.Machine) throws(Error) -> runtime.Scene {
         fn (ctx: draw.Context) -> runtime.Hooks {
             let host = Host(
                 machine: machine,
+                fields: grid.create(machine),
                 ctx: ctx,
                 data: Option<draw.Data>.None(),
                 canvas: Option<draw.Canvas>.None()

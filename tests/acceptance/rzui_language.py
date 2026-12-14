@@ -6,6 +6,12 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "examples/rzui-vm"
 HEADER = "rzui 2;\n"
 
 VALID = {
+    "grid": HEADER
+    + """
+state a = grid(4, 1);
+on setup() { repeat 4 as i { put(a, i, nextSeed(i + 1)); } }
+on draw() { repeat 4 as i { pixel(i, 0, rgb(mod(get(a, i), 256))); } }
+""",
     "hello": (EXAMPLES / "hello.rzui").read_text(),
     "orbit": (EXAMPLES / "orbit.rzui").read_text(),
     "minimal": "rzui 2; on draw() {}",
@@ -38,6 +44,22 @@ on dispose() { flag = true; }
     "bounds": HEADER + "state n = 2147483647; on draw() { repeat 0 {} repeat 1024 {} }",
 }
 ERRORS = [
+    (7, HEADER + "state a=grid(^true,1); on draw(){}"),
+    (10, HEADER + "state a=grid(2,^0); on draw(){}"),
+    (10, HEADER + "state a=^grid(513,512); on draw(){}"),
+    (7, HEADER + "state a=grid(2,2); on draw(){^a=a;}"),
+    (7, HEADER + "on draw(){^put(1,1,1);}"),
+    (7, HEADER + "on draw(){let n=^get(1,0);}"),
+    (7, HEADER + "on draw(){^pixel(1,1,0);}"),
+    (8, HEADER + "on setup(){^pixel(1,1,#112233);} on draw(){}"),
+    (
+        8,
+        HEADER
+        + "state a=grid(2,2); on setup(){^palette(a,a,a,a,#000000);} on draw(){}",
+    ),
+    (6, HEADER + "on draw(){repeat 1 as i { repeat 2 as ^i {} }}"),
+    (5, HEADER + "on draw(){repeat 1 as i {} let n=^i;}"),
+    (5, HEADER + "on draw(){repeat 1 as i {^i=1;}}"),
     (1, "^"),
     (1, "^fn draw(canvas: rzui.Canvas) {}"),
     (1, "^// rzui: 1\nclass State {}"),

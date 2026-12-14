@@ -59,6 +59,34 @@ fn malformed() throws(Error) {
     reject(block, [vm.encode("state", 1), end], [v, v]);
     reject(block, [vm.encode("call", 0), end], [v, v]);
     reject(block, [vm.encode("next", 0), end], [v, v]);
+    reject(block, [vm.encode("counter", 0), end], [v, v]);
+    let field = {
+        ...vm.value("Grid"),
+        x = 4.0,
+        y = 4.0
+    };
+    reject(block, [push, end], [field, v]);
+    for specs in [
+        [{ ...field, n = 1 }],
+        [field, field],
+        [{ ...field, x = 1.5 }],
+        [
+            {
+                ...field,
+                x = 8192.0,
+                y = 33.0
+            }
+        ]
+    ] {
+        var rejected = false;
+        try {
+            vm.verify({ ...img, initial = specs });
+        }
+        catch [issue: Error, ...others] {
+            rejected = rinzu.string.find(issue.message, "RZV12", 0) != Option<Int>.None();
+        }
+        test.assertTrue(rejected, "invalid grid declaration");
+    }
     // A Bool at the join is consumed by if. An Int from the other arm
     // must be rejected even when the input flag is a literal true.
     reject(

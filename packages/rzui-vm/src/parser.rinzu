@@ -5,7 +5,21 @@ import rinzu.option;
 
 let types: List<String> = ["Int", "Float", "Bool", "String", "Color", "Point"];
 
-let reserved: List<String> = ["rzui", "state", "on", "fn", "let", "if", "else", "repeat", "true", "false"];
+let reserved: List<String> = [
+    "rzui",
+    "state",
+    "on",
+    "fn",
+    "let",
+    "if",
+    "else",
+    "repeat",
+    "as",
+    "Grid",
+    "grid",
+    "true",
+    "false"
+];
 
 let unsupported: List<String> = [
     "import",
@@ -341,7 +355,15 @@ class Parser {
                 self.pos = self.pos + 1;
                 let start = rinzu.list.length(self.ops);
                 let loop = self.emit(count, "repeat", "Unit", 0);
+                let outer = self.locals;
+                if self.accept("as") {
+                    let item = self.name();
+                    let slot = self.bind(item, "Int");
+                    let counter = self.emit(item, "counter", "Int", 0);
+                    let bindCounter = self.emit(item, "let", "Int", slot);
+                }
                 self.block(level + 1);
+                self.locals = outer;
                 let end = self.emit(t, "next", "Unit", start);
                 loop.index = rinzu.list.length(self.ops);
             }
@@ -356,7 +378,7 @@ class Parser {
                     if state.index < 0 {
                         m.fail(t, "05", "assignment requires state");
                     }
-                    if self.expression(1, 1) != state.kind {
+                    if state.kind == "Grid" || self.expression(1, 1) != state.kind {
                         m.fail(t, "07", "wrong state type");
                     }
                     let store = self.emit(t, "set", state.kind, state.index);
@@ -387,10 +409,24 @@ class Parser {
         self.ops = [];
     }
 
+    private fn dimension(self: Parser) throws(Error) -> Int {
+        let token = self.peek();
+        if token.data.kind != "Int" {
+            m.fail(token, "07", "grid dimensions must be integer literals");
+        }
+        if token.data.n < 1 || token.data.n > 8192 {
+            m.fail(token, "10", "grid dimension limit");
+        }
+        self.pos = self.pos + 1;
+        return token.data.n;
+    }
+
     fn parse(self: Parser) throws(Error) -> m.Program {
         self.need("rzui");
         self.need("2");
         self.need(";");
+        var elements = 0;
+        var grids = 0;
         while self.accept("state") {
             let name = self.name();
             let index = rinzu.list.length(self.initial);
@@ -399,19 +435,40 @@ class Parser {
             }
             self.need("=");
             let literal = self.peek();
-            if literal.kind != "literal" {
-                m.fail(literal, "04", "expected literal");
+            var data = literal.data;
+            if self.accept("grid") {
+                self.need("(");
+                let width = self.dimension();
+                self.need(",");
+                let height = self.dimension();
+                self.need(")");
+                elements = elements + width * height;
+                if elements > m.maxElements {
+                    m.fail(literal, "10", "grid element limit");
+                }
+                data = {
+                    ...m.value("Grid"),
+                    n = grids,
+                    x = Float(width),
+                    y = Float(height)
+                };
+                grids = grids + 1;
             }
-            self.initial = rinzu.list.append(self.initial, literal.data);
+            else {
+                if literal.kind != "literal" {
+                    m.fail(literal, "04", "expected literal");
+                }
+                self.pos = self.pos + 1;
+            }
+            self.initial = rinzu.list.append(self.initial, data);
             self.states = rinzu.list.append(
                 self.states,
                 {
                     name = name.text,
-                    kind = literal.data.kind,
+                    kind = data.kind,
                     index = index
                 }
             );
-            self.pos = self.pos + 1;
             self.need(";");
         }
         while self.accept("fn") {
