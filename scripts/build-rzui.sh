@@ -34,7 +34,7 @@ cp -R "$scene/rinzu.toml" "$scene/src" "$scene/clock" "$package/"
 # graph. Only the native clock needs a separate SDK. Keep the same sources
 # and wire format as the manager, including full Unicode text handling.
 cp "$root/packages/rzui-drawing/src/"*.rinzu "$package/src/"
-for module in scene protocol; do
+for module in scene protocol channel; do
 	sed 's/^import rinzu_terminal\.rzui_drawing as draw;$/import "drawing.rinzu" as draw;/' \
 		"$root/packages/rzui-runtime/src/$module.rinzu" >"$package/src/$module.rinzu"
 done

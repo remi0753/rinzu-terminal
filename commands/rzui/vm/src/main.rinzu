@@ -1,3 +1,5 @@
+import rinzu_terminal.rzui_clock as clock;
+import rinzu_terminal.rzui_runtime as runtime;
 import rinzu_terminal.rzui_vm as vm;
 import rinzu.io;
 import rinzu.process;
@@ -46,7 +48,13 @@ async fn main() nothrow {
         let input = await source(path);
         let program = vm.compile(input);
         if mode == "run" {
-            throw error(1, "drawing worker unavailable");
+            let model = vm.open(vm.Machine.create(program));
+            try {
+                await runtime.play(model, clock.timestamp);
+            }
+            finally {
+                model.close();
+            }
         }
     }
     catch [problem: Error, ...rest] {

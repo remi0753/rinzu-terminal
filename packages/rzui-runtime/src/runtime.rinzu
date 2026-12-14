@@ -1,3 +1,4 @@
+import "channel.rinzu" as channel;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.string;
@@ -172,3 +173,10 @@ export wire.reply;
 export Received;
 export wire.maxBytes;
 export wire.Reader;
+
+async fn play(model: scene.Scene, timestamp: fn () -> Int) throws(Error) {
+    let output = await channel.ready();
+    await channel.play(model, output, timestamp);
+}
+
+export play;

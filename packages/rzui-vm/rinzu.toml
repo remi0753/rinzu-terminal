@@ -6,3 +6,4 @@ entry = "src/vm.rinzu"
 
 [dependencies]
 "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }
+"rinzu_terminal.rzui_runtime" = { path = "../rzui-runtime" }

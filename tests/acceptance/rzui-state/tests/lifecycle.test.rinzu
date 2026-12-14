@@ -1,3 +1,5 @@
+import rinzu_terminal.rzui_vm as vm;
+import rinzu.string;
 import rinzu_terminal.rzui as manager;
 import rinzu_terminal.rzui_runtime as runtime;
 import rinzu_terminal.rzui_drawing as draw;
@@ -74,50 +76,49 @@ fn speed(value: Float) -> draw.Data {
     return ctx.defaults();
 }
 
+fn render(first: runtime.Scene, queue: manager.Permits, time: Int, generation: Int, events: List<runtime.Input>) {
+    let view: draw.Viewport = {
+        generation = generation,
+        columns = 80,
+        rows = 24
+    };
+    let request = queue.issue(view, 1, false, 1048576, time, events);
+    let reply = first.render(request);
+    queue.validate(reply, request.permit);
+    let expected: List<draw.Target> = [
+        {
+            id = "speed",
+            x = 1,
+            y = 1,
+            width = 4,
+            height = 1
+        }
+    ];
+    rinzu.testing.assertTrue(reply.frame.targets == expected, "target bounds and ID");
+    queue.submit(reply.ticket, reply.fps);
+    let resolved = queue.resolve(reply.ticket);
+}
+
 fn lifecycle() throws(Error) {
     let a = Recorder.create();
     let b = Recorder.create();
     let first = a.open();
     let second = b.open();
     let queue = manager.Permits.create();
-    let tick = fn (time: Int, generation: Int, events: List<runtime.Input>) {
-        let view: draw.Viewport = {
-            generation = generation,
-            columns = 80,
-            rows = 24
-        };
-        let request = queue.issue(view, 1, false, 1048576, time, events);
-        let reply = first.render(request);
-        queue.validate(reply, request.permit);
-        let expected: List<draw.Target> = [
-            {
-                id = "speed",
-                x = 1,
-                y = 1,
-                width = 4,
-                height = 1
-            }
-        ];
-        rinzu.testing.assertTrue(reply.frame.targets == expected, "target bounds and ID");
-        queue.submit(reply.ticket, reply.fps);
-        let resolved = queue.resolve(reply.ticket);
-    };
-    tick(100, 1, []);
+    render(first, queue, 100, 1, []);
     rinzu.testing.assertTrue(a.log == "SDR1UF" && a.last == 0.0 && a.speed == 1.0, "startup");
-    tick(16767, 1, [input(6), input(8), input(10)]);
+    render(first, queue, 16767, 1, [input(6), input(8), input(10)]);
     let phase = a.phase;
     rinzu.testing.assertTrue(phase == 0.016667 && a.log == "SDR1UFK49P8P10UF", "key and drag");
-    // The v1 pipe has no data message. Deliver updates to the same callback
-    // at the boundary between two permits.
-    a.data(speed(0.0));
-    tick(33434, 1, []);
+    first.data(speed(0.0));
+    render(first, queue, 33434, 1, []);
     rinzu.testing.assertTrue(a.phase == phase && a.last > 0.0, "pause");
     let cancelled = queue.invalidate();
     rinzu.testing.assertTrue(queue.delay(900000, false) == -1, "hidden");
-    a.data(speed(1.0));
-    tick(1000000, 2, []);
+    first.data(speed(1.0));
+    render(first, queue, 1000000, 2, []);
     rinzu.testing.assertTrue(a.last == 0.0 && a.phase == phase, "resume without advance");
-    tick(1016667, 2, []);
+    render(first, queue, 1016667, 2, []);
     rinzu.testing.assertTrue(a.phase == phase * 2.0, "resume speed");
     first.close();
     first.close();
@@ -127,6 +128,78 @@ fn lifecycle() throws(Error) {
     rinzu.testing.assertTrue(b.log == "SDX", "second close");
 }
 
+fn vmLifecycle() throws(Error) {
+    let image = vm.compile(
+        rinzu.string.encodeUtf8(
+            r#"rzui 2;
+state phase = 0.0;
+state speed = 0.0;
+state last = 0.0;
+state trail = 0;
+state closed = 0;
+on setup() { number("speed",1.0,0.0,4.0); fps(60); }
+on data() { speed = value("speed"); }
+on resize(w,h,g) { trail = trail * 10 + g; }
+on key(k,m,s) { if k == 49 { trail = trail * 10 + 3; } }
+on pointer(kind,x,y,inside,id) {
+    if kind == down && id == "speed" { trail = trail * 10 + 4; }
+    if kind == move { trail = trail * 10 + 5; }
+    if kind == cancel { trail = trail * 10 + 6; }
+}
+on update(dt) { last = dt; phase = phase + dt * speed; }
+on draw() { target("speed",1,1,4,1); }
+on dispose() { closed = closed + 1; }
+"#
+        )
+    );
+    let a = vm.Machine.create(image);
+    let b = vm.Machine.create(image);
+    let first = vm.open(a);
+    let second = vm.open(b);
+    let queue = manager.Permits.create();
+    render(first, queue, 100, 1, []);
+    rinzu.testing.assertTrue(a.count() == 5 && a.state(2) == vm.real(0.0), "initial hooks");
+    render(first, queue, 16767, 1, [input(6), input(8), input(10)]);
+    rinzu.testing.assertTrue(a.state(3) == vm.integer(1345), "key and drag");
+    first.data(speed(0.0));
+    render(first, queue, 33434, 1, []);
+    rinzu.testing.assertTrue(a.state(0) == vm.real(0.016667), "paused");
+    let cancelled = queue.invalidate();
+    rinzu.testing.assertTrue(queue.delay(900000, false) == -1, "hidden");
+    first.data(speed(1.0));
+    render(first, queue, 1000000, 2, []);
+    rinzu.testing.assertTrue(a.state(3) == vm.integer(134562) && a.state(2) == vm.real(0.0), "cancel, resize, zero dt");
+    render(first, queue, 1016667, 2, []);
+    first.close();
+    first.close();
+    rinzu.testing.assertTrue(
+        a.state(0) == vm.real(0.033334) && a.state(4) == vm.integer(1) && a.count() == 21,
+        "resume and close once"
+    );
+    rinzu.testing.assertTrue(b.count() == 2 && b.state(0) == vm.real(0.0), "other scene unchanged");
+    second.close();
+    let still = vm.Machine.create(
+        vm.compile(
+            rinzu.string.encodeUtf8(
+                r#"rzui 2;
+state time = 0.0;
+on setup() { fps(0); }
+on update(dt) { time = time + dt; }
+on draw() { target("speed",1,1,4,1); }
+"#
+            )
+        )
+    );
+    let paused = vm.open(still);
+    let idle = manager.Permits.create();
+    render(paused, idle, 100, 1, []);
+    rinzu.testing.assertTrue(idle.delay(900000, false) == -1 && still.count() == 3, "idle at fps zero");
+    render(paused, idle, 900000, 1, []);
+    rinzu.testing.assertTrue(still.state(0) == vm.real(0.0) && still.count() == 5, "repaint without advance");
+    paused.close();
+}
+
 fn main() {
+    rinzu.testing.runCase("VM scene lifecycle and input order", vmLifecycle);
     rinzu.testing.runCase("VM1 scene lifecycle and input order", lifecycle);
 }

@@ -6,3 +6,4 @@ language = "0.5"
 "rinzu_terminal.rzui" = { path = "../../../packages/rzui" }
 "rinzu_terminal.rzui_runtime" = { path = "../../../packages/rzui-runtime" }
 "rinzu_terminal.rzui_drawing" = { path = "../../../packages/rzui-drawing" }
+"rinzu_terminal.rzui_vm" = { path = "../../../packages/rzui-vm" }

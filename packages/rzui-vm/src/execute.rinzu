@@ -149,6 +149,10 @@ class Machine {
         return Machine(image: image, states: image.initial, fuel: 0, failed: false, calls: 0);
     }
 
+    fn stopped(self: Machine) -> Bool {
+        return self.failed;
+    }
+
     fn count(self: Machine) -> Int {
         return self.calls;
     }

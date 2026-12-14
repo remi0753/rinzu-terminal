@@ -96,6 +96,21 @@ class Scene {
         );
     }
 
+    // Only accept a complete update against the parameters declared by setup.
+    fn data(self: Scene, values: draw.Data) throws(Error) {
+        let declared = self.ctx.defaults();
+        if self.closed || rinzu.list.length(declared.parameters) != rinzu.list.length(values.parameters) {
+            throw error(1, "invalid scene data");
+        }
+        for item in declared.parameters {
+            let value = values.number(item.name);
+            if !(value >= item.minimum && value <= item.maximum) {
+                throw error(1, "out of range scene data");
+            }
+        }
+        self.actions.data(values);
+    }
+
     private fn input(self: Scene, event: Input, screen: draw.Viewport) throws(Error) {
         if event.kind == 6 {
             let value = draw.Key.create(event.key, event.modifiers, event.text, event.source, self.keyboard);

@@ -3,6 +3,7 @@ import "bytecode.rinzu" as bc;
 import "verify.rinzu" as validator;
 import "execute.rinzu" as executor;
 import "model.rinzu" as model;
+import "scene.rinzu" as scene;
 
 export parser.check;
 export parser.Program;
@@ -29,3 +30,10 @@ export model.value;
 export model.integer;
 export model.real;
 export model.boolean;
+export scene.open;
+export scene.Scene;
+export scene.Hooks;
+export scene.Permit;
+export scene.Input;
+export scene.Request;
+export scene.Reply;
