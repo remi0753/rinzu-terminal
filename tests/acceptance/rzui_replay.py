@@ -1,6 +1,8 @@
 """Replay the cell-scenes reference inputs through a restricted RZUI worker."""
 
+from contextlib import nullcontext
 from hashlib import sha256
+import tempfile
 import struct
 import subprocess
 
@@ -48,7 +50,7 @@ def edge_events(step):
     return []
 
 
-def replay(test, name, scene, profile, source, *, diagnostics=subprocess.PIPE):
+def invocation(scene, profile, source, vm):
     path = scene.resolve()
     root = f"{path}.resources"
     entry = source.resolve()
@@ -61,22 +63,44 @@ def replay(test, name, scene, profile, source, *, diagnostics=subprocess.PIPE):
         "-f",
         profile,
         path,
-        "__script-host",
-        "run",
-        root,
-        entry,
     ]
-    env = {
-        "RINZU_EVIDENCE_OUTPUT": "/dev/null",
-        "RINZU_TOOLCHAIN_ROOT": f"{root}/stdlib",
-    }
-    with subprocess.Popen(
-        args,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=diagnostics,
-        env=env,
-    ) as worker:
+    env = {"RINZU_EVIDENCE_OUTPUT": "/dev/null"}
+    if vm:
+        args += ["run", entry]
+        args = [
+            "/bin/sh",
+            "-c",
+            'ulimit -f 128 && ulimit -t 120 && exec "$@"',
+            "rzui-vm",
+            *args,
+        ]
+    else:
+        args += ["__script-host", "run", root, entry]
+        env["RINZU_TOOLCHAIN_ROOT"] = f"{root}/stdlib"
+    return args, env
+
+
+def replay(
+    test, name, scene, profile, source, *, diagnostics=None, vm=False, expected=None
+):
+    args, env = invocation(scene, profile, source, vm)
+    frames = []
+    # The diagnostic stream must not block a long replay while the parent
+    # reads full RGBA frames from the other pipe.
+    with (
+        (
+            tempfile.TemporaryFile()
+            if diagnostics is None
+            else nullcontext(diagnostics)
+        ) as log,
+        subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log,
+            env=env,
+        ) as worker,
+    ):
         ticket = 0
         generation = 1
         digest = sha256()
@@ -98,7 +122,23 @@ def replay(test, name, scene, profile, source, *, diagnostics=subprocess.PIPE):
             test.assertEqual(body[:16], words(ticket, generation, 1, rate))
             test.assertEqual(body[24:52], words(0, 0, 0, 1, 180, 180, 129600))
             worker.stdin.write(words(12, 2, ticket, 1))
-            return body[52:]
+            pixels = body[52:]
+            if expected is not None:
+                test.assertLess(len(frames), len(expected))
+                baseline = expected[len(frames)]
+                if baseline != pixels:
+                    offset = next(
+                        i
+                        for i, (a, b) in enumerate(zip(baseline, pixels, strict=True))
+                        if a != b
+                    )
+                    y, x = divmod(offset // 4, 180)
+                    channel = "RGBA"[offset % 4]
+                    test.fail(
+                        f"{name} frame={ticket} generation={generation} pixel=({x},{y}) channel={channel} expected={baseline[offset]} actual={pixels[offset]} elapsed={elapsed} events={inputs!r}"
+                    )
+            frames.append(pixels)
+            return pixels
 
         try:
             test.assertEqual(read_exact(worker.stdout.fileno(), 8), words(4, 0))
@@ -117,7 +157,15 @@ def replay(test, name, scene, profile, source, *, diagnostics=subprocess.PIPE):
             output, err = worker.communicate(words(4, 0), timeout=3)
             test.assertEqual((worker.returncode, output), (0, b""), err)
             test.assertEqual(digest.hexdigest(), REFERENCE[name])
-            print(name, digest.hexdigest(), flush=True)
+            if expected is not None:
+                test.assertEqual(len(frames), len(expected))
+            print(name, "vm" if vm else "jit", ticket, digest.hexdigest(), flush=True)
+            return frames
+        except Exception:
+            if diagnostics is None:
+                log.seek(0)
+                print(log.read()[-1200:].decode(errors="replace"), flush=True)
+            raise
         finally:
             if worker.poll() is None:
                 worker.kill()

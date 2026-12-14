@@ -372,6 +372,7 @@ class Packaged(ScriptInput, unittest.TestCase):
 
     def test_simulations(self):
         self.env["RINZU_RZUI_DEVELOPMENT"] = "1"
+        vm = os.environ.get("RZUI_VM")
         for name in ("flock", "fluid"):
             path = ASSETS / f"rzui/{name}.rzui"
             started = time.monotonic()
@@ -408,13 +409,29 @@ class Packaged(ScriptInput, unittest.TestCase):
             self.assertFalse(list(self.broker.glob("drawing-*/scene")))
             cases = ("fluid", "fluid-edges") if name == "fluid" else ("flock",)
             for case in cases:
-                replay(
-                    self,
-                    case,
-                    self.cli.parent / "rinzu-script",
-                    ASSETS / "cell-ui/drawing.sb",
-                    source,
-                )
+                reference = None
+                for trial in range(2):
+                    with self.subTest(case=case, trial=trial + 1):
+                        frames = replay(
+                            self,
+                            case,
+                            self.cli.parent / "rinzu-script",
+                            ASSETS / "cell-ui/drawing.sb",
+                            source,
+                            expected=reference,
+                        )
+                        if reference is None:
+                            reference = frames
+                        if vm and name == "flock":
+                            replay(
+                                self,
+                                case,
+                                Path(vm),
+                                ROOT / "commands/rzui/compat/vm.sb",
+                                ROOT / f"examples/rzui-vm/{name}.rzui",
+                                vm=True,
+                                expected=reference,
+                            )
 
     def test_cache_inputs(self):
         # Stage isolated, synthetic resources, with concurrent publishers.

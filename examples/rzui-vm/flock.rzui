@@ -1,0 +1,152 @@
+rzui 2;
+
+// Positions and velocities use 64 units per pixel.
+state xs = grid(64, 1);
+state ys = grid(64, 1);
+state us = grid(64, 1);
+state vs = grid(64, 1);
+state colors = grid(64, 1);
+state d2 = grid(64, 64);
+state nearby = grid(64, 1);
+state offsetX = grid(64, 1);
+state offsetY = grid(64, 1);
+state alignX = grid(64, 1);
+state alignY = grid(64, 1);
+state repelX = grid(64, 1);
+state repelY = grid(64, 1);
+state count = 32;
+state speed = 2;
+state seed = 1729;
+state goalX = 90;
+state goalY = 90;
+state paused = false;
+state dragging = false;
+state remainder = 0.0;
+
+fn magnitude(n: Int) -> Int = max(n, -n);
+
+on setup() {
+    image(180, 180);
+    fps(60);
+    repeat 64 as i {
+        seed = nextSeed(seed);
+        put(xs, i, (12 + mod(seed, 156)) * 64);
+        put(ys, i, (12 + mod(seed / 156, 156)) * 64);
+        seed = nextSeed(seed);
+        put(us, i, mod(seed, 161) - 80);
+        put(vs, i, mod(seed / 161, 161) - 80);
+        put(colors, i, 6281935);
+        if mod(i, 3) == 0 { put(colors, i, 16756324); }
+        if mod(i, 5) == 0 { put(colors, i, 16742507); }
+    }
+}
+
+on resize(cols, rows, generation) {
+    dragging = false;
+    remainder = 0.0;
+}
+
+on key(code, modifiers, chars) {
+    if code == 49 {
+        paused = !paused;
+        remainder = 0.0;
+        if paused { fps(0); } else { fps(60); }
+    }
+    if code == 125 { count = max(8, count - 8); }
+    if code == 126 { count = min(64, count + 8); }
+    if code == 123 { speed = max(1, speed - 1); }
+    if code == 124 { speed = min(4, speed + 1); }
+}
+
+on pointer(kind, x, y, inside, id) {
+    if kind == cancel || kind == up {
+        dragging = false;
+    } else {
+        if inside && (kind == down || dragging) {
+            dragging = true;
+            goalX = integer(x);
+            goalY = integer(y);
+        }
+    }
+}
+
+on update(dt) {
+    if !paused {
+        if 0.05 < dt { remainder = remainder + 3.0; }
+        else { remainder = remainder + dt * 60.0; }
+        repeat 3 {
+            if !(remainder < 1.0) {
+                remainder = remainder - 1.0;
+                // Finish reading the old school before moving any point.
+                distances(d2, xs, ys, count);
+                rowCounts(nearby, d2, 1, 2560000);
+                rowDeltas(offsetX, d2, xs, 1, 2560000, 1, 64, 0);
+                rowDeltas(offsetY, d2, ys, 1, 2560000, 1, 64, 0);
+                rowDeltas(alignX, d2, us, 1, 2560000, 1, 6, 0);
+                rowDeltas(alignY, d2, vs, 1, 2560000, 1, 6, 0);
+                rowDeltas(repelX, d2, xs, 1, 409600, -32000, 32000, 1);
+                rowDeltas(repelY, d2, ys, 1, 409600, -32000, 32000, 1);
+                repeat 64 as i {
+                    if i < count {
+                        let x = get(xs, i);
+                        let y = get(ys, i);
+                        let dx = goalX * 64 - x;
+                        let dy = goalY * 64 - y;
+                        let n = get(nearby, i) + 1;
+                        let tx = (dx * 3 - dy) / 800 + (get(offsetX, i) + get(alignX, i)) / n + get(repelX, i) / 4;
+                        let ty = (dy * 3 + dx) / 800 + (get(offsetY, i) + get(alignY, i)) / n + get(repelY, i) / 4;
+                        let u = get(us, i) + clamp(tx, -12, 12);
+                        let v = get(vs, i) + clamp(ty, -12, 12);
+                        let scale = max(100, max(magnitude(u), magnitude(v)));
+                        let du = u * 100 / scale;
+                        let dv = v * 100 / scale;
+                        let nx = x + du * speed / 2;
+                        let ny = y + dv * speed / 2;
+                        let cx = clamp(nx, 128, 11328);
+                        let cy = clamp(ny, 128, 11328);
+                        put(xs, i, cx);
+                        put(ys, i, cy);
+                        if nx == cx { put(us, i, du); } else { put(us, i, -du); }
+                        if ny == cy { put(vs, i, dv); } else { put(vs, i, -dv); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+on draw() {
+    clear(#071c2a);
+    repeat 2 as edge {
+        let offset = edge * 2 - 1;
+        repeat 5 as k {
+            pixel(goalX + k - 2, goalY + offset * 5, #376276);
+            pixel(goalX + offset * 5, goalY + k - 2, #376276);
+        }
+        pixel(goalX - 4, goalY + offset * 4, #376276);
+        pixel(goalX + 4, goalY + offset * 4, #376276);
+    }
+    repeat 64 as i {
+        if i < count {
+            let x = get(xs, i) / 64;
+            let y = get(ys, i) / 64;
+            let u = get(us, i);
+            let v = get(vs, i);
+            let color = rgb(get(colors, i));
+            let tailX = x - u * 5 / 100;
+            let tailY = y - v * 5 / 100;
+            repeat 2 as side {
+                let sign = side * 2 - 1;
+                pixel(tailX + sign * v / 64, tailY - sign * u / 64, color);
+                pixel(x + sign, y, color);
+                pixel(x, y + sign, color);
+            }
+            repeat 5 as step {
+                pixel(x - u * step / 100, y - v * step / 100, color);
+            }
+            pixel(x, y, #fff1c2);
+        }
+    }
+    repeat 64 as i { if i < count { pixel(4 + i, 176, #5fdacf); } }
+    repeat 32 as i { if i < speed * 8 { pixel(175 - i, 176, #ffae64); } }
+}
