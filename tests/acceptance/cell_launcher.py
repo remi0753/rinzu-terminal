@@ -27,6 +27,21 @@ if sys.argv[1] in ("--example", "--rzui"):
         os.environ["RINZU_EVIDENCE_OUTPUT"] = "/dev/null"
     if script:
         os.environ["RINZU_RZUI_TRACE"] = str(directory / "build")
+        if bench and sys.argv[4:5] == ["--compare"]:
+            from rzui_trials import prepare
+
+            root, engine, sample, condition, number = sys.argv[5:]
+            sys.argv[4:] = [
+                prepare(
+                    directory,
+                    Path(sys.argv[2]),
+                    Path(root),
+                    engine,
+                    sample,
+                    condition,
+                    number,
+                )
+            ]
         if bench and sys.argv[-2] == "--startup":
             mode = sys.argv[-1]
             path = directory.parent / f"{mode}.rzui"

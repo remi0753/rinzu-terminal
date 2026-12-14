@@ -63,15 +63,15 @@ def script_log(shown, ids=(1, 2), start=100000000, end=400000000):
         "script-flock",
         "CELL-EXAMPLE rzui exec_to_first_ms=10",
         f"RZUI-WINDOW {start} {end} 0",
-        f"RZUI-DISPLAY {sum(t>0 for _,t in shown)} {len(shown)} {sum(t==0 for _,t in shown)} {sum(t<0 for _,t in shown)} 60 180 180",
+        f"RZUI-DISPLAY {sum(t > 0 for _, t in shown)} {len(shown)} {sum(t == 0 for _, t in shown)} {sum(t < 0 for _, t in shown)} 60 180 180",
     ]
     lines.extend(f"RZUI-SHOWN {i} {t}" for i, t in shown)
     lines.append("RZUI-FRAMES")
     for frame in ids:
         when = 200000000 + frame * 16666667
         lines += [
-            f"F {frame} {frame} 1 {when} {when+1} {when+2} 129648",
-            f"A {frame} {when+3} true",
+            f"F {frame} {frame} 1 {when} {when + 1} {when + 2} 129648",
+            f"A {frame} {when + 3} true",
         ]
     return "\n".join(lines + ["RZUI-END"])
 
@@ -128,7 +128,7 @@ class ScriptTrace(unittest.TestCase):
         for frame, when, _, _, sent, _, ack in data["client"]["timings"]:
             lines.extend(
                 [
-                    f"F {frame} {frame} 1 {when} {when+1} {sent} 129656",
+                    f"F {frame} {frame} 1 {when} {when + 1} {sent} 129656",
                     f"A {frame} {ack} true",
                 ]
             )
@@ -217,12 +217,14 @@ class TargetCLI(unittest.TestCase):
     @staticmethod
     def script(count, trial, planned=0, actual=0):
         trace, _ = ScriptTrace().fixed_trace(count, 31_000_000_000)
-        trace = trace.replace("RZUI-WINDOW 345000000", f"RZUI-WINDOW {345000000+trial}")
+        trace = trace.replace(
+            "RZUI-WINDOW 345000000", f"RZUI-WINDOW {345000000 + trial}"
+        )
         records = [f"RZUI-INPUTS {planned}"]
         for i in range(actual):
             frame = 19 + i * 120
             t = 200000000 + frame * 16666667
-            records += [f"RZUI-KEY {t-5} {t-4}", f"RZUI-PRESS {t-3}"]
+            records += [f"RZUI-KEY {t - 5} {t - 4}", f"RZUI-PRESS {t - 3}"]
             trace = trace.replace(f"129656\nA {frame} ", f"129681\nA {frame} ")
         return (
             "RZUI-SCENE "
@@ -303,6 +305,83 @@ class TargetCLI(unittest.TestCase):
 
 
 class StartupTrace(unittest.TestCase):
+    def test_two_engine_comparison(self):
+        from rzui_trials import sample_bytes, sha
+        from analyze_rzui_startup import compare
+
+        def log(engine, i):
+            key = f"{engine}-{i}"
+            info = dict(
+                engine=engine,
+                trial=i,
+                sample="hello",
+                condition="checked",
+                bundled="cli" + key,
+                app="app" + key,
+                home="home" + key,
+            )
+            record = dict(
+                info,
+                cli=info["bundled"],
+                path="file" + key,
+                install="direct",
+                source=sha(sample_bytes(engine, "hello", "checked")),
+            )
+            shown = 1000 * i + (100 if engine == "vm" else 0)
+            return f"""RZUI-PLAN {json.dumps(info)}
+RZUI-SESSION 1 6 8
+RZUI-SCENE checked
+CELL-FIRST 10 {shown}
+RZUI-IDENTITY {json.dumps(record)}
+RZUI-DISPLAY 1 {shown}
+RZUI-TIMING start 55
+input 60
+prepared 70
+built 80
+compiler {engine}
+exec 50
+RZUI-CHECK 20
+RZUI-STARTUP B 82
+F 1 1 1 85 90 95 301
+"""
+
+        logs = [log(engine, i) for i in (1, 2, 3) for engine in ("jit", "vm")]
+
+        def collect(values, n=3):
+            return compare(values, samples=["hello"], conditions=["checked"], trials=n)
+
+        result = collect(logs)
+        self.assertEqual(len(result["vm", "hello", "checked"]), 3)
+        later = (
+            logs[0].replace("RZUI-DISPLAY 1", "RZUI-DISPLAY 2")
+            + "F 2 2 1 96 97 98 301\n"
+        )
+        row = collect([later, *logs[1:]])["jit", "hello", "checked"][0]
+        self.assertEqual((row["frame"], row["superseded"]), (2, 1))
+        self.assertEqual(row["ms"]["submit-shown"], (1000 - 98) / 1e6)
+        for bad in (logs[:-1], logs + [logs[0]], [logs[0], *logs[:-1]]):
+            with self.assertRaises(ValueError):
+                collect(bad)
+        with self.assertRaises(ValueError):
+            collect(logs[:4], 2)
+        for old, new in [
+            ("compiler jit", "compiler vm"),
+            ("input 60", ""),
+            ("input 60", "input 75"),
+            ("built 80", "built 80\\nbuilt 80"),
+            ("RZUI-DISPLAY 1", "RZUI-DISPLAY 2"),
+            ("RZUI-DISPLAY 1 1000", "RZUI-DISPLAY 1 900"),
+            ("direct", "cache"),
+            ('"source": "', '"source": "broken'),
+            ("exec 50", "exec 70"),
+            ("clijit-1", "clijit-2"),
+            ("homejit-1", "homejit-2"),
+            ('"trial": 1', '"trial": 2'),
+            ("F 1 1", "F 2 1"),
+        ]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                collect([logs[0].replace(old, new), *logs[1:]])
+
     def test_first_session_check_and_repeated_exec(self):
         record = """RZUI-SCENE checked
 CELL-FIRST 10 100

@@ -117,3 +117,38 @@ export RINZU_RZUI_TEST_ROOT="$PWD"
 | 監視         | 読込、検査・起動はそれぞれ 5 秒、描画要求 2 秒、取消から回収 250 ms。管理側が観測した子の RSS が 256 MiB を超えた場合にも停止する |
 
 `check` は入力を静的に検査し、隔離された子で命令の検証までを行う。実行時の上限超過で作りかけの画面を公開しない。OS の RSS は標本値であり、検査間隔内の瞬間的な最大値を保証するものではない。
+
+## 直接配置版との比較
+
+A は Terminal `be04c10`、B はこの比較試験を含む版。両方で Rinzu `ca4e2ee7` のリリースビルド、同じロック済み SDK を使う。各版を別の作業コピーに展開し、ビルド出力、`RINZU_CACHE_DIR` と一時領域を分ける。[配布準備](../../docs/rzui-plan.md#5a-移行前の配布確認) に従い、各コピーで `rinzu modules sync` まで済ませる。配布先は新規パスを使う。
+
+```sh
+# A のルート
+mkdir -p build
+scripts/bundle-app.sh "$PWD/build/Rinzu Terminal.app"
+export RZUI_APP_JIT="$PWD/build/Rinzu Terminal.app"
+
+# B のルート
+mkdir -p build
+RINZU_RZUI_BUILD_ENGINE=vm scripts/bundle-app.sh "$PWD/build/Rinzu Terminal.app"
+export RZUI_APP_VM="$PWD/build/Rinzu Terminal.app"
+for app in "$RZUI_APP_JIT" "$RZUI_APP_VM"; do
+  rinzu bundle-verify "$app"
+  (cd "$app/Contents/Resources/app/assets/cell-ui/rzui-tools" && shasum -a 256 -c ../rzui.sha256)
+done
+python3 tests/acceptance/test_cell_metrics.py -v
+python3 tests/acceptance/test_rzui_pair.py -v
+```
+
+各アプリ内の `Contents/Resources/app/assets/cell-ui/rzui.sha256` が実行環境の全ファイルとハッシュの一覧。A は rzui、rinzu-script、rinzu-declarations、B は rzui と rzui-vm を持つ。両版とも互換機能の toolchain.tar.gz は比較用に残す。B の子にこの資材を読む権限はない。
+
+実画面が利用できるときに B のルートで同じ表示試験を実行する。試行中は並行ビルドを止める。次のコマンドは比較に使う実行ファイルを 1 回だけ作る。`RINZU_RZUI_DISPLAY_RUNNER` を省略すると、各セッションで `rinzu test tests/acceptance/cell-ui-fps.test.rinzu --timeout-ms 600000` を使用する。
+
+```sh
+scripts/build-rzui-display.sh
+export RINZU_RZUI_DISPLAY_RUNNER="$PWD/build/rzui-display"
+python3 tests/acceptance/compare_rzui.py --a "$RZUI_APP_JIT" --b "$RZUI_APP_VM" --logs build/paired --trials 3
+python3 tests/acceptance/analyze_rzui_startup.py --compare build/paired/*.log
+```
+
+`--samples hello orbit --conditions initial shared same reopen checked` が既定。initial は同じペインでの再実行と編集後も測る。shared は専用の一時ディレクトリ内で、アプリの親だけにグループ書込権限を付ける。same はアプリのみ、reopen はアプリと HOME を維持する。reopen の準備セッションは .setup に分離する。checked は空の HOME で先に同一入力を検査する。各条件の両版を続けて実行して順を交替し、各試行に別の番号を付ける。動作確認だけなら `--trials 1` で起動できる。3 試行未満の結果は比較の集計に使えない。記録を転記したらログ、複製、バイナリ、キャッシュを含む作業用コピーを削除する。

@@ -866,7 +866,16 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
         var command = f"{script} --shell=/bin/zsh --frames {frames} {panel}";
         if example == "rzui" {
             let label = rinzu.stdio.writeLine(f"RZUI-SCENE {workload}");
-            if workload == "bundled" {
+            if rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "") == "compare" {
+                let resource = shellPath(support.resourceRoot());
+                let engine = shellPath(rinzu.process.setting("RINZU_RZUI_ENGINE", ""));
+                let sceneName = shellPath(rinzu.process.setting("RINZU_RZUI_SAMPLE", ""));
+                let number = shellPath(rinzu.process.setting("RINZU_RZUI_TRIAL", ""));
+                let caseName = shellPath(workload);
+                command =
+                    f"--rzui \"$RINZU_RZUI_TOOL\" run --compare {resource} {engine} {sceneName} {caseName} {number}";
+            }
+            else if workload == "bundled" {
                 let helloPath = shellPath(f"{support.resourceRoot()}/assets/rzui/hello.rzui");
                 command = f"--rzui \"$RINZU_RZUI_TOOL\" run {helloPath}";
             }
@@ -972,7 +981,24 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
             let stamp = field(rinzu.json.parse(launch), "exec");
             expect(requested <= stamp && stamp <= first, "invalid prebuilt launch time");
             if tracing {
-                for mark in recorder.stop() {
+                let observations = recorder.stop();
+                if rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "") == "compare" {
+                    let identity = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/identity"));
+                    let labelLine = rinzu.stdio.writeLine(f"RZUI-IDENTITY {identity}");
+                    var matched = 0;
+                    var observationIndex = 0;
+                    while observationIndex < initial.drawables && observationIndex < drawableLimit {
+                        let displayed = fixture.cellDrawable(observationIndex);
+                        if displayed.shown == first {
+                            let id = drawnId(observations, displayed);
+                            let traced = rinzu.stdio.writeLine(f"RZUI-DISPLAY {id} {first}");
+                            matched = matched + 1;
+                        }
+                        observationIndex = observationIndex + 1;
+                    }
+                    expect(matched == 1, "missing or ambiguous first displayed frame");
+                }
+                for mark in observations {
                     if mark.frame == 1 {
                         let milestone = Float(mark.time - stamp) / 1000000.0;
                         let entry = rinzu.stdio.writeLine(f"CELL-LAUNCH {mark.phase} {milestone}");
@@ -1325,6 +1351,22 @@ async fn trialsOf(
                     else if startup == "edited" {
                         workloads = ["edited", "bundled", "identical-script", "checked"];
                     }
+                    else if startup == "compare" {
+                        let condition = rinzu.process.setting("RINZU_RZUI_CONDITION", "initial");
+                        if condition == "initial" {
+                            workloads = ["initial", "again", "modified"];
+                        }
+                        else {
+                            expect(
+                                condition == "checked"
+                                    || condition == "same"
+                                    || condition == "shared"
+                                    || condition == "reopen",
+                                "unexpected RZUI condition"
+                            );
+                            workloads = [condition];
+                        }
+                    }
                 }
             }
             if fieldMode == "compare" {
@@ -1401,7 +1443,12 @@ async fn displayFps() throws(Error) {
         let startupMode = rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "");
         if startupMode != "" {
             expect(
-                (startupMode == "startup" || startupMode == "reverse" || startupMode == "edited")
+                (
+                    startupMode == "startup"
+                        || startupMode == "reverse"
+                        || startupMode == "edited"
+                        || startupMode == "compare"
+                )
                     && rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "") == "rzui"
                     && fixed == ""
                     && tracing,

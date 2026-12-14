@@ -23,6 +23,9 @@ def launches(text):
     for index, section in enumerate(records):
         name, *lines = section.splitlines()
         marks = {}
+        target = 1
+        if "RZUI-DISPLAY " in section:
+            target = int(unique(section, "RZUI-DISPLAY ").split()[0])
         for line in lines:
             fields = (
                 line.removeprefix("RZUI-TIMING ").removeprefix("RZUI-STARTUP ").split()
@@ -42,7 +45,7 @@ def launches(text):
                 "RZUI-CHECK",
             ):
                 marks[label] = int(fields[1])
-            elif fields[:3] == ["F", "1", "1"]:
+            elif fields[0] == "F" and int(fields[2]) == target:
                 marks["done"], marks["arrived"], marks["submit"] = map(int, fields[4:7])
         order = [
             "request",
@@ -113,6 +116,171 @@ def compiler(text):
     }
 
 
+def unique(text, prefix):
+    values = [
+        line[len(prefix) :] for line in text.splitlines() if line.startswith(prefix)
+    ]
+    if len(values) != 1:
+        raise ValueError(f"missing or duplicate {prefix.strip()}")
+    return values[0]
+
+
+def comparison_session(text):
+    """Validate the experimenter's plan against the launcher, manager and drawable."""
+    from rzui_trials import sample_bytes, sha
+
+    plan = json.loads(unique(text, "RZUI-PLAN "))
+    sections = text.split("RZUI-SCENE ")[1:]
+    names = (
+        ["initial", "again", "modified"]
+        if plan["condition"] == "initial"
+        else [plan["condition"]]
+    )
+    if [s.splitlines()[0] for s in sections] != names:
+        raise ValueError("missing, duplicate or misordered launches")
+    rows = []
+    for section, (name, _, times) in zip(sections, launches(text), strict=True):
+        info = json.loads(unique(section, "RZUI-IDENTITY "))
+        for field in ("trial", "sample", "engine", "home", "app", "bundled"):
+            if not plan.get(field) or info.get(field) != plan[field]:
+                raise ValueError(f"unexpected {field}")
+        if unique(section, "compiler ") != plan["engine"] or info["condition"] != name:
+            raise ValueError("engine or condition mismatch")
+        expected = sha(sample_bytes(plan["engine"], plan["sample"], name))
+        if expected != info["source"]:
+            raise ValueError("input mismatch")
+        if not info["cli"] or not info["path"]:
+            raise ValueError("missing file number")
+        direct = name != "shared"
+        if (info["cli"] == info["bundled"]) != direct or info["install"] != (
+            "direct" if direct else "cache"
+        ):
+            raise ValueError("installation mismatch")
+        if rows and info["path"] != rows[0]["path"]:
+            raise ValueError("the source path changed between launches")
+        clean = section.replace("RZUI-TIMING ", "").replace("RZUI-STARTUP ", "")
+        for label in (
+            "exec ",
+            "start ",
+            "input ",
+            "prepared ",
+            "built ",
+            "B ",
+            "F 1 1 ",
+        ):
+            unique(clean, label)
+        requested, shown = map(int, unique(section, "CELL-FIRST ").split())
+        frame, presented = map(int, unique(section, "RZUI-DISPLAY ").split())
+        # Orbit can publish several frames before Metal presents its first
+        # drawable. Preserve the earlier submissions and match the shown ID.
+        frames = [line.split() for line in clean.splitlines() if line.startswith("F ")]
+        if frame < 1 or frame > len(frames) or presented != shown:
+            raise ValueError("unmatched first displayed frame")
+        last = int(unique(clean, "B "))
+        for i, fields in enumerate(frames, 1):
+            if len(fields) != 8 or list(map(int, fields[1:4])) != [i, i, 1]:
+                raise ValueError("missing, duplicate or stale submission")
+            done, arrived, submit = map(int, fields[4:7])
+            if not last <= done <= arrived <= submit:
+                raise ValueError("out of order submission")
+            last = submit
+        first_done = int(frames[0][4])
+        times["B-first-done"] = duration(int(unique(clean, "B ")), first_done)
+        times["first-done-displayed-done"] = duration(
+            first_done, int(frames[frame - 1][4])
+        )
+        if name == "checked":
+            unique(section, "RZUI-CHECK ")
+        times["request-shown"] = duration(requested, shown)
+        rows.append(
+            dict(info, shown=shown, frame=frame, superseded=frame - 1, ms=times)
+        )
+    return rows
+
+
+def compare(logs, *, conditions, samples, trials):
+    """Require a complete paired matrix, including an independent trial ID per pair."""
+    from rzui_trials import ENGINES
+
+    if trials < 3 or not samples or not conditions:
+        raise ValueError("at least three paired trials are required")
+    expected = {
+        (engine, sample, condition, i)
+        for engine in ENGINES
+        for sample in samples
+        for condition in conditions
+        for i in range(1, trials + 1)
+    }
+    actual = {}
+    seen = set()
+    fresh_apps = set()
+    fresh_homes = set()
+    stable = {}
+    for text in logs:
+        rows = comparison_session(text)
+        first = rows[0]
+        engine, sample, condition, i = (
+            first[x] for x in ("engine", "sample", "condition", "trial")
+        )
+        key = engine, sample, condition, i
+        if key not in expected or key in actual:
+            raise ValueError(f"unexpected or duplicate session {key}")
+        for row in rows:
+            if row["shown"] in seen:
+                raise ValueError("duplicate displayed frame")
+            seen.add(row["shown"])
+        app = first["app"], first["bundled"]
+        if condition in ("initial", "checked", "shared"):
+            if any(part in fresh_apps for part in app):
+                raise ValueError("fresh bundle was reused")
+            fresh_apps.update(app)
+        else:
+            group = engine, sample, condition
+            if stable.setdefault(group, app) != app:
+                raise ValueError("bundle changed between sessions")
+        if condition != "reopen":
+            if first["home"] in fresh_homes:
+                raise ValueError("fresh home was reused")
+            fresh_homes.add(first["home"])
+        elif (
+            stable.setdefault((engine, sample, "home"), first["home"]) != first["home"]
+        ):
+            raise ValueError("reopened session changed home")
+        actual[key] = rows
+    if set(actual) != expected:
+        raise ValueError(f"incomplete trial matrix: {len(actual)}/{len(expected)}")
+    groups = defaultdict(list)
+    for key, rows in sorted(actual.items()):
+        for row in rows:
+            groups[(row["engine"], row["sample"], row["condition"])].append(row)
+    return groups
+
+
+def summarize(groups):
+    for label, rows in sorted(groups.items()):
+        print(
+            *label,
+            "displayed IDs",
+            *(r["frame"] for r in rows),
+            "earlier submissions",
+            sum(r["superseded"] for r in rows),
+        )
+        for phase in rows[0]["ms"]:
+            values = [r["ms"][phase] for r in rows]
+            print(
+                *label,
+                phase,
+                "ms",
+                len(values),
+                *(
+                    round(x, 3)
+                    for x in (median(values), percentile95(values), max(values))
+                ),
+                "trials",
+                *(round(x, 3) for x in values),
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs="+")
@@ -121,7 +289,20 @@ def main():
         action="store_true",
         help="read RINZU_COMPILE_TIMINGS=1 stderr from one script host per file",
     )
+    parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument("--samples", default="hello,orbit")
+    parser.add_argument("--conditions", default="initial,shared,same,reopen,checked")
     args = parser.parse_args()
+    if args.compare:
+        groups = compare(
+            (path.read_text() for path in args.logs),
+            conditions=args.conditions.split(","),
+            samples=args.samples.split(","),
+            trials=args.trials,
+        )
+        summarize(groups)
+        return
     groups = defaultdict(lambda: defaultdict(list))
     for path in args.logs:
         text = path.read_text()

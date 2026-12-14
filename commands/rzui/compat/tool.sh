@@ -130,7 +130,7 @@ verified_tree() (
 )
 
 verified_rzui() {
-	for name in rzui rinzu-script rinzu-declarations; do
+	for name in rzui $workers; do
 		[ -f "$1/$name" ] && [ -x "$1/$name" ] || return 1
 	done
 	verified_tree "$1" "$tool_dir/rzui.sha256"
@@ -209,6 +209,10 @@ install_rzui() {
 	# Pin the same manifest for the original tree, cache key and any copy.
 	[ -f "$tool_dir/rzui.sha256" ] && [ ! -L "$tool_dir/rzui.sha256" ] || fail "Invalid bundled manifest"
 	rzui_manifest=$(/bin/cat "$tool_dir/rzui.sha256")
+	workers="rinzu-script rinzu-declarations"
+	if /usr/bin/grep -Eq '^[0-9a-f]{64}  rzui-vm$' "$tool_dir/rzui.sha256"; then
+		workers=rzui-vm
+	fi
 	verified_rzui "$fixed" || fail "Invalid bundled rzui"
 	slot="$broker/bin"
 	/bin/mkdir -m 700 "$slot"
@@ -220,7 +224,9 @@ install_rzui() {
 		fi
 		if [ -n "$tools" ]; then
 			# Only the commands are on PATH. Sidecars stay beside the real hosts.
-			/bin/ln -s "$tools/rzui" "$tools/rinzu-script" "$tools/rinzu-declarations" "$slot/"
+			for name in rzui $workers; do
+				/bin/ln -s "$tools/$name" "$slot/" || fail "Cannot link RZUI tool"
+			done
 			return
 		fi
 	fi

@@ -2,6 +2,14 @@
 set -eu
 
 project_root=$(CDPATH= cd -P "$(dirname -- "$0")/.." && pwd)
+engine=${RINZU_RZUI_BUILD_ENGINE:-jit}
+case "$engine" in
+jit) samples=rzui ;;
+vm) samples=rzui-vm ;;
+*)
+	printf 'Unknown RZUI build engine: %s\n' "$engine" >&2; exit 1
+	;;
+esac
 if [ "$#" -ne 1 ]; then
 	printf '%s\n' 'Usage: bundle-app.sh <output.app>' >&2
 	exit 1
@@ -42,14 +50,19 @@ sdk="$project/assets/cell-ui"
 
 	# Keep the installed layout stable. Only public SDK files belong here.
 	/usr/bin/rsync -a --exclude='.DS_Store' packages/cell-ui/rinzu.toml packages/cell-ui/include packages/cell-ui/src \
-		commands/rzui/compat/tool.sh commands/rzui/compat/*.sb "$sdk/"
+		commands/rzui/compat/tool.sh "$sdk/"
+	if [ "$engine" = vm ]; then
+		/bin/cp commands/rzui/compat/vm.sb "$sdk/"
+	else
+		/bin/cp commands/rzui/compat/parse.sb commands/rzui/compat/drawing.sb "$sdk/"
+	fi
 	/bin/mkdir "$project/assets/rzui-drawing"
 	/usr/bin/rsync -a --exclude='.DS_Store' packages/rzui-drawing/rinzu.toml packages/rzui-drawing/src "$project/assets/rzui-drawing/"
 	/bin/mkdir "$project/assets/rzui-runtime"
 	/usr/bin/rsync -a --exclude='.DS_Store' packages/rzui-runtime/rinzu.toml packages/rzui-runtime/src "$project/assets/rzui-runtime/"
 	/bin/mkdir "$sdk/starter"
 	/usr/bin/rsync -a --exclude='.DS_Store' templates/cell-ui/rinzu.toml templates/cell-ui/src "$sdk/starter/"
-	/bin/cp -R examples/rzui "$project/assets/"
+	/bin/cp -R "examples/$samples" "$project/assets/rzui"
 	/bin/cp examples/cell-ui/hello.c examples/cell-ui/hello.py "$sdk/examples/"
 	/bin/sh scripts/build-cell-ui.sh "$sdk"
 )
@@ -77,23 +90,30 @@ COPYFILE_DISABLE=1 /usr/bin/tar -czf "$project/assets/cell-ui/toolchain.tar.gz" 
 ) >"$sdk/toolchain.sha256"
 
 # Keep the signed hosts and their adjacent runtime files at stable paths.
-# Declare only these three executables in the staging project's receipt.
+# Declare the selected executables in the staging project's receipt.
 # Examples and the trusted toolchain still use their own private archives.
 commands="$scratch/commands"
 /bin/mkdir "$commands"
-"$project_root/scripts/build-rzui.sh" "$commands"
+if [ "$engine" = vm ]; then
+	"$project_root/scripts/build-rzui-vm.sh" "$commands"
+	hosts='["assets/cell-ui/rzui-tools/rzui","assets/cell-ui/rzui-tools/rzui-vm"]'
+else
+	"$project_root/scripts/build-rzui.sh" "$commands"
+	hosts='["assets/cell-ui/rzui-tools/rzui","assets/cell-ui/rzui-tools/rinzu-script","assets/cell-ui/rzui-tools/rinzu-declarations"]'
+fi
 (
 	cd "$commands"
-	set -- rzui rzui.resources rzui.source-packages rinzu-declarations rinzu-script rinzu-script.resources
+	set -- rzui rzui.resources rzui.source-packages
+	if [ "$engine" = vm ]; then
+		set -- "$@" rzui-vm rzui-vm.resources rzui-vm.source-packages
+	else
+		set -- "$@" rinzu-declarations rinzu-script rinzu-script.resources
+	fi
 	/usr/bin/find "$@" -type f -exec /usr/bin/shasum -a 256 {} +
 	/bin/mkdir "$sdk/rzui-tools"
 	/bin/mv "$@" "$sdk/rzui-tools/"
 ) >"$sdk/rzui.sha256"
-/usr/bin/plutil -insert executableResources -json '[
-	"assets/cell-ui/rzui-tools/rzui",
-	"assets/cell-ui/rzui-tools/rinzu-script",
-	"assets/cell-ui/rzui-tools/rinzu-declarations"
-]' macos-app.json
+/usr/bin/plutil -insert executableResources -json "$hosts" macos-app.json
 /usr/bin/plutil -convert json macos-app.json
 for scene in hello table motion panel ripples flock fluid; do
 	"$rinzu_bin" build "./examples/cell-ui/$scene" --output "$commands/$scene"
