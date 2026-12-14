@@ -1,0 +1,5 @@
+rzui 2;
+
+on draw() {
+    text(1, 1, "Hello, 世界", #75dbce);
+}
