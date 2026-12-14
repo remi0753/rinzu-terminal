@@ -21,6 +21,22 @@ fn literal(v: m.Value) throws(Error) {
     }
 }
 
+// Branch joins have identical stack shapes. Bind operands to those
+// checked positions once. Each block can have only one live invocation:
+// hooks cannot reenter a running machine and pure calls only go backwards.
+class Slot {
+    data: m.Value
+}
+
+type Step = {
+    op: String,
+    arg: Int,
+    token: m.Token,
+    dst: Slot,
+    rhs: Slot,
+    inputs: List<Slot>
+};
+
 type Flow = {
     stack: List<String>,
     loops: List<Int>
@@ -88,7 +104,8 @@ class Check {
         }
     }
 
-    fn check(self: Check, image: bc.Image, index: Int, block: bc.Block) throws(Error) {
+    fn check(self: Check, image: bc.Image, index: Int, block: bc.Block) throws(Error) -> List<Step> {
+        var steps: List<Step> = [];
         let pure = block.sig.context == "pure";
         if pure {
             bc.guard(rinzu.list.length(block.sig.args) == 1 && valid(block.sig.result));
@@ -104,9 +121,13 @@ class Check {
         for kind in block.slots {
             bc.guard(valid(kind) || kind == "Grid");
         }
+        var cells: List<Slot> = [];
+        let unused = Slot(data: m.value(""));
         var pc = 0;
         while pc < self.size {
             self.arrive(pc);
+            let before = rinzu.list.length(self.stack);
+            var consumed = 0;
             let inst = bc.read(block, pc);
             let op = inst.op;
             let arg = inst.arg;
@@ -153,6 +174,7 @@ class Check {
             else if op == "builtin" {
                 let api = bc.at(m.builtins, arg);
                 bc.guard(api.context == "pure" || (!pure && (api.context == "any" || api.context == block.sig.name)));
+                consumed = rinzu.list.length(api.args);
                 self.call(api);
             }
             else if op == "call" {
@@ -196,12 +218,48 @@ class Check {
                 bc.guard(rinzu.list.length(self.stack) == 0);
             }
             bc.guard(pc + 3 < self.size || op == "end");
+            let after = rinzu.list.length(self.stack);
+            if after > rinzu.list.length(cells) {
+                cells = rinzu.list.append(cells, Slot(data: m.value("")));
+            }
+            var dst = unused;
+            var rhs = unused;
+            if after > 0 {
+                dst = bc.at(cells, after - 1);
+            }
+            if before > 0 {
+                rhs = bc.at(cells, before - 1);
+            }
+            var inputs: List<Slot> = [];
+            while consumed > 0 {
+                inputs = rinzu.list.append(inputs, bc.at(cells, before - consumed));
+                consumed = consumed - 1;
+            }
+            let step: Step = {
+                op = op,
+                arg = arg,
+                token = inst.token,
+                dst = dst,
+                rhs = rhs,
+                inputs = inputs
+            };
+            steps = rinzu.list.append(steps, step);
             pc = pc + 3;
         }
+        return steps;
     }
 }
 
-fn verify(image: bc.Image) throws(Error) {
+type VerifiedBlock = {
+    sig: m.Signature,
+    slots: List<String>,
+    steps: List<Step>
+};
+
+// Keep the exact instructions that passed the verifier. Branch offsets
+// remain byte offsets, so diagnostics and fuel use do not change.
+fn verify(image: bc.Image) throws(Error) -> List<VerifiedBlock> {
+    var verified: List<VerifiedBlock> = [];
     bc.guard(rinzu.list.length(image.initial) <= 128 && rinzu.list.length(image.blocks) <= 72);
     var grids = 0;
     var elements = 0;
@@ -232,13 +290,23 @@ fn verify(image: bc.Image) throws(Error) {
         }
         let joins: Map<Int, Flow> = {};
         let check = Check(stack: [], loops: [], joins: joins, live: true, size: size);
-        check.check(image, index, block);
+        let steps = check.check(image, index, block);
+        let routine: VerifiedBlock = {
+            sig = block.sig,
+            slots = block.slots,
+            steps = steps
+        };
+        verified = rinzu.list.append(verified, routine);
         index = index + 1;
     }
     bc.guard(m.contains(hooks, "draw"));
+    return verified;
 }
 
 export verify;
+export VerifiedBlock;
+export Slot;
+export Step;
 export bc.Image;
 export bc.Block;
 export bc.Token;

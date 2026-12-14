@@ -3,13 +3,37 @@ import "execute.rinzu" as exec;
 import "bytecode.rinzu" as bc;
 import rinzu_terminal.rzui_drawing as draw;
 import rinzu.int;
+import rinzu.bytes;
 import rinzu.list;
 import rinzu.option;
 
 // Grid handles are indices into the scene's own storage. No handle is a
 // bytecode literal or a numeric value that a program can manufacture.
-class Cell {
-    n: Int
+native {
+    opaque Plane;
+
+    fn distancesOf(out: Plane, xs: Plane, ys: Plane, count: Int) -> Int symbol "rzv_distances";
+
+    fn countsOf(out: Plane, matrix: Plane, low: Int, high: Int) -> Int symbol "rzv_counts";
+
+    fn deltasOf(out: Plane, matrix: Plane, src: Plane, low: Int, high: Int, factor: Int, bias: Int, scale: Int)
+        -> Int symbol "rzv_deltas";
+
+    fn colors(p: Plane, other: Plane, a: Plane, b: Plane, base: Int) -> ByteArray symbol "rzv_colors";
+
+    fn remap(p: Plane, src: Plane, u: Plane, v: Plane, unit: Int, gain: Int) -> Int symbol "rzv_warp";
+
+    fn allocate(w: Int, h: Int) -> Plane symbol "rzv_create";
+
+    fn release(p: Plane) -> Unit symbol "rzv_destroy";
+
+    fn load(p: Plane, i: Int) -> Int symbol "rzv_get";
+
+    fn store(p: Plane, i: Int, value: Int) -> Int symbol "rzv_put";
+
+    fn linear(p: Plane, dx: Int, dy: Int, base: Int, d: Int) -> Int symbol "rzv_ramp";
+
+    fn filter(p: Plane, src: Plane, bias: Plane, k: Int, d: Int) -> Int symbol "rzv_stencil";
 }
 
 fn require(ok: Bool) throws(Error) {
@@ -40,39 +64,30 @@ class Grid {
     const width: Int,
     const height: Int,
     const size: Int,
-    cells: List<Cell>
+    frozen: Option<ByteArray>,
+    cells: Plane
 
     fn create(v: m.Value) throws(Error) -> Grid {
-        let size = Int(v.x) * Int(v.y);
-        var cells: List<Cell> = [];
-        var remaining = size;
-        while remaining > 0 {
-            cells = rinzu.list.append(cells, Cell(n: 0));
-            remaining = remaining - 1;
-        }
-        return Grid(id: v.n, width: Int(v.x), height: Int(v.y), size: size, cells: cells);
+        let w = Int(v.x);
+        let h = Int(v.y);
+        return Grid(id: v.n, width: w, height: h, size: w * h, frozen: Option<ByteArray>.None(), cells: allocate(w, h));
     }
 
     fn sameShape(self: Grid, other: Grid) -> Bool {
         return self.width == other.width && self.height == other.height;
     }
 
-    fn at(self: Grid, i: Int) throws(Error) -> Cell {
-        return rinzu.option.require(rinzu.list.get(self.cells, i), "grid index out of range");
+    fn write(self: Grid, i: Int, n: Int) throws(Error) {
+        require(i >= 0 && i < self.size && store(self.cells, i, n) == 1);
     }
 
     fn read(self: Grid, i: Int) throws(Error) -> Int {
-        let item = self.at(i);
-        return item.n;
+        require(i >= 0 && i < self.size);
+        return signed(load(self.cells, i));
     }
 
     fn ramp(self: Grid, dx: Int, dy: Int, base: Int, divisor: Int) throws(Error) {
-        require(divisor != 0);
-        var i = 0;
-        for cell in self.cells {
-            cell.n = signed((base + i % self.width * dx + i / self.width * dy) / divisor);
-            i = i + 1;
-        }
+        require(divisor != 0 && linear(self.cells, dx, dy, base, divisor) == 1);
     }
 
     // Pairwise squared Euclidean distances of two coordinate vectors.
@@ -80,36 +95,12 @@ class Grid {
     fn distances(self: Grid, xs: Grid, ys: Grid, count: Int) throws(Error) {
         require(self.width == self.height && self.id != xs.id && self.id != ys.id);
         require(count >= 0 && count <= self.width && count <= xs.size && count <= ys.size);
-        var i = 0;
-        for out in self.cells {
-            let col = i % self.width;
-            let row = i / self.width;
-            out.n = 0;
-            if row < count && col < count {
-                let dx = xs.read(col) - xs.read(row);
-                let dy = ys.read(col) - ys.read(row);
-                require(dx >= -46340 && dx <= 46340 && dy >= -46340 && dy <= 46340);
-                out.n = signed(dx * dx + dy * dy);
-            }
-            i = i + 1;
-        }
+        require(distancesOf(self.cells, xs.cells, ys.cells, count) == 1);
     }
 
     fn counts(self: Grid, matrix: Grid, low: Int, high: Int) throws(Error) {
         require(self.id != matrix.id && self.size == matrix.height && low <= high);
-        var i = 0;
-        var n = 0;
-        for entry in matrix.cells {
-            if entry.n >= low && entry.n < high {
-                n = n + 1;
-            }
-            if i % matrix.width == matrix.width - 1 {
-                let out = self.at(i / matrix.width);
-                out.n = n;
-                n = 0;
-            }
-            i = i + 1;
-        }
+        require(countsOf(self.cells, matrix.cells, low, high) == 1);
     }
 
     fn deltas(self: Grid, matrix: Grid, src: Grid, low: Int, high: Int, factor: Int, bias: Int, scale: Int) throws(
@@ -117,25 +108,7 @@ class Grid {
     ) {
         require(self.id != matrix.id && self.id != src.id && matrix.width == matrix.height);
         require(self.size == matrix.height && self.size == src.size && low <= high);
-        var i = 0;
-        var sum = 0;
-        for entry in matrix.cells {
-            let col = i % matrix.width;
-            let row = i / matrix.width;
-            if entry.n >= low && entry.n < high {
-                let divisor = bias + scale * entry.n;
-                require(divisor != 0);
-                // The difference of two i32s multiplied by an i32 fits in Int.
-                let delta = (src.read(col) - src.read(row)) * factor / divisor;
-                sum = signed(sum + delta);
-            }
-            if col == matrix.width - 1 {
-                let out = self.at(row);
-                out.n = sum;
-                sum = 0;
-            }
-            i = i + 1;
-        }
+        require(deltasOf(self.cells, matrix.cells, src.cells, low, high, factor, bias, scale) == 1);
     }
 
     // A radially weighted brush sampled at multiples of spacing. The
@@ -166,13 +139,14 @@ class Grid {
                 let a = col * spacing - x;
                 let power = radius * radius - a * a - b * b;
                 if power > 0 {
-                    let cell = self.at(row * self.width + col);
+                    let index = row * self.width + col;
+                    let value = self.read(index);
                     let weight = (base + dx * a + dy * b) * power / divisor;
                     if additive {
-                        cell.n = rinzu.int.clamp(cell.n + weight, -limit, limit);
+                        self.write(index, rinzu.int.clamp(value + weight, -limit, limit));
                     }
                     else {
-                        cell.n = signed(rinzu.int.maximum(cell.n, weight));
+                        self.write(index, signed(rinzu.int.maximum(value, weight)));
                     }
                 }
                 col = col + 1;
@@ -183,18 +157,7 @@ class Grid {
 
     fn stencil(self: Grid, src: Grid, bias: Grid, weight: Int, divisor: Int) throws(Error) {
         require(self.sameShape(src) && self.sameShape(bias) && divisor != 0 && self.id != src.id && self.id != bias.id);
-        let w = self.width;
-        var i = 0;
-        for out in self.cells {
-            if i < w || i >= self.size - w || i % w == 0 || i % w == w - 1 {
-                out.n = 0;
-            }
-            else {
-                let sum = weight * src.read(i) + src.read(i - 1) + src.read(i + 1) + src.read(i - w) + src.read(i + w);
-                out.n = signed((sum + bias.read(i)) / divisor);
-            }
-            i = i + 1;
-        }
+        require(filter(self.cells, src.cells, bias.cells, weight, divisor) == 1);
     }
 
     // Bilinear resampling. The displacement field can have a coarser
@@ -203,37 +166,84 @@ class Grid {
         require(self.sameShape(src) && u.sameShape(v) && self.id != src.id && self.id != u.id && self.id != v.id);
         require(self.width % u.width == 0 && self.height % u.height == 0);
         require(unit >= 1 && unit <= 8192 && gain >= 0 && gain <= 256);
-        let w = self.width;
-        let sx = w / u.width;
-        let sy = self.height / u.height;
-        let right = (w - 1) * unit;
-        let bottom = (self.height - 1) * unit;
+        require(remap(self.cells, src.cells, u.cells, v.cells, unit, gain) == 1);
+    }
+
+    // At most one immutable snapshot per grid. Mutating the numeric
+    // cells later cannot affect an already prepared image.
+    fn freeze(self: Grid, table: Grid) throws(Error) {
+        switch self.frozen {
+            case Option.Some(previous): {
+                throw error(1, "duplicate snapshot");
+            }
+            case Option.None: {}
+        }
+        let pixels = draw.PixelBuffer.create(self.width, self.height);
+        pixels.shade(
+            fn (x: Int, y: Int) -> Int {
+                return table.read(self.read(y * self.width + x));
+            }
+        );
+        self.frozen = Option<ByteArray>.Some(value: pixels.snapshot());
+    }
+
+    fn roll(self: Grid, row: Int, canvas: draw.Canvas) throws(Error) {
+        require(row >= 0 && row < self.height);
+        let bytes = rinzu.option.require(self.frozen, "missing snapshot");
+        require(
+            canvas.layer(
+                self.width,
+                self.height,
+                fn () -> ByteArray {
+                    if row == 0 {
+                        return bytes;
+                    }
+                    let split = row * self.width * 4;
+                    let tail = rinzu.option.require(rinzu.bytes.slice(bytes, split, self.size * 4), "short image");
+                    let head = rinzu.option.require(rinzu.bytes.slice(bytes, 0, split), "short image");
+                    return rinzu.bytes.concat(tail, head);
+                }
+            )
+        );
+    }
+
+    // Each row describes one point in a local (direction, normal)
+    // basis. Keep the two rational projections separate before rounding.
+    fn stamp(self: Grid, x: Int, y: Int, u: Int, v: Int, color: Int, canvas: draw.Canvas) throws(Error) {
+        require(self.width == 7);
         var i = 0;
-        for out in self.cells {
-            let x = i % w;
-            let y = i / w;
-            let flow = y / sy * u.width + x / sx;
-            let bx = rinzu.int.clamp(x * unit - u.read(flow), 0, right);
-            let by = rinzu.int.clamp(y * unit - v.read(flow), 0, bottom);
-            let a = bx / unit;
-            let b = by / unit;
-            let c = rinzu.int.minimum(a + 1, w - 1);
-            let d = rinzu.int.minimum(b + 1, self.height - 1);
-            let fx = bx % unit;
-            let fy = by % unit;
-            let upper = src.read(b * w + a) * (unit - fx) + src.read(b * w + c) * fx;
-            let lower = src.read(d * w + a) * (unit - fx) + src.read(d * w + c) * fx;
-            let sample = (upper * (unit - fy) + lower * fy) / (unit * unit);
-            out.n = sample * gain / 256;
-            i = i + 1;
+        while i < self.size {
+            let along = self.read(i + 2);
+            let length = self.read(i + 3);
+            let across = self.read(i + 4);
+            let scale = self.read(i + 5);
+            var ink = self.read(i + 6);
+            require(length > 0 && scale > 0 && ink >= -1 && ink <= 16777215);
+            if ink == -1 {
+                ink = color;
+            }
+            // Limit each individual offset to i32 before adding offsets.
+            let px = x + self.read(i) + signed(u * along / length) + signed(v * across / scale);
+            let py = y + self.read(i + 1) + signed(v * along / length) - signed(u * across / scale);
+            canvas.pixel(signed(px), signed(py), ink);
+            i = i + 7;
         }
     }
 
     fn palette(self: Grid, other: Grid, a: Grid, b: Grid, base: Int, canvas: draw.Canvas) throws(Error) {
         require(self.sameShape(other));
+        if canvas.layer(
+            self.width,
+            self.height,
+            fn () -> ByteArray {
+                return colors(self.cells, other.cells, a.cells, b.cells, base);
+            }
+        ) {
+            return;
+        }
         var i = 0;
-        for sample in self.cells {
-            let color = base + a.read(sample.n) + b.read(other.read(i));
+        while i < self.size {
+            let color = base + a.read(self.read(i)) + b.read(other.read(i));
             require(color >= 0 && color <= 16777215);
             canvas.pixel(i % self.width, i / self.width, color);
             i = i + 1;
@@ -245,16 +255,34 @@ class Grid {
 // any data. Loop iteration over a destination is one write per element.
 class Bank {
     private const grids: List<Grid>,
+    private closed: Bool,
     private left: Int
 
     fn create(initial: List<m.Value>) throws(Error) -> Bank {
         var grids: List<Grid> = [];
-        for value in initial {
-            if value.kind == "Grid" {
-                grids = rinzu.list.append(grids, Grid.create(value));
+        try {
+            for value in initial {
+                if value.kind == "Grid" {
+                    grids = rinzu.list.append(grids, Grid.create(value));
+                }
+            }
+            return Bank(grids: grids, left: 0, closed: false);
+        }
+        catch problems {
+            for item in grids {
+                release(item.cells);
+            }
+            rethrow problems;
+        }
+    }
+
+    fn close(self: Bank) {
+        if !self.closed {
+            self.closed = true;
+            for item in self.grids {
+                release(item.cells);
             }
         }
-        return Bank(grids: grids, left: 0);
     }
 
     fn reset(self: Bank) {
@@ -275,6 +303,7 @@ class Bank {
     }
 
     fn apply(self: Bank, name: String, args: List<m.Value>, canvas: Option<draw.Canvas>) throws(Error) -> m.Value {
+        require(!self.closed);
         let dst = self.grid(args, 0);
         if name == "get" {
             self.charge(1);
@@ -282,8 +311,7 @@ class Bank {
         }
         if name == "put" {
             self.charge(1);
-            let out = dst.at(arg(args, 1));
-            out.n = arg(args, 2);
+            dst.write(arg(args, 1), arg(args, 2));
         }
         else if name == "swap" {
             let src = self.grid(args, 1);
@@ -354,6 +382,25 @@ class Bank {
             self.charge(7 * dst.size);
             dst.warp(self.grid(args, 1), self.grid(args, 2), self.grid(args, 3), arg(args, 4), arg(args, 5));
         }
+        else if name == "freeze" {
+            self.charge(5 * dst.size);
+            dst.freeze(self.grid(args, 1));
+        }
+        else if name == "roll" {
+            self.charge(4 * dst.size);
+            dst.roll(arg(args, 1), rinzu.option.require(canvas, "missing canvas"));
+        }
+        else if name == "stamp" {
+            self.charge(dst.size);
+            dst.stamp(
+                arg(args, 1),
+                arg(args, 2),
+                arg(args, 3),
+                arg(args, 4),
+                arg(args, 5),
+                rinzu.option.require(canvas, "missing canvas")
+            );
+        }
         else if name == "palette" {
             self.charge(5 * dst.size);
             dst.palette(
@@ -388,3 +435,9 @@ export Bank;
 export create;
 export reset;
 export apply;
+
+fn close(bank: Bank) {
+    bank.close();
+}
+
+export close;

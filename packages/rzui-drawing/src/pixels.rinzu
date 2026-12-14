@@ -53,6 +53,25 @@ class PixelBuffer {
         return PixelBuffer(width: width, height: height, pairs: pairs);
     }
 
+    // A full image can stay packed until a later primitive paints over it.
+    fn restore(self: PixelBuffer, data: ByteArray) throws(Error) {
+        let count = self.width * self.height;
+        if rinzu.bytes.length(data) != count * 4 {
+            throw error(1, "invalid background");
+        }
+        var bytes = data;
+        if count % 2 != 0 {
+            bytes = rinzu.bytes.concat(data, rinzu.bytes.from(b"\x00\x00\x00\x00"));
+        }
+        var i = 0;
+        for pair in self.pairs {
+            let word = rinzu.option.require(rinzu.bytes.readInt64LE(bytes, i), "short background");
+            pair.low = rinzu.number.bitAnd(word, 4294967295);
+            pair.high = rinzu.number.bitAnd(rinzu.number.shiftRight(word, 32), 4294967295);
+            i = i + 8;
+        }
+    }
+
     fn clear(self: PixelBuffer, rgb: Int) throws(Error) {
         let color = packed(rgb, 255);
         for pair in self.pairs {

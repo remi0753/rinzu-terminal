@@ -15,12 +15,20 @@ export parser.Value;
 
 fn compile(source: ByteArray) throws(Error) -> bc.Image {
     let image = bc.lower(parser.check(source));
-    validator.verify(image);
+    let validated = validator.verify(image);
     return image;
 }
 
 export compile;
-export validator.verify;
+
+fn verify(image: bc.Image) throws(Error) {
+    let verified = validator.verify(image);
+}
+
+export verify;
+export validator.VerifiedBlock;
+export validator.Slot;
+export validator.Step;
 export bc.Image;
 export bc.Block;
 export bc.encode;

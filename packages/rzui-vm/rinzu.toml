@@ -7,3 +7,7 @@ entry = "src/vm.rinzu"
 [dependencies]
 "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }
 "rinzu_terminal.rzui_runtime" = { path = "../rzui-runtime" }
+
+[native.platform.macos]
+sources = ["src/plane.c"]
+headers = ["src/plane.h"]

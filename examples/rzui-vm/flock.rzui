@@ -14,6 +14,7 @@ state alignX = grid(64, 1);
 state alignY = grid(64, 1);
 state repelX = grid(64, 1);
 state repelY = grid(64, 1);
+state brush = grid(7, 12);
 state count = 32;
 state speed = 2;
 state seed = 1729;
@@ -28,6 +29,22 @@ fn magnitude(n: Int) -> Int = max(n, -n);
 on setup() {
     image(180, 180);
     fps(60);
+    // One row per dot. Offsets, two projections, and an optional color.
+    repeat 12 as i {
+        put(brush, i * 7 + 3, 100);
+        put(brush, i * 7 + 5, 64);
+        put(brush, i * 7 + 6, -1);
+    }
+    repeat 2 as side {
+        let sign = side * 2 - 1;
+        let base = side * 21;
+        put(brush, base + 2, -5);
+        put(brush, base + 4, sign);
+        put(brush, base + 7, sign);
+        put(brush, base + 15, sign);
+    }
+    repeat 5 as step { put(brush, 44 + step * 7, -step); }
+    put(brush, 83, 16773570);
     repeat 64 as i {
         seed = nextSeed(seed);
         put(xs, i, (12 + mod(seed, 156)) * 64);
@@ -133,18 +150,7 @@ on draw() {
             let u = get(us, i);
             let v = get(vs, i);
             let color = rgb(get(colors, i));
-            let tailX = x - u * 5 / 100;
-            let tailY = y - v * 5 / 100;
-            repeat 2 as side {
-                let sign = side * 2 - 1;
-                pixel(tailX + sign * v / 64, tailY - sign * u / 64, color);
-                pixel(x + sign, y, color);
-                pixel(x, y + sign, color);
-            }
-            repeat 5 as step {
-                pixel(x - u * step / 100, y - v * step / 100, color);
-            }
-            pixel(x, y, #fff1c2);
+            stamp(brush, x, y, u, v, color);
         }
     }
     repeat 64 as i { if i < count { pixel(4 + i, 176, #5fdacf); } }

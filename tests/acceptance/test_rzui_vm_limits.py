@@ -267,10 +267,38 @@ on draw(){
             result.stdout[64:], bytes([2, 0, 7, 255, 3, 2, 7, 255, 2, 2, 7, 255])
         )
 
+    def test_packed_overlays(self):
+        for n in (1, 3, 4):
+            declarations = f"state a=grid({n},1);state b=grid(1,1);"
+            overlay = script(
+                "clear(#000000); palette(a,a,b,b,#121314);pixel(0,0,#080706);",
+                setup=f"image({n},1);",
+                declarations=declarations,
+            )
+            result = self.invoke(overlay, request())
+            self.assert_frame(result, True)
+            self.assertEqual(
+                result.stdout[64:],
+                bytes([8, 7, 6, 255]) + bytes([18, 19, 20, 255]) * (n - 1),
+            )
+            snapshot = script(
+                "put(b,0,0);roll(a,0);",
+                setup=f"image({n},1);put(b,0,66051);freeze(a,b);",
+                declarations=declarations,
+            )
+            result = self.invoke(snapshot, request())
+            self.assert_frame(result, True)
+            self.assertEqual(result.stdout[64:], bytes([1, 2, 3, 255]) * n)
+
     def test_invalid_grids_do_not_publish(self):
         declarations = "state a=grid(2,1);state b=grid(1,1);state c=grid(2,1);"
         for code in [
+            "roll(a,0);",
+            "stamp(a,0,0,1,1,#ff0000);",
             "put(a,-1,0);",
+            "put(a,1,-1); palette(a,c,b,b,#ffffff);",
+            "put(b,0,2147483647);palette(a,c,b,b,#ffffff);",
+            "put(b,0,2147483647); rowDeltas(b,b,b,0,2,0,0,0);",
             "let x=get(a,2);",
             "swap(a,b);",
             "distances(b,a,c,2);",

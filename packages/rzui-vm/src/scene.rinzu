@@ -15,6 +15,7 @@ class Host {
     const fields: grid.Bank,
     const ctx: draw.Context,
     data: Option<draw.Data>,
+    scratch: Option<draw.PixelBuffer>,
     canvas: Option<draw.Canvas>
 
     fn dispatch(self: Host, name: String, args: List<m.Value>) throws(Error) -> m.Value {
@@ -42,7 +43,7 @@ class Host {
         else {
             let c = rinzu.option.require(self.canvas, "missing canvas");
             if name == "clear" {
-                c.clear(a.n);
+                self.scratch = Option<draw.PixelBuffer>.Some(value: c.clearWith(a.n, self.scratch));
             }
             else if name == "pixel" {
                 let py = bc.at(args, 1);
@@ -87,59 +88,72 @@ class Host {
 }
 
 fn open(machine: exec.Machine) throws(Error) -> runtime.Scene {
-    return runtime.Scene.create(
-        fn (ctx: draw.Context) -> runtime.Hooks {
-            let host = Host(
-                machine: machine,
-                fields: grid.create(machine),
-                ctx: ctx,
-                data: Option<draw.Data>.None(),
-                canvas: Option<draw.Canvas>.None()
-            );
-            host.invoke("setup", []);
-            return runtime.hooks(
-                fn (data: draw.Data) {
-                    host.data = Option<draw.Data>.Some(value: data);
-                    try {
-                        host.invoke("data", []);
+    let fields = grid.create(machine);
+    try {
+        return runtime.Scene.create(
+            fn (ctx: draw.Context) -> runtime.Hooks {
+                let host = Host(
+                    machine: machine,
+                    fields: fields,
+                    ctx: ctx,
+                    data: Option<draw.Data>.None(),
+                    scratch: Option<draw.PixelBuffer>.None(),
+                    canvas: Option<draw.Canvas>.None()
+                );
+                host.invoke("setup", []);
+                return runtime.hooks(
+                    fn (data: draw.Data) {
+                        host.data = Option<draw.Data>.Some(value: data);
+                        try {
+                            host.invoke("data", []);
+                        }
+                        finally {
+                            host.data = Option<draw.Data>.None();
+                        }
+                    },
+                    fn (v: draw.Viewport) {
+                        host.invoke("resize", [m.integer(v.columns), m.integer(v.rows), m.integer(v.generation)]);
+                    },
+                    fn (p: draw.Pointer) {
+                        host.invoke(
+                            "pointer",
+                            [m.integer(p.kind), m.real(p.x), m.real(p.y), m.boolean(p.inside), string(p.target)]
+                        );
+                    },
+                    fn (k: draw.Key) {
+                        host.invoke("key", [m.integer(k.key), m.integer(k.modifiers), string(k.text)]);
+                    },
+                    fn (dt: Float) {
+                        host.invoke("update", [m.real(dt)]);
+                    },
+                    fn (canvas: draw.Canvas) {
+                        canvas.limitWork();
+                        host.canvas = Option<draw.Canvas>.Some(value: canvas);
+                        try {
+                            host.invoke("draw", []);
+                        }
+                        finally {
+                            host.canvas = Option<draw.Canvas>.None();
+                        }
+                    },
+                    fn () {
+                        try {
+                            if !machine.stopped() {
+                                host.invoke("dispose", []);
+                            }
+                        }
+                        finally {
+                            grid.close(fields);
+                        }
                     }
-                    finally {
-                        host.data = Option<draw.Data>.None();
-                    }
-                },
-                fn (v: draw.Viewport) {
-                    host.invoke("resize", [m.integer(v.columns), m.integer(v.rows), m.integer(v.generation)]);
-                },
-                fn (p: draw.Pointer) {
-                    host.invoke(
-                        "pointer",
-                        [m.integer(p.kind), m.real(p.x), m.real(p.y), m.boolean(p.inside), string(p.target)]
-                    );
-                },
-                fn (k: draw.Key) {
-                    host.invoke("key", [m.integer(k.key), m.integer(k.modifiers), string(k.text)]);
-                },
-                fn (dt: Float) {
-                    host.invoke("update", [m.real(dt)]);
-                },
-                fn (canvas: draw.Canvas) {
-                    canvas.limitWork();
-                    host.canvas = Option<draw.Canvas>.Some(value: canvas);
-                    try {
-                        host.invoke("draw", []);
-                    }
-                    finally {
-                        host.canvas = Option<draw.Canvas>.None();
-                    }
-                },
-                fn () {
-                    if !machine.stopped() {
-                        host.invoke("dispose", []);
-                    }
-                }
-            );
-        }
-    );
+                );
+            }
+        );
+    }
+    catch problems {
+        grid.close(fields);
+        rethrow problems;
+    }
 }
 
 export open;

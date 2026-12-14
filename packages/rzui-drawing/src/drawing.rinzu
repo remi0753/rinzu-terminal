@@ -48,6 +48,7 @@ class Canvas {
     const rows: Int,
     private const width: Int,
     private const height: Int,
+    private background: Option<ByteArray>,
     private buffer: Option<raster.PixelBuffer>,
     private content: output.Content,
     private runs: List<output.Run>,
@@ -62,6 +63,7 @@ class Canvas {
             rows: screen.rows,
             width: ctx.width(),
             height: ctx.height(),
+            background: Option<ByteArray>.None(),
             buffer: Option<raster.PixelBuffer>.None(),
             content: output.Content.Cells(),
             runs: [],
@@ -108,6 +110,13 @@ class Canvas {
             }
             case Option.None: {
                 let created = raster.PixelBuffer.create(self.width, self.height);
+                switch self.background {
+                    case Option.Some(data): {
+                        created.restore(data);
+                        self.background = Option<ByteArray>.None();
+                    }
+                    case Option.None: {}
+                }
                 self.buffer = Option<raster.PixelBuffer>.Some(value: created);
                 return created;
             }
@@ -118,6 +127,25 @@ class Canvas {
         self.charge(self.width * self.height);
         let canvasBuffer = self.pixels();
         canvasBuffer.clear(color);
+    }
+
+    // A caller that exclusively owns a scratch raster may recycle it
+    // only on a full clear. finish() always freezes an independent copy.
+    fn clearWith(self: Canvas, color: Int, scratch: Option<raster.PixelBuffer>) throws(Error) -> raster.PixelBuffer {
+        self.charge(self.width * self.height);
+        switch scratch {
+            case Option.Some(reusable): {
+                if reusable.width != self.width || reusable.height != self.height {
+                    throw error(1, "scratch dimensions changed");
+                }
+                self.buffer = scratch;
+            }
+            case Option.None: {}
+        }
+        self.background = Option<ByteArray>.None();
+        let buf = self.pixels();
+        buf.clear(color);
+        return buf;
     }
 
     fn pixel(self: Canvas, x: Int, y: Int, color: Int) throws(Error) {
@@ -157,12 +185,40 @@ class Canvas {
         self.rgba(pixels.width, pixels.height, pixels.snapshot());
     }
 
+    // Only a full-size, opaque replacement can skip materializing the
+    // previous pixels. A smaller image still needs normal clipping.
+    fn layer(self: Canvas, w: Int, h: Int, build: fn () -> ByteArray) throws(Error) -> Bool {
+        if self.width != w || self.height != h || w < 1 || h < 1 {
+            return false;
+        }
+        switch self.content {
+            case output.Content.Image(pw, ph, previous): {
+                throw error(1, "image already complete");
+            }
+            case output.Content.Cells: {}
+        }
+        self.charge(w * h);
+        let pixels = build();
+        if rinzu.bytes.length(pixels) != w * h * 4 {
+            throw error(1, "invalid layer");
+        }
+        self.background = Option<ByteArray>.Some(value: pixels);
+        self.buffer = Option<raster.PixelBuffer>.None();
+        return true;
+    }
+
     fn rgba(self: Canvas, w: Int, h: Int, data: ByteArray) throws(Error) {
         switch self.content {
             case output.Content.Image(previousW, previousH, previousData): {
                 throw error(1, "duplicate image");
             }
             case output.Content.Cells: {}
+        }
+        switch self.background {
+            case Option.Some(previous): {
+                throw error(1, "image cannot replace drawn pixels");
+            }
+            case Option.None: {}
         }
         switch self.buffer {
             case Option.Some(used): {
@@ -325,8 +381,16 @@ class Canvas {
         if self.width > 0 {
             switch self.content {
                 case output.Content.Cells: {
-                    let canvasBuffer = self.pixels();
-                    let bytes = canvasBuffer.snapshot();
+                    var bytes = rinzu.bytes.from(b"");
+                    switch self.background {
+                        case Option.Some(packed): {
+                            bytes = packed;
+                        }
+                        case Option.None: {
+                            let canvasBuffer = self.pixels();
+                            bytes = canvasBuffer.snapshot();
+                        }
+                    }
                     return output.frame(
                         output.Content.Image(width: self.width, height: self.height, data: bytes),
                         [],

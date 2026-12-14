@@ -340,6 +340,24 @@ let builtins: List<Signature> = [
         context = "any"
     },
     {
+        name = "freeze",
+        args = ["Grid", "Grid"],
+        result = "Unit",
+        context = "setup"
+    },
+    {
+        name = "roll",
+        args = ["Grid", "Int"],
+        result = "Unit",
+        context = "draw"
+    },
+    {
+        name = "stamp",
+        args = ["Grid", "Int", "Int", "Int", "Int", "Color"],
+        result = "Unit",
+        context = "draw"
+    },
+    {
         name = "palette",
         args = ["Grid", "Grid", "Grid", "Grid", "Color"],
         result = "Unit",
