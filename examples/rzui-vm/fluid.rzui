@@ -1,0 +1,116 @@
+rzui 2;
+
+// The velocity lattice is half the resolution of the two dye channels.
+state u = grid(90, 90);
+state v = grid(90, 90);
+state du = grid(90, 90);
+state dv = grid(90, 90);
+state curlX = grid(90, 90);
+state curlY = grid(90, 90);
+state red = grid(180, 180);
+state blue = grid(180, 180);
+state scratch = grid(180, 180);
+state warmColors = grid(256, 1);
+state coolColors = grid(256, 1);
+state offset = 0;
+state tick = 0;
+state paused = false;
+state dragging = false;
+state warm = false;
+state lastX = 0;
+state lastY = 0;
+state remainder = 0.0;
+
+on setup() {
+    image(180, 180);
+    fps(60);
+    offset = mod(1729, 21) - 10;
+    ramp(u, 0, -1, 45, 2);
+    ramp(v, 1, 0, -45, 2);
+    ramp(curlX, 0, -1, 45, 1);
+    ramp(curlY, 1, 0, -45, 1);
+    repeat 256 as i {
+        let intensity = min(255, i * 2);
+        put(warmColors, i, intensity * 9 / 10 * 65536 + intensity / 3 * 256 + intensity / 5);
+        put(coolColors, i, intensity / 16 * 65536 + intensity / 2 * 256 + intensity * 2 / 3);
+    }
+    let a = point(52.0, 84.0);
+    let b = point(133.0, 94.0);
+    splat(red, a, 12, 255);
+    impulse(u, a, point(0.0, -1.0), 6, 12, 2, 42, 96);
+    impulse(v, a, point(1.0, 0.0), -8, 12, 2, 42, 96);
+    splat(blue, b, 12, 255);
+    impulse(u, b, point(0.0, -1.0), -6, 12, 2, 42, 96);
+    impulse(v, b, point(1.0, 0.0), 8, 12, 2, 42, 96);
+}
+
+on resize(cols, rows, generation) {
+    dragging = false;
+    remainder = 0.0;
+}
+
+on key(code, modifiers, chars) {
+    if code == 49 {
+        paused = !paused;
+        remainder = 0.0;
+        if paused { fps(0); } else { fps(60); }
+    }
+}
+
+on pointer(kind, x, y, inside, id) {
+    if kind == cancel || kind == up {
+        dragging = false;
+    } else {
+        if inside && (kind == down || dragging) {
+            let px = integer(x);
+            let py = integer(y);
+            if kind == down {
+                dragging = true;
+                warm = !warm;
+                lastX = px;
+                lastY = py;
+            }
+            let p = point(float(px), float(py));
+            if warm { splat(red, p, 12, 255); } else { splat(blue, p, 12, 255); }
+            impulse(u, p, point(0.0, -1.0), clamp(px - lastX, -24, 24), 12, 2, 42, 96);
+            impulse(v, p, point(1.0, 0.0), clamp(py - lastY, -24, 24), 12, 2, 42, 96);
+            lastX = px;
+            lastY = py;
+        }
+    }
+}
+
+on update(dt) {
+    if !paused {
+        if 0.05 < dt { remainder = remainder + 3.0; }
+        else { remainder = remainder + dt * 60.0; }
+        if !(remainder < 1.0) {
+            // Run at most one step and keep the fractional time.
+            remainder = remainder - float(integer(remainder));
+            if mod(tick, 12) == 0 {
+                let a = point(float(56 + offset), 90.0);
+                let b = point(float(124 - offset), 90.0);
+                splat(red, a, 12, 255);
+                impulse(u, a, point(0.0, -1.0), 0, 12, 2, 42, 96);
+                impulse(v, a, point(1.0, 0.0), -4, 12, 2, 42, 96);
+                splat(blue, b, 12, 255);
+                impulse(u, b, point(0.0, -1.0), 0, 12, 2, 42, 96);
+                impulse(v, b, point(1.0, 0.0), 4, 12, 2, 42, 96);
+            }
+            tick = mod(tick + 1, 120);
+            stencil(du, u, curlX, 10, 15);
+            stencil(dv, v, curlY, 10, 15);
+            swap(du, u);
+            swap(dv, v);
+            // Backtrace with 1/16-pixel displacements and fade by 254/256.
+            warp(scratch, red, u, v, 16, 254);
+            swap(scratch, red);
+            warp(scratch, blue, u, v, 16, 254);
+            swap(scratch, blue);
+        }
+    }
+}
+
+on draw() {
+    palette(red, blue, warmColors, coolColors, #080d20);
+}

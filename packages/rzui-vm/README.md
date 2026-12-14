@@ -1,6 +1,6 @@
 # RZUI 2 の言語仕様
 
-[Hello](../../examples/rzui-vm/hello.rzui) はセル、[Orbit](../../examples/rzui-vm/orbit.rzui) は RGBA の完全なプログラム。格子を使う [群れ](../../examples/rzui-vm/flock.rzui) は [再生試験](../../docs/rzui-plan.md#vm3-の検証) で比較する。
+[Hello](../../examples/rzui-vm/hello.rzui) はセル、[Orbit](../../examples/rzui-vm/orbit.rzui) は RGBA の完全なプログラム。格子を使う [群れ](../../examples/rzui-vm/flock.rzui) と [流体](../../examples/rzui-vm/fluid.rzui) は [再生試験](../../docs/rzui-plan.md#vm3-の検証) で比較する。
 移行中は試作版で読む。VM4-04 で旧実装をすべて削除した後は、開発、配布、試験のすべてでこの VM を使う。ファイルと標準入力の規則は同じ。
 [試験入力](../../tests/acceptance/rzui_language.py) は正常例、拒否例、診断を出す位置を含む。
 

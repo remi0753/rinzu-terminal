@@ -422,7 +422,7 @@ class Packaged(ScriptInput, unittest.TestCase):
                         )
                         if reference is None:
                             reference = frames
-                        if vm and name == "flock":
+                        if vm:
                             replay(
                                 self,
                                 case,
