@@ -1,0 +1,132 @@
+import rinzu_terminal.rzui as manager;
+import rinzu_terminal.rzui_runtime as runtime;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu.testing;
+
+class Recorder {
+    log: String,
+    phase: Float,
+    speed: Float,
+    last: Float
+
+    fn create() -> Recorder {
+        return Recorder(log: "", phase: 0.0, speed: 0.0, last: -1.0);
+    }
+
+    fn data(self: Recorder, value: draw.Data) {
+        self.speed = value.number("speed");
+        self.log = f"{self.log}D";
+    }
+
+    fn open(self: Recorder) -> runtime.Scene {
+        return runtime.Scene.create(
+            fn (ctx: draw.Context) -> runtime.Hooks {
+                self.log = f"{self.log}S";
+                ctx.fps(60);
+                ctx.number("speed", 1.0, 0.0, 4.0);
+                return runtime.hooks(
+                    fn (value: draw.Data) {
+                        self.data(value);
+                    },
+                    fn (view: draw.Viewport) {
+                        self.log = f"{self.log}R{view.generation}";
+                    },
+                    fn (e: draw.Pointer) {
+                        self.log = f"{self.log}P{e.kind}";
+                    },
+                    fn (e: draw.Key) {
+                        self.log = f"{self.log}K{e.key}";
+                    },
+                    fn (dt: Float) {
+                        self.last = dt;
+                        self.phase = self.phase + self.speed * dt;
+                        self.log = f"{self.log}U";
+                    },
+                    fn (canvas: draw.Canvas) {
+                        canvas.target("speed", 1, 1, 4, 1);
+                        self.log = f"{self.log}F";
+                    },
+                    fn () {
+                        self.log = f"{self.log}X";
+                    }
+                );
+            }
+        );
+    }
+}
+
+fn input(kind: Int) -> runtime.Input {
+    return {
+        kind = kind,
+        key = 49,
+        modifiers = 0,
+        column = 2,
+        row = 1,
+        text = "",
+        source = draw.unknownKey,
+        target = "speed"
+    };
+}
+
+fn speed(value: Float) -> draw.Data {
+    let ctx = draw.Context.create();
+    ctx.number("speed", value, 0.0, 4.0);
+    return ctx.defaults();
+}
+
+fn lifecycle() throws(Error) {
+    let a = Recorder.create();
+    let b = Recorder.create();
+    let first = a.open();
+    let second = b.open();
+    let queue = manager.Permits.create();
+    let tick = fn (time: Int, generation: Int, events: List<runtime.Input>) {
+        let view: draw.Viewport = {
+            generation = generation,
+            columns = 80,
+            rows = 24
+        };
+        let request = queue.issue(view, 1, false, 1048576, time, events);
+        let reply = first.render(request);
+        queue.validate(reply, request.permit);
+        let expected: List<draw.Target> = [
+            {
+                id = "speed",
+                x = 1,
+                y = 1,
+                width = 4,
+                height = 1
+            }
+        ];
+        rinzu.testing.assertTrue(reply.frame.targets == expected, "target bounds and ID");
+        queue.submit(reply.ticket, reply.fps);
+        let resolved = queue.resolve(reply.ticket);
+    };
+    tick(100, 1, []);
+    rinzu.testing.assertTrue(a.log == "SDR1UF" && a.last == 0.0 && a.speed == 1.0, "startup");
+    tick(16767, 1, [input(6), input(8), input(10)]);
+    let phase = a.phase;
+    rinzu.testing.assertTrue(phase == 0.016667 && a.log == "SDR1UFK49P8P10UF", "key and drag");
+    // The v1 pipe has no data message. Deliver updates to the same callback
+    // at the boundary between two permits.
+    a.data(speed(0.0));
+    tick(33434, 1, []);
+    rinzu.testing.assertTrue(a.phase == phase && a.last > 0.0, "pause");
+    let cancelled = queue.invalidate();
+    rinzu.testing.assertTrue(queue.delay(900000, false) == -1, "hidden");
+    a.data(speed(1.0));
+    tick(1000000, 2, []);
+    rinzu.testing.assertTrue(a.last == 0.0 && a.phase == phase, "resume without advance");
+    tick(1016667, 2, []);
+    rinzu.testing.assertTrue(a.phase == phase * 2.0, "resume speed");
+    first.close();
+    first.close();
+    rinzu.testing.assertTrue(a.log == "SDR1UFK49P8P10UFDUFDP11R2UFUFX", "cancel before resize and close once");
+    rinzu.testing.assertTrue(b.log == "SD" && b.phase == 0.0 && b.speed == 1.0, "isolated scenes");
+    second.close();
+    rinzu.testing.assertTrue(b.log == "SDX", "second close");
+}
+
+fn main() {
+    rinzu.testing.runCase("VM1 scene lifecycle and input order", lifecycle);
+}
