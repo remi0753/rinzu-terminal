@@ -26,6 +26,7 @@ on data() {
 }
 
 on update(dt) {
+    if phase == 0.0 { emitBool("confirmed", true); }
     phase = phase + speed;
     emitNumber("phase", phase);
 }

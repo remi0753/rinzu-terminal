@@ -68,6 +68,16 @@ def driver():
         if item == "talk":
             print('"conversation"', flush=True)
             continue
+        if isinstance(item, dict) and "raw" in item:
+            with socket.socket(socket.AF_UNIX) as wire:
+                wire.settimeout(5)
+                wire.connect(owner)
+                wire.sendall(bytes.fromhex(item["raw"]))
+                wire.shutdown(socket.SHUT_WR)
+                with wire.makefile("rb") as incoming:
+                    reply = json.loads(incoming.read())
+            print(json.dumps(reply), flush=True)
+            continue
         requests = item if isinstance(item, list) else [item]
         jobs = []
         with ExitStack() as stack:
@@ -206,6 +216,7 @@ class Owner(unittest.TestCase):
             "conflict": 4,
             "cancelled": 5,
             "timeout": 6,
+            "expired": 6,
             "failed": 7,
             "disconnected": 7,
         }
@@ -384,7 +395,10 @@ class Owner(unittest.TestCase):
             self.assertTrue(ready)
             if self.master in ready:
                 return self.line()[0]
-            peer.text_frame()
+            try:
+                peer.text_frame()
+            except EOFError:
+                return self.line()[0]
             peer.result()
 
     def worker(self):
@@ -397,6 +411,327 @@ class Owner(unittest.TestCase):
                 workers.append(int(row.split()[0]))
         self.assertEqual(len(workers), 1, workers)
         return workers[0]
+
+    def edit(self, session, patch, rev=1, token=None):
+        suffix = ["--request-id", token] if token else []
+        return command(
+            "update",
+            session,
+            "--if-revision",
+            str(rev),
+            "--data",
+            "-",
+            *suffix,
+            view=patch,
+        )
+
+    def test_replay(self):
+        show = command("show", "--ui", "-", "--request-id", "start", view=VIEW)
+        first = self.reply(show)
+        session = first["id"]
+        with self.panel() as peer:
+            self.assertEqual(self.reply(show), first)
+            change = self.edit(session, {"rows": VIEW["rows"][::-1]}, token="update")
+            applied = self.reply(change)
+            self.assertEqual(applied["revision"], 2)
+            peer.text_frame()
+            peer.result()
+            self.assertEqual(self.reply(change), applied)
+            reuse = self.edit(session, {"rows": []}, rev=2, token="update")
+            self.assertEqual(self.reply(reuse)["status"], "invalid")
+            self.assertEqual(
+                self.reply(self.edit(session, {"rows": []}))["status"], "conflict"
+            )
+            peer.quiet()
+            change_a = self.edit(session, {"rows": VIEW["rows"]}, rev=2)
+            change_b = self.edit(session, {"rows": [VIEW["rows"][1]]}, rev=2)
+            self.write([change_a, change_b])
+            peer.text_frame()
+            peer.result()
+            result = self.line()
+            self.assertEqual(
+                sorted(r[1]["status"] for r in result), ["applied", "conflict"]
+            )
+            self.assertEqual(self.reply(command("status", session))["revision"], 3)
+            peer.quiet()
+            close = command("close", session, "--request-id", "stop")
+            closed = self.reply(close)
+            self.assertEqual(closed["status"], "closed")
+            self.closed(peer)
+        self.assertEqual(self.reply(close), closed)
+        self.assertEqual(self.reply(show), first)
+        self.assertFalse(select.select([self.listener], [], [], 0.1)[0])
+        self.finish()
+
+    def test_bad_requests(self):
+        session = self.show()
+        with self.panel() as peer:
+            initial = self.reply(command("status", session))
+            valid = dict(
+                version=1,
+                op="update",
+                id=session,
+                requestId="probe",
+                ifRevision=1,
+                data={"rows": []},
+            )
+            defects = [
+                {"version": 0},
+                {"version": 2},
+                {"op": "eval"},
+                {"ifRevision": True},
+                {"requestId": ""},
+                {"flags": 1},
+                {"data": {"version": 1}},
+                {"data": {"rows": False}},
+                {"data": {"rows": VIEW["rows"] * 2}},
+                {"data": {"rows": [[]]}},
+                {"data": {"unknown": True}},
+            ]
+            raw = [
+                b"{",
+                b"\xff",
+                b'{"version":1,"version":1}',
+                b'{"version":1}[]',
+                b"[" * 40 + b"]" * 40,
+            ]
+            raw += [json.dumps({**valid, **item}).encode() for item in defects]
+            for request in raw:
+                with self.subTest(size=len(request)):
+                    response = self.send({"raw": request.hex()})
+                    self.assertEqual(response["status"], "invalid")
+                    if self.schema:
+                        self.schema.validate(response)
+            for bad in ({"rows": "X" * 65536}, {"rows": [[]] * 4096}):
+                self.assertEqual(
+                    self.reply(self.edit(session, bad))["status"], "invalid"
+                )
+            after = self.reply(command("status", session))
+            self.assertEqual({**after, "requestId": "x"}, {**initial, "requestId": "x"})
+            peer.quiet()
+            self.finish()
+            self.closed(peer)
+
+    def test_hidden_and_stale_input(self):
+        session = self.show()
+        with self.panel() as peer:
+            first = peer.id
+            peer.resize(1, 1, flags=3)
+            self.assertEqual(self.reply(command("status", session))["status"], "hidden")
+            update = self.reply(self.edit(session, {"rows": VIEW["rows"][::-1]}))
+            self.assertEqual(
+                (update["status"], update["revision"], update["acceptedRevision"]),
+                ("applied", 2, 1),
+            )
+            peer.quiet()
+            peer.resize(30, 8)
+            self.assertIn("next", peer.text_frame())
+            peer.result()
+            peer.send(7, peer.id, 8, 0, 0, 1, 1)
+            peer.text_frame()
+            # Freeze a pre-update Result. The release may not be
+            # reinterpreted against a new row at the same coordinates.
+            old = peer.id
+            self.write(self.edit(session, {"rows": VIEW["rows"]}, rev=2))
+            time.sleep(0.07)
+            peer.result()
+            response = self.line()[0][1]
+            self.assertEqual(response["revision"], 3)
+            peer.send(7, old, 9, 0, 0, 1, 1)
+            peer.key(36, frame=first)
+            peer.text_frame()
+            peer.result()
+            while select.select([peer.reader], [], [], 0.08)[0]:
+                peer.text_frame()
+                peer.result()
+            events = self.reply(command("events", session, "--after", "0"))
+            self.assertEqual(
+                [e["source"] for e in events["events"]], ["manager", "manager"]
+            )
+            self.finish()
+            self.closed(peer)
+
+    def test_bad_patch_and_hook_failure(self):
+        session = self.sample()
+        with self.panel() as peer:
+            child = self.worker()
+            # Serialise updates without an animation race, including the
+            # invalid cases. No reactivation is needed for the data hook.
+            peer.resize(1, 1, flags=3)
+            for _ in range(4):
+                if not select.select([peer.reader], [], [], 0.08)[0]:
+                    break
+                kind, body = peer.read()
+                self.assertEqual(kind, 3)
+                old_id = int.from_bytes(body[4:8], "little")
+                peer.send(4, old_id)
+                peer.read()
+                peer.send(6, old_id, 1)
+            before = self.reply(command("status", session))
+            self.assertEqual(before["status"], "hidden")
+            for patch in [
+                {"speed": -1},
+                {"speed": 4.01},
+                {"speed": False},
+                {"enabled": 0},
+                {"rows": [{"x": 1}]},
+                {"rows": [{"name": "X" * 33, "x": 1}]},
+                {"rows": [{"name": "a", "x": 1}] * 3},
+                {"rows": [{"name": "a", "x": 1, "unknown": 0}]},
+                {"speed": 1, "unregistered": 2},
+            ]:
+                result = self.reply(self.edit(session, patch))
+                self.assertEqual(
+                    (result["status"], result["revision"]), ("invalid", 1), patch
+                )
+            prior = self.reply(command("events", session, "--after", "0"))
+            self.assertEqual([e["name"] for e in prior["events"]].count("confirmed"), 2)
+            peer.quiet()
+            result = self.reply(self.edit(session, {"speed": 0, "enabled": False}))
+            self.assertEqual(
+                (result["status"], result["revision"]), ("failed", 1), result
+            )
+            self.assertTrue(result["reason"])
+            self.assertNotIn(str(self.root), result["reason"])
+            self.closed(peer)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 0)
+            after = self.reply(
+                command("events", session, "--after", str(prior["next"]))
+            )
+            self.assertEqual(
+                [(e["source"], e["status"], e["revision"]) for e in after["events"]],
+                [("manager", "failed", 1)],
+            )
+            self.assertEqual(self.reply(command("status", session))["status"], "failed")
+        self.show()
+        with self.panel() as peer:
+            self.finish()
+            self.closed(peer)
+
+    def test_slow_reader(self):
+        session = self.show()
+        with self.panel() as peer:
+            for _ in range(70):
+                peer.key(36)
+                peer.text_frame()
+                peer.result()
+            cursor = 0
+            seq = []
+            for page in range(4):
+                result = self.reply(command("events", session, "--after", str(cursor)))
+                self.assertEqual(result["dropped"], page == 0)
+                self.assertEqual(result["more"], page < 3)
+                self.assertEqual(len(result["events"]), 16)
+                cursor = result["next"]
+                seq.extend(e["seq"] for e in result["events"])
+            self.assertEqual(seq, list(range(7, 71)))
+            self.finish()
+            self.closed(peer)
+
+    def test_question_endings(self):
+        for ending, expected, status in [
+            ("cancel", 5, "cancelled"),
+            ("timeout", 6, "timeout"),
+            ("disconnect", 7, "disconnected"),
+            ("click", 0, "confirmed"),
+        ]:
+            with self.subTest(ending=ending):
+                deadline = "600" if ending == "timeout" else "6000"
+                self.write(
+                    command("ask", "--ui", "-", "--timeout-ms", deadline, view=VIEW)
+                )
+                with self.panel() as peer:
+                    peer.key(36, frame=0)
+                    peer.text_frame()
+                    peer.result()
+                    self.assertFalse(select.select([self.master], [], [], 0.06)[0])
+                    if ending == "cancel":
+                        peer.key(53)
+                    elif ending == "disconnect":
+                        with open(os.devnull, "wb") as f:
+                            os.dup2(f.fileno(), peer.writer)
+                    elif ending == "click":
+                        down, up = (
+                            peer.packet(7, peer.id, k, 0, 0, 1, 2) for k in (8, 9)
+                        )
+                        os.write(peer.writer, down + up)
+                        peer.text_frame()
+                        peer.result()
+                    code, result, error = self.line()[0]
+                    self.assertEqual(
+                        (code, result["status"], error), (expected, status, "")
+                    )
+                    if ending == "click":
+                        self.assertEqual(
+                            (result["source"], result["itemId"]), ("user", "b")
+                        )
+                    else:
+                        self.assertNotIn("itemId", result)
+                    self.closed(peer)
+        self.finish()
+
+    def test_untrusted_notifications(self):
+        session = self.sample()
+        with self.panel() as peer:
+            requested = self.reply(command("ask", "--ui", "-", view=VIEW))
+            self.assertEqual(requested["status"], "busy")
+            notifications = self.reply(command("events", session, "--after", "0"))[
+                "events"
+            ]
+            self.assertEqual(sum(e["name"] == "confirmed" for e in notifications), 2)
+            self.assertTrue(all(e["source"] == "script" for e in notifications))
+            self.assertEqual(self.reply(command("close", session))["status"], "closed")
+        raw = {
+            "version": 1,
+            "requestId": "forge",
+            "op": "ask",
+            "script": "not controls",
+        }
+        self.assertEqual(
+            self.send({"raw": json.dumps(raw).encode().hex()})["status"], "invalid"
+        )
+        self.write(command("ask", "--ui", "-", view=VIEW))
+        with self.panel() as peer:
+            self.assertFalse(select.select([self.master], [], [], 0.12)[0])
+            peer.key(36)
+            peer.text_frame()
+            peer.result()
+            reply = self.line()[0][1]
+            self.assertEqual(
+                (reply["status"], reply["source"], reply["itemId"]),
+                ("confirmed", "user", "a"),
+            )
+            self.closed(peer)
+        self.finish()
+
+    def test_question_agent_exit(self):
+        self.write(command("ask", "--ui", "-", view=VIEW))
+        with self.panel() as peer:
+            worker = self.worker()
+            os.kill(self.agent, signal.SIGTERM)
+            self.closed(peer)
+            self.assertEqual(self.owner.wait(timeout=5), 128 + signal.SIGTERM)
+            self.assertFalse(Path(self.address).exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker, 0)
+            self.assertFalse(list(self.root.glob("rzui-*")))
+
+    @unittest.skipUnless(
+        os.environ.get("RZUI_TEST_EXPIRY") == "1",
+        "wait for the public 60 s replay deadline",
+    )
+    def test_expiration(self):
+        call = command("show", "--ui", "-", "--request-id", "old", view=VIEW)
+        session = self.reply(call)["id"]
+        with self.panel() as peer:
+            self.assertEqual(self.reply(command("close", session))["status"], "closed")
+            self.closed(peer)
+        time.sleep(60.1)
+        self.assertEqual(self.reply(call)["status"], "expired")
+        self.assertEqual(self.reply(command("status", session))["status"], "unknown")
+        self.assertFalse(select.select([self.listener], [], [], 0.1)[0])
+        self.finish()
 
     def test_script(self):
         session = self.sample()
@@ -417,7 +752,7 @@ class Owner(unittest.TestCase):
             self.assertEqual(self.worker(), worker)
             events = self.reply(command("events", session, "--after", "0"))["events"]
             scripted = [e for e in events if e["source"] == "script"]
-            self.assertEqual([e["name"] for e in scripted].count("confirmed"), 1)
+            self.assertEqual([e["name"] for e in scripted].count("confirmed"), 2)
             self.assertFalse(any(e["source"] == "user" for e in events))
             phases = [
                 (e["revision"], e["value"]) for e in scripted if e["name"] == "phase"
