@@ -84,7 +84,22 @@ int main(int argc, char **argv) {
   if (write(1, ready, sizeof ready) != sizeof ready)
     return 3;
   uint32_t input[11];
-  if (fread(input, 1, sizeof input, stdin) != sizeof input || input[0] != 40 || input[1] != 1 ||
+  if (fread(input, 1, 8, stdin) != 8)
+    return 3;
+  // Conversation owners obtain the schema before opening the panel.
+  // Complete that exchange so a simulated fault reaches the same first
+  // drawing permit as it does with the standalone manager.
+  if (input[0] == 4 && input[1] == 4) {
+    static const char body[] =
+        "{\"schema\":{\"parameters\":{},\"signals\":{}},\"notifications\":[]}";
+    const uint32_t size = sizeof body - 1;
+    const uint32_t header[] = {16 + size, 4, 1, 1, size};
+    if (write(1, header, sizeof header) != sizeof header ||
+        write(1, body, size) != size || fread(input, 1, 8, stdin) != 8)
+      return 3;
+  }
+  if (input[0] != 40 || input[1] != 1 ||
+      fread(input + 2, 1, sizeof input - 8, stdin) != sizeof input - 8 ||
       input[10] != 0)
     return 3;
   fprintf(stderr, "fixture %c %d\n", scenario, getpid());
