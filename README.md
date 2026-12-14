@@ -91,6 +91,15 @@ on `PATH` and run these commands from the repository root.
 rinzu run .
 ```
 
+## Keep a panel open during a conversation
+
+Start the foreground program with `rzui agent -- PROGRAM ARGS...` in a pane.
+Its subprocesses in the same foreground job can pipe a
+[component definition](docs/rzui-script.md#既製部品) to `rzui show --ui -`,
+then use the returned ID with `rzui status ID` and `rzui close ID`.
+The owner releases the panel when the program exits or loses the foreground.
+Automatic script execution stays disabled.
+
 ## Write a Cell UI command
 
 Create a new directory in a pane of the packaged terminal.

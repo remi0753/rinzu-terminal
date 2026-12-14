@@ -124,7 +124,7 @@ async fn cleanup(path: String) throws(Error) {
     }
 }
 
-fn startJob(args: List<String>, directory: String, log: String) throws(Error) -> CInt {
+fn arguments(args: List<String>) throws(Error) -> ByteArray {
     var chunks: List<ByteArray> = [];
     for arg in args {
         if rinzu.string.find(arg, "\u{0}", 0) != Option<Int>.None() {
@@ -132,7 +132,11 @@ fn startJob(args: List<String>, directory: String, log: String) throws(Error) ->
         }
         chunks = rinzu.list.append(chunks, rinzu.string.encodeUtf8(f"{arg}\u{0}"));
     }
-    let data = rinzu.bytes.concatAll(chunks);
+    return rinzu.bytes.concatAll(chunks);
+}
+
+fn startJob(args: List<String>, directory: String, log: String) throws(Error) -> CInt {
+    let data = arguments(args);
     return spawnJob(data, rinzu.bytes.byteLength(data), directory, log);
 }
 
@@ -160,6 +164,7 @@ export inputReady;
 export temporary;
 export cleanup;
 export now;
+export arguments;
 export startJob;
 export finish;
 export send;

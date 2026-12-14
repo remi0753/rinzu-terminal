@@ -1,3 +1,4 @@
+import "conversation.rinzu" as control;
 import rinzu.string;
 import rinzu_terminal.cell_ui as ui;
 import rinzu_terminal.rzui_runtime as runtime;
@@ -148,7 +149,7 @@ async fn recordFrame(
     }
 }
 
-async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
+async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<control.Owner>) throws(Error) {
     let history = ui.TargetHistory.create();
     let permits = queue.Permits.create();
     var revision = 1;
@@ -167,7 +168,20 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
     var requested = 0;
     var deadline = job.now() + runtime.limits.viewportMs * 1000000;
     let extra = Int(job.descriptor());
+    var acceptedFrame = false;
     while true {
+        var pollMs = 0;
+        switch owner {
+            case Option.Some(host): {
+                host.visible(client.hidden(), acceptedFrame);
+                host.pump();
+                if !host.running() {
+                    return;
+                }
+                pollMs = host.endpoint.delay();
+            }
+            case Option.None: {}
+        }
         var count = 0;
         let stop = job.now() + 2000000;
         while count < 64 && job.now() < stop {
@@ -248,6 +262,9 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
                             }
                             case Option.None: {}
                         }
+                        if ticket != 0 {
+                            acceptedFrame = true;
+                        }
                         result(ticket, queue.accepted);
                     }
                     else if ticket != 0 {
@@ -285,6 +302,14 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
                             stale = false;
                         }
                         else {
+                            switch owner {
+                                case Option.Some(currentOwner): {
+                                    if !currentOwner.running() {
+                                        return;
+                                    }
+                                }
+                                case Option.None: {}
+                            }
                             let frame = offer(client, history, permits, permit, received.result);
                             submitted = frame.id;
                             var timing = "";
@@ -382,6 +407,10 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
         if client.inFlight() {
             delay = 1;
         }
+        if pollMs > 0 && (delay < 0 || delay > pollMs) {
+            await client.readable(extra, pollMs);
+            continue;
+        }
         if client.ready() && waiting == Option<runtime.Permit>.None() && delay > 0 {
             let due = permits.scheduled();
             if cadence {
@@ -399,19 +428,19 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
     }
 }
 
-async fn worker() throws(Error) {
+async fn worker(owner: Option<control.Owner>) throws(Error) {
     let path = rinzu.process.setting("RINZU_RZUI_METRICS", "");
     let client = ui.Client.connectPanel(ui.right, 56);
     try {
         if path == "" {
-            await play(client, Option<rinzu.io.File>.None());
+            await play(client, Option<rinzu.io.File>.None(), owner);
         }
         else {
             let connected = job.now();
             let metrics = await rinzu.io.openWrite(path);
             try {
                 let written = await rinzu.io.writeAll(metrics, rinzu.string.encodeUtf8(f"B {connected}\n"));
-                await play(client, Option<rinzu.io.File>.Some(value: metrics));
+                await play(client, Option<rinzu.io.File>.Some(value: metrics), owner);
             }
             finally {
                 let closed = await rinzu.io.close(metrics);

@@ -1,0 +1,244 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.option;
+import rinzu.string;
+import rinzu.timer;
+import rinzu.process;
+import "job.rinzu" as job;
+
+native {
+    fn bind(path: String) -> CInt symbol "rz_owner_bind";
+
+    fn startProcess(arguments: ByteArray, size: CSize, path: String) -> CInt symbol "rz_owner_spawn";
+
+    fn alive(agent: CInt) -> CInt symbol "rz_owner_live";
+
+    fn accept(listener: CInt) -> CInt symbol "rz_owner_accept";
+
+    fn credentials(fd: CInt, agent: CInt) -> Int symbol "rz_owner_peer";
+
+    fn connect(path: String) -> CInt symbol "rz_owner_connect";
+
+    fn read(fd: CInt) -> CInt symbol "rz_owner_read";
+
+    fn chunk() -> ByteArray symbol "rz_owner_chunk";
+
+    fn send(fd: CInt, data: ByteArray, size: CSize, wait: CInt) -> CInt symbol "rz_owner_send";
+
+    fn release(fd: CInt) -> CInt symbol "close";
+
+    fn unlink(path: String) -> CInt symbol "unlink";
+
+    fn word() -> CUInt32 symbol "arc4random";
+}
+
+let maximum = 393216;
+
+fn nonce() -> String {
+    return f"r{Int(word())}-{Int(word())}-{Int(word())}-{Int(word())}";
+}
+
+// One bounded request and one bounded response per stream. An incomplete
+// request must never tie up the rendering loop or block a different client.
+class Peer {
+    private const fd: CInt,
+    private const birth: Int,
+    private const expires: Int,
+    private pieces: List<ByteArray>,
+    private size: Int,
+    private closed: Bool
+
+    fn create(fd: CInt, birth: Int, timeout: Int) -> Peer {
+        return Peer(fd: fd, birth: birth, expires: job.now() + timeout * 1000000, pieces: [], size: 0, closed: false);
+    }
+
+    fn matches(self: Peer, agent: CInt) -> Bool {
+        return !self.closed && self.birth > 0 && credentials(self.fd, agent) == self.birth;
+    }
+
+    fn close(self: Peer) {
+        if !self.closed {
+            self.closed = true;
+            let closed = release(self.fd);
+        }
+    }
+
+    fn write(self: Peer, data: ByteArray, timeout: Int) -> Bool {
+        return !self.closed
+            && rinzu.bytes.length(data) <= maximum
+            && send(self.fd, data, rinzu.bytes.byteLength(data), CInt(timeout)) == 0;
+    }
+
+    fn receive(self: Peer) throws(Error) -> Option<ByteArray> {
+        var i = 0;
+        while i < 16 && !self.closed {
+            if job.now() >= self.expires {
+                throw error(1, "control deadline expired");
+            }
+            let n = Int(read(self.fd));
+            if n == -2 {
+                break;
+            }
+            if n < 0 || self.size + n > maximum {
+                throw error(1, "control transfer failed");
+            }
+            if n == 0 {
+                return Option<ByteArray>.Some(value: rinzu.bytes.concatAll(self.pieces));
+            }
+            self.size = self.size + n;
+            self.pieces = rinzu.list.append(self.pieces, chunk());
+            if rinzu.list.length(self.pieces) >= 64 {
+                self.pieces = [rinzu.bytes.concatAll(self.pieces)];
+            }
+            i = i + 1;
+        }
+        return Option<ByteArray>.None();
+    }
+}
+
+type Message = { peer: Peer, body: ByteArray };
+
+class Portal {
+    private const path: String,
+    private const listener: CInt,
+    const agent: CInt,
+    private pending: List<Peer>,
+    private revoked: Bool,
+    private closed: Bool
+
+    fn start(args: List<String>) throws(Error) -> Portal {
+        let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
+        let path = f"{pane}.agent-{rinzu.process.identifier()}";
+        let data = job.arguments(args);
+        let listener = bind(path);
+        if listener < 0 {
+            throw error(1, "agent requires a foreground Rinzu Terminal job");
+        }
+        let agent = startProcess(data, rinzu.bytes.byteLength(data), path);
+        if agent <= 1 {
+            let stopped = release(listener);
+            let removed = unlink(path);
+            throw error(1, "could not start the agent");
+        }
+        return Portal(path: path, listener: listener, agent: agent, pending: [], revoked: false, closed: false);
+    }
+
+    fn valid(self: Portal) -> Bool {
+        // Observing an ownership change is final, even if the job
+        // returns to the foreground later.
+        if !self.closed && !self.revoked && alive(self.agent) == 0 {
+            self.revoked = true;
+        }
+        return !self.closed && !self.revoked;
+    }
+
+    fn close(self: Portal) {
+        if !self.closed {
+            self.closed = true;
+            let stopped = release(self.listener);
+            let removed = unlink(self.path);
+            for peer in self.pending {
+                peer.close();
+            }
+            self.pending = [];
+        }
+    }
+
+    fn delay(self: Portal) -> Int {
+        if rinzu.list.length(self.pending) > 0 {
+            return 4;
+        }
+        return 40;
+    }
+
+    fn poll(self: Portal) throws(Error) -> Option<Message> {
+        var count = 0;
+        while count < 4 && rinzu.list.length(self.pending) < 8 {
+            let fd = accept(self.listener);
+            if fd < 0 {
+                break;
+            }
+            let stamp = credentials(fd, self.agent);
+            if stamp > 0 {
+                self.pending = rinzu.list.append(self.pending, Peer.create(fd, stamp, 2000));
+            }
+            else {
+                let rejected = release(fd);
+            }
+            count = count + 1;
+        }
+        var result = Option<Message>.None();
+        var found = false;
+        var next: List<Peer> = [];
+        for peer in self.pending {
+            if found {
+                next = rinzu.list.append(next, peer);
+                continue;
+            }
+            try {
+                switch peer.receive() {
+                    case Option.Some(body): {
+                        if self.valid() && peer.matches(self.agent) {
+                            found = true;
+                            result = Option<Message>.Some(value: { peer = peer, body = body });
+                        }
+                        else {
+                            peer.close();
+                        }
+                    }
+                    case Option.None: {
+                        next = rinzu.list.append(next, peer);
+                    }
+                }
+            }
+            catch errors {
+                peer.close();
+            }
+        }
+        self.pending = next;
+        return result;
+    }
+}
+
+async fn call(data: ByteArray, timeout: Int) throws(Error) -> ByteArray {
+    let path = rinzu.process.setting("RINZU_RZUI_OWNER", "");
+    let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
+    if pane == "" || rinzu.string.find(path, f"{pane}.agent-", 0) != Option<Int>.Some(value: 0) {
+        throw error(1, "no owner for this pane");
+    }
+    let fd = connect(path);
+    if fd < 0 {
+        throw error(1, "no authorized foreground owner");
+    }
+    let peer = Peer.create(fd, 0, timeout);
+    try {
+        if !peer.write(data, 2000) {
+            throw error(1, "control request refused");
+        }
+        while true {
+            job.checkInterrupted();
+            switch peer.receive() {
+                case Option.Some(body): {
+                    if rinzu.bytes.length(body) == 0 {
+                        throw error(1, "control connection closed");
+                    }
+                    return body;
+                }
+                case Option.None: {
+                    await rinzu.timer.sleep(4);
+                }
+            }
+        }
+    }
+    finally {
+        peer.close();
+    }
+    throw error(1, "no control response");
+}
+
+export maximum;
+export nonce;
+export Peer;
+export Message;
+export Portal;
+export call;

@@ -1,3 +1,6 @@
+import "portal.rinzu" as portal;
+import "conversation.rinzu" as control;
+import rinzu.bytes;
 import "capabilities.rinzu" as policy;
 import "isolation.rinzu" as isolation;
 import "session.rinzu" as session;
@@ -72,11 +75,6 @@ async fn scriptEntry(work: String, path: String, check: Bool, ui: Bool) throws(E
     if !ui && path != "-" && !ends(path, ".rzui") {
         throw error(1, "expected a .rzui file or -");
     }
-    let cli = rinzu.process.setting("RINZU_RZUI_TOOL", "");
-    if !ends(cli, "/rzui") {
-        throw error(1, "missing RINZU_RZUI_TOOL");
-    }
-    let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
     let inputDeadline = started + runtime.limits.inputMs * 1000000;
     let original = await sourceApi.read(path, check, ui, inputDeadline);
     job.checkInterrupted();
@@ -84,6 +82,24 @@ async fn scriptEntry(work: String, path: String, check: Bool, ui: Bool) throws(E
     if job.remaining(input, inputDeadline) == 0 {
         throw error(1, "script input deadline exceeded");
     }
+    return await execute(work, path, check, ui, original, started, input, Option<control.Owner>.None());
+}
+
+async fn execute(
+    work: String,
+    path: String,
+    check: Bool,
+    ui: Bool,
+    original: ByteArray,
+    started: Int,
+    input: Int,
+    owner: Option<control.Owner>
+) throws(Error) -> Int {
+    let cli = rinzu.process.setting("RINZU_RZUI_TOOL", "");
+    if !ends(cli, "/rzui") {
+        throw error(1, "missing RINZU_RZUI_TOOL");
+    }
+    let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
     let log = f"{work}/diagnostics";
     let raw = await rinzu.io.replaceBytes(f"{work}/entry", original);
     let args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check, ui);
@@ -100,7 +116,16 @@ async fn scriptEntry(work: String, path: String, check: Bool, ui: Bool) throws(E
             await ready(prepared + runtime.limits.startupMs * 1000000);
             await trace(started, input, prepared);
             if !check {
-                await session.worker();
+                switch owner {
+                    case Option.Some(host): {
+                        if host.running() {
+                            await session.worker(owner);
+                        }
+                    }
+                    case Option.None: {
+                        await session.worker(owner);
+                    }
+                }
             }
             grace = 100;
         }
@@ -113,7 +138,12 @@ async fn scriptEntry(work: String, path: String, check: Bool, ui: Bool) throws(E
         }
     }
     catch [problem: Error, ...rest] {
-        await report(work, path);
+        switch owner {
+            case Option.Some(host): {}
+            case Option.None: {
+                await report(work, path);
+            }
+        }
         throw problem;
     }
     return 0;
@@ -136,9 +166,57 @@ async fn launch(path: String, check: Bool, ui: Bool) throws(Error) -> Int {
     }
 }
 
+async fn agent(args: List<String>) throws(Error) -> Int {
+    let owner = control.Owner.create(args);
+    var exit = 1;
+    try {
+        while owner.endpoint.valid() {
+            await rinzu.timer.sleep(owner.endpoint.delay());
+            owner.pump();
+            if owner.running() {
+                var failure = "";
+                try {
+                    let work = job.temporary();
+                    try {
+                        let begin = job.now();
+                        let code = await execute(
+                            job.canonical(work),
+                            "-",
+                            false,
+                            true,
+                            owner.initial(),
+                            begin,
+                            begin,
+                            Option<control.Owner>.Some(value: owner)
+                        );
+                    }
+                    finally {
+                        await job.cleanup(work);
+                    }
+                }
+                catch [problem: Error, ...rest] {
+                    failure = problem.message;
+                }
+                owner.finish(failure);
+            }
+        }
+    }
+    finally {
+        owner.endpoint.close();
+        exit = await job.finish(owner.endpoint.agent, 0);
+    }
+    return exit;
+}
+
+export agent;
+export control.request;
 export job.start;
 export policy.capabilities;
 export job.remaining;
 export job.overMemory;
 export launch;
 export permits.Permits;
+export portal.Peer;
+export portal.Portal;
+export control.Owner;
+export portal.Message;

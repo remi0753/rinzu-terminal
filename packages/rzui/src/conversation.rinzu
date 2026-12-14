@@ -1,0 +1,266 @@
+import "portal.rinzu" as portal;
+import "job.rinzu" as job;
+import "source.rinzu" as source;
+import rinzu_terminal.rzui_runtime as runtime;
+import rinzu.bytes;
+import rinzu.json as json;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.stdio;
+import rinzu.string;
+
+fn field(obj: json.Value, key: String) throws(Error) -> json.Value {
+    return rinzu.option.require(json.field(obj, key), f"missing {key}");
+}
+
+fn text(obj: json.Value, key: String) throws(Error) -> String {
+    let value = json.asString(field(obj, key));
+    let size = rinzu.bytes.length(rinzu.string.encodeUtf8(value));
+    if size == 0 || size > 128 || rinzu.string.find(value, "\u{0}", 0) != Option<Int>.None() {
+        throw error(1, "invalid identifier");
+    }
+    return value;
+}
+
+fn envelope(body: ByteArray) throws(Error) -> json.Value {
+    let obj = json.parseWithLimits(
+        body,
+        {
+            maxInputBytes = portal.maximum,
+            maxNodes = 4128,
+            maxDepth = 18
+        }
+    );
+    if json.asInt(field(obj, "version")) != 1 {
+        throw error(1, "unsupported control version");
+    }
+    return obj;
+}
+
+type Reply = {
+    id: String,
+    status: String,
+    reason: String
+};
+
+fn response(req: String, result: Reply) throws(Error) -> ByteArray {
+    return json.encode(
+        json.object(
+            {
+                "version": json.intValue(1), "requestId": json.text(req), "status": json.text(result.status), "id":
+                    json.text(result.id), "reason": json.text(result.reason)
+            }
+        )
+    );
+}
+
+fn reject(status: String, reason: String) -> Reply {
+    return {
+        id = "",
+        status = status,
+        reason = reason
+    };
+}
+
+type Pending = { peer: portal.Peer, request: String };
+
+// The lifetime of this object is exactly one foreground conversation. No
+// lookup by ID can traverse to a different pane or a different owner.
+class Owner {
+    const endpoint: portal.Portal,
+    private id: String,
+    private sourceText: ByteArray,
+    private state: String,
+    private closing: Option<Pending>,
+    private previous: Reply,
+    private expires: Int
+
+    fn create(args: List<String>) throws(Error) -> Owner {
+        return Owner(
+            endpoint: portal.Portal.start(args),
+            id: "",
+            sourceText: rinzu.bytes.from(b""),
+            state: "",
+            closing: Option<Pending>.None(),
+            previous: reject("closed", ""),
+            expires: 0
+        );
+    }
+
+    fn running(self: Owner) -> Bool {
+        return self.id != "" && self.state != "closing" && self.endpoint.valid();
+    }
+
+    fn initial(self: Owner) -> ByteArray {
+        let body = self.sourceText;
+        self.sourceText = rinzu.bytes.from(b"");
+        return body;
+    }
+
+    fn visible(self: Owner, hidden: Bool, accepted: Bool) {
+        if hidden {
+            self.state = "hidden";
+        }
+        else if accepted {
+            self.state = "active";
+        }
+        else if self.state == "hidden" {
+            self.state = "starting";
+        }
+    }
+
+    private fn dispatch(self: Owner, message: json.Value, pending: Pending) throws(Error) -> Reply {
+        let op = text(message, "op");
+        if json.objectLength(message) != 4 {
+            throw error(1, "unexpected request fields");
+        }
+        if op == "show" {
+            switch json.field(message, "script") {
+                case Option.Some(value): {
+                    return reject("unavailable", "script.run disabled");
+                }
+                case Option.None: {}
+            }
+            let body = json.encode(field(message, "ui"));
+            if rinzu.bytes.length(body) > runtime.bounds.maxInputBytes {
+                throw error(1, "UI too large");
+            }
+            if self.id != "" {
+                return reject("busy", "panel in use");
+            }
+            self.id = portal.nonce();
+            self.sourceText = body;
+            self.state = "starting";
+            return {
+                id = self.id,
+                status = self.state,
+                reason = ""
+            };
+        }
+        if op != "status" && op != "close" {
+            throw error(1, "unknown operation");
+        }
+        let id = text(message, "id");
+        if id == self.previous.id && job.now() < self.expires {
+            return self.previous;
+        }
+        if id != self.id {
+            return reject("unknown", "unknown session");
+        }
+        if op == "close" {
+            self.state = "closing";
+            self.closing = Option<Pending>.Some(value: pending);
+        }
+        return {
+            id = id,
+            status = self.state,
+            reason = ""
+        };
+    }
+
+    private fn send(self: Owner, pending: Pending, result: Reply) {
+        try {
+            if self.endpoint.valid() && pending.peer.matches(self.endpoint.agent) {
+                let delivered = pending.peer.write(response(pending.request, result), 5);
+            }
+        }
+        catch errors {}
+        finally {
+            pending.peer.close();
+        }
+    }
+
+    fn pump(self: Owner) throws(Error) {
+        if !self.endpoint.valid() {
+            return;
+        }
+        switch self.endpoint.poll() {
+            case Option.Some(item): {
+                var req = "";
+                var result = reject("invalid", "invalid control request");
+                try {
+                    let message = envelope(item.body);
+                    req = text(message, "requestId");
+                    if self.endpoint.valid() && item.peer.matches(self.endpoint.agent) {
+                        result = self.dispatch(message, { peer = item.peer, request = req });
+                    }
+                }
+                catch errors {}
+                if self.state != "closing" {
+                    self.send({ peer = item.peer, request = req }, result);
+                }
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn finish(self: Owner, reason: String) {
+        var state = "closed";
+        if reason != "" {
+            state = "failed";
+        }
+        self.previous = {
+            id = self.id,
+            status = state,
+            reason = reason
+        };
+        self.expires = job.now() + 60000000000;
+        self.id = "";
+        self.state = "";
+        switch self.closing {
+            case Option.Some(call): {
+                self.send(call, self.previous);
+            }
+            case Option.None: {}
+        }
+        self.closing = Option<Pending>.None();
+    }
+}
+
+fn argument(args: List<String>, index: Int) -> String {
+    return rinzu.option.require(rinzu.list.get(args, index), "missing argument");
+}
+
+async fn request(args: List<String>) throws(Error) -> Int {
+    let op = argument(args, 0);
+    let req = portal.nonce();
+    var params: Map<String, json.Value> = {
+        "op": json.text(op), "requestId": json.text(req), "version": json.intValue(1)
+    };
+    var body = json.object(params);
+    if op == "show" && rinzu.list.length(args) == 3 {
+        let flag = argument(args, 1);
+        if flag == "--script" {
+            body = json.object(rinzu.map.insert(params, "script", json.text("")));
+        }
+        else if flag == "--ui" {
+            let original = await source.read(
+                argument(args, 2),
+                false,
+                true,
+                job.now() + runtime.limits.inputMs * 1000000
+            );
+            let view = json.parseWithLimits(original, runtime.bounds);
+            body = json.object(rinzu.map.insert(params, "ui", view));
+        }
+        else {
+            throw error(1, "expected --ui");
+        }
+    }
+    else if (op == "status" || op == "close") && rinzu.list.length(args) == 2 {
+        body = json.object(rinzu.map.insert(params, "id", json.text(argument(args, 1))));
+    }
+    else {
+        throw error(1, "expected show --ui -, status ID or close ID");
+    }
+    let reply = envelope(await portal.call(json.encode(body), 11000));
+    if text(reply, "requestId") != req {
+        throw error(1, "control response mismatch");
+    }
+    let printed = rinzu.stdio.writeLine(json.stringify(reply));
+    return 0;
+}
+
+export Owner;
+export request;

@@ -5,8 +5,8 @@ kind = "sdk"
 entry = "src/manager.rinzu"
 
 [native.platform.macos]
-headers = ["native/job.h"]
-sources = ["native/job.c"]
+headers = ["native/job.h", "native/owner.h"]
+sources = ["native/job.c", "native/owner.c"]
 libraries = ["System"]
 
 [dependencies]

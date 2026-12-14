@@ -9,6 +9,16 @@ fn argument(args: List<String>, index: Int) -> String {
 }
 
 async fn command(args: List<String>) throws(Error) -> Int {
+    if rinzu.list.length(args) > 0 {
+        let action = argument(args, 0);
+        if action == "agent" && rinzu.list.length(args) >= 3 && argument(args, 1) == "--" {
+            let rest = rinzu.option.require(rinzu.list.remove(args, 0), "expected agent");
+            return await manager.agent(rinzu.option.require(rinzu.list.remove(rest, 0), "expected --"));
+        }
+        if action == "show" || action == "status" || action == "close" {
+            return await manager.request(args);
+        }
+    }
     if rinzu.list.length(args) >= 2 && argument(args, 0) == "run" && argument(args, 1) == "--trusted" {
         throw error(1, "--trusted removed: use a separate Rinzu development environment or migrate to rzui 2;");
     }
