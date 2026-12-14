@@ -14,6 +14,32 @@ from unittest.mock import patch
 from analyze_cell_fps import measure, trials
 from analyze_rzui import queue_depth, series, step_budget
 from analyze_rzui_startup import launches, compiler
+from profile_rzui_vm import read_timings
+
+
+class VMProfile(unittest.TestCase):
+    def test_nested_costs_and_protocol_ticket(self):
+        log = (
+            b"RZ-PROFILE update 20 7 0\n"
+            b"RZ-PROFILE draw 30 3 10\n"
+            b"RZ-PROFILE pack 12\n"
+            b"RZ-PROFILE sent 1 5 8\n"
+        )
+        times = {1: {"request_to_ready": 65}}
+        read_timings(io.BytesIO(log), times)
+        self.assertEqual(times[1]["update_vm"], 13)
+        self.assertEqual(times[1]["draw_vm"], 17)
+        for bad in (
+            log.replace(b"20 7", b"20 -7"),
+            log.replace(b"30 3", b"30 23"),
+            log.replace(b"pack 12", b"pack 16"),
+            log.replace(b"sent 1", b"sent 2"),
+            log.replace(b"update", b"draw"),
+            log[: log.index(b"RZ-PROFILE sent")],
+            log + log,
+        ):
+            with self.assertRaises(ValueError):
+                read_timings(io.BytesIO(bad), {1: {"request_to_ready": 65}})
 
 
 def sample(count=2, interval=16_666_667):

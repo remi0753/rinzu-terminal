@@ -1,0 +1,115 @@
+--- a/packages/rzui-vm/rinzu.toml
++++ b/packages/rzui-vm/rinzu.toml
+@@ -5,6 +5,7 @@
+ entry = "src/vm.rinzu"
+
+ [dependencies]
++"rinzu_terminal.rzui_clock" = { path = "../../commands/rzui/scene/clock" }
+ "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }
+ "rinzu_terminal.rzui_runtime" = { path = "../rzui-runtime" }
+
+--- a/packages/rzui-runtime/rinzu.toml
++++ b/packages/rzui-runtime/rinzu.toml
+@@ -5,4 +5,5 @@
+ entry = "src/runtime.rinzu"
+
+ [dependencies]
++"rinzu_terminal.rzui_clock" = { path = "../../commands/rzui/scene/clock" }
+ "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }
+--- a/packages/rzui-vm/src/scene.rinzu
++++ b/packages/rzui-vm/src/scene.rinzu
+@@ -5,6 +5,13 @@
+ import rinzu_terminal.rzui_runtime as runtime;
+ import rinzu_terminal.rzui_drawing as draw;
+ import rinzu.option;
++import rinzu.process;
++import rinzu_terminal.rzui_clock as clock;
++
++class Costs {
++    grids: Int,
++    drawing: Int
++}
+
+ fn string(text: String) -> m.Value {
+     return { ...m.value("String"), text = text };
+@@ -77,13 +84,31 @@
+
+     fn invoke(self: Host, hook: String, args: List<m.Value>) throws(Error) {
+         grid.reset(self.fields);
++        let costs = Costs(grids: 0, drawing: 0);
++        let begin = clock.timestamp();
+         self.machine.invoke(
+             hook,
+             args,
+             fn (name: String, values: List<m.Value>) -> m.Value {
+-                return self.dispatch(name, values);
++                let start = clock.timestamp();
++                let result = self.dispatch(name, values);
++                let delta = clock.timestamp() - start;
++                let first = bc.at(values, 0);
++                if name != "stamp" && name != "palette" && name != "roll" && first.kind == "Grid" {
++                    costs.grids = costs.grids + delta;
++                }
++                else {
++                    costs.drawing = costs.drawing + delta;
++                }
++                return result;
+             }
+         );
++        let elapsed = clock.timestamp() - begin;
++        if hook == "update" || hook == "draw" {
++            let gridTime = costs.grids;
++            let drawTime = costs.drawing;
++            let printed = rinzu.process.writeErrorLine(f"RZ-PROFILE {hook} {elapsed} {gridTime} {drawTime}");
++        }
+     }
+ }
+
+--- a/packages/rzui-runtime/src/scene.rinzu
++++ b/packages/rzui-runtime/src/scene.rinzu
+@@ -1,6 +1,8 @@
+ import rinzu_terminal.rzui_drawing as draw;
+ import rinzu.list;
+ import rinzu.int;
++import rinzu.process;
++import rinzu_terminal.rzui_clock as clock;
+
+ type Hooks = {
+     data: fn (draw.Data) -> Unit,
+@@ -192,7 +194,10 @@
+         self.actions.update(Float(elapsed) / 1000000.0);
+         let canvas = draw.Canvas.create(view, self.ctx);
+         self.actions.paint(canvas);
++        let packStart = clock.timestamp();
+         let frame = canvas.finish();
++        let pack = clock.timestamp() - packStart;
++        let printed = rinzu.process.writeErrorLine(f"RZ-PROFILE pack {pack}");
+         let selection = canvas.selectedItem();
+         self.keyboard.publish(selection, frame.targets);
+         return {
+--- a/packages/rzui-runtime/src/channel.rinzu
++++ b/packages/rzui-runtime/src/channel.rinzu
+@@ -1,6 +1,7 @@
+ import rinzu.bytes;
+ import rinzu.int;
+ import rinzu.io;
++import rinzu.process;
+ import rinzu.list;
+ import rinzu.option;
+ import "scene.rinzu" as scene;
+@@ -64,7 +65,14 @@
+             let request = wire.readRequest(reader);
+             pending = request.permit.ticket;
+             let reply = model.render(request);
+-            await send(output, wire.reply(reply, timestamp()));
++            let completed = timestamp();
++            let packet = wire.reply(reply, completed);
++            let sending = timestamp();
++            await send(output, packet);
++            let sent = timestamp();
++            let encode = sending - completed;
++            let write = sent - sending;
++            let printed = rinzu.process.writeErrorLine(f"RZ-PROFILE sent {pending} {encode} {write}");
+         }
+         else {
+             throw error(1, "unexpected drawing request");

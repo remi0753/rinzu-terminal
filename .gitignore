@@ -20,6 +20,8 @@ __pycache__/
 !/docs/rzui-vm2-cli.csv
 !/docs/rzui-vm2-input.csv
 !/docs/rzui-vm3-display.csv
+!/docs/rzui-vm3-costs.csv
+!/docs/rzui-vm3-startup.csv
 !/docs/user-guide.md
 /tests/acceptance/cell-profile.rinzu
 /tests/acceptance/manual-input.rinzu

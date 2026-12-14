@@ -5,6 +5,7 @@ from hashlib import sha256
 import tempfile
 import struct
 import subprocess
+import time
 
 from cell_broker import read_exact
 
@@ -81,7 +82,16 @@ def invocation(scene, profile, source, vm):
 
 
 def replay(
-    test, name, scene, profile, source, *, diagnostics=None, vm=False, expected=None
+    test,
+    name,
+    scene,
+    profile,
+    source,
+    *,
+    diagnostics=None,
+    vm=False,
+    expected=None,
+    observe=None,
 ):
     args, env = invocation(scene, profile, source, vm)
     frames = []
@@ -113,12 +123,18 @@ def replay(
             packet = words(
                 1, ticket, generation, 1, side, side, 1, 1048576, elapsed, len(inputs)
             ) + b"".join(inputs)
+            if observe:
+                issued = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
             worker.stdin.write(words(len(packet)) + packet)
             worker.stdin.flush()
             fd = worker.stdout.fileno()
             (size,) = struct.unpack("<I", read_exact(fd, 4))
             test.assertEqual(size, 52 + 129600)
             body = read_exact(fd, size)
+            if observe:
+                received = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+                seconds, ns = struct.unpack_from("<II", body, 16)
+                observe(ticket, elapsed, issued, seconds * 1_000_000_000 + ns, received)
             test.assertEqual(body[:16], words(ticket, generation, 1, rate))
             test.assertEqual(body[24:52], words(0, 0, 0, 1, 180, 180, 129600))
             worker.stdin.write(words(12, 2, ticket, 1))
