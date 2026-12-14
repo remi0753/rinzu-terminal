@@ -20,6 +20,7 @@ class Permits {
     private issued: Option<runtime.Permit>,
     private validatedRate: Int,
     private previous: Int,
+    private origin: Int,
     private next: Int,
     private rate: Int
 
@@ -31,6 +32,7 @@ class Permits {
             issued: Option<runtime.Permit>.None(),
             validatedRate: -1,
             previous: 0,
+            origin: 0,
             next: 0,
             rate: 0
         );
@@ -49,15 +51,24 @@ class Permits {
         return rinzu.int.maximum(0, (self.next - now + 999) / 1000);
     }
 
+    fn scheduled(self: Permits) -> Int {
+        return self.next;
+    }
+
     fn issue(
         self: Permits,
         screen: draw.Viewport,
         revision: Int,
         pixels: Bool,
+        maxFrameBytes: Int,
         now: Int,
         events: List<runtime.Input>
     ) throws(Error) -> runtime.Request {
-        if self.current != 0 || self.offered != 0 || screen.generation == 0 || rinzu.list.length(events) > 64 {
+        if self.current != 0
+            || self.offered != 0
+            || screen.generation == 0
+            || rinzu.list.length(events) > 64
+            || !rinzu.int.between(maxFrameBytes, 18, 1048576) {
             throw error(1, "invalid drawing permit");
         }
         self.serial = self.serial + 1;
@@ -66,12 +77,13 @@ class Permits {
             ticket = self.current,
             screen = screen,
             revision = revision,
-            pixels = pixels
+            pixels = pixels,
+            maxFrameBytes = maxFrameBytes
         };
         self.issued = Option<runtime.Permit>.Some(value: permit);
         self.validatedRate = -1;
         var delta = 0;
-        if self.previous != 0 && self.rate > 0 {
+        if self.rate > 0 {
             delta = rinzu.int.clamp(now - self.previous, 0, 4294967295);
         }
         self.previous = now;
@@ -101,6 +113,7 @@ class Permits {
                 if !permit.pixels {
                     throw error(1, "pixels not permitted");
                 }
+                runtime.requireBody(16 + 4 * width * height, permit.maxFrameBytes);
             }
             case draw.Content.Cells: {
                 var row = 0;
@@ -125,6 +138,7 @@ class Permits {
                 if size != frame.textBytes {
                     throw error(1, "invalid cell byte count");
                 }
+                runtime.requireBody(18 + 17 * rinzu.list.length(frame.runs) + size, permit.maxFrameBytes);
             }
         }
         for item in frame.targets {
@@ -145,10 +159,20 @@ class Permits {
             throw error(1, "invalid or duplicate submission");
         }
         self.offered = id;
-        self.rate = rate;
-        if rate > 0 {
-            self.next = self.previous + 1000000 / rate;
+        if rate == 0 {
+            self.next = 0;
         }
+        else {
+            // Tick n is origin + floor(n * 1s / rate). Choose the first
+            // strictly future tick, even after a stall or an early input.
+            if rate != self.rate {
+                self.origin = self.previous;
+            }
+            let elapsed = self.previous - self.origin;
+            let tick = ((elapsed + 1) * rate + 999999) / 1000000;
+            self.next = self.origin + tick * 1000000 / rate;
+        }
+        self.rate = rate;
     }
 
     fn invalidate(self: Permits) -> Int {
@@ -156,6 +180,7 @@ class Permits {
         self.current = 0;
         self.issued = Option<runtime.Permit>.None();
         self.previous = 0;
+        self.next = 0;
         self.rate = 0;
         return ticket;
     }

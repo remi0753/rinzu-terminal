@@ -6,23 +6,24 @@ import unittest
 from collections import defaultdict
 
 from analyze_cell_fps import measure, trials
+from analyze_rzui import series
 
 
-def sample():
+def sample(count=2, interval=16_666_667):
     data = {
         "first": (1, 100_000_001),
         "client": {
             "startup": [10_000_001, 20_000_001, 40_000_001, 50_000_001],
-            "submitted": 2,
-            "accepted": 2,
+            "submitted": count,
+            "accepted": count,
             "timings": [],
         },
         "host": {},
         "number": 1,
         "drawables": [],
     }
-    for frame in (1, 2):
-        start = 200_000_000 + frame * 16_666_667
+    for frame in range(1, count + 1):
+        start = 200_000_000 + frame * interval
 
         def at(ms):
             return start + ms * 1_000_000
@@ -49,6 +50,105 @@ def sample():
         data["host"][frame] = [(k, at(t)) for t, k in stamps]
         data["drawables"].append((at(13), at(14), at(17)))
     return data
+
+
+def script_log(shown, ids=(1, 2), start=100000000, end=400000000):
+    lines = [
+        "script-flock",
+        "CELL-EXAMPLE rzui exec_to_first_ms=10",
+        f"RZUI-WINDOW {start} {end} 0",
+        f"RZUI-DISPLAY {sum(t>0 for _,t in shown)} {len(shown)} {sum(t==0 for _,t in shown)} {sum(t<0 for _,t in shown)} 60 180 180",
+    ]
+    lines.extend(f"RZUI-SHOWN {i} {t}" for i, t in shown)
+    lines.append("RZUI-FRAMES")
+    for frame in ids:
+        when = 200000000 + frame * 16666667
+        lines += [
+            f"F {frame} {frame} 1 {when} {when+1} {when+2} 129648",
+            f"A {frame} {when+3} true",
+        ]
+    return "\n".join(lines + ["RZUI-END"])
+
+
+class ScriptTrace(unittest.TestCase):
+    times = [(1, 233666667), (2, 250333334)]
+
+    def test_unique_presentations_and_abi_spacing(self):
+        log = script_log(self.times + [(2, 270000000)])
+        first = series(log)
+        self.assertEqual(first["repeated"], 1)
+        self.assertEqual(first["displayed"], 2)
+        self.assertAlmostEqual(first["fps"], 60, places=4)
+        abi = defaultdict(list)
+        with contextlib.redirect_stdout(io.StringIO()):
+            measure(sample(), abi)
+        self.assertEqual(first["intervals"], abi["Display spacing"])
+        # A second connection starts both counters from one again.
+        self.assertEqual(series(script_log(self.times))["repeated"], 0)
+
+    def test_boundaries_and_pending(self):
+        for stamp in (0, -1, 400000000, 420000000):
+            result = series(script_log([self.times[0], (2, stamp)]))
+            self.assertEqual((result["displayed"], result["missing"]), (1, 1))
+            self.assertEqual(result["late"], int(stamp >= 400000000))
+        result = series(script_log(self.times, start=230000000))
+        self.assertEqual((result["edges"], result["displayed"]), (1, 1))
+        self.assertEqual(series(script_log(self.times[:1]))["missing"], 1)
+
+    def test_gap_unknown_id_and_clock_reversal(self):
+        result = series(script_log([(1, 233666667), (3, 270000000)], ids=(1, 3)))
+        self.assertGreater(result["gaps"], 0)
+        self.assertEqual(series(script_log([(3, 270000000)]))["unmatched"], 1)
+        with self.assertRaises(ValueError):
+            series(script_log([(1, 250000000), (2, 245000000)]))
+        with self.assertRaises(ValueError):
+            series(script_log([(1, 20), (2, 245000000)]))
+
+    def fixed_trace(self, count, end, interval=16_666_667):
+        data = sample(count + 8, interval)
+        lines = [
+            "script-field",
+            "CELL-EXAMPLE rzui exec_to_first_ms=10",
+            f"RZUI-WINDOW 345000000 {end} {count}",
+            f"RZUI-DISPLAY {count} {count} 0 0 60 900 1120",
+        ]
+        for frame, marks in data["host"].items():
+            if frame <= 8:
+                continue
+            lines.extend(f"CELL-HOST {frame} {name} {t}" for name, t in marks)
+            draw, acquired, shown = data["drawables"][frame - 1]
+            lines.append(f"CELL-DRAWABLE {draw} {acquired} {shown}")
+        lines.append("RZUI-FRAMES")
+        for frame, when, _, _, sent, _, ack in data["client"]["timings"]:
+            lines.extend(
+                [
+                    f"F {frame} {frame} 1 {when} {when+1} {sent} 129648",
+                    f"A {frame} {ack} true",
+                ]
+            )
+        lines.append("RZUI-END")
+        return "\n".join(lines), shown
+
+    def test_fixed_trace_requires_both_acceptance_and_display(self):
+        trace, shown = self.fixed_trace(60, 1500000000)
+        self.assertTrue(series(trace)["passed"])
+        self.assertFalse(
+            series(trace.replace("true\nRZUI-END", "false\nRZUI-END"))["passed"]
+        )
+        late = series(trace.replace("1500000000", str(shown)))
+        self.assertEqual((late["displayed"], late["missing"], late["late"]), (59, 1, 1))
+        self.assertFalse(late["passed"])
+        self.assertFalse(series(trace.replace(" 60 900", " 30 900"))["passed"])
+
+    def test_drain_does_not_extend_the_30_second_window(self):
+        trace, shown = self.fixed_trace(1800, 30_745_000_000, 16_700_000)
+        result = series(trace)
+        self.assertTrue(result["passed"])
+        self.assertEqual((result["displayed"], result["drained"]), (1797, 3))
+        self.assertEqual(len(result["intervals"]), 1796)
+        lost = series(trace.replace("30745000000", str(shown)))
+        self.assertFalse(lost["passed"])
+        self.assertEqual((lost["missing"], lost["late"]), (1, 1))
 
 
 class Trace(unittest.TestCase):

@@ -51,19 +51,23 @@ Rinzu application with `rzui run --trusted main.rinzu`. This grants the
 program your usual shell privileges. The command prepares a temporary
 project with the bundled SDK and removes it on exit.
 
-`rzui check` accepts a UTF-8 script file or standard input. Automatic script
-execution stays disabled. To try a reviewed development example inside
-the packaged app, use the restricted worker for that invocation.
+`rzui check` accepts a UTF-8 script file or standard input up to 256 KiB.
+Automatic script execution stays disabled. Use the restricted worker only
+with reviewed development examples. Inside the packaged app, try
+[Hello](examples/rzui/hello.rzui) through a pipe and
+[Orbit](examples/rzui/orbit.rzui) from a file. Press Esc to close each example.
 
 ```sh
-sample="${RINZU_CELL_UI_TOOL%/*}/../rzui/flock.rzui"
-rzui check "$sample"
-RINZU_RZUI_DEVELOPMENT=1 rzui run "$sample"
+samples="${RINZU_CELL_UI_TOOL%/*}/../rzui"
+rzui check - < "$samples/hello.rzui"
+cat "$samples/hello.rzui" | RINZU_RZUI_DEVELOPMENT=1 rzui run -
+rzui check "$samples/orbit.rzui"
+RINZU_RZUI_DEVELOPMENT=1 rzui run "$samples/orbit.rzui"
 ```
 
-Click and drag to steer the flock. Space pauses or resumes it. Press Esc
-to return to the original shell. See [RZUI Script](docs/rzui-script.md)
-for the single-file examples and the isolation limits.
+The same commands work with [Flock](examples/rzui/flock.rzui) and
+[Fluid](examples/rzui/fluid.rzui). Click and drag to steer the flock or stir
+the ink. Space pauses or resumes these two simulations.
 
 Build the CLI with a matching Rinzu checkout that includes the prepared JIT
 host. The build uses Cargo's local dependency cache and Apple's Command Line
@@ -104,7 +108,7 @@ frame builder in the client library. Call `rzui_frame_begin`, add runs with
 `rzui_frame_add`, and offer the result with `rzui_frame_submit`. Use
 `rzui_submit` to submit a run array in one call. The local RZUI byte protocol
 is also available to clients.
-[C header](packages/cell-ui/include/rzui.h) · [C example](examples/cell-ui/hello.c) · [Python example](examples/cell-ui/hello.py) · [API and protocol](docs/cell-ui-protocol.md#c-abi-で接続する)
+[C header](packages/cell-ui/include/rzui.h) · [C example](examples/cell-ui/hello.c) · [Python example](examples/cell-ui/hello.py)
 
 For a terminal started with `rinzu run .`, run `./scripts/build-cell-ui.sh` once
 from the repository root before using the C API directly. The source examples
@@ -171,9 +175,8 @@ TUI SDK examples. [Hello](https://github.com/vercel-labs/tui/blob/main/examples/
 
 - Windows, tabs, panes, and settings. [User guide](docs/user-guide.md)
 - Shell sessions and rendering. [Architecture](docs/architecture.md)
-- Cell drawing API, the Rinzu examples, and the interactive shell demo. [Cell UI protocol](docs/cell-ui-protocol.md)
-- Implementation tasks and performance measurements. [RZUI plan](docs/rzui-plan.md)
-- Single-file drawing API and planned agent workflow. [RZUI Script design](docs/rzui-script.md)
+- [Build and run the Cell UI examples](examples/cell-ui/README.md)
+- [Run the single-file RZUI scripts](#run-a-single-file-in-a-pane)
 
 ## License
 

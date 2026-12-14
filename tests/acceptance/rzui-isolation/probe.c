@@ -47,8 +47,9 @@ int main(int argc, char **argv) {
   uint32_t ready[2] = {4, 0};
   if (write(1, ready, sizeof ready) != sizeof ready)
     return 3;
-  unsigned char input[40];
-  if (fread(input, 1, sizeof input, stdin) != sizeof input)
+  uint32_t input[11];
+  if (fread(input, 1, sizeof input, stdin) != sizeof input || input[0] != 40 ||
+      input[1] != 1 || input[10] != 0)
     return 3;
   char path[4096];
   snprintf(path, sizeof path, "%s.resources/case", argv[0]);
@@ -58,6 +59,15 @@ int main(int argc, char **argv) {
   int scenario = getc(file);
   fclose(file);
   fprintf(stderr, "fixture %c %d\n", scenario, getpid());
+  if (scenario == 'I') {
+    // Ignore a correctly received budget and send a 20-byte 1x1 RGBA body.
+    uint32_t image[] = {48, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 4, 0};
+    if (input[8] != 19 ||
+        write(STDOUT_FILENO, image, sizeof image) != sizeof image)
+      return 9;
+    pause();
+    return 10;
+  }
   if (scenario == 'S') {
     raise(SIGSTOP);
     return 5;

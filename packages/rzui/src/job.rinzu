@@ -26,6 +26,12 @@ native {
 
     fn jobStatus() -> CInt symbol "rz_job_status";
 
+    fn signalNumber() -> CInt symbol "rz_job_interrupted";
+
+    fn isTerminal(fd: CInt) -> CInt symbol "isatty";
+
+    fn waitInput() -> Completion symbol "rz_job_wait_input";
+
     fn waitJob(pid: CInt, timeout: Int) -> Completion symbol "rz_job_wait";
 
     fn remove(directory: String) -> CInt symbol "rz_job_remove";
@@ -40,6 +46,21 @@ native {
 fn start() throws(Error) {
     if initialize() != 0 {
         throw error(1, "could not initialize the RZUI command");
+    }
+}
+
+fn checkInterrupted() throws(Error) {
+    if signalNumber() != 0 {
+        throw error(1, "RZUI interrupted");
+    }
+}
+
+async fn inputReady() throws(Error) {
+    checkInterrupted();
+    await bridge.completed(waitInput());
+    checkInterrupted();
+    if jobStatus() != 0 {
+        throw error(1, "could not wait for script input");
     }
 }
 
@@ -86,6 +107,7 @@ fn send(message: ByteArray) throws(Error) {
 
 async fn run(args: List<String>, directory: String, log: String, timeout: Int) throws(Error) -> Int {
     let code = await finish(startJob(args, directory, log, timeout, 0), timeout);
+    checkInterrupted();
     if code == 124 && timeout > 0 {
         throw error(1, "RZUI build deadline exceeded");
     }
@@ -102,6 +124,9 @@ async fn finish(pid: CInt, timeout: Int) throws(Error) -> Int {
 }
 
 export start;
+export isTerminal;
+export checkInterrupted;
+export inputReady;
 export temporary;
 export cleanup;
 export now;

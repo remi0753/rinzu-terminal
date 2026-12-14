@@ -188,6 +188,27 @@ void *rz_job_wait(int32_t child, int64_t timeout_ms) {
 }
 
 int32_t rz_job_status(void) { return pending.status; }
+int32_t rz_job_interrupted(void) { return interrupted; }
+
+// The script reader exclusively owns stdin until EOF. Wait for either
+// descriptor before starting a Rinzu read, without changing the PTY flags.
+static void wait_for_input(void *unused) {
+  (void)unused;
+  struct pollfd fds[] = {{STDIN_FILENO, POLLIN, 0}, {wake[0], POLLIN, 0}};
+  int n;
+  do {
+    n = poll(fds, 2, -1);
+  } while (n < 0 && errno == EINTR && !interrupted);
+  pending.status = n > 0 && (fds[0].revents & (POLLIN | POLLHUP)) ? 0 : -1;
+  rinzu_native_completion_v2_publish(&pending.completion);
+}
+
+void *rz_job_wait_input(void) {
+  rinzu_native_completion_v2_init(&pending.completion);
+  dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), NULL,
+                   wait_for_input);
+  return &pending.completion;
+}
 
 // File descriptors never escape the manager. Either pipe can be short, or
 // close midway through a message. Each call consumes at most one packet.

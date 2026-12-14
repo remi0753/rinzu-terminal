@@ -21,9 +21,12 @@ enum Renderer {
 
 fn input(value: ui.Input, history: ui.TargetHistory, generation: Int) throws(Error) -> runtime.Input {
     var target = "";
+    var kind = value.kind;
     switch history.resolve(value, generation, 1, "") {
         case ui.Action.None: {}
-        case ui.Action.Cancel: {}
+        case ui.Action.Cancel: {
+            kind = draw.cancel;
+        }
         case ui.Action.Press(id): {
             target = id;
         }
@@ -35,7 +38,7 @@ fn input(value: ui.Input, history: ui.TargetHistory, generation: Int) throws(Err
         }
     }
     return {
-        kind = value.kind,
+        kind = kind,
         key = value.key,
         modifiers = value.modifiers,
         column = value.column,
@@ -78,15 +81,22 @@ fn offer(
 
 // A cancelled ticket need never acquire an ABI frame ID. Keep both
 // identifiers in the trace instead of relying on matching counters.
-async fn recordFrame(metrics: Option<rinzu.io.File>, ticket: Int, id: Int, done: Int, arrived: Int, bytes: Int) throws(
-    Error
-) {
+async fn recordFrame(
+    metrics: Option<rinzu.io.File>,
+    permit: runtime.Permit,
+    id: Int,
+    done: Int,
+    arrived: Int,
+    bytes: Int
+) throws(Error) {
     switch metrics {
         case Option.Some(file): {
             let submitted = job.now();
             let written = await rinzu.io.writeAll(
                 file,
-                rinzu.string.encodeUtf8(f"{ticket} {id} {done} {arrived} {submitted} {bytes}\n")
+                rinzu.string.encodeUtf8(
+                    f"F {permit.ticket} {id} {permit.screen.generation} {done} {arrived} {submitted} {bytes}\n"
+                )
             );
         }
         case Option.None: {}
@@ -100,6 +110,10 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
     var events: List<runtime.Input> = [];
     var waiting = Option<runtime.Permit>.None();
     var stale = false;
+    let cadence = rinzu.process.setting("RINZU_RZUI_CADENCE", "") == "1";
+    var waitStart = 0;
+    var wake = 0;
+    var requested = 0;
     var deadline = job.now() + 4000000000;
     var extra = -1;
     switch renderer {
@@ -134,7 +148,23 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                     else {
                         result(renderer, ticket, queue.cancelled);
                     }
-                    events = [];
+                    // Delivered batches already belong to Scene. Its next
+                    // render cancels capture and resizes before these keys.
+                    var keys: List<runtime.Input> = [];
+                    for item in events {
+                        if item.kind == ui.keyDown {
+                            keys = rinzu.list.append(
+                                keys,
+                                {
+                                    ...item,
+                                    target = "",
+                                    column = 0,
+                                    row = 0
+                                }
+                            );
+                        }
+                    }
+                    events = keys;
                     dirty = true;
                 }
                 case ui.Event.Input(value): {
@@ -152,6 +182,16 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                 }
                 case ui.Event.Result(accepted): {
                     let ticket = permits.resolve(event.frameId);
+                    switch metrics {
+                        case Option.Some(file): {
+                            let at = job.now();
+                            let written = await rinzu.io.writeAll(
+                                file,
+                                rinzu.string.encodeUtf8(f"A {event.frameId} {at} {accepted}\n")
+                            );
+                        }
+                        case Option.None: {}
+                    }
                     history.result(event.frameId, accepted);
                     if accepted {
                         result(renderer, ticket, queue.accepted);
@@ -194,7 +234,7 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                             let frameID = offer(client, history, permits, permit, received.result);
                             await recordFrame(
                                 metrics,
-                                permit.ticket,
+                                permit,
                                 frameID,
                                 received.completed,
                                 arrived,
@@ -227,13 +267,38 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                 }
                 events = rest;
                 dirty = rinzu.list.length(events) > 0;
-                let request = permits.issue(client.screen, 1, client.supportsPixels(), now / 1000, batch);
+                let scheduled = permits.scheduled();
+                let issued = job.now() / 1000;
+                let request = permits.issue(
+                    client.screen,
+                    1,
+                    client.supportsPixels(),
+                    client.maxFrameBytes(),
+                    issued,
+                    batch
+                );
+                if cadence {
+                    switch metrics {
+                        case Option.Some(file): {
+                            let written = await rinzu.io.writeAll(
+                                file,
+                                rinzu.string.encodeUtf8(
+                                    f"C {request.permit.ticket} {scheduled} {issued} {waitStart} {wake} {requested}\n"
+                                )
+                            );
+                        }
+                        case Option.None: {}
+                    }
+                    waitStart = 0;
+                    wake = 0;
+                    requested = 0;
+                }
                 switch renderer {
                     case Renderer.Local(model): {
                         let reply = model.render(request);
                         let done = job.now();
                         let localID = offer(client, history, permits, request.permit, reply);
-                        await recordFrame(metrics, request.permit.ticket, localID, done, done, 0);
+                        await recordFrame(metrics, request.permit, localID, done, done, 0);
                     }
                     case Renderer.Child: {
                         job.send(runtime.request(request));
@@ -252,7 +317,20 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
         if client.inFlight() {
             delay = 1;
         }
-        await client.readable(extra, delay);
+        if client.ready() && waiting == Option<runtime.Permit>.None() && delay > 0 {
+            let due = permits.scheduled();
+            if cadence {
+                waitStart = job.now() / 1000;
+                requested = rinzu.int.maximum(0, due - waitStart);
+            }
+            await client.readableUntil(extra, delay, due);
+            if cadence {
+                wake = job.now() / 1000;
+            }
+        }
+        else {
+            await client.readable(extra, delay);
+        }
     }
 }
 

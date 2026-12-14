@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -16,6 +17,7 @@ import unittest
 from cell_broker import ROOT, command
 from rzui_replay import replay
 from test_cell_tool import broker_directory
+from test_rzui_dev import ScriptInput
 
 ASSETS = Path(
     os.environ.get(
@@ -25,7 +27,35 @@ ASSETS = Path(
 )
 
 
-class Packaged(unittest.TestCase):
+class Sources(unittest.TestCase):
+    @unittest.skipUnless(
+        (ROOT / "docs/rzui-script.md").is_file(), "optional local design document"
+    )
+    def test_design_examples(self):
+        doc = (ROOT / "docs/rzui-script.md").read_text()
+        hello = doc.split("<<'RZUI'\n", 1)[1].split("\nRZUI\n", 1)[0] + "\n"
+        orbit = doc.split("```rinzu\n", 1)[1].split("```", 1)[0]
+        self.assertEqual(hello, (ROOT / "examples/rzui/hello.rzui").read_text())
+        self.assertEqual(orbit, (ROOT / "examples/rzui/orbit.rzui").read_text())
+
+    def test_readme_links(self):
+        for path in (ROOT / "README.md", ROOT / "examples/cell-ui/README.md"):
+            for link in re.findall(r"\]\(([^)]+)\)", path.read_text()):
+                if "://" in link:
+                    continue
+                file, _, anchor = link.partition("#")
+                target = (path.parent / file) if file else path
+                with self.subTest(readme=path, link=link):
+                    self.assertTrue(target.exists(), link)
+                    if anchor:
+                        headings = re.findall(r"^#+ (.+)$", target.read_text(), re.M)
+                        self.assertIn(
+                            anchor,
+                            [heading.lower().replace(" ", "-") for heading in headings],
+                        )
+
+
+class Packaged(ScriptInput, unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -184,42 +214,42 @@ class Packaged(unittest.TestCase):
         )
 
     def test_documented_scripts(self):
-        doc = (ROOT / "docs/rzui-script.md").read_text()
-        hello = doc.split("<<'RZUI'\n", 1)[1].split("\nRZUI\n", 1)[0] + "\n"
-        orbit = doc.split("```rinzu\n", 1)[1].split("```", 1)[0]
-        self.assertEqual(hello, (ASSETS / "rzui/hello.rzui").read_text())
-        self.assertEqual(orbit, (ASSETS / "rzui/orbit.rzui").read_text())
         self.env["RINZU_RZUI_DEVELOPMENT"] = "1"
-        for name, source in (("hello", hello), ("orbit", orbit)):
+        for name in ("hello", "orbit"):
+            source = (ROOT / f"examples/rzui/{name}.rzui").read_bytes()
             path = ASSETS / f"rzui/{name}.rzui"
-            args = [path] if name == "orbit" else ["-"]
-            result = self.invoke(
-                "check", *args, input=None if name == "orbit" else source.encode()
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            with tempfile.TemporaryFile() as stream:
-                stream.write(source.encode())
-                stream.seek(0)
-                with self.launch("run", *args, stdin=stream) as peer:
-                    peer.open(panel=True)
-                    first = peer.frame(pixels=name == "orbit")
-                    peer.result()
-                    if name == "hello":
-                        self.assertIn("世".encode(), first)
-                        peer.quiet()
-                        peer.resize(40, 20)
-                        self.assertEqual(first, peer.frame(pixels=False))
+            self.assertEqual(path.read_bytes(), source)
+            for arg in ("-", path):
+                with self.subTest(
+                    name=name, stdin=arg == "-"
+                ), tempfile.TemporaryFile() as stream:
+                    result = self.invoke(
+                        "check", arg, input=source if arg == "-" else None
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if arg == "-":
+                        stream.write(source)
+                        stream.seek(0)
+                    with self.launch("run", arg, stdin=stream) as peer:
+                        peer.open(panel=True)
+                        first = peer.frame(pixels=name == "orbit")
                         peer.result()
-                        peer.quiet()
-                    else:
-                        peer.send(7, peer.id, 8, 0, 0, 4, 8)
-                        peer.send(7, peer.id, 9, 0, 0, 4, 8)
-                        for _ in range(3):
-                            frame = peer.frame()
+                        if name == "hello":
+                            self.assertIn("世".encode(), first)
+                            peer.quiet()
+                            peer.resize(40, 20)
+                            self.assertEqual(first, peer.frame(pixels=False))
                             peer.result()
-                        self.assertNotEqual(first, frame)
-                    peer.key(53)
-                    peer.finish()
+                            peer.quiet()
+                        else:
+                            peer.send(7, peer.id, 8, 0, 0, 4, 8)
+                            peer.send(7, peer.id, 9, 0, 0, 4, 8)
+                            for _ in range(3):
+                                frame = peer.frame()
+                                peer.result()
+                            self.assertNotEqual(first, frame)
+                        peer.key(53)
+                        peer.finish()
 
         # A late rejection of a cancelled frame must not reject the next one.
         with self.launch("run", ASSETS / "rzui/hello.rzui") as peer:
@@ -418,16 +448,18 @@ class Packaged(unittest.TestCase):
             fd = fcntl.fcntl(secret, fcntl.F_DUPFD, 100)
             self.addCleanup(os.close, fd)
             self.assertEqual(fd, 100)
-            for case in "PTGVLBESHM":
+            for case in "PTGVLBESHMI":
                 with self.subTest(case=case):
                     (self.cli.parent / "rinzu-script.resources/case").write_text(case)
                     with self.launch("run", path, pass_fds=(fd,)) as peer:
-                        peer.open(panel=True)
+                        peer.open(panel=True, limit=19 if case == "I" else 1048576)
                         start = time.monotonic()
                         stdout, stderr = peer.finish(1)
                         self.assertLess(time.monotonic() - start, 4)
                         self.assertEqual(stdout, b"")
                         self.assertIn(f"fixture {case} ".encode(), stderr, stderr)
+                        if case == "I":
+                            self.assertIn(b"requires 20 bytes, limit 19", stderr)
                         pid = int(
                             stderr.split(f"fixture {case} ".encode())[1].split()[0]
                         )

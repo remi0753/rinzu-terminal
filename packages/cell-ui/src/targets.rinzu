@@ -143,7 +143,8 @@ class TargetHistory {
     private pressed: String,
     private pressGeneration: Int,
     private pressRevision: Int,
-    private pressFrame: Int
+    private pressFrame: Int,
+    private lostAt: Int
 
     fn create() -> TargetHistory {
         return TargetHistory(
@@ -154,7 +155,8 @@ class TargetHistory {
             pressed: "",
             pressGeneration: 0,
             pressRevision: 0,
-            pressFrame: 0
+            pressFrame: 0,
+            lostAt: 0
         );
     }
 
@@ -197,6 +199,7 @@ class TargetHistory {
                 if !accepted {
                     return;
                 }
+                self.checkCapture(snapshot);
                 if rinzu.list.length(self.frames) == 64 {
                     self.frames = rinzu.option.require(rinzu.list.remove(self.frames, 0), "missing oldest frame");
                 }
@@ -240,6 +243,21 @@ class TargetHistory {
         }
     }
 
+    // Retain the first gap even when its snapshot ages out of the ring.
+    // A delayed event on an earlier displayed frame still belongs to it.
+    private fn checkCapture(self: TargetHistory, snapshot: TargetSnapshot) {
+        if self.pressed != ""
+            && self.lostAt == 0
+            && snapshot.frame > self.pressFrame
+            && (
+                snapshot.screen.generation != self.pressGeneration
+                    || snapshot.revision != self.pressRevision
+                    || !contains(snapshot, self.pressed)
+            ) {
+            self.lostAt = snapshot.frame;
+        }
+    }
+
     private fn cancel(self: TargetHistory) -> Action {
         if self.pressed == "" {
             return Action.None();
@@ -280,13 +298,18 @@ class TargetHistory {
                     self.pressGeneration = generation;
                     self.pressRevision = revision;
                     self.pressFrame = event.frameId;
+                    self.lostAt = 0;
+                    for later in self.frames {
+                        self.checkCapture(later);
+                    }
                     return Action.Press(id: self.pressed);
                 }
             }
             if self.pressed != "" && (event.kind == ui.mouseMove || event.kind == ui.mouseUp) {
                 if self.pressGeneration != generation
                     || self.pressRevision != revision
-                    || event.frameId < self.pressFrame {
+                    || event.frameId < self.pressFrame
+                    || (self.lostAt != 0 && event.frameId >= self.lostAt) {
                     return self.cancel();
                 }
                 if event.kind == ui.mouseMove {

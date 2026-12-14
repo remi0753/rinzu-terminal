@@ -113,6 +113,32 @@ def attach_drawables(stamps, drawables):
     return len(drawables) - len(matched)
 
 
+def host_work(frame, points):
+    work_intervals = DIRECT_WORK if "direct-ready" in points else HOST_WORK
+    if not all(name in points for pair in work_intervals for name in pair):
+        raise ValueError(f"incomplete host trace for {frame}")
+    if any(
+        points[b] > points[c]
+        for (_, b), (c, _) in zip(work_intervals, work_intervals[1:])
+    ):
+        raise ValueError(f"overlapping host work for {frame}")
+    return sum(duration(points[a], points[b]) for a, b in work_intervals)
+
+
+def playback(times, count):
+    if any(a >= b for a, b in zip(times, times[1:])):
+        raise ValueError("non-increasing presentation times")
+    # Both probes hold the last image for pending Metal callbacks. Check
+    # completeness across the whole capture, but never add that tail to
+    # the number of distinct IDs displayed during the first 30 seconds.
+    played = len(times)
+    if count == 1800 and times:
+        played = sum(t < times[0] + 30_000_000_000 for t in times)
+    intervals = [(b - a) / 1e6 for a, b in zip(times, times[1:played])]
+    full_fps = (len(times) - 1) * 1e9 / (times[-1] - times[0]) if len(times) > 1 else 0
+    return played, intervals, full_fps
+
+
 def measure(trial, aggregate):
     client = trial["client"]
     timings = client["timings"]
@@ -187,15 +213,7 @@ def measure(trial, aggregate):
             "client_ack": ack,
         }
         if shown:
-            work_intervals = DIRECT_WORK if "direct-ready" in points else HOST_WORK
-            if not all(name in points for pair in work_intervals for name in pair):
-                raise ValueError(f"incomplete host trace for {frame}")
-            if any(
-                points[b] > points[c]
-                for (_, b), (c, _) in zip(work_intervals, work_intervals[1:])
-            ):
-                raise ValueError(f"overlapping host work for {frame}")
-            total = sum(duration(points[a], points[b]) for a, b in work_intervals)
+            total = host_work(frame, points)
             work.append(total)
             aggregate["Host work per frame"].append(total)
         if "offer" in points and not 0 <= points["offer"] - ready < 2_000_000_000:
@@ -219,9 +237,7 @@ def measure(trial, aggregate):
         previous = points
 
     times = shown_times
-    if any(a >= b for a, b in zip(times, times[1:])):
-        raise ValueError("non-increasing presentation times")
-    intervals = [(b - a) / 1e6 for a, b in zip(times, times[1:])]
+    played, intervals, full_fps = playback(times, len(timings))
     aggregate["Display spacing"].extend(intervals)
     fps = 0
     if intervals:
@@ -232,12 +248,17 @@ def measure(trial, aggregate):
     print(
         f"Trial {trial['number']}: {len(times)}/{len(timings)} distinct frames displayed{detail}"
     )
+    if len(timings) == 1800:
+        print(
+            f"  Distinct in 30 s: {played}, drain: {len(times)-played}, full fps: {full_fps:.2f}"
+        )
     if skipped or drawn_but_not_shown or unmatched or repeated:
         print(
             f"  Before drawing: {skipped}, drawn without a presentation: {drawn_but_not_shown}, unmatched drawables: {unmatched}, repeated: {repeated}"
         )
     return (
         len(times) == len(timings)
+        and (len(timings) != 1800 or (played >= 59 * 30 and full_fps >= 59))
         and not unmatched
         and not repeated
         and fps >= 59

@@ -21,7 +21,7 @@ native {
 
     fn reader(session: Session) -> CInt symbol "rzui_read_descriptor";
 
-    fn beginWait(fd: CInt, extra: CInt, timeout: CInt) -> Completion symbol "rzui_notify_begin";
+    fn beginWait(fd: CInt, extra: CInt, timeout: CInt, deadline: Int) -> Completion symbol "rzui_notify_begin";
 
     fn endWait(completion: Completion) -> Unit symbol "rzui_notify_end";
 
@@ -194,6 +194,7 @@ class Client {
     private const buffer: Buffer,
     screen: Viewport,
     private flags: Int,
+    private frameLimit: Int,
     private pending: Bool,
     private closed: Bool
 
@@ -228,6 +229,7 @@ class Client {
                         rows = 0
                     },
                     flags: 0,
+                    frameLimit: 0,
                     pending: false,
                     closed: false
                 );
@@ -289,6 +291,10 @@ class Client {
         return rinzu.number.bitAnd(self.flags, 1) != 0;
     }
 
+    fn maxFrameBytes(self: Client) -> Int {
+        return self.frameLimit;
+    }
+
     fn presentPixels(self: Client, width: Int, height: Int, rgba: ByteArray) throws(Error) -> Bool {
         return self.presentPixelsId(width, height, rgba) != Option<Int>.None();
     }
@@ -335,10 +341,15 @@ class Client {
     }
 
     async fn readable(self: Client, extra: Int, timeout: Int) {
+        await self.readableUntil(extra, timeout, 0);
+    }
+
+    /// A positive deadline is in microseconds on CLOCK_UPTIME_RAW.
+    async fn readableUntil(self: Client, extra: Int, timeout: Int, deadline: Int) {
         if self.closed {
             return;
         }
-        let wait = beginWait(reader(self.session), CInt(extra), CInt(timeout));
+        let wait = beginWait(reader(self.session), CInt(extra), CInt(timeout), deadline);
         try {
             await bridge.completed(wait);
         }
@@ -368,6 +379,7 @@ class Client {
         let kind = field(bytes, 0);
         if kind == 1 {
             self.flags = Int(panelFlags(self.session));
+            self.frameLimit = field(bytes, 24);
             self.screen = {
                 generation = field(bytes, 12),
                 columns = field(bytes, 16),

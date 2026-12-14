@@ -651,7 +651,11 @@ def abi_test(count, directory, panel, field):
             raise RuntimeError(f"rzui returned status {status}")
 
     connecting = uptime_ns()
-    check(lib.rzui_open_panel(*panel_request(panel), c.byref(session)))
+    edge, cells = panel_request(panel)
+    if panel == "right" and os.environ.get("RINZU_RZUI_BENCH") == "rzui":
+        # Match the script manager's panel in the paired display test.
+        cells = 56
+    check(lib.rzui_open_panel(edge, cells, c.byref(session)))
     try:
         check(lib.rzui_next(session, 3000, event))
         if event[0] != 1 or lib.rzui_panel_flags(session) & 3 != 1:

@@ -99,6 +99,7 @@ export scene.hooks;
 export scene.Scene;
 export scene.Input;
 export scene.Permit;
+export scene.requireBody;
 export scene.Request;
 export scene.Reply;
 export wire.request;

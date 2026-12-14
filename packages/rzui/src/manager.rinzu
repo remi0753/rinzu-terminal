@@ -18,6 +18,7 @@ fn ends(name: String, suffix: String) -> Bool {
 }
 
 async fn report(log: String, path: String, script: Bool) throws(Error) {
+    job.checkInterrupted();
     let diagnostic = await rinzu.io.readText(log, 65536);
     for line in rinzu.string.split(diagnostic, "\n") {
         if line != "" {
@@ -67,7 +68,8 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
         throw error(1, "missing RINZU_RZUI_TOOL");
     }
     let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
-    let original = await sourceApi.read(path);
+    let original = await sourceApi.read(path, check);
+    job.checkInterrupted();
     let input = job.now();
     let source = await sourceApi.generate(work, path, original, job.canonical(f"{directory}/rinzu-declarations"));
     let file = await rinzu.io.replaceText(f"{work}/entry", source);

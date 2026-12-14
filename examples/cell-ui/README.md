@@ -62,7 +62,7 @@ Keep each executable alongside its generated `*.source-packages` and
 Try `/bin/sh "$RINZU_CELL_UI_TOOL" example panel` in a bundled terminal
 or run `./build/examples/panel` from the repository. Panel keeps the original
 PTY alongside a small status view. Press Ctrl-C in the PTY to exit.
-Use [`ui.launchPanelTracked`](../../docs/cell-ui-protocol.md#提出した画面と項目を照合する)
+Use [`ui.launchPanelTracked`](../../packages/cell-ui/src/program.rinzu)
 to track drag and release events against the targets drawn in a panel.
 
 In a foreground shell in the bundled app, go to the Rinzu Terminal repository
@@ -96,8 +96,8 @@ Resizing preserves the simulation and ends the current drag.
 
 The [shared simulation code](simulations/src/scenes.rinzu) also drives the
 [fixed-step replay](../../tests/acceptance/cell-scenes/src/main.rinzu).
-See the [measurement instructions](../../docs/rzui-plan.md#再現手順)
-for generating and playing back the same input sequences.
+The [Script replay test](../../tests/acceptance/rzui_replay.py) compares
+the same 180 steps against the reference images.
 
 The app includes the source packages and a prebuilt copy of each command.
 The launcher extracts the selected command and its runtime sidecars once

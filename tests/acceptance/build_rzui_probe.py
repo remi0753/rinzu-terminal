@@ -51,22 +51,30 @@ async fn main(){
 """
 
 
+def build_local(source, output):
+    with TemporaryDirectory(dir=ROOT / "build") as work:
+        path = Path(work)
+        (path / "src").mkdir()
+        (path / "rinzu.toml").write_text(MANIFEST)
+        (path / "src/main.rinzu").write_text(IMPORTS + source + ENTRY)
+        subprocess.run(["rinzu", "build", path, "--output", output], check=True)
+
+
 def build():
     OUT.mkdir(parents=True, exist_ok=True)
     for name in ("flock", "fluid"):
-        with TemporaryDirectory(dir=ROOT / "build") as work:
-            path = Path(work)
-            (path / "src").mkdir()
-            (path / "rinzu.toml").write_text(MANIFEST)
-            source = (ROOT / f"examples/rzui/{name}.rzui").read_text()
-            (path / "src/main.rinzu").write_text(IMPORTS + source + ENTRY)
-            for project, output in (
-                (path, f"local-{name}"),
-                (ROOT / f"examples/cell-ui/{name}", name),
-            ):
-                subprocess.run(
-                    ["rinzu", "build", project, "--output", OUT / output], check=True
-                )
+        source = (ROOT / f"examples/rzui/{name}.rzui").read_text()
+        build_local(source, OUT / f"local-{name}")
+        subprocess.run(
+            [
+                "rinzu",
+                "build",
+                ROOT / f"examples/cell-ui/{name}",
+                "--output",
+                OUT / name,
+            ],
+            check=True,
+        )
 
 
 if __name__ == "__main__":

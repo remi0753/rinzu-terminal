@@ -6,7 +6,8 @@
 #include <stddef.h>
 #include <stdlib.h>
 
-void *rzui_notify_begin(int32_t fd, int32_t extra, int32_t timeout);
+void *rzui_notify_begin(int32_t fd, int32_t extra, int32_t timeout,
+                        int64_t deadline_us);
 void rzui_notify_end(void *opaque);
 
 /* The Rinzu client borrows a raw buffer and reads these macOS ABI fields. */
@@ -19,6 +20,8 @@ _Static_assert(offsetof(rzui_event, accepted) == 8, "frame result");
 _Static_assert(offsetof(rzui_event, viewport.generation) == 12, "generation");
 _Static_assert(offsetof(rzui_event, viewport.columns) == 16, "columns");
 _Static_assert(offsetof(rzui_event, viewport.rows) == 20, "rows");
+_Static_assert(offsetof(rzui_event, viewport.max_frame_bytes) == 24,
+               "frame limit");
 _Static_assert(offsetof(rzui_event, input.kind) == 28, "input kind");
 _Static_assert(offsetof(rzui_event, input.key_code) == 32, "input key code");
 _Static_assert(offsetof(rzui_event, input.modifiers) == 36, "input modifiers");

@@ -12,15 +12,33 @@ let sourceLimit = 262144;
 let imports =
     "import rinzu_terminal.rzui_drawing as rzui; import rinzu_terminal.rzui_runtime as rzuiRunner; import rinzu.list; import rinzu.int; import rinzu.number; import rinzu.option;\n";
 
-async fn read(path: String) throws(Error) -> String {
+async fn read(path: String, check: Bool) throws(Error) -> String {
     if path != "-" {
-        return await rinzu.io.readText(path, sourceLimit);
+        try {
+            return await rinzu.io.readText(path, sourceLimit);
+        }
+        catch [limit: rinzu.io.ReadLimitExceeded, ...rest] {
+            throw error(1, "RZUI source exceeds 256 KiB");
+        }
+        catch errors {
+            rethrow errors;
+        }
+    }
+    if job.isTerminal(CInt(0)) != 0 {
+        var verb = "run";
+        if check {
+            verb = "check";
+        }
+        let examples = f"cat scene.rzui | rzui {verb} -\nrzui {verb} scene.rzui\nrzui {verb} - <<'RZUI'\n";
+        let hello = "fn draw(c: rzui.Canvas) { c.text(0, 0, \"Hello\", 0xffffff); }\nRZUI";
+        throw error(1, f"Standard input is a terminal. Use a pipe, file or heredoc.\n{examples}{hello}");
     }
     let input = await rinzu.io.standardInput();
     try {
         var chunks: List<ByteArray> = [];
         var size = 0;
         while true {
+            await job.inputReady();
             let chunk = await rinzu.io.read(input, 65536);
             if chunk.eof {
                 break;
@@ -165,7 +183,9 @@ fn entry(found: List<String>) -> String {
 async fn generate(work: String, path: String, text: String, parser: String) throws(Error) -> String {
     let version = "// rzui:";
     let first = at(rinzu.string.split(text, "\n"), 0);
-    if rinzu.string.find(first, version, 0) == Option<Int>.Some(value: 0) && first != "// rzui: 1" {
+    if rinzu.string.find(first, version, 0) == Option<Int>.Some(value: 0)
+        && first != "// rzui: 1"
+        && first != "// rzui: 1\r" {
         throw error(1, f"{path}:1:1: RZUI05: unsupported script version");
     }
     let raw = await rinzu.io.replaceText(f"{work}/input", text);

@@ -1,0 +1,44 @@
+// The same 180 distinct RGBA images as examples/ui-support image_frame.
+// Pause after eight warm-up frames until the display probe presses the panel.
+let samples = 60;
+
+class State {
+    ctx: rzui.Context,
+    images: List<ByteArray>,
+    index: Int
+}
+
+fn setup(ctx: rzui.Context) -> State {
+    ctx.image(180, 180);
+    ctx.fps(60);
+    let buffer = rzui.PixelBuffer.create(180, 180);
+    var images: List<ByteArray> = [];
+    var i = 1;
+    while i <= 180 {
+        let id = i;
+        buffer.shade(
+            fn (x: Int, y: Int) -> Int {
+                let px = x + (id + y) % 180;
+                return px % 256 * 65536 + px * 3 % 256 * 256 + 192;
+            }
+        );
+        images = rinzu.list.append(images, buffer.snapshot());
+        i = i + 1;
+    }
+    return State(ctx: ctx, images: images, index: 0);
+}
+
+fn onPointer(s: State, event: rzui.Pointer) {
+    if event.kind == rzui.down && s.index == 8 {
+        s.ctx.fps(60);
+    }
+}
+
+fn draw(s: State, canvas: rzui.Canvas) {
+    let frame = rinzu.option.require(rinzu.list.get(s.images, s.index % 180), "missing field");
+    canvas.rgba(180, 180, frame);
+    s.index = s.index + 1;
+    if s.index == 8 || s.index == samples + 8 {
+        s.ctx.fps(0);
+    }
+}

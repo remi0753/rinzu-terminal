@@ -26,6 +26,16 @@ if sys.argv[1] in ("--example", "--rzui"):
         os.environ["RINZU_EVIDENCE_OUTPUT"] = "/dev/null"
     if script:
         os.environ["RINZU_RZUI_TRACE"] = str(directory / "build")
+        if bench and sys.argv[-2] == "--field-samples":
+            count = int(sys.argv[-1])
+            if count not in (60, 1800):
+                raise ValueError("unexpected field sample count")
+            source = Path(__file__).with_name("field.rzui").read_text()
+            path = directory / "field.rzui"
+            path.write_text(
+                source.replace("let samples = 60;", f"let samples = {count};")
+            )
+            sys.argv[-2:] = [str(path)]
     # Pass the timestamp to the parent via a pipe, keeping disk I/O off the
     # executable's startup path. Include the cost of the small pipe write.
     read_fd, write_fd = os.pipe()

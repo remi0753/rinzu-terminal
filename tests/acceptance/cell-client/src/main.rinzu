@@ -143,6 +143,41 @@ fn repeatedCells(screen: ui.Viewport, enter: ui.Input) throws(Error) {
     expect(history.resolve(down, 2, 1, "") == ui.Action.None(), "old viewport");
 }
 
+fn capture(screen: ui.Viewport) throws(Error) {
+    let history = ui.TargetHistory.create();
+    let row = ui.Targets.create();
+    row.add("a", 0, 0, 4, 1);
+    let empty = ui.Targets.create();
+    let down = pointer(1, ui.mouseDown, 0);
+    history.offer(row, screen, 1);
+    history.result(1, true);
+    expect(history.resolve(down, 1, 0, "") == ui.Action.Press(id: "a"), "initial press");
+    history.offer(empty, screen, 2);
+    history.result(2, false);
+    history.offer(row, screen, 3);
+    history.result(3, true);
+    expect(history.resolve(pointer(3, ui.mouseMove, 1), 1, 0, "") == ui.Action.Drag(id: "a"), "refused deletion");
+    history.offer(empty, screen, 4);
+    history.result(4, true);
+    history.offer(row, screen, 5);
+    history.result(5, true);
+    let up = pointer(5, ui.mouseUp, 0);
+    expect(history.resolve(up, 1, 0, "") == ui.Action.Cancel(), "restored ID cannot revive press");
+    expect(history.resolve(up, 1, 0, "") == ui.Action.None(), "second cancellation");
+    let delayed = history.resolve(down, 1, 0, "");
+    expect(history.resolve(pointer(5, ui.mouseMove, 0), 1, 0, "") == ui.Action.Cancel(), "delayed move across gap");
+    let again = history.resolve({ ...down, frameId = 5 }, 1, 0, "");
+    history.offer(empty, screen, 6);
+    history.result(6, true);
+    var id = 7;
+    while id <= 75 {
+        history.offer(row, screen, id);
+        history.result(id, true);
+        id = id + 1;
+    }
+    expect(history.resolve(pointer(75, ui.mouseUp, 0), 1, 0, "") == ui.Action.Cancel(), "evicted deletion");
+}
+
 fn selection() throws(Error) {
     let screen: ui.Viewport = {
         generation = 1,
@@ -161,6 +196,7 @@ fn selection() throws(Error) {
         kind = ui.keyDown,
         key = 36
     };
+    capture(screen);
     keyboardSelection(screen, enter);
     repeatedCells(screen, enter);
     history.offer(rows, screen, 1);

@@ -71,7 +71,7 @@ def replay(test, name, scene, profile, source):
             nonlocal ticket
             ticket += 1
             packet = words(
-                1, ticket, generation, 1, 36, 36, 1, elapsed, len(inputs)
+                1, ticket, generation, 1, 36, 36, 1, 1048576, elapsed, len(inputs)
             ) + b"".join(inputs)
             worker.stdin.write(words(len(packet)) + packet)
             worker.stdin.flush()

@@ -46,8 +46,17 @@ type Permit = {
     ticket: Int,
     screen: draw.Viewport,
     revision: Int,
-    pixels: Bool
+    pixels: Bool,
+    maxFrameBytes: Int
 };
+
+// Only the terminal protocol body counts here. Script IPC also carries
+// timing, hit targets and the permit identity.
+fn requireBody(needed: Int, limit: Int) throws(Error) {
+    if needed > limit {
+        throw error(1, f"frame requires {needed} bytes, limit {limit} bytes");
+    }
+}
 
 type Request = {
     permit: Permit,
@@ -125,6 +134,9 @@ class Scene {
         if self.closed || view.columns < 1 || view.rows < 1 || (self.ctx.width() != 0 && !permit.pixels) {
             throw error(1, "unsupported script viewport");
         }
+        if self.ctx.width() != 0 {
+            requireBody(16 + 4 * self.ctx.width() * self.ctx.height(), permit.maxFrameBytes);
+        }
         var elapsed = request.elapsed;
         if self.generation != view.generation {
             if self.pressed {
@@ -175,6 +187,7 @@ export Scene;
 export Hooks;
 export Input;
 export Permit;
+export requireBody;
 export Request;
 export Reply;
 export hooks;

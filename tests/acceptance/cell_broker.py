@@ -9,6 +9,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = ROOT / "packages/cell-ui/librzui.1.dylib"
@@ -51,18 +52,18 @@ class Broker:
         packet = self.packet(kind, *words)
         self.test.assertEqual(os.write(self.writer, packet), len(packet))
 
-    def open(self, panel=False, *, edge=1, cells=56):
+    def open(self, panel=False, *, edge=1, cells=56, limit=1048576, flags=1):
         self.panel = panel
         request = (9, struct.pack("<HH", edge, cells)) if panel else (1, bytes(4))
         self.test.assertEqual(self.read(), request)
-        self.resize(56, 24)
+        self.resize(56, 24, limit=limit, flags=flags)
 
-    def resize(self, columns, rows):
+    def resize(self, columns, rows, *, limit=1048576, flags=1):
         self.generation += 1
         if self.panel:
-            self.send(11, self.generation, columns, rows, 1048576, 1)
+            self.send(11, self.generation, columns, rows, limit, flags)
         else:
-            self.send(2, self.generation, columns, rows, 1048576)
+            self.send(2, self.generation, columns, rows, limit)
 
     def frame(self, *, pixels=None, dimensions=(180, 180)):
         if pixels is None:
@@ -86,8 +87,25 @@ class Broker:
     def result(self, rejected=False):
         self.send(6, self.id, int(rejected))
 
-    def key(self, code, frame=None):
-        self.send(7, self.id if frame is None else frame, 6, code, 0, 0, 0)
+    def text_frame(self):
+        runs = self.frame(pixels=False)
+        text = bytearray()
+        while runs:
+            size = struct.unpack_from("<H", runs, 15)[0]
+            self.test.assertGreaterEqual(len(runs), 17 + size)
+            text.extend(runs[17 : 17 + size])
+            runs = runs[17 + size :]
+        return text.decode()
+
+    def key(self, code, frame=None, *, modifiers=0, text=""):
+        data = (
+            struct.pack(
+                "<6I", self.id if frame is None else frame, 6, code, modifiers, 0, 0
+            )
+            + text.encode()
+        )
+        packet = HEADER.pack(b"RZUI", 1, 7, len(data)) + data
+        self.test.assertEqual(os.write(self.writer, packet), len(packet))
 
     def keys(self, *codes):
         # One pipe write keeps the entire sequence on the same visible frame.
@@ -98,6 +116,16 @@ class Broker:
         self.test.assertFalse(
             select.select([self.reader], [], [], seconds)[0], "unexpected Offer or EOF"
         )
+
+    def immediate(self, pixels, intervals=180, warmup=8):
+        times = []
+        for i in range(warmup + intervals + 1):
+            self.frame(pixels=pixels)
+            stamp = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+            self.result()
+            if i >= warmup:
+                times.append(stamp)
+        return [(b - a) / 1e6 for a, b in zip(times, times[1:])]
 
     def finish(self, status=0):
         stdout, stderr = self.child.communicate(timeout=8)

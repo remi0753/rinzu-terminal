@@ -36,7 +36,7 @@ fn expectRejected(queue: manager.Permits, value: runtime.Reply, permit: runtime.
 fn permits() throws(Error) {
     let queue = manager.Permits.create();
     rinzu.testing.assertTrue(queue.delay(1, false) == -1, "idle should wait without a timer");
-    let a = queue.issue(screen, 3, true, 100, []);
+    let a = queue.issue(screen, 3, true, 1048576, 100, []);
     rinzu.testing.assertTrue(a.elapsed == 0 && queue.delay(300, true) == -1, "one outstanding request");
     expectRejected(queue, reply(2, 1, 3, 60), a.permit);
     expectRejected(queue, reply(1, 2, 3, 60), a.permit);
@@ -48,7 +48,7 @@ fn permits() throws(Error) {
     rinzu.testing.assertTrue(queue.resolve(8) == 0 && queue.delay(20000, true) == -1, "foreign result freed the slot");
     rinzu.testing.assertTrue(queue.resolve(9) == 1 && queue.resolve(9) == 0, "result must resolve exactly once");
     rinzu.testing.assertTrue(queue.delay(100, false) == 17 && queue.delay(16767, false) == 0, "clock deadline");
-    let b = queue.issue(screen, 4, true, 30100, []);
+    let b = queue.issue(screen, 4, true, 1048576, 30100, []);
     rinzu.testing.assertTrue(b.elapsed == 30000, "elapsed clock");
     queue.validate(reply(2, 1, 4, 60), b.permit);
     queue.submit(10, 60);
@@ -57,14 +57,14 @@ fn permits() throws(Error) {
         queue.delay(990000, true) == -1 && queue.resolve(10) == 0,
         "must await cancelled ABI result"
     );
-    let c = queue.issue(screen, 5, true, 990000, []);
+    let c = queue.issue(screen, 5, true, 1048576, 990000, []);
     rinzu.testing.assertTrue(c.elapsed == 0, "resume at zero dt");
     expectRejected(queue, ok, c.permit);
     let cancelled = queue.invalidate();
     expectRejected(queue, reply(3, 1, 5, 0), c.permit);
     var i = 0;
     while i < 1000 {
-        let latest = queue.issue(screen, i + 7, false, 1000000 + i, []);
+        let latest = queue.issue(screen, i + 7, false, 1048576, 1000000 + i, []);
         queue.validate(reply(latest.permit.ticket, 1, i + 7, 0), latest.permit);
         queue.submit(i + 20, 0);
         rinzu.testing.assertTrue(queue.delay(2000000, true) == -1, "dirty input queued multiple frames");
@@ -103,7 +103,52 @@ fn snapshot() throws(Error) {
     );
 }
 
+fn cadence() throws(Error) {
+    let queue = manager.Permits.create();
+    let base = 100000;
+    var last = base;
+    var i = 0;
+    while i < 1800 {
+        var now = base;
+        if i > 0 {
+            now = queue.scheduled() + 1300;
+        }
+        let frame = queue.issue(screen, 1, true, 1048576, now, []);
+        rinzu.testing.assertTrue(frame.elapsed == now - last, "elapsed time must use actual ticks");
+        last = now;
+        i = i + 1;
+        queue.validate(reply(i, 1, 1, 60), frame.permit);
+        queue.submit(i, 60);
+        rinzu.testing.assertTrue(queue.delay(now, true) == -1, "in-flight frame");
+        let resolved = queue.resolve(i);
+        rinzu.testing.assertTrue(queue.scheduled() == base + i * 1000000 / 60, "fractional deadline drift");
+    }
+    rinzu.testing.assertTrue(queue.scheduled() == base + 30000000, "30 second schedule");
+    let early = queue.scheduled() - 7000;
+    let input = queue.issue(screen, 1, true, 1048576, early, []);
+    queue.validate(reply(1801, 1, 1, 60), input.permit);
+    queue.submit(1801, 60);
+    let done = queue.resolve(1801);
+    rinzu.testing.assertTrue(queue.scheduled() == base + 30000000, "input must not shift the clock");
+    let late = base + 35010000;
+    let stalled = queue.issue(screen, 1, true, 1048576, late, []);
+    queue.validate(reply(1802, 1, 1, 60), stalled.permit);
+    queue.submit(1802, 60);
+    let released = queue.resolve(1802);
+    rinzu.testing.assertTrue(queue.delay(late, false) > 0 && queue.scheduled() == base + 35016666, "skip missed ticks");
+    let pause = queue.issue(screen, 1, true, 1048576, late + 100000, []);
+    rinzu.testing.assertTrue(queue.delay(late + 200000, true) == -1, "renderer still pending");
+    queue.validate(reply(1803, 1, 1, 0), pause.permit);
+    queue.submit(1803, 0);
+    let quiet = queue.resolve(1803);
+    rinzu.testing.assertTrue(queue.delay(late + 1100000, false) == -1, "static scene scheduled an offer");
+    let hidden = queue.invalidate();
+    let resumed = queue.issue({ ...screen, generation = 2 }, 1, true, 1048576, late + 2100000, []);
+    rinzu.testing.assertTrue(resumed.elapsed == 0, "resume with dt zero");
+}
+
 fn main() {
+    rinzu.testing.runCase("absolute cadence under late wakes", cadence);
     rinzu.testing.runCase("script permit lifecycle under a synthetic clock", permits);
     rinzu.testing.runCase("cell clipping and paint order", snapshot);
 }

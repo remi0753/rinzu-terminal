@@ -165,9 +165,44 @@ fn report(sent: ByteArray, samples: fixture.CellPresentation) throws(Error) {
     let metrics = rinzu.stdio.writeLine(f"CELL-DISPLAY fps={fps} longest_interval_ms={longest * 1000.0}");
 }
 
-fn printTrace(sent: ByteArray, marks: List<telemetry.Stamp>, samples: fixture.CellPresentation) {
+// Allow repeated 30-second trials to exceed the test runner's 1 MiB
+// stdout limit. Write only after sampling has stopped.
+class TraceOutput {
+    private path: String,
+    private chunks: List<ByteArray>
+
+    fn create(trial: Int, name: String, header: String) -> TraceOutput {
+        let dir = rinzu.process.setting("RINZU_TERMINAL_CELL_TRACE_DIR", "");
+        var path = "";
+        if dir != "" {
+            path = f"{dir}/{name}-{trial}.log";
+        }
+        let output = TraceOutput(path: path, chunks: []);
+        if path != "" {
+            output.line(f"CELL-TRIAL {trial}\n{header}");
+        }
+        return output;
+    }
+
+    fn line(self: TraceOutput, value: String) {
+        if self.path == "" {
+            let printed = rinzu.stdio.writeLine(value);
+        }
+        else {
+            self.chunks = rinzu.list.append(self.chunks, rinzu.string.encodeUtf8(f"{value}\n"));
+        }
+    }
+
+    async fn finish(self: TraceOutput) throws(Error) {
+        if self.path != "" {
+            let written = await rinzu.io.replaceBytes(self.path, rinzu.bytes.concatAll(self.chunks));
+        }
+    }
+}
+
+fn printTrace(output: TraceOutput, sent: ByteArray, marks: List<telemetry.Stamp>, samples: fixture.CellPresentation) {
     let decoded = rinzu.string.decodeUtf8(sent);
-    let client = rinzu.stdio.writeLine(f"CELL-CLIENT {decoded}");
+    output.line(f"CELL-CLIENT {decoded}");
     // The test runner captures at most 1 MiB. Preserve nanosecond precision
     // over 30 seconds by grouping stamps and writing signed time deltas.
     if sampleCount() > 60 {
@@ -184,23 +219,23 @@ fn printTrace(sent: ByteArray, marks: List<telemetry.Stamp>, samples: fixture.Ce
             previous = mark.time;
             count = count + 1;
             if count == 32 {
-                let segment = rinzu.stdio.writeLine(line);
+                output.line(line);
                 count = 0;
             }
         }
         if count != 0 {
-            let remainder = rinzu.stdio.writeLine(line);
+            output.line(line);
         }
     }
     else {
         for mark in marks {
-            let recorded = rinzu.stdio.writeLine(f"CELL-HOST {mark.frame} {mark.phase} {mark.time}");
+            output.line(f"CELL-HOST {mark.frame} {mark.phase} {mark.time}");
         }
     }
     var index = 0;
     while index < samples.drawables && index < drawableLimit {
         let sample = fixture.cellDrawable(index);
-        let drawable = rinzu.stdio.writeLine(f"CELL-DRAWABLE {sample.begin} {sample.acquired} {sample.shown}");
+        output.line(f"CELL-DRAWABLE {sample.begin} {sample.acquired} {sample.shown}");
         index = index + 1;
     }
 }
@@ -685,11 +720,53 @@ async fn trackedGestures(pane: desktop.Pane, directory: String, mode: String, re
     }
 }
 
-async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, workload: String) throws(Error) {
+async fn fixedMeasure(output: TraceOutput, recorder: telemetry.Recorder, directory: String, frames: Int) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 6000;
+    while true {
+        let warmup = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/metrics"));
+        if rinzu.string.find(warmup, "A 8 ", 0) != Option<Int>.None() {
+            break;
+        }
+        expect(rinzu.io.monotonicMillis() < deadline, "missing fixed input warm-up");
+        await rinzu.timer.sleep(12);
+    }
+    await rinzu.timer.sleep(100);
+    expect(fixture.resetCellPresentation() == 0, "reset fixed measurements");
+    recorder.start();
+    let begin = pty.uptimeNanoseconds();
+    expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "start fixed input");
+    // Hold the final image until the presentation callbacks settle.
+    if frames == 60 {
+        await rinzu.timer.sleep(1650);
+    }
+    else {
+        await rinzu.timer.sleep(30400);
+    }
+    let cutoff = pty.uptimeNanoseconds();
+    let sample = fixture.cellPresentation();
+    let marks = recorder.stop();
+    let rows = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/metrics"));
+    output.line(f"RZUI-WINDOW {begin} {cutoff} {frames}");
+    output.line(
+        f"RZUI-DISPLAY {sample.presented} {sample.drawables} {sample.dropped} {sample.pending} {sample.displayHz} {sample.width} {sample.height}"
+    );
+    printTrace(output, rinzu.bytes.from(b"{}"), marks, sample);
+    output.line(f"RZUI-FRAMES\n{rows}RZUI-END");
+    await output.finish();
+    expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release fixed input");
+    exampleKey(53, rinzu.bytes.from(b"\x1b"));
+}
+
+async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracing: Bool, workload: String) throws(
+    Error
+) {
     let pane = firstPane(app);
     let mode = rinzu.process.setting("RINZU_TERMINAL_CELL_PANEL", "");
     expect(mode == "" || mode == "right" || mode == "bottom", "invalid panel edge");
-    let example = rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "");
+    var example = rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "");
+    if workload == "abi" {
+        example = "";
+    }
     expect(
         example == ""
             || example == "table"
@@ -723,9 +800,9 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
             },
             "the shell window must be visible and focused on the display"
         );
-        let script = shellPath(f"{support.resourceRoot()}/examples/ui-support");
         let destination = shellPath(directory);
         let checkout = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", support.resourceRoot());
+        let script = shellPath(f"{checkout}/examples/ui-support");
         let launcher = shellPath(f"{checkout}/tests/acceptance/cell_launcher.py");
         var panel = "";
         if mode != "" {
@@ -738,7 +815,10 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
         var command = f"{script} --shell=/bin/zsh --frames {frames} {panel}";
         if example == "rzui" {
             let label = rinzu.stdio.writeLine(f"RZUI-SCENE {workload}");
-            if workload == "script-flock" || workload == "script-fluid" {
+            if workload == "script-field" {
+                command = f"--rzui \"$RINZU_RZUI_TOOL\" run --field-samples {frames}";
+            }
+            else if workload == "script-flock" || workload == "script-fluid" {
                 var name = "flock";
                 if workload == "script-fluid" {
                     name = "fluid";
@@ -842,8 +922,13 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
                 }
             }
             let elapsed = Float(first - stamp) / 1000000.0;
-            let result = rinzu.stdio.writeLine(f"CELL-EXAMPLE {example} exec_to_first_ms={elapsed}");
-            if example == "trusted" || workload == "script-flock" || workload == "script-fluid" {
+            let launchLine = f"CELL-EXAMPLE {example} exec_to_first_ms={elapsed}";
+            let result = rinzu.stdio.writeLine(launchLine);
+            let sceneTrace = TraceOutput.create(trial, workload, f"RZUI-SCENE {workload}\n{launchLine}");
+            if example == "trusted"
+                || workload == "script-flock"
+                || workload == "script-fluid"
+                || workload == "script-field" {
                 let buildMarks = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/build"));
                 let stages = rinzu.stdio.writeLine(f"RZUI-TIMING {buildMarks}");
             }
@@ -869,6 +954,10 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
                 await trackedGestures(pane, directory, mode, recorder);
                 return;
             }
+            if workload == "script-field" {
+                await fixedMeasure(sceneTrace, recorder, directory, frames);
+                return;
+            }
             if example == "trusted"
                 || example == "rzui"
                 || example == "ripples"
@@ -892,14 +981,17 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
             if example == "rzui" {
                 recorder.start();
                 expect(fixture.resetCellPresentation() == 0, "reset simulation measurements");
+                let begin = pty.uptimeNanoseconds();
                 expect(fixture.panelPointer(8, 80.0, 80.0) == 0, "begin simulation stroke");
                 expect(fixture.panelPointer(10, 140.0, 170.0) == 0, "drag simulation stroke");
                 expect(fixture.panelPointer(9, 140.0, 170.0) == 0, "finish simulation stroke");
                 await rinzu.timer.sleep(30000);
+                let cutoff = pty.uptimeNanoseconds();
                 let sample = fixture.cellPresentation();
                 let benchMarks = recorder.stop();
-                let stats = rinzu.stdio.writeLine(
-                    f"RZUI-DISPLAY {sample.presented} {sample.drawables} {sample.dropped}"
+                sceneTrace.line(f"RZUI-WINDOW {begin} {cutoff} 0");
+                sceneTrace.line(
+                    f"RZUI-DISPLAY {sample.presented} {sample.drawables} {sample.dropped} {sample.pending} {sample.displayHz} {sample.width} {sample.height}"
                 );
                 expect(sample.presented > 60, "simulation stopped during measurement");
                 var benchIndex = 0;
@@ -914,8 +1006,8 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
                             if item.acquired > mark.time {
                                 break;
                             }
-                            if item.begin >= benchStarted && item.shown > 0 {
-                                let presentationLine = rinzu.stdio.writeLine(f"RZUI-SHOWN {mark.frame} {item.shown}");
+                            if item.begin >= benchStarted {
+                                sceneTrace.line(f"RZUI-SHOWN {mark.frame} {item.shown}");
                             }
                             benchIndex = benchIndex + 1;
                         }
@@ -923,8 +1015,9 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
                 }
                 if workload != "flock" && workload != "fluid" {
                     let rows = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/metrics"));
-                    let metrics = rinzu.stdio.writeLine(f"RZUI-FRAMES\n{rows}RZUI-END");
+                    sceneTrace.line(f"RZUI-FRAMES\n{rows}RZUI-END");
                 }
+                await sceneTrace.finish();
             }
             if example == "flock" || example == "fluid" {
                 if respond {
@@ -991,7 +1084,9 @@ async fn measure(app: workspace.Workspace, directory: String, tracing: Bool, wor
         let marks = recorder.stop();
         let samples = fixture.cellPresentation();
         if tracing {
-            printTrace(sent, marks, samples);
+            let summary = TraceOutput.create(trial, workload, f"CELL-FIRST {requested} {first}");
+            printTrace(summary, sent, marks, samples);
+            await summary.finish();
         }
         report(sent, samples);
         if mode != "" && workload != "abi" && workload != "flock" && workload != "fluid" {
@@ -1143,6 +1238,13 @@ async fn trialsOf(
                 if rinzu.process.setting("RINZU_RZUI_TEST_SCRIPTS_ONLY", "") == "1" {
                     workloads = ["script-flock", "script-fluid"];
                 }
+                let fixed = rinzu.process.setting("RINZU_RZUI_TEST_FIXED", "");
+                if fixed == "compare" {
+                    workloads = ["abi", "script-field"];
+                }
+                else if fixed == "1" {
+                    workloads = ["script-field"];
+                }
             }
             if fieldMode == "compare" {
                 workloads = ["rgba", "cells"];
@@ -1155,7 +1257,7 @@ async fn trialsOf(
                 let prepared = await support.command("/bin/mkdir", ["-m", "700", folder], home);
                 let label = rinzu.stdio.writeLine(f"CELL-TRIAL {trial}");
                 if listenerMode == "" {
-                    await measure(controller, folder, tracing, workload);
+                    await measure(trial, controller, folder, tracing, workload);
                 }
                 else {
                     await lifecycle(controller, folder, listenerMode == "watch");
@@ -1214,10 +1316,22 @@ async fn displayFps() throws(Error) {
                 "handoff requires a wire panel client"
             );
         }
+        let fixed = rinzu.process.setting("RINZU_RZUI_TEST_FIXED", "");
+        if fixed != "" {
+            expect(
+                (fixed == "1" || fixed == "compare")
+                    && rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "") == "rzui"
+                    && tracing,
+                "fixed script playback requires a traced rzui example"
+            );
+            if fixed == "compare" {
+                expect(rinzu.process.setting("RINZU_TERMINAL_CELL_PANEL", "") == "right", "compare in the right panel");
+            }
+        }
         if sampleCount() > 60 {
             expect(
-                fieldMode == "abi" || fieldMode == "flock" || fieldMode == "fluid",
-                "30-second playback requires the ABI workload"
+                fieldMode == "abi" || fieldMode == "flock" || fieldMode == "fluid" || fixed != "",
+                "30-second playback requires an ABI or fixed script workload"
             );
         }
         if fieldMode != "" {
