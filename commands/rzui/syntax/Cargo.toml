@@ -5,3 +5,9 @@ edition = "2024"
 
 [dependencies]
 rinzu-compiler = { path = "rinzu/crates/compiler", default-features = false }
+
+# The parser handles script input. Keep the development checks in the
+# optimized helper, including those inside its compiler dependency.
+[profile.release]
+debug-assertions = true
+overflow-checks = true

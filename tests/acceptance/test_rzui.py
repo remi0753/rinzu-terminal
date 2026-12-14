@@ -132,6 +132,16 @@ class Packaged(ScriptInput, unittest.TestCase):
             self.install(broker_directory(self), "--reuse")
             self.assertTrue(self.cli.is_symlink())
             fixed.append(self.cli.resolve())
+            for name in ("rzui", "rinzu-script", "rinzu-declarations"):
+                self.assertTrue(
+                    (self.cli.parent / name).samefile(
+                        ASSETS / "cell-ui/rzui-tools" / name
+                    )
+                )
+            self.assertFalse((ASSETS / "cell-ui/rzui.tar").exists())
+            self.assertFalse(
+                (self.root / "Library/Caches/dev.rinzu.terminal.rzui-v1").exists()
+            )
             path.write_text(f'fn draw(c: rzui.Canvas) {{ c.text(0,0,"{label}",0); }}')
             with self.launch("run", path) as peer:
                 peer.open(panel=True)

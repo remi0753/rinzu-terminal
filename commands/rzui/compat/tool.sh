@@ -104,18 +104,25 @@ session_directory() {
 }
 
 verified_tree() (
-	[ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] && [ -f "$2" ] || exit 1
+	[ -d "$1" ] && [ ! -L "$1" ] && [ -f "$2" ] && [ ! -L "$2" ] || exit 1
 	cd -P "$1" || exit 1
-	special=$(/usr/bin/find . ! -type d ! -type f -print -quit) || exit 1
+	if [ "$2" = "$tool_dir/rzui.sha256" ]; then
+		[ -x /usr/bin/openssl ] || exit 1
+		special=$(/usr/bin/find . "$2" \( -acl -o \( ! -type d ! -type f \) -o \( -type f -links +1 \) \
+			-o \( ! -user root ! -user "$uid" \) -o -perm -020 -o -perm -002 -o -perm -4000 -o -perm -2000 \) -print -quit) || exit 1
+	else
+		[ -O . ] || exit 1
+		special=$(/usr/bin/find . ! -type d ! -type f -print -quit) || exit 1
+	fi
 	[ -z "$special" ] && [ "$(/usr/bin/find . -type f | /usr/bin/wc -l)" -eq "$(/usr/bin/wc -l <"$2")" ] || exit 1
-	if [ "$2" = "$tool_dir/rzui.sha256" ] && [ -x /usr/bin/openssl ]; then
+	if [ "$2" = "$tool_dir/rzui.sha256" ]; then
 		# Batch the system SHA-256 implementation on the shell startup path.
 		# Compare the complete sorted (digest, relative path) pairs. Never
 		# open filenames supplied by the manifest or execute staged tools.
 		export LC_ALL=C
 		hashes=$(/usr/bin/find . -type f -exec /usr/bin/openssl dgst -sha256 -r {} +) || exit 1
 		actual=$(printf '%s\n' "$hashes" | /usr/bin/sed 's/ \*\.\//  /' | /usr/bin/sort) || exit 1
-		expected=$(/usr/bin/sort "$2") || exit 1
+		expected=$(printf '%s\n' "$rzui_manifest" | /usr/bin/sort) || exit 1
 		[ -n "$expected" ] && [ "$actual" = "$expected" ]
 	else
 		/usr/bin/shasum -a 256 -cs "$2"
@@ -129,9 +136,27 @@ verified_rzui() {
 	verified_tree "$1" "$tool_dir/rzui.sha256"
 }
 
-# Keep only the fixed distribution in the user's cache. Replacing even a
-# byte-identical dylib makes the next process pay the first-load cost again.
-# The broker, script inputs, generated code and trusted builds stay private.
+# A direct link must stay inside a path controlled by the user or root.
+# A root-owned sticky directory (e.g. /private/tmp) protects its children.
+safe_parents() (
+	path=$1
+	set --
+	while [ "$path" != / ]; do
+		set -- "$@" "$path"
+		path=${path%/*}
+		[ -n "$path" ] || path=/
+	done
+	unsafe=$(/usr/bin/find "$@" -maxdepth 0 \( ! -type d -o \( ! -user root ! -user "$uid" \) \
+		-o \( \( -perm -020 -o -perm -002 \) ! \( -user root -perm -1000 \) \) \) -print -quit) || exit 1
+	[ -z "$unsafe" ] || exit 1
+	# A macOS home normally denies deletion. Permit deny-only ACLs, but
+	# never rely on mode bits alone when an ACL can grant extra access.
+	acl=$(LC_ALL=C /usr/bin/find "$@" -maxdepth 0 -acl -exec /bin/ls -dlenq {} +) || exit 1
+	case $acl in *" allow "*) exit 1 ;; esac
+)
+
+# A shared installation can be renamed by another account. Reuse a
+# verified owner-only copy there, without touching other app versions.
 cached_rzui() (
 	umask 077
 	case ${HOME-} in
@@ -147,11 +172,9 @@ cached_rzui() (
 		[ ! -L "$part" ] && [ -O "$part" ] || exit 1
 		cd -P "$part" || exit 1
 	done
-	# A writable parent would let another account substitute our cache.
-	unsafe=$(/usr/bin/find .. ../.. ../../.. -maxdepth 0 \( -perm -020 -o -perm -002 \) -print -quit) || exit 1
-	[ -z "$unsafe" ] || exit 1
+	safe_parents "$PWD" || exit 1
 	[ "$(/usr/bin/stat -f %Lp .)" = 700 ] || exit 1
-	sum=$(/usr/bin/openssl dgst -sha256 -r <"$tool_dir/rzui.sha256") || exit 1
+	sum=$(printf '%s\n' "$rzui_manifest" | /usr/bin/openssl dgst -sha256 -r) || exit 1
 	key=${sum%% *}
 	case $key in *[!a-f0-9]* | '') exit 1 ;; esac
 	[ "${#key}" = 64 ] || exit 1
@@ -162,8 +185,8 @@ cached_rzui() (
 		/bin/mkdir -m 700 "$key" || exit 1
 		work="$PWD/$key"
 		trap cleanup EXIT
-		/bin/mkdir -m 700 "$key/staging" || exit 1
-		/usr/bin/tar -xf "$tool_dir/rzui.tar" -C "$key/staging" || exit 1
+		/bin/cp -R "$fixed" "$key/staging" || exit 1
+		/bin/chmod 700 "$key/staging" || exit 1
 		verified_rzui "$PWD/$key/staging" || exit 1
 		/bin/mv "$key/staging" "$key/tools" || exit 1
 		work=
@@ -171,27 +194,40 @@ cached_rzui() (
 		# Never use an in-progress or damaged tree, or repair it in place.
 		[ ! -L "$key" ] && [ -O "$key" ] && [ "$(/usr/bin/stat -f %Lp "$key")" = 700 ] || exit 1
 		[ -d "$key/tools" ] && [ ! -L "$key/tools" ] || exit 1
-		unsafe=$(/usr/bin/find "$key/tools" \( ! -user "$(/usr/bin/id -u)" -o -perm -020 -o -perm -002 \
-			-o \( -type f -links +1 \) \) -print -quit) || exit 1
+		unsafe=$(/usr/bin/find "$key" \( ! -user "$uid" -o -acl \) -print -quit) || exit 1
 		[ -z "$unsafe" ] && verified_rzui "$PWD/$key/tools" || exit 1
 	fi
 	printf '%s' "$PWD/$key/tools"
 )
 
-# Called once by the workspace, before publishing the command on PATH.
+# Keep inputs, generated code and trusted builds private to the session.
 install_rzui() {
 	RINZU_UI_SOCKET=$1
 	session_directory || fail "Invalid RZUI session directory"
+	uid=$(/usr/bin/id -u)
+	fixed="$tool_dir/rzui-tools"
+	# Pin the same manifest for the original tree, cache key and any copy.
+	[ -f "$tool_dir/rzui.sha256" ] && [ ! -L "$tool_dir/rzui.sha256" ] || fail "Invalid bundled manifest"
+	rzui_manifest=$(/bin/cat "$tool_dir/rzui.sha256")
+	verified_rzui "$fixed" || fail "Invalid bundled rzui"
 	slot="$broker/bin"
 	/bin/mkdir -m 700 "$slot"
-	if [ "${2-}" = --reuse ] && fixed=$(cached_rzui 2>/dev/null); then
-		# Only these names are visible on PATH. The manager resolves each
-		# helper before launching it under the existing sandbox profile.
-		/bin/ln -s "$fixed/rzui" "$fixed/rinzu-script" "$fixed/rinzu-declarations" "$slot/"
-		return
+	if [ "${2-}" = --reuse ]; then
+		if safe_parents "$tool_dir"; then
+			tools=$fixed
+		else
+			tools=$(cached_rzui 2>/dev/null) || tools=
+		fi
+		if [ -n "$tools" ]; then
+			# Only the commands are on PATH. Sidecars stay beside the real hosts.
+			/bin/ln -s "$tools/rzui" "$tools/rinzu-script" "$tools/rinzu-declarations" "$slot/"
+			return
+		fi
 	fi
-	/usr/bin/tar -xf "$tool_dir/rzui.tar" -C "$slot"
-	verified_rzui "$slot" || fail "Invalid bundled rzui"
+	# Verify a private copy for standalone calls and unusable caches.
+	/bin/cp -R "$fixed/" "$slot/"
+	/bin/chmod 700 "$slot"
+	verified_rzui "$slot" || fail "Invalid private rzui"
 }
 
 # Each invocation gets a fresh project. Verify the toolchain independently

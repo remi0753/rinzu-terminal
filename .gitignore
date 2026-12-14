@@ -10,7 +10,9 @@ __pycache__/
 !/docs/architecture.md
 !/docs/cell-ui-protocol.md
 !/docs/rzui-plan.md
+!/docs/rzui-results.md
 !/docs/rzui-script.md
+!/docs/rzui-todo.md
 !/docs/user-guide.md
 /tests/acceptance/cell-profile.rinzu
 /tests/acceptance/manual-input.rinzu

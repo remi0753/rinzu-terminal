@@ -13,8 +13,8 @@ work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/rinzu-syntax.XXXXXXXX")
 trap '/bin/rm -rf -- "$work"' EXIT
 cp -R "$root/commands/rzui/syntax/src" "$root/commands/rzui/syntax/Cargo.toml" "$source_root/Cargo.lock" "$work/"
 ln -s "$source_root" "$work/rinzu"
-cargo build --offline --manifest-path "$work/Cargo.toml" --target-dir "$work/target"
-cp "$work/target/debug/rinzu-declarations" "$out/"
+cargo build --offline --release --manifest-path "$work/Cargo.toml" --target-dir "$work/target"
+cp "$work/target/release/rinzu-declarations" "$out/"
 /usr/bin/strip -x "$out/rinzu-declarations"
 /usr/bin/codesign -s - -f "$out/rinzu-declarations"
 mkdir -p "$work/commands" "$work/packages"

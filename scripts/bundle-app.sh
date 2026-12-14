@@ -76,18 +76,25 @@ COPYFILE_DISABLE=1 /usr/bin/tar -czf "$project/assets/cell-ui/toolchain.tar.gz" 
 	/usr/bin/find . -type f -exec /usr/bin/shasum -a 256 {} +
 ) >"$sdk/toolchain.sha256"
 
-# The app resource packer stores ordinary file bytes. Preserve the executable
-# bit and the linked runtime sidecars in a small archive per example. Keep
-# builds outside the SDK so packaged examples never become build inputs.
+# Keep the signed hosts and their adjacent runtime files at stable paths.
+# Declare only these three executables in the staging project's receipt.
+# Examples and the trusted toolchain still use their own private archives.
 commands="$scratch/commands"
 /bin/mkdir "$commands"
 "$project_root/scripts/build-rzui.sh" "$commands"
 (
 	cd "$commands"
 	set -- rzui rzui.resources rzui.source-packages rinzu-declarations rinzu-script rinzu-script.resources
-	COPYFILE_DISABLE=1 /usr/bin/tar -cf "$sdk/rzui.tar" "$@"
 	/usr/bin/find "$@" -type f -exec /usr/bin/shasum -a 256 {} +
+	/bin/mkdir "$sdk/rzui-tools"
+	/bin/mv "$@" "$sdk/rzui-tools/"
 ) >"$sdk/rzui.sha256"
+/usr/bin/plutil -insert executableResources -json '[
+	"assets/cell-ui/rzui-tools/rzui",
+	"assets/cell-ui/rzui-tools/rinzu-script",
+	"assets/cell-ui/rzui-tools/rinzu-declarations"
+]' macos-app.json
+/usr/bin/plutil -convert json macos-app.json
 for scene in hello table motion panel ripples flock fluid; do
 	"$rinzu_bin" build "./examples/cell-ui/$scene" --output "$commands/$scene"
 	COPYFILE_DISABLE=1 /usr/bin/tar -cf "$scratch/$scene.tar" -C "$commands" \

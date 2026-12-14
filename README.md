@@ -33,10 +33,20 @@ mkdir -p build
 open "build/Rinzu Terminal.app"
 ```
 
-Use a fresh output path for each bundle build. The script packages the local
+Use a fresh output path for each bundle build. Build Rinzu with support for
+`executableResources` and precompiled script functions. The script packages the local
 Rinzu toolchain, the Cell UI SDK, the example and starter sources, and
 `librzui.1.dylib` with its C header. Use this script to build an app that can
 launch the bundled examples or run executables built from them.
+
+The signed app contains the RZUI command, declaration parser, script host and
+their runtime files in `assets/cell-ui/rzui-tools`. The terminal verifies the
+files before exposing the three commands through a private session directory.
+For the fastest first run, use a location where other accounts cannot replace
+the app, such as a private `~/Apps` directory. A group-writable parent
+directory or an access grant in a parent ACL triggers a verified copy in
+your own cache.
+No script input or generated code is stored in the app.
 
 The [Cell UI SDK](packages/cell-ui), [launcher](commands/rzui/compat/tool.sh),
 [starter](templates/cell-ui), and [examples](examples/cell-ui) live in separate
@@ -179,6 +189,7 @@ TUI SDK examples. [Hello](https://github.com/vercel-labs/tui/blob/main/examples/
 - Shell sessions and rendering. [Architecture](docs/architecture.md)
 - [Build and run the Cell UI examples](examples/cell-ui/README.md)
 - [Run the single-file RZUI scripts](#run-a-single-file-in-a-pane)
+- [RZUI development tasks](docs/rzui-todo.md), [verification steps](docs/rzui-plan.md), and [results](docs/rzui-results.md)
 
 ## License
 
