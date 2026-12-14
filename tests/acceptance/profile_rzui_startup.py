@@ -195,7 +195,9 @@ def main():
                 }
                 for trial in (1, 2, 3):
                     for engine in ("jit", "vm") if trial % 2 else ("vm", "jit"):
-                        profile = "drawing.sb" if engine == "jit" else "vm.sb"
+                        profile = (
+                            "drawing.sb" if engine == "jit" else "rzui-tools/vm.sb"
+                        )
                         entry = work / "entry"
                         entry.write_bytes(sources[engine])
                         data = measure(

@@ -9,26 +9,21 @@ import "job.rinzu" as job;
 import rinzu.timer;
 import rinzu_terminal.rzui_runtime as runtime;
 
-let trustedManifest =
-    "[package]\nname = \"rzui_application\"\nlanguage = \"0.5\"\n\n[dependencies]\n\"rinzu_terminal.cell_ui\" = { path = \"cell-ui\" }\n";
-
 fn ends(name: String, suffix: String) -> Bool {
     let offset = rinzu.string.length(name) - rinzu.string.length(suffix);
     return offset >= 0 && rinzu.string.find(name, suffix, offset) == Option<Int>.Some(value: offset);
 }
 
-async fn report(work: String, path: String, script: Bool, vm: Bool) throws(Error) {
+async fn report(work: String, path: String) throws(Error) {
     job.checkInterrupted();
     let diagnostic = await rinzu.io.readText(f"{work}/diagnostics", 65536);
     for line in rinzu.string.split(diagnostic, "\n") {
         if line != "" {
-            var message = sourceApi.location(line, path, script);
-            if vm {
-                let entry = f"{work}/entry:";
-                if rinzu.string.find(line, entry, 0) == Option<Int>.Some(value: 0) {
-                    let suffix = sourceApi.part(line, rinzu.string.length(entry), rinzu.string.length(line));
-                    message = f"{path}:{suffix}";
-                }
+            var message = line;
+            let entry = f"{work}/entry:";
+            if rinzu.string.find(line, entry, 0) == Option<Int>.Some(value: 0) {
+                let suffix = sourceApi.part(line, rinzu.string.length(entry), rinzu.string.length(line));
+                message = f"{path}:{suffix}";
             }
             let reported = rinzu.process.writeErrorLine(message);
         }
@@ -68,7 +63,7 @@ async fn ready(deadline: Int) throws(Error) {
     throw error(1, "script startup deadline exceeded");
 }
 
-async fn scriptEntry(work: String, path: String, check: Bool, vm: Bool) throws(Error) -> Int {
+async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> Int {
     let started = job.now();
     if path != "-" && !ends(path, ".rzui") {
         throw error(1, "expected a .rzui file or -");
@@ -78,64 +73,32 @@ async fn scriptEntry(work: String, path: String, check: Bool, vm: Bool) throws(E
         throw error(1, "missing RINZU_RZUI_TOOL");
     }
     let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
-    var inputDeadline = 0;
-    if vm {
-        inputDeadline = started + 5000000000;
-    }
+    let inputDeadline = started + 5000000000;
     let original = await sourceApi.read(path, check, inputDeadline);
     job.checkInterrupted();
     let input = job.now();
-    if vm && job.remaining(input, inputDeadline) == 0 {
+    if job.remaining(input, inputDeadline) == 0 {
         throw error(1, "script input deadline exceeded");
     }
     let log = f"{work}/diagnostics";
-    var args: List<String> = [];
-    var engine = "jit";
-    if vm {
-        let raw = await rinzu.io.replaceBytes(f"{work}/entry", original);
-        args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check);
-        engine = "vm";
-    }
-    else {
-        let source = await sourceApi.generate(
-            work,
-            path,
-            rinzu.string.decodeUtf8(original),
-            job.canonical(f"{directory}/rinzu-declarations")
-        );
-        let file = await rinzu.io.replaceText(f"{work}/entry", source);
-        args = isolation.render(job.canonical(f"{directory}/rinzu-script"), work, check);
-    }
+    let raw = await rinzu.io.replaceBytes(f"{work}/entry", original);
+    let args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check);
     let prepared = job.now();
-    if check && !vm {
-        let status = await job.run(args, work, log, 5000);
-        await trace(started, input, prepared, "embedded", "check");
-        if status != 0 {
-            await report(work, path, true, vm);
-        }
-        return status;
-    }
     let child = job.startJob(args, work, log, 1, 1);
     if child <= 0 {
         throw error(1, "cannot start restricted script process");
     }
     var exitCode = 0;
-    var grace = 250;
-    if vm {
-        // A failed operation must stop immediately. On normal cancellation
-        // reserve 100 ms for the channel write and 50 ms for reaping.
-        grace = 1;
-    }
+    // Stop faults immediately. Reserve 100 ms for a normal disconnect.
+    var grace = 1;
     try {
         try {
             await ready(prepared + 5000000000);
-            await trace(started, input, prepared, "embedded", engine);
+            await trace(started, input, prepared, "embedded", "vm");
             if !check {
                 await session.worker();
             }
-            if vm {
-                grace = 100;
-            }
+            grace = 100;
         }
         finally {
             job.disconnect();
@@ -146,80 +109,23 @@ async fn scriptEntry(work: String, path: String, check: Bool, vm: Bool) throws(E
         }
     }
     catch [problem: Error, ...rest] {
-        await report(work, path, true, vm);
+        await report(work, path);
         throw problem;
     }
     return 0;
 }
 
-async fn trustedEntry(work: String, path: String, tool: String) throws(Error) -> Int {
-    let started = job.now();
-    let source = await rinzu.io.readText(path, 1048576);
-    let input = job.now();
-    let prepared = await job.run(["/bin/sh", tool, "stage-rzui", work, "trusted"], work, "", 30000);
-    if prepared != 0 {
-        return prepared;
-    }
-    let manifest = await rinzu.io.replaceText(f"{work}/rinzu.toml", trustedManifest);
-    let file = await rinzu.io.replaceText(f"{work}/src/main.rinzu", source);
-    let compiler = await rinzu.io.readText(f"{work}/compiler", 4096);
-    let empty = await rinzu.io.replaceText(f"{work}/cached", "");
-    let lookup = await job.run(["/bin/sh", tool, "cache-rzui", "lookup", "trusted-v1"], work, "", 10000);
-    if lookup != 0 {
-        return lookup;
-    }
-    let cached = await rinzu.io.readText(f"{work}/cached", 4096);
-    let readyAt = job.now();
-    let log = f"{work}/diagnostics";
-    var status = 0;
-    var action = "hit";
-    var scene = cached;
-    if cached == "" {
-        action = "build";
-        scene = f"{work}/scene";
-        let arguments = [
-            "/usr/bin/env",
-            f"TMPDIR={work}",
-            f"RINZU_CACHE_DIR={work}/cache",
-            compiler,
-            "build",
-            ".",
-            "--output",
-            scene
-        ];
-        status = await job.run(arguments, work, log, 90000);
-        if status == 0 {
-            status = await job.run(["/bin/sh", tool, "cache-rzui", "publish", "trusted-v1"], work, "", 10000);
-        }
-    }
-    if rinzu.process.setting("RINZU_RZUI_TRACE", "") != "" {
-        let mode = await rinzu.io.readText(f"{work}/mode", 32);
-        await trace(started, input, readyAt, mode, action);
-    }
-    if status != 0 {
-        await report(work, path, false, false);
-        return status;
-    }
-    return await job.run([scene], "", "", 0);
-}
-
-async fn launch(path: String, script: Bool, check: Bool, vm: Bool) throws(Error) -> Int {
+async fn launch(path: String, check: Bool) throws(Error) -> Int {
     let tool = rinzu.process.setting("RINZU_CELL_UI_TOOL", "");
     if !ends(tool, "/tool.sh") {
         throw error(1, "launch rzui from a Rinzu Terminal pane");
     }
-    if !script && !ends(path, ".rinzu") {
-        throw error(1, "--trusted requires a single .rinzu file");
-    }
-    if script && !check && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" {
+    if !check && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" {
         throw error(1, "script.run unavailable: restricted development samples only");
     }
     let work = job.temporary();
     try {
-        if script {
-            return await scriptEntry(job.canonical(work), path, check, vm);
-        }
-        return await trustedEntry(job.canonical(work), path, tool);
+        return await scriptEntry(job.canonical(work), path, check);
     }
     finally {
         await job.cleanup(work);

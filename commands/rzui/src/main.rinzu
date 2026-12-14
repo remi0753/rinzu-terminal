@@ -1,4 +1,3 @@
-import "engine.rinzu" as engine;
 import rinzu.stdio;
 import rinzu.list;
 import rinzu.option;
@@ -10,26 +9,23 @@ fn argument(args: List<String>, index: Int) -> String {
 }
 
 async fn command(args: List<String>) throws(Error) -> Int {
-    if rinzu.list.length(args) == 3 && argument(args, 0) == "run" && argument(args, 1) == "--trusted" {
-        return await manager.launch(argument(args, 2), false, false, engine.vm);
+    if rinzu.list.length(args) >= 2 && argument(args, 0) == "run" && argument(args, 1) == "--trusted" {
+        throw error(1, "--trusted removed: use a separate Rinzu development environment or migrate to rzui 2;");
     }
     if rinzu.list.length(args) == 2 {
         let verb = argument(args, 0);
         if verb == "capabilities" && argument(args, 1) == "--json" {
-            var script = r#"{"run":false,"version":1}"#;
-            if engine.vm {
-                script = r#"{"run":false,"version":2}"#;
-            }
+            let script = r#"{"run":false,"version":2}"#;
             let limits =
-                r#"{"sourceBytes":262144,"maxFps":60,"frameBytes":1048576,"targets":256,"eventsPerFrame":64,"pendingEvents":256,"responseMs":2000,"buildMs":90000}"#;
+                r#"{"sourceBytes":262144,"maxFps":60,"frameBytes":1048576,"targets":256,"eventsPerFrame":64,"pendingEvents":256,"responseMs":2000,"startupMs":5000}"#;
             let printed = rinzu.stdio.writeLine(f"\{\"script\":{script},\"limits\":{limits}\}");
             return 0;
         }
         if verb == "check" || verb == "run" {
-            return await manager.launch(argument(args, 1), true, verb == "check", engine.vm);
+            return await manager.launch(argument(args, 1), verb == "check");
         }
     }
-    throw error(1, "Usage: rzui {check|run} {file.rzui|-} or rzui run --trusted main.rinzu");
+    throw error(1, "Usage: rzui {check|run} {file.rzui|-} or rzui capabilities --json");
 }
 
 async fn main() nothrow {

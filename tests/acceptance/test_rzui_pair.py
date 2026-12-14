@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,10 +31,15 @@ class Pair(unittest.TestCase):
             options = dict(
                 env, RINZU_CELL_UI_TOOL=str(tool), RINZU_RZUI_DEVELOPMENT="1"
             )
+            source = sdk
+            if engine == "vm":
+                source = sdk / "rzui-tools"
+                shutil.copy2(source / "rzui-vm", folder / "rzui-vm")
+                options["RINZU_RZUI_TOOL"] = str(folder / "rzui")
             for stage in profiles:
                 for name in profiles:
                     (folder / f"{name}.sb").write_bytes(
-                        (sdk / f"{name}.sb").read_bytes()
+                        (source / f"{name}.sb").read_bytes()
                     )
                 path = folder / f"{stage}.sb"
                 path.unlink()

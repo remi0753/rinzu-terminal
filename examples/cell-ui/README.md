@@ -99,10 +99,9 @@ The [shared simulation code](simulations/src/scenes.rinzu) also drives the
 The [Script replay test](../../tests/acceptance/rzui_replay.py) compares
 the same 180 steps against the reference images.
 
-The app includes the source packages and a prebuilt copy of each command.
-The launcher extracts the selected command and its runtime sidecars once
-per terminal session. Subsequent launches verify them against the bundled
-SHA-256 manifest. An incomplete or damaged copy triggers a private, single-use
+The app includes a prebuilt copy of each command. Source packages live in the checkout.
+The launcher verifies the archive before extraction and checks the selected
+command and all runtime files against the SHA-256 manifest on every launch. An incomplete or damaged copy triggers a private, single-use
 extraction. The terminal discards the shared files when its broker closes.
 To save a compiled example's runtime report, set `RINZU_EVIDENCE_OUTPUT`
 to a writable file path before launching it. By default only diagnostics

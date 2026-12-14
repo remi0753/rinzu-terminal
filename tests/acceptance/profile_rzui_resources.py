@@ -134,8 +134,10 @@ def inventory(app):
         for pair in tools
         if pair[0].relative_to(sdk / "rzui-tools").parts[0].startswith("rzui-vm")
     ]
-    with tarfile.open(archive) as tar:
-        members = tar.getmembers()
+    members = []
+    if archive.exists():
+        with tarfile.open(archive) as tar:
+            members = tar.getmembers()
     with tempfile.TemporaryDirectory() as work:
         home = Path(work).resolve() / "home"
         home.mkdir(mode=0o700)
@@ -147,7 +149,7 @@ def inventory(app):
         "compiler": totals(compiler),
         "worker": totals(worker),
         "manager": totals(x for x in tools if x not in compiler and x not in worker),
-        "archive": archive.stat().st_size,
+        "archive": archive.stat().st_size if archive.exists() else 0,
         "unpacked": {
             "files": sum(t.isfile() for t in members),
             "links": sum(t.issym() or t.islnk() for t in members),

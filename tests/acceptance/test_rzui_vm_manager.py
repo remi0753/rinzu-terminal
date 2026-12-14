@@ -131,6 +131,7 @@ class Manager(unittest.TestCase):
             ],
             check=True,
         )
+        shutil.copy2(TOOLS / "vm.sb", directory / "vm.sb")
         return directory
 
     def test_permits(self):
@@ -296,7 +297,7 @@ class Manager(unittest.TestCase):
                 shutil.copytree(TOOLS / (base + suffix), isolated / (base + suffix))
         self.cli = isolated / "rzui"
         self.env["RINZU_RZUI_TOOL"] = str(self.cli)
-        shutil.copyfile(TOOL.with_name("vm.sb"), isolated / "vm.sb")
+        shutil.copyfile(TOOLS / "vm.sb", isolated / "vm.sb")
         tool = isolated / "tool.sh"
         tool.write_text('#!/bin/sh\n: > "$HOME/fallback"\nexit 42\n')
         self.env.update(RINZU_CELL_UI_TOOL=str(tool), RINZU_RZUI_DEVELOPMENT="1")
@@ -313,7 +314,7 @@ class Manager(unittest.TestCase):
                         self.assertIn(b"RZV01: migrate to rzui 2;", result.stderr)
                         self.assertFalse((self.cwd / "trace").exists())
             self.assertIn(
-                b"--trusted requires", self.invoke("run", "--trusted", source).stderr
+                b"--trusted removed", self.invoke("run", "--trusted", source).stderr
             )
         self.assertIn(
             b"RZV02", self.invoke("check", "-", input=b"rzui 3; on draw(){}").stderr
@@ -355,8 +356,9 @@ class Manager(unittest.TestCase):
     def test_missing_policy(self):
         folder = self.cwd / "policy"
         folder.mkdir()
+        shutil.copy2(TOOLS / "rzui-vm", folder / "rzui-vm")
         self.env.update(
-            RINZU_CELL_UI_TOOL=str(folder / "tool.sh"), RINZU_RZUI_DEVELOPMENT="1"
+            RINZU_RZUI_TOOL=str(folder / "rzui"), RINZU_RZUI_DEVELOPMENT="1"
         )
         for policy in (None, "(invalid policy)"):
             if policy:

@@ -34,9 +34,9 @@ class Sources(unittest.TestCase):
     def test_design_examples(self):
         doc = (ROOT / "docs/rzui-script.md").read_text()
         hello = doc.split("<<'RZUI'\n", 1)[1].split("\nRZUI\n", 1)[0] + "\n"
-        orbit = doc.split("```rinzu\n", 1)[1].split("```", 1)[0]
-        self.assertEqual(hello, (ROOT / "examples/rzui/hello.rzui").read_text())
-        self.assertEqual(orbit, (ROOT / "examples/rzui/orbit.rzui").read_text())
+        orbit = doc.split("```rzui\n", 1)[1].split("```", 1)[0]
+        self.assertEqual(hello, (ROOT / "examples/rzui-vm/hello.rzui").read_text())
+        self.assertEqual(orbit, (ROOT / "examples/rzui-vm/orbit.rzui").read_text())
 
     def test_readme_links(self):
         for path in (ROOT / "README.md", ROOT / "examples/cell-ui/README.md"):

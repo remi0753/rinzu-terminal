@@ -413,6 +413,22 @@ class LaunchDefaults {
         if offset < 0 || rinzu.string.find(tool, suffix, offset) != Option<Int>.Some(value: offset) {
             return self;
         }
+        // Check the enclosing signature before executing even the installer.
+        let bundleTail = f"/Contents/Resources/app{suffix}";
+        let boundary = rinzu.string.length(tool) - rinzu.string.length(bundleTail);
+        if boundary > 0 && rinzu.string.find(tool, bundleTail, boundary) == Option<Int>.Some(value: boundary) {
+            switch rinzu.string.slice(tool, 0, boundary) {
+                case Option.Some(app): {
+                    let signature = await command("/usr/bin/codesign", ["--verify", "--strict", app], self.home);
+                    if signature.status != 0 {
+                        throw error(1, "invalid Rinzu Terminal signature");
+                    }
+                }
+                case Option.None: {
+                    throw error(1, "invalid Rinzu Terminal path");
+                }
+            }
+        }
         let installed = await command("/bin/sh", [tool, "install-rzui", socket, "--reuse"], self.home);
         if installed.status != 0 {
             throw error(1, "could not verify the bundled rzui command");

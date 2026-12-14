@@ -16,6 +16,19 @@ from cell_broker import LIBRARY, ROOT, command
 SOURCE_TOOL = ROOT / "commands/rzui/compat/tool.sh"
 
 
+def seal_example(examples, name):
+    archive = examples / f"{name}.tar"
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (examples / f"{name}.tar.sha256").write_text(digest + "\n")
+    with tarfile.open(archive) as tar:
+        files = [
+            f"{hashlib.sha256(tar.extractfile(m).read()).hexdigest()}  {m.name}\n"
+            for m in tar
+            if m.isfile()
+        ]
+    (examples / f"{name}.sha256").write_text("".join(files))
+
+
 def broker_directory(test):
     path = Path(
         subprocess.check_output(
@@ -39,8 +52,7 @@ class PackagedCommand(unittest.TestCase):
         command.chmod(0o700)
         with tarfile.open(examples / "hello.tar", "w") as archive:
             archive.add(command, "hello")
-        digest = hashlib.sha256(command.read_bytes()).hexdigest()
-        (examples / "hello.sha256").write_text(f"{digest}  hello\n")
+        seal_example(examples, "hello")
         self.broker = broker_directory(self)
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
@@ -78,11 +90,25 @@ class PackagedCommand(unittest.TestCase):
         self.slot.mkdir()
         (self.slot / "hello").symlink_to(self.root / "hello")
         self.assertFalse(self.launch().parent.exists())
-        (self.slot / ".ready").touch()
+        (self.broker / "hello.ready").touch()
         self.assertFalse(self.launch().parent.exists())
 
+    def test_example_tampering(self):
+        folder = self.tool.parent / "examples"
+        for suffix in ("tar", "sha256", "tar.sha256"):
+            resource = folder / f"hello.{suffix}"
+            original = resource.read_bytes()
+            with self.subTest(resource=suffix):
+                resource.write_bytes(original + b"bad")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.launch()
+                self.assertFalse(list(self.root.glob("rinzu-cell-ui.*")))
+                resource.write_bytes(original)
+                if self.slot.exists():
+                    shutil.rmtree(self.slot)
+
     def test_install_rzui_verifies_paths_and_every_digest(self):
-        files = ["rzui", "rinzu-script", "rinzu-declarations", "a file"]
+        files = ["rzui", "rzui-vm", "vm.sb"]
         sample = self.root / "hello"
         digest = hashlib.sha256(sample.read_bytes()).hexdigest()
         seal = self.tool.with_name("rzui.sha256")
@@ -98,6 +124,7 @@ class PackagedCommand(unittest.TestCase):
         for fault in (
             "digest",
             "renamed",
+            "sealed-extra",
             "extra",
             "symlink",
             "hardlink",
@@ -125,6 +152,9 @@ class PackagedCommand(unittest.TestCase):
                     item.write_bytes(b"changed")
                 elif fault == "renamed":
                     item.rename(fixed / "renamed")
+                elif fault == "sealed-extra":
+                    shutil.copy(sample, fixed / "unlisted-host")
+                    seal.write_text(seal.read_text() + f"{digest}  unlisted-host\n")
                 elif fault == "extra":
                     shutil.copy(sample, fixed / "unexpected")
                 elif fault == "missing":
@@ -149,7 +179,7 @@ class PackagedCommand(unittest.TestCase):
                         check=True,
                     )
                 elif fault == "not-executable":
-                    (fixed / "rinzu-script").chmod(0o600)
+                    (fixed / "rzui-vm").chmod(0o600)
                 elif fault == "link-root":
                     fixed.symlink_to(fixed.rename(self.root / "outside"))
                 elif fault == "link-seal":
@@ -174,9 +204,9 @@ class PackagedCommand(unittest.TestCase):
         home.mkdir(mode=0o700)
         sdk = self.tool.parent
         fixed = sdk / "rzui-tools"
-        commands = ("rzui", "rinzu-script", "rinzu-declarations")
-        library = "rinzu-script.resources/runtime"
-        names = (*commands, library)
+        commands = ("rzui", "rzui-vm")
+        library = "rzui-vm.resources/a file"
+        names = (*commands, "vm.sb", library)
         for name in names:
             path = fixed / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -275,7 +305,7 @@ class PackagedCommand(unittest.TestCase):
             (fixed / library).write_bytes(version)
             updated = hashlib.sha256(version).hexdigest()
             (sdk / "rzui.sha256").write_text(
-                "".join(f"{digest}  {name}\n" for name in commands)
+                "".join(f"{digest}  {name}\n" for name in names[:-1])
                 + f"{updated}  {library}\n"
             )
             current = install(broker_directory(self)) / "rzui"
@@ -323,31 +353,54 @@ class RealCommands(unittest.TestCase):
         self.assertIn(b"foreground Rinzu Terminal pane", result.stderr)
         self.assertNotRegex(result.stderr, rb"(?m)^RINZU_")
 
-    def test_starter_binary_and_runner(self):
+    def test_init_and_retired_runner(self):
         project = self.root / "my pane 日本語"
-        subprocess.run(["/bin/sh", self.tool, "init", project], check=True)
-        sdk = project / "vendor/assets/cell-ui"
+        init = ["/bin/sh", self.tool, "init", project]
+        subprocess.run(init, check=True, env=self.env)
+        self.assertEqual(list(project.iterdir()), [project / "main.rzui"])
         self.assertEqual(
-            (project / "rinzu.toml").read_bytes(),
-            (ROOT / "templates/cell-ui/rinzu.toml").read_bytes(),
+            (project / "main.rzui").read_bytes(),
+            (ROOT / "examples/rzui-vm/hello.rzui").read_bytes(),
         )
-        self.assertEqual(
-            {entry.name for entry in sdk.iterdir()},
-            {"src", "include", "rinzu.toml", "librzui.1.dylib"},
+        (project / "main.rzui").write_bytes(b"keep")
+        link = self.root / "new"
+        link.symlink_to(project)
+        for target in (project, link):
+            self.assertNotEqual(
+                subprocess.run(
+                    [*init[:-1], target], capture_output=True, env=self.env
+                ).returncode,
+                0,
+            )
+        self.assertEqual((project / "main.rzui").read_bytes(), b"keep")
+        sentinel = self.root / "rinzu"
+        sentinel.write_text('#!/bin/sh\ntouch "$HOME/executed"\n')
+        sentinel.chmod(0o700)
+        attempt = subprocess.run(
+            ["/bin/sh", self.tool, "run", project],
+            env=dict(self.env, HOME=str(self.root), PATH=f"{self.root}:/bin:/usr/bin"),
+            capture_output=True,
         )
-        binary = self.root / "starter-app"
-        subprocess.run(["rinzu", "build", project, "--output", binary], check=True)
-        self.run_to_escape([binary])
-        self.run_to_escape([binary], report=self.root / "explicit-report")
-        self.check_failure([binary])
-        self.run_to_escape(["/bin/sh", self.tool, "run", "."], cwd=project)
+        self.assertNotEqual(attempt.returncode, 0)
+        self.assertIn(b"separate Rinzu development", attempt.stderr)
+        self.assertFalse((self.root / "executed").exists())
 
     def test_source_example_from_other_directory(self):
-        # Include a shared package dependency in the temporary checkout.
-        self.run_to_escape(
-            ["/bin/sh", self.tool, "example", "flock"], panel=True, cwd=self.root
+        checkout = self.root / "checkout"
+        tool = checkout / "commands/rzui/compat/tool.sh"
+        tool.parent.mkdir(parents=True)
+        shutil.copy2(self.tool, tool)
+        args = ["/bin/sh", tool, "example", "flock"]
+        self.assertNotEqual(
+            subprocess.run(args, env=self.env, capture_output=True).returncode, 0
         )
-        self.assertEqual(list(self.root.glob("rinzu-cell-ui.*")), [])
+        binary = checkout / "build/examples/flock"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\necho prebuilt\n")
+        binary.chmod(0o700)
+        self.assertEqual(
+            subprocess.check_output(args, cwd=self.root, env=self.env), b"prebuilt\n"
+        )
 
     @unittest.skipUnless(LIBRARY.exists(), "run ./scripts/build-cell-ui.sh first")
     def test_example_reports(self):
@@ -372,14 +425,13 @@ class RealCommands(unittest.TestCase):
                 with tarfile.open(examples / f"{name}.tar", "w") as archive:
                     for suffix in ("", ".resources", ".source-packages"):
                         archive.add(self.root / (name + suffix), name + suffix)
-                digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-                (examples / f"{name}.sha256").write_text(f"{digest}  {name}\n")
+                seal_example(examples, name)
                 args = ["/bin/sh", tool, "example", name]
                 panel = name != "table"
                 self.run_to_escape([binary], panel=panel)
                 self.check_failure([binary])
                 self.run_to_escape(args, panel=panel, directory=broker)
-                self.assertTrue((broker / name / ".ready").exists())
+                self.assertTrue((broker / f"{name}.ready").exists())
                 self.run_to_escape(args, panel=panel, directory=broker)
                 self.run_to_escape(
                     args,

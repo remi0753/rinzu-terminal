@@ -122,7 +122,7 @@ splat と impulse の半径と間隔は 1〜8192。中心付近の走査範囲�
 | コード | 対処                                                                                                                                                |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | RZV01  | 旧形式や版なし。State を state、setup の初期値をリテラルに、フックを on に、canvas のメソッドを draw 内の組み込みに移す。版を付けるだけでは動かない |
-| RZV02  | 未知の版。対応する処理系を明示的に選ぶか、この仕様に移植する                                                                                        |
+| RZV02  | 未知の版。この仕様がサポートする v2 の機能を使って書き直す |
 | RZV03  | 字句、文字コード、リテラルの誤りを直す                                                                                                              |
 | RZV04  | 構文・宣言順・欠けた区切りを直す                                                                                                                    |
 | RZV05  | 未宣言名や不変名への代入。宣言位置、綴り、state を確認する                                                                                          |
@@ -136,7 +136,7 @@ splat と impulse の半径と間隔は 1〜8192。中心付近の走査範囲�
 
 ## 試作版の実行と上限
 
-macOS でリポジトリのルートから `scripts/build-rzui-vm.sh` を実行すると、`build/vm` に管理側と実行器を作る。通常のビルドと出力先を分け、実行方式はビルド時に固定する。開発時に確認済みの例だけを単発で起動する。公開する `script.run` は false のまま。
+macOS でリポジトリのルートから `scripts/build-rzui-vm.sh` を実行すると、`build/vm` に管理側と実行器を作る。標準配布版と同じ実行器と vm.sb を配置する。開発時に確認済みの例だけを単発で起動する。公開する `script.run` は false のまま。
 
 ```sh
 export RZUI_VM="$PWD/build/vm/rzui-vm"
@@ -174,7 +174,7 @@ export RZUI_APP_JIT="$PWD/build/Rinzu Terminal.app"
 
 # B のルート
 mkdir -p build
-RINZU_RZUI_BUILD_ENGINE=vm scripts/bundle-app.sh "$PWD/build/Rinzu Terminal.app"
+scripts/bundle-app.sh "$PWD/build/Rinzu Terminal.app"
 export RZUI_APP_VM="$PWD/build/Rinzu Terminal.app"
 for app in "$RZUI_APP_JIT" "$RZUI_APP_VM"; do
   rinzu bundle-verify "$app"

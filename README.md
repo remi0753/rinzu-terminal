@@ -33,45 +33,37 @@ mkdir -p build
 open "build/Rinzu Terminal.app"
 ```
 
-Use a fresh output path for each bundle build. Build Rinzu with support for
-`executableResources` and precompiled script functions. The script packages the local
-Rinzu toolchain, the Cell UI SDK, the example and starter sources, and
-`librzui.1.dylib` with its C header. Use this script to build an app that can
-launch the bundled examples or run executables built from them.
+Use a fresh output path for each bundle. The build needs a local Rinzu
+compiler supporting `executableResources`. The app contains the precompiled
+CLI and VM in `assets/cell-ui/rzui-tools`, their runtime files and sandbox
+policy, four editable v2 scripts, seven prebuilt Cell UI examples and
+`librzui.1.dylib` with its public header.
 
-The signed app contains the RZUI command, declaration parser, script host and
-their runtime files in `assets/cell-ui/rzui-tools`. The terminal verifies the
-files before exposing the three commands through a private session directory.
+The terminal checks the app signature and verifies the tool manifest before
+exposing `rzui` and `rzui-vm` through a private session directory.
 For the fastest first run, use a location where other accounts cannot replace
 the app, such as a private `~/Apps` directory. A group-writable parent
 directory or an access grant in a parent ACL triggers a verified copy in
 your own cache.
 No script input or generated code is stored in the app.
 
-The [Cell UI SDK](packages/cell-ui), [launcher](commands/rzui/compat/tool.sh),
-[starter](templates/cell-ui), and [examples](examples/cell-ui) live in separate
-source directories. The build assembles them under `assets/cell-ui` in the app.
-When running from source, the same launcher builds the library in a temporary
-directory for `init` and `example`. Keep the local Rinzu compiler on `PATH`.
+The [Cell UI SDK](packages/cell-ui), [launcher](commands/rzui/compat/tool.sh)
+and [example sources](examples/cell-ui) are available in the checkout.
+For development, build each example explicitly under `build/examples`.
 
 ## Run a single file in a pane
 
 The [RZUI VM](packages/rzui-vm/README.md) runs version 2 scripts in an isolated worker.
-The commands below describe the current v1 comparison build. At VM4-04 we will
-remove the old script engine, its build tools and launch options, including
-`--trusted`. All subsequent RZUI development, tests and distribution will use
-the VM. The public Cell UI C ABI remains available.
-
-The packaged terminal puts `rzui` on the shell's `PATH`. Run a reviewed
-Rinzu application with `rzui run --trusted main.rinzu`. This grants the
-program your usual shell privileges. The command prepares a temporary
-project with the bundled SDK and removes it on exit.
+The packaged terminal puts `rzui` on the shell's `PATH`. Start scripts with
+`rzui 2;`. For older files, follow the [migration instructions](packages/rzui-vm/README.md#診断と移行).
+The CLI rejects `--trusted` and the launcher rejects `tool.sh run`.
+Build ordinary Rinzu projects separately in your development environment.
 
 `rzui check` accepts a UTF-8 script file or standard input up to 256 KiB.
 Automatic script execution stays disabled. Use the restricted worker only
 with reviewed development examples. Inside the packaged app, try
-[Hello](examples/rzui/hello.rzui) through a pipe and
-[Orbit](examples/rzui/orbit.rzui) from a file. Press Esc to close each example.
+[Hello](examples/rzui-vm/hello.rzui) through a pipe and
+[Orbit](examples/rzui-vm/orbit.rzui) from a file. Press Esc to close each example.
 
 ```sh
 samples="${RINZU_CELL_UI_TOOL%/*}/../rzui"
@@ -81,41 +73,31 @@ rzui check "$samples/orbit.rzui"
 RINZU_RZUI_DEVELOPMENT=1 rzui run "$samples/orbit.rzui"
 ```
 
-The same commands work with [Flock](examples/rzui/flock.rzui) and
-[Fluid](examples/rzui/fluid.rzui). Click and drag to steer the flock or stir
+The same commands work with [Flock](examples/rzui-vm/flock.rzui) and
+[Fluid](examples/rzui-vm/fluid.rzui). Click and drag to steer the flock or stir
 the ink. Space pauses or resumes these two simulations.
 
-Build the CLI with a matching Rinzu checkout whose `__script-host prepare`
-produces `jit-functions.bin`. The build uses Cargo's local dependency cache
-and Apple's Command Line Tools. It precompiles the event loop and common
-drawing functions with the bundled host. Each run checks the current script
-and compiles any remaining functions without external build tools.
+To build the CLI and VM for a source checkout, put the local Rinzu compiler
+on `PATH` and run these commands from the repository root.
 
 ```sh
-export RINZU_SOURCE="$(cd "${RINZU_SOURCE:-../../rinzu}" && pwd)"
-cargo build --offline --locked --release --manifest-path "$RINZU_SOURCE/Cargo.toml" --bin rinzu
-export PATH="$RINZU_SOURCE/target/release:$PATH"
-./scripts/build-rzui.sh
+./scripts/build-rzui-vm.sh "$PWD/build/commands"
 rinzu run .
 ```
 
 ## Write a Cell UI command
 
-From any directory in a shell inside the packaged Rinzu Terminal, create a
-project and run it.
+Create a new directory in a pane of the packaged terminal.
 
 ```sh
 /bin/sh "$RINZU_CELL_UI_TOOL" init ./my-pane
-cd ./my-pane
-/bin/sh "$RINZU_CELL_UI_TOOL" run .
+rzui check ./my-pane/main.rzui
+RINZU_RZUI_DEVELOPMENT=1 rzui run ./my-pane/main.rzui
 ```
 
-Press Esc to return to the shell. Edit the `draw` function in `src/main.rinzu`
-and run the same command to see your change. `init` copies the Cell UI SDK,
-its shared library, and the source template into the new project. Rinzu
-links that copy at build time. You can move the project and use any name
-for its directory.
-[Starter source](templates/cell-ui/src/main.rinzu)
+Press Esc to return to the shell. Edit `on draw()` in
+[main.rzui](examples/rzui-vm/hello.rzui) and check it again.
+Existing directories and links are left untouched.
 
 ## Use the Cell UI API from other languages
 
@@ -132,17 +114,17 @@ For a terminal started with `rinzu run .`, run `./scripts/build-cell-ui.sh` once
 from the repository root before using the C API directly. The source examples
 are `examples/cell-ui/hello.c` and `examples/cell-ui/hello.py`.
 
-In a packaged app, run the bundled Python `ctypes` example in a foreground pane.
+From the checkout, run the Python `ctypes` example in a foreground pane.
 
 ```sh
-python3 "${RINZU_CELL_UI_LIBRARY%/*}/examples/hello.py"
+python3 "examples/cell-ui/hello.py"
 ```
 
-You can also compile and run the bundled C example.
+You can also compile and run the C example.
 
 ```sh
 clang -I "$RINZU_CELL_UI_INCLUDE" \
-  "${RINZU_CELL_UI_LIBRARY%/*}/examples/hello.c" "$RINZU_CELL_UI_LIBRARY" \
+  "examples/cell-ui/hello.c" "$RINZU_CELL_UI_LIBRARY" \
   -Xlinker -rpath -Xlinker "${RINZU_CELL_UI_LIBRARY%/*}" -o hello-cell-ui
 ./hello-cell-ui
 ```

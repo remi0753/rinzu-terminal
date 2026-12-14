@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
-PROFILES = Path(
+ROOT = Path(
     os.environ.get("RZUI_TEST_PROFILE_ROOT", HERE.parents[2] / "commands/rzui/compat")
 ).resolve()
 STAGES = {
@@ -16,6 +16,9 @@ STAGES = {
     "jit": {"parse", "drawing"},
     "vm": {"vm"},
 }[os.environ.get("RZUI_TEST_PROFILE_VARIANT", "dev")]
+
+
+PROFILES = ROOT / "rzui-tools" if STAGES == {"vm"} else ROOT
 
 
 def compile_probe(output):
@@ -52,18 +55,16 @@ class Profiles(unittest.TestCase):
                 # Use the actual signed archive, manager and adjacent SDK, too.
                 inaccessible.extend(
                     [
-                        PROFILES / "toolchain.tar.gz",
-                        PROFILES / "rzui-tools/rzui",
+                        ROOT / "rzui-tools/rzui",
                         next(
-                            (PROFILES / "rzui-tools/rzui.source-packages").rglob(
-                                "*.dylib"
-                            )
+                            (ROOT / "rzui-tools/rzui.source-packages").rglob("*.dylib")
                         ),
                     ]
                 )
                 if "parse" in STAGES:
+                    inaccessible.append(ROOT / "toolchain.tar.gz")
                     inaccessible.extend(
-                        PROFILES / "rzui-tools" / name
+                        ROOT / "rzui-tools" / name
                         for name in ("rinzu-script", "rinzu-declarations")
                     )
             resources = work / "probe.resources"

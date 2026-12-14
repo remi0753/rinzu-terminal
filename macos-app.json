@@ -5,5 +5,9 @@
   "version": "0.1.0",
   "build": "1",
   "minimumSystemVersion": "14.0",
-  "resources": ["macos-app.json", "assets", "examples/cell-ui"]
+  "resources": ["macos-app.json", "assets"],
+  "executableResources": [
+    "assets/cell-ui/rzui-tools/rzui",
+    "assets/cell-ui/rzui-tools/rzui-vm"
+  ]
 }

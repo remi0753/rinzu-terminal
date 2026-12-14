@@ -1,9 +1,8 @@
-import rinzu.process;
 import rinzu.string;
 import rinzu.option;
 
 // Use the system dynamic loader profile on the tested macOS version. A
-// missing profile, runtime, toolchain or sandbox is a hard error.
+// missing profile, runtime or sandbox is a hard error.
 fn parent(path: String) throws(Error) -> String {
     var i = rinzu.string.length(path) - 1;
     while i > 0 {
@@ -14,66 +13,6 @@ fn parent(path: String) throws(Error) -> String {
     }
     throw error(1, "absolute executable path required");
 }
-
-fn profile(name: String) throws(Error) -> String {
-    let root = parent(rinzu.process.setting("RINZU_CELL_UI_TOOL", ""));
-    return f"{root}/{name}.sb";
-}
-
-fn parser(work: String, path: String) throws(Error) -> List<String> {
-    return [
-        "/usr/bin/env",
-        "-i",
-        "PATH=/usr/bin:/bin",
-        "/usr/bin/sandbox-exec",
-        "-D",
-        f"PARSER={path}",
-        "-D",
-        f"INPUT={work}/input",
-        "-D",
-        f"OUTPUT={work}/declarations",
-        "-f",
-        profile("parse"),
-        path,
-        "input",
-        "declarations"
-    ];
-}
-
-// Check and execution use the same read-only runtime. The generated entry
-// is the only per-invocation file the worker is allowed to read.
-fn render(scene: String, work: String, check: Bool) throws(Error) -> List<String> {
-    var mode = "run";
-    if check {
-        mode = "check";
-    }
-    return [
-        "/usr/bin/env",
-        "-i",
-        "RINZU_EVIDENCE_OUTPUT=/dev/null",
-        "PATH=/usr/bin:/bin",
-        f"RINZU_TOOLCHAIN_ROOT={scene}.resources/stdlib",
-        "/bin/sh",
-        "-c",
-        r#"ulimit -f 128 && ulimit -t 120 && exec "$@""#,
-        "rzui-render",
-        "/usr/bin/sandbox-exec",
-        "-D",
-        f"SCENE={scene}",
-        "-D",
-        f"INPUT={work}/entry",
-        "-f",
-        profile("drawing"),
-        scene,
-        "__script-host",
-        mode,
-        f"{scene}.resources",
-        f"{work}/entry"
-    ];
-}
-
-export parser;
-export render;
 
 // No compiler, SDK sources, session directory or parent environment.
 fn vm(scene: String, work: String, check: Bool) throws(Error) -> List<String> {
@@ -95,7 +34,7 @@ fn vm(scene: String, work: String, check: Bool) throws(Error) -> List<String> {
         "-D",
         f"INPUT={work}/entry",
         "-f",
-        profile("vm"),
+        f"{parent(scene)}/vm.sb",
         scene,
         mode,
         f"{work}/entry"

@@ -1,21 +1,22 @@
 #!/bin/sh
 set -eu
 
+PATH=/usr/bin:/bin
+export PATH
+umask 077
 tool_dir=$(CDPATH= cd -P "$(dirname -- "$0")" && pwd)
 case $tool_dir in
 */commands/rzui/compat)
-	resource_root=$(CDPATH= cd -P "$tool_dir/../../.." && pwd)
-	sdk_path=packages/cell-ui
-	starter="$resource_root/templates/cell-ui"
+	checkout=$(CDPATH= cd -P "$tool_dir/../../.." && pwd)
+	hello="$checkout/examples/rzui-vm/hello.rzui"
 	;;
 *)
-	resource_root=$(CDPATH= cd -P "$tool_dir/../.." && pwd)
-	sdk_path=assets/cell-ui
-	starter="$tool_dir/starter"
+	checkout=
+	hello="$tool_dir/../rzui/hello.rzui"
 	;;
 esac
-sdk_dir="$resource_root/$sdk_path"
 work=
+uid=$(/usr/bin/id -u)
 
 fail() {
 	printf '%s\n' "$*" >&2
@@ -34,22 +35,12 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-copy_drawing() {
-	/bin/mkdir -p "$1/rzui-drawing"
-	/bin/cp -R "$sdk_dir/../rzui-drawing/rinzu.toml" "$sdk_dir/../rzui-drawing/src" "$1/rzui-drawing/"
-}
-
-copy_sdk() {
-	copy_drawing "${1%/*}"
-	/bin/mkdir -p "$1"
-	/bin/cp -R "$sdk_dir/rinzu.toml" "$sdk_dir/include" "$sdk_dir/src" "$1/"
-	if [ "$sdk_path" = packages/cell-ui ]; then
-		# Build inside this invocation's staging directory, even in a read-only checkout.
-		/bin/sh "$resource_root/scripts/build-cell-ui.sh" "$1"
-	else
-		[ -f "$sdk_dir/librzui.1.dylib" ] || fail "The Cell UI library is missing. Run this tool from a packaged Rinzu Terminal."
-		/bin/cp "$sdk_dir/librzui.1.dylib" "$1/"
-	fi
+verify_app() {
+	case $tool_dir in
+	*/Contents/Resources/app/assets/cell-ui)
+		/usr/bin/codesign --verify --strict "${tool_dir%/Contents/Resources/app/assets/cell-ui}" || fail "Invalid application signature"
+		;;
+	esac
 }
 
 init_project() {
@@ -57,41 +48,10 @@ init_project() {
 	/*) target=$1 ;;
 	*) target="$PWD/$1" ;;
 	esac
-	parent=$(dirname -- "$target")
-	[ -d "$parent" ] || fail "The parent directory does not exist: $parent"
-	if [ -e "$target" ] || [ -L "$target" ]; then
-		fail "Choose a new project directory: $target"
-	fi
-
-	work=$(/usr/bin/mktemp -d "$parent/.rinzu-cell-ui.XXXXXXXX")
-	/bin/mkdir "$work/src"
-	/bin/cp "$starter/rinzu.toml" "$work/"
-	/bin/cp "$starter/src/main.rinzu" "$work/src/"
-	copy_sdk "$work/vendor/assets/cell-ui"
-	/bin/chmod -R u+rwX "$work"
-
-	/bin/mkdir -- "$target" || fail "Could not create a new project at $target"
-	/bin/mv -- "$work/rinzu.toml" "$work/src" "$work/vendor" "$target/"
-	printf 'Created %s. Edit src/main.rinzu in that directory.\n' "$target"
-}
-
-scratch_space() {
-	if [ -z "$work" ]; then
-		work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/rinzu-cell-ui.XXXXXXXX")
-	fi
-}
-
-run_rinzu() {
-	archive="$tool_dir/toolchain.tar.gz"
-	if [ -f "$archive" ]; then
-		scratch_space
-		/bin/mkdir "$work/toolchain"
-		/usr/bin/tar -xzf "$archive" -C "$work/toolchain"
-		"$work/toolchain/bin/rinzu" "$@"
-	else
-		command -v rinzu >/dev/null || fail "Use a packaged Rinzu Terminal app or put the local Rinzu SDK build on PATH."
-		rinzu "$@"
-	fi
+	[ -f "$hello" ] && [ ! -L "$hello" ] || fail "Missing v2 Hello example"
+	/bin/mkdir -m 700 -- "$target" || fail "Choose a new project directory: $target"
+	/bin/cp "$hello" "$target/main.rzui"
+	printf 'Created %s/main.rzui. Check it with rzui check.\n' "$target"
 }
 
 session_directory() {
@@ -103,38 +63,42 @@ session_directory() {
 		[ ! -L "$broker" ] && [ "$(/usr/bin/stat -f %Lp "$broker")" = 700 ]
 }
 
-verified_tree() (
-	[ -d "$1" ] && [ ! -L "$1" ] && [ -f "$2" ] && [ ! -L "$2" ] || exit 1
-	cd -P "$1" || exit 1
-	if [ "$2" = "$tool_dir/rzui.sha256" ]; then
-		[ -x /usr/bin/openssl ] || exit 1
-		special=$(/usr/bin/find . "$2" \( -acl -o \( ! -type d ! -type f \) -o \( -type f -links +1 \) \
-			-o \( ! -user root ! -user "$uid" \) -o -perm -020 -o -perm -002 -o -perm -4000 -o -perm -2000 \) -print -quit) || exit 1
-	else
-		[ -O . ] || exit 1
-		special=$(/usr/bin/find . ! -type d ! -type f -print -quit) || exit 1
-	fi
-	[ -z "$special" ] && [ "$(/usr/bin/find . -type f | /usr/bin/wc -l)" -eq "$(/usr/bin/wc -l <"$2")" ] || exit 1
-	if [ "$2" = "$tool_dir/rzui.sha256" ]; then
-		# Batch the system SHA-256 implementation on the shell startup path.
-		# Compare the complete sorted (digest, relative path) pairs. Never
-		# open filenames supplied by the manifest or execute staged tools.
-		export LC_ALL=C
-		hashes=$(/usr/bin/find . -type f -exec /usr/bin/openssl dgst -sha256 -r {} +) || exit 1
-		actual=$(printf '%s\n' "$hashes" | /usr/bin/sed 's/ \*\.\//  /' | /usr/bin/sort) || exit 1
-		expected=$(printf '%s\n' "$rzui_manifest" | /usr/bin/sort) || exit 1
-		[ -n "$expected" ] && [ "$actual" = "$expected" ]
-	else
-		/usr/bin/shasum -a 256 -cs "$2"
-	fi
+# The hashes must describe every regular file exactly once. Never open paths
+# from the manifest. Verify permissions and aliases on both originals and copies.
+unmodified() (
+	special=$(/usr/bin/find "$@" \( -acl -o \( ! -type d ! -type f \) -o \( -type f -links +1 \) \
+		-o \( ! -user root ! -user "$uid" \) -o -perm -020 -o -perm -002 -o -perm -4000 -o -perm -2000 \) -print -quit) || exit 1
+	[ -z "$special" ]
 )
 
-verified_rzui() {
-	for name in rzui $workers; do
-		[ -f "$1/$name" ] && [ -x "$1/$name" ] || return 1
+verified_tree() (
+	[ -d "$1" ] && [ ! -L "$1" ] && [ -f "$seal" ] && [ ! -L "$seal" ] || exit 1
+	cd -P "$1" || exit 1
+	unmodified . "$seal" || exit 1
+	export LC_ALL=C
+	count=$(/usr/bin/find . -type f | /usr/bin/wc -l) || exit 1
+	[ "$count" -eq "$(/usr/bin/wc -l <"$seal")" ] || exit 1
+	hashes=$(/usr/bin/find . -type f -exec /usr/bin/openssl dgst -sha256 -r {} +) || exit 1
+	actual=$(printf '%s\n' "$hashes" | /usr/bin/sed 's/ \*\.\//  /' | /usr/bin/sort) || exit 1
+	expected=$(printf '%s\n' "$manifest" | /usr/bin/sort) || exit 1
+	[ -n "$expected" ] && [ "$actual" = "$expected" ]
+)
+
+verified_rzui() (
+	cd -P "$1" || exit 1
+	for name in rzui rzui-vm; do
+		[ -f "$name" ] && [ -x "$name" ] || exit 1
 	done
-	verified_tree "$1" "$tool_dir/rzui.sha256"
-}
+	[ -f vm.sb ] || exit 1
+	for name in * .[!.]* ..?*; do
+		[ -e "$name" ] || continue
+		case "$name" in
+		rzui | rzui-vm | vm.sb | rzui.resources | rzui-vm.resources | rzui.source-packages | rzui-vm.source-packages) ;;
+		*) exit 1 ;;
+		esac
+	done
+	verified_tree "$1"
+)
 
 # A direct link must stay inside a path controlled by the user or root.
 # A root-owned sticky directory (e.g. /private/tmp) protects its children.
@@ -167,14 +131,14 @@ cached_rzui() (
 	[ -x /usr/bin/openssl ] && [ ! -L "$HOME" ] || exit 1
 	cd -P "$HOME" || exit 1
 	[ "$PWD" != / ] && [ -O . ] || exit 1
-	for part in Library Caches dev.rinzu.terminal.rzui-v1; do
+	for part in Library Caches dev.rinzu.terminal.rzui-v2; do
 		if [ ! -d "$part" ]; then /bin/mkdir -p -m 700 "$part" || exit 1; fi
 		[ ! -L "$part" ] && [ -O "$part" ] || exit 1
 		cd -P "$part" || exit 1
 	done
 	safe_parents "$PWD" || exit 1
 	[ "$(/usr/bin/stat -f %Lp .)" = 700 ] || exit 1
-	sum=$(printf '%s\n' "$rzui_manifest" | /usr/bin/openssl dgst -sha256 -r) || exit 1
+	sum=$(printf '%s\n' "$manifest" | /usr/bin/openssl dgst -sha256 -r) || exit 1
 	key=${sum%% *}
 	case $key in *[!a-f0-9]* | '') exit 1 ;; esac
 	[ "${#key}" = 64 ] || exit 1
@@ -200,19 +164,15 @@ cached_rzui() (
 	printf '%s' "$PWD/$key/tools"
 )
 
-# Keep inputs, generated code and trusted builds private to the session.
+# Install only the signed CLI, VM and their runtime files.
 install_rzui() {
 	RINZU_UI_SOCKET=$1
 	session_directory || fail "Invalid RZUI session directory"
-	uid=$(/usr/bin/id -u)
 	fixed="$tool_dir/rzui-tools"
 	# Pin the same manifest for the original tree, cache key and any copy.
-	[ -f "$tool_dir/rzui.sha256" ] && [ ! -L "$tool_dir/rzui.sha256" ] || fail "Invalid bundled manifest"
-	rzui_manifest=$(/bin/cat "$tool_dir/rzui.sha256")
-	workers="rinzu-script rinzu-declarations"
-	if /usr/bin/grep -Eq '^[0-9a-f]{64}  rzui-vm$' "$tool_dir/rzui.sha256"; then
-		workers=rzui-vm
-	fi
+	seal="$tool_dir/rzui.sha256"
+	[ -f "$seal" ] && [ ! -L "$seal" ] || fail "Invalid bundled manifest"
+	manifest=$(/bin/cat "$seal")
 	verified_rzui "$fixed" || fail "Invalid bundled rzui"
 	slot="$broker/bin"
 	/bin/mkdir -m 700 "$slot"
@@ -224,7 +184,7 @@ install_rzui() {
 		fi
 		if [ -n "$tools" ]; then
 			# Only the commands are on PATH. Sidecars stay beside the real hosts.
-			for name in rzui $workers; do
+			for name in rzui rzui-vm; do
 				/bin/ln -s "$tools/$name" "$slot/" || fail "Cannot link RZUI tool"
 			done
 			return
@@ -236,151 +196,63 @@ install_rzui() {
 	verified_rzui "$slot" || fail "Invalid private rzui"
 }
 
-# Each invocation gets a fresh project. Verify the toolchain independently
-# of compiled programs, even on a hit in the application cache.
-stage_rzui() {
-	project=$1
-	[ "$project" -ef . ] && [ ! -L "$project" ] && [ -O . ] && [ "$(/usr/bin/stat -f %Lp .)" = 700 ] ||
-		fail "Expected a private build directory"
-	/bin/mkdir src
-	copy_sdk "$project/cell-ui"
-	if [ "$sdk_path" = packages/cell-ui ]; then
-		binary=$(command -v rinzu) || fail "Put the local Rinzu build on PATH"
-		printf '%s' "$binary" >compiler
-		printf local >mode
-		return
-	fi
-	archive="$tool_dir/toolchain.tar.gz"
-	seal="$tool_dir/toolchain.sha256"
-	slot="$project/toolchain"
-	mode=private
-	if session_directory && [ "${RINZU_RZUI_FRESH-}" != 1 ]; then
-		shared="$broker/toolchain"
-		if /bin/mkdir -m 700 "$shared" 2>/dev/null; then
-			slot=$shared
-			mode=first
-		elif [ -f "$broker/toolchain.ready" ] && [ -x "$shared/bin/rinzu" ] &&
-			verified_tree "$shared" "$seal" 2>/dev/null; then
-			slot=$shared
-			mode=verified
-		fi
-	fi
-	if [ "$mode" != verified ]; then
-		if [ "$mode" = private ]; then /bin/mkdir -m 700 "$slot"; fi
-		/usr/bin/tar -xzf "$archive" -C "$slot"
-		[ -x "$slot/bin/rinzu" ] && verified_tree "$slot" "$seal" || fail "Invalid bundled toolchain"
-		if [ "$mode" = first ]; then : >"$broker/toolchain.ready"; fi
-	fi
-	slot=$(cd -P "$slot" && pwd)
-	printf '%s' "$slot/bin/rinzu" >compiler
-	printf '%s' "$mode" >mode
-}
-
-# Publish only the three relocatable outputs. Do not reuse an unsealed
-# directory, a local compiler build, a different profile, or a partial write.
-cache_rzui() {
-	[ -O . ] && [ "$(/usr/bin/stat -f %Lp .)" = 700 ] || exit 1
-	if [ "$sdk_path" = packages/cell-ui ] || [ "${RINZU_RZUI_FRESH-}" = 1 ] || ! session_directory; then
-		return 0
-	fi
-	# Include the complete staged source graph, selected ABI and build policy.
-	# All inputs have fixed names relative to the project.
-	if [ "$1" = lookup ]; then
-		(
-			export LC_ALL=C
-			printf '%s\n' "$2" "$(/usr/bin/uname -m)"
-			/bin/cat "$tool_dir/toolchain.sha256" "$tool_dir/rzui.sha256"
-			/usr/bin/find src rinzu.toml cell-ui rzui-drawing -type f -print | /usr/bin/sort | /usr/bin/xargs /usr/bin/shasum -a 256
-		) >inputs
-		/usr/bin/shasum -a 256 inputs | /usr/bin/cut -c1-64 >key
-	fi
-	key=$(/bin/cat key)
-	case $key in *[!a-f0-9]* | '') exit 1 ;; esac
-	slot="$broker/$2-$key"
-	if [ "$1" = lookup ]; then
-		if [ -f "$slot.sha256" ] && [ ! -L "$slot.sha256" ] && [ -x "$slot/scene" ] &&
-			verified_tree "$slot" "$slot.sha256" 2>/dev/null; then
-			printf '%s' "$(cd -P "$slot" && pwd)/scene" >cached
-		fi
-		return 0
-	fi
-	[ "$(/usr/bin/find "$broker" -name '*.sha256' | /usr/bin/wc -l)" -lt 16 ] || return 0
-	/bin/mkdir -m 700 "$slot" 2>/dev/null || return 0
-	/bin/cp -R scene scene.resources scene.source-packages "$slot/"
-	(
-		cd "$slot"
-		/usr/bin/find . -type f -exec /usr/bin/shasum -a 256 {} +
-	) >"$slot.partial"
-	/bin/mv "$slot.partial" "$slot.sha256"
-}
-
-session_example() {
-	# Only the broker owns this private directory, and removes it at shutdown.
-	session_directory || return 1
-	manifest="$tool_dir/examples/$1.sha256"
-	[ -f "$manifest" ] || return 1
-	slot="$broker/$1"
-	# mkdir elects a single writer. A concurrent invocation can always run
-	# its own private copy without waiting for a reader or a stale lock.
-	if /bin/mkdir -m 700 "$slot" 2>/dev/null; then
-		/usr/bin/tar -xf "$packed" -C "$slot" || return 1
-		[ -x "$slot/$1" ] || return 1
-		: >"$slot/.ready" || return 1
-	elif [ ! -L "$slot" ] && [ -f "$slot/.ready" ] && [ -x "$slot/$1" ]; then
-		# Do not execute an old or damaged copy after a bundle change.
-		(
-			cd -P "$slot" || exit 1
-			[ -z "$(/usr/bin/find . ! -type d ! -type f -print -quit)" ] &&
-				/usr/bin/shasum -a 256 -cs "$manifest"
-		) || return 1
-	else
-		return 1
-	fi
-	exec "$slot/$1"
+extract_example() {
+	# Check a private snapshot of the archive before passing it to tar.
+	/bin/cp "$packed" "$work/example.tar" || return 1
+	sum=$(/usr/bin/openssl dgst -sha256 -r "$work/example.tar") || return 1
+	[ "${sum%% *}" = "$archive_hash" ] || return 1
+	/usr/bin/tar -xf "$work/example.tar" -C "$1" || return 1
+	[ -x "$1/$2" ] && verified_tree "$1"
 }
 
 run_example() {
 	case $1 in
 	hello | table | motion | panel | ripples | flock | fluid) ;;
-	*) fail "Usage: cell-ui example <hello|table|motion|panel|ripples|flock|fluid>" ;;
+	*) fail "Unknown Cell UI example: $1" ;;
 	esac
-	# A packaged scene needs only its own executable and runtime sidecars.
-	packed="$tool_dir/examples/$1.tar"
-	if [ -f "$packed" ]; then
-		# AOT writes its evidence report to stderr unless given a destination.
-		# Both the session copy and the one-shot extraction inherit this.
-		export RINZU_EVIDENCE_OUTPUT="${RINZU_EVIDENCE_OUTPUT-/dev/null}"
-		session_example "$1" || :
-		scratch_space
-		/usr/bin/tar -xf "$packed" -C "$work"
-		"$work/$1"
-		return
+	export RINZU_EVIDENCE_OUTPUT="${RINZU_EVIDENCE_OUTPUT-/dev/null}"
+	if [ -n "$checkout" ]; then
+		binary="$checkout/build/examples/$1"
+		[ -x "$binary" ] || fail "Build the example first: rinzu build examples/cell-ui/$1 --output build/examples/$1"
+		exec "$binary"
 	fi
-	# The source checkout can still run directly with a local compiler.
-	scratch_space
-	example="$work/examples/cell-ui/$1"
-	/bin/mkdir -p "$work/examples/cell-ui"
-	/bin/cp -R "$resource_root/examples/cell-ui/$1" "$example"
-	case $1 in
-	flock | fluid) /bin/cp -R "$resource_root/examples/cell-ui/simulations" "$work/examples/cell-ui/" ;;
-	esac
-	copy_sdk "$work/$sdk_path"
-	/bin/chmod -R u+rwX "$work"
-	run_rinzu run "$example" --progress=never
+	verify_app
+	packed="$tool_dir/examples/$1.tar"
+	seal="$tool_dir/examples/$1.sha256"
+	for file in "$packed" "$packed.sha256" "$seal"; do
+		[ -f "$file" ] && [ ! -L "$file" ] || fail "Missing example resource: $file"
+	done
+	[ ! -L "$tool_dir/examples" ] && unmodified "$tool_dir/examples" || fail "Invalid example resources"
+	manifest=$(/bin/cat "$seal")
+	archive_hash=$(/bin/cat "$packed.sha256")
+	work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/rinzu-cell-ui.XXXXXXXX")
+	if session_directory; then
+		slot="$broker/$1"
+		if /bin/mkdir -m 700 "$slot" 2>/dev/null; then
+			extract_example "$slot" "$1" || fail "Invalid bundled example"
+			: >"$broker/$1.ready"
+		elif [ -f "$broker/$1.ready" ] && [ -x "$slot/$1" ] && verified_tree "$slot"; then
+			:
+		else
+			# Do not modify a concurrent writer's or a corrupted cache.
+			slot=
+		fi
+		if [ -n "$slot" ]; then
+			cleanup
+			work=
+			exec "$slot/$1"
+		fi
+	fi
+	/bin/mkdir "$work/run"
+	extract_example "$work/run" "$1" || fail "Invalid bundled example"
+	"$work/run/$1"
 }
 
 case ${1-} in
-cache-rzui)
-	[ "$#" -eq 3 ] && [ "$3" = trusted-v1 ] || exit 1
-	cache_rzui "$2" "$3"
-	;;
 install-rzui)
 	[ "$#" -eq 2 ] || { [ "$#" -eq 3 ] && [ "$3" = --reuse ]; } || exit 1
+	verify_app
 	install_rzui "$2" "${3-}"
-	;;
-stage-rzui)
-	[ "$#" -eq 3 ] && [ "$3" = trusted ] || exit 1
-	stage_rzui "$2"
 	;;
 example)
 	[ "$#" -eq 2 ] || fail "Usage: cell-ui example <hello|table|motion|panel|ripples|flock|fluid>"
@@ -388,13 +260,13 @@ example)
 	;;
 init)
 	[ "$#" -eq 2 ] && [ -n "$2" ] || fail "Usage: cell-ui init <new-directory>"
+	verify_app
 	init_project "$2"
 	;;
 run)
-	shift
-	run_rinzu run --progress=never "$@"
+	fail "tool.sh run removed: use a separate Rinzu development environment or migrate to rzui 2;"
 	;;
 *)
-	fail "Usage: cell-ui {example <hello|table|motion|panel|ripples|flock|fluid>|init <new-directory>|run [project] [-- args...]}"
+	fail "Usage: cell-ui {example <hello|table|motion|panel|ripples|flock|fluid>|init <new-directory>}"
 	;;
 esac
