@@ -31,13 +31,12 @@ if sys.argv[1] in ("--example", "--rzui"):
         if bench and sys.argv[4:5] == ["--compare"]:
             from rzui_trials import prepare
 
-            root, engine, sample, condition, number = sys.argv[5:]
+            root, sample, condition, number = sys.argv[5:]
             sys.argv[4:] = [
                 prepare(
                     directory,
                     Path(sys.argv[2]),
                     Path(root),
-                    engine,
                     sample,
                     condition,
                     number,
@@ -49,7 +48,7 @@ if sys.argv[1] in ("--example", "--rzui"):
             label = time.monotonic_ns() if mode == "edited" else "identical"
             if mode == "edited" or not path.exists():
                 path.write_text(
-                    f'fn draw(c: rzui.Canvas) {{ c.text(1,1,"{label}",0x75dbce); }}\n'
+                    f'rzui 2; on draw() {{ text(1,1,"{label}",#75dbce); }}\n'
                 )
             sys.argv[-2:] = [str(path)]
             if mode == "checked":
@@ -69,10 +68,10 @@ if sys.argv[1] in ("--example", "--rzui"):
                 raise ValueError("unexpected field sample count")
             orbit = os.environ.get("RINZU_RZUI_ORBIT_INPUT", "")
             if orbit:
-                if orbit not in ("jit", "vm") or count != 1800:
+                if orbit != "1" or count != 1800:
                     raise ValueError("unexpected Orbit input trial")
                 source = (
-                    Path(__file__).with_name("rzui-input") / f"orbit-{orbit}.rzui"
+                    Path(__file__).with_name("rzui-input") / "orbit-vm.rzui"
                 ).read_text()
             else:
                 capabilities = json.loads(
@@ -80,9 +79,11 @@ if sys.argv[1] in ("--example", "--rzui"):
                         [sys.argv[2], "capabilities", "--json"], timeout=5
                     )
                 )
-                version = capabilities["script"]["version"]
-                field = {1: "field.rzui", 2: "rzui-input/field-vm.rzui"}[version]
-                source = (Path(__file__).parent / field).read_text()
+                if capabilities["script"]["version"] != 2:
+                    raise ValueError("expected RZUI 2")
+                source = (
+                    Path(__file__).parent / "rzui-input/field-vm.rzui"
+                ).read_text()
             path = directory / "field.rzui"
             path.write_text(source.replace("samples = 60;", f"samples = {count};"))
             sys.argv[-2:] = [str(path)]

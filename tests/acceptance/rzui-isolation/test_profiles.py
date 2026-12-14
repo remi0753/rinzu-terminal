@@ -11,14 +11,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = Path(
     os.environ.get("RZUI_TEST_PROFILE_ROOT", HERE.parents[2] / "commands/rzui/compat")
 ).resolve()
-STAGES = {
-    "dev": {"parse", "drawing", "vm"},
-    "jit": {"parse", "drawing"},
-    "vm": {"vm"},
-}[os.environ.get("RZUI_TEST_PROFILE_VARIANT", "dev")]
-
-
-PROFILES = ROOT / "rzui-tools" if STAGES == {"vm"} else ROOT
+PACKAGED = "RZUI_TEST_PROFILE_ROOT" in os.environ
+PROFILES = ROOT / "rzui-tools" if PACKAGED else ROOT
 
 
 def compile_probe(output):
@@ -37,7 +31,7 @@ class Profiles(unittest.TestCase):
             compile_probe(probe)
             outside = root / "outside"
             outside.write_text("fixture")
-            self.assertEqual({p.stem for p in PROFILES.glob("*.sb")}, STAGES)
+            self.assertEqual({p.stem for p in PROFILES.glob("*.sb")}, {"vm"})
             inaccessible = [outside]
             for name in (
                 "toolchain.tar.gz",
@@ -51,8 +45,8 @@ class Profiles(unittest.TestCase):
                 path.parent.mkdir(exist_ok=True)
                 path.write_text("fixture")
                 inaccessible.append(path)
-            if STAGES != {"vm", "parse", "drawing"}:
-                # Use the actual signed archive, manager and adjacent SDK, too.
+            if PACKAGED:
+                # Use the actual signed manager and adjacent SDK, too.
                 inaccessible.extend(
                     [
                         ROOT / "rzui-tools/rzui",
@@ -61,12 +55,6 @@ class Profiles(unittest.TestCase):
                         ),
                     ]
                 )
-                if "parse" in STAGES:
-                    inaccessible.append(ROOT / "toolchain.tar.gz")
-                    inaccessible.extend(
-                        ROOT / "rzui-tools" / name
-                        for name in ("rinzu-script", "rinzu-declarations")
-                    )
             resources = work / "probe.resources"
             resources.mkdir()
             inside = resources / "fixture"
@@ -92,45 +80,39 @@ class Profiles(unittest.TestCase):
             entry = work / "entry"
             entry.write_text("source")
             output = work / "output"
-            for stage, params in (
-                ("parse", {"PARSER": probe, "INPUT": entry, "OUTPUT": output}),
-                ("drawing", {"SCENE": probe, "INPUT": entry}),
-                ("vm", {"SCENE": probe, "INPUT": entry}),
-            ):
-                if stage not in STAGES:
-                    continue
-                args = ["/usr/bin/sandbox-exec"]
-                for k, v in params.items():
-                    args.extend(("-D", f"{k}={v}"))
-                args.extend(("-f", PROFILES / f"{stage}.sb"))
-                for action, value, allowed in [
-                    ("read", entry, True),
-                    ("read", inside, stage == "drawing"),
-                    ("read", component, stage == "vm"),
-                    ("write", runtime / "unrelated", False),
-                    *(("read", path, False) for path in inaccessible),
-                    ("write", work / "session" / "new", False),
-                    ("write", output, stage == "parse"),
-                    ("write", work / "unrelated", False),
-                    ("write", root / "output", False),
-                    ("connect", address, False),
-                    ("exec", "-", False),
-                    ("fork", "-", False),
-                ]:
-                    with self.subTest(stage=stage, action=action, value=value):
-                        self.assertEqual(run([], action, value), 0)
-                        if action == "connect":
-                            listener.accept()[0].close()
-                        if action == "write":
-                            value.unlink()
-                        result = run(args, action, value)
-                        self.assertEqual(result, 0 if allowed else 1)
-                        if action == "write":
-                            self.assertEqual(value.exists(), allowed)
-                            value.unlink(missing_ok=True)
-                        if action == "connect":
-                            with self.assertRaises(TimeoutError):
-                                listener.accept()
+            params = {"SCENE": probe, "INPUT": entry}
+            args = ["/usr/bin/sandbox-exec"]
+            for k, v in params.items():
+                args.extend(("-D", f"{k}={v}"))
+            args.extend(("-f", PROFILES / "vm.sb"))
+            for action, value, allowed in [
+                ("read", entry, True),
+                ("read", inside, False),
+                ("read", component, True),
+                ("write", runtime / "unrelated", False),
+                *(("read", path, False) for path in inaccessible),
+                ("write", work / "session" / "new", False),
+                ("write", output, False),
+                ("write", work / "unrelated", False),
+                ("write", root / "output", False),
+                ("connect", address, False),
+                ("exec", "-", False),
+                ("fork", "-", False),
+            ]:
+                with self.subTest(action=action, value=value):
+                    self.assertEqual(run([], action, value), 0)
+                    if action == "connect":
+                        listener.accept()[0].close()
+                    if action == "write":
+                        value.unlink()
+                    result = run(args, action, value)
+                    self.assertEqual(result, 0 if allowed else 1)
+                    if action == "write":
+                        self.assertEqual(value.exists(), allowed)
+                        value.unlink(missing_ok=True)
+                    if action == "connect":
+                        with self.assertRaises(TimeoutError):
+                            listener.accept()
             self.assertEqual(outside.read_text(), "fixture")
 
 

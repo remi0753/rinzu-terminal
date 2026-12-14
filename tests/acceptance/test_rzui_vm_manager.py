@@ -17,7 +17,7 @@ from test_cell_tool import broker_directory
 from test_rzui_dev import ScriptInput
 from test_rzui_vm_limits import runtime_cases, static_cases
 
-TOOLS = Path(os.environ.get("RZUI_VM_TOOLS", ROOT / "build/vm"))
+TOOLS = Path(os.environ.get("RZUI_VM_TOOLS", ROOT / "build/commands"))
 TOOL = Path(os.environ.get("RZUI_VM_TOOL", ROOT / "commands/rzui/compat/tool.sh"))
 
 
@@ -71,7 +71,7 @@ class Manager(unittest.TestCase):
             peer.quiet()
             peer.key(53)
             peer.finish()
-        self.assertIn("compiler vm", (self.cwd / "trace").read_text())
+        self.assertIn("worker vm", (self.cwd / "trace").read_text())
 
     def test_panel(self):
         hello = EXAMPLES / "hello.rzui"
@@ -301,9 +301,10 @@ class Manager(unittest.TestCase):
         tool = isolated / "tool.sh"
         tool.write_text('#!/bin/sh\n: > "$HOME/fallback"\nexit 42\n')
         self.env.update(RINZU_CELL_UI_TOOL=str(tool), RINZU_RZUI_DEVELOPMENT="1")
-        legacy = ROOT / "examples/rzui"
-        for name in ("hello", "orbit"):
-            source = legacy / f"{name}.rzui"
+        for i, invalid in enumerate((b"// rzui: 1\n", b"fn draw() {}")):
+            name = f"old-{i}"
+            source = self.cwd / f"{name}.rzui"
+            source.write_bytes(invalid)
             for mode in ("check", "run"):
                 for arg in (source, "-"):
                     with self.subTest(mode=mode, arg=arg, name=name):

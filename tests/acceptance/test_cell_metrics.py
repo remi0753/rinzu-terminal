@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from analyze_cell_fps import measure, trials
 from analyze_rzui import queue_depth, series, step_budget
-from analyze_rzui_startup import launches, compiler
+from analyze_rzui_startup import launches
 from profile_rzui_vm import read_timings
 
 
@@ -388,14 +388,59 @@ class StartupTrace(unittest.TestCase):
                 display_runner(app, embedded=False), ("/external", "external")
             )
 
-    def test_two_engine_comparison(self):
+    def test_release_gate(self):
+        from analyze_rzui_startup import release_gate
+        from rzui_trials import CONDITIONS, SAMPLES, sha
+
+        data = b"sample,condition,exec-shown_ms\n" + b"".join(
+            f"{s},{c},410\n".encode()
+            for s in SAMPLES
+            for c in CONDITIONS
+            for _ in range(20)
+        )
+        groups = {
+            ("vm", s, c): [
+                dict(ms={"exec-shown": 150}, host="embedded", detail=False)
+                for _ in range(20)
+            ]
+            for s in SAMPLES
+            for c in CONDITIONS
+        }
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            reference = Path(directory) / "sealed.csv"
+            reference.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "reference"):
+                release_gate(groups, reference)
+            with patch("analyze_rzui_startup.REFERENCE_SHA256", sha(data)):
+                release_gate(groups, reference)
+                key = ("vm", "orbit", "initial")
+                rows = groups[key]
+                for r in rows[:2]:
+                    r["ms"]["exec-shown"] = 410
+                with self.assertRaisesRegex(ValueError, "orbit"):
+                    release_gate(groups, reference)
+                for r in rows:
+                    r["ms"]["exec-shown"] = 151
+                with self.assertRaisesRegex(ValueError, "orbit"):
+                    release_gate(groups, reference)
+                rows.pop()
+                with self.assertRaisesRegex(ValueError, "20 trials"):
+                    release_gate(groups, reference)
+                del groups[key]
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    release_gate(groups, reference)
+
+    def test_vm_startup_matrix(self):
         from rzui_trials import sample_bytes, sha
         from analyze_rzui_startup import compare, report_csv
 
-        def log(engine, i):
-            key = f"{engine}-{i}"
+        def log(i):
+            key = f"vm-{i}"
             info = dict(
-                engine=engine,
+                engine="vm",
                 trial=i,
                 sample="hello",
                 condition="checked",
@@ -408,11 +453,12 @@ class StartupTrace(unittest.TestCase):
                 cli=info["bundled"],
                 path="file" + key,
                 install="direct",
-                source=sha(sample_bytes(engine, "hello", "checked")),
+                source=sha(sample_bytes("hello", "checked")),
             )
-            shown = 1000 * i + (100 if engine == "vm" else 0)
-            return f"""RZUI-PLAN {json.dumps(info)}
-RZUI-SESSION 1 6 8
+            shown = 1000 * i
+            return f"""RZUI-PLAN {json.dumps(dict(info, host="test", manifest="a" * 64))}
+RZUI-PROCESS 1
+RZUI-SESSION 3 6 8
 RZUI-SCENE checked
 CELL-FIRST 10 {shown}
 RZUI-IDENTITY {json.dumps(record)}
@@ -421,14 +467,14 @@ RZUI-TIMING start 55
 input 60
 prepared 70
 built 80
-compiler {engine}
+worker vm
 exec 50
 RZUI-CHECK 20
 RZUI-STARTUP B 82
 F 1 1 1 85 90 95 301
 """
 
-        logs = [log(engine, i) for i in (1, 2, 3) for engine in ("jit", "vm")]
+        logs = [log(i) for i in (1, 2, 3)]
 
         def collect(values, n=3):
             return compare(values, samples=["hello"], conditions=["checked"], trials=n)
@@ -436,12 +482,9 @@ F 1 1 1 85 90 95 301
         result = collect(logs)
         self.assertEqual(len(result["vm", "hello", "checked"]), 3)
         embedded = [
-            text.replace("RZUI-PLAN {", 'RZUI-PLAN {"host":"embedded",').replace(
-                "RZUI-SESSION 1 6 8", "RZUI-PROCESS 1\nRZUI-SESSION 3 6 8"
-            )
-            for text in logs
+            text.replace('"host": "test"', '"host": "embedded"') for text in logs
         ]
-        first = collect(embedded)["jit", "hello", "checked"][0]
+        first = collect(embedded)["vm", "hello", "checked"][0]
         self.assertEqual(first["ms"]["process-session"], 2 / 1e6)
         self.assertEqual(first["ms"]["process-shown"], 999 / 1e6)
         trace = (
@@ -451,7 +494,7 @@ F 1 1 1 85 90 95 301
             "CELL-LAUNCH surface-done 0.0004\n"
         )
         detailed = [text + trace for text in embedded]
-        first = collect(detailed)["jit", "hello", "checked"][0]
+        first = collect(detailed)["vm", "hello", "checked"][0]
         self.assertEqual(first["frame1Surfaces"], 2)
         self.assertEqual(first["frame1FirstRetryMs"], 0.0002)
         draws = (
@@ -461,7 +504,7 @@ F 1 1 1 85 90 95 301
             "CELL-DRAWABLE 3 250 275 -1000000000\n"
         )
         observed = collect([detailed[0] + draws, *detailed[1:]])[
-            "jit", "hello", "checked"
+            "vm", "hello", "checked"
         ][0]
         self.assertEqual(observed["firstShownIndex"], 2)
         self.assertEqual(observed["priorDropped"], 1)
@@ -483,6 +526,8 @@ F 1 1 1 85 90 95 301
             detailed[0].replace("0.0003", "0.00001"),
             detailed[0].replace("0.0003", "nan"),
             logs[0],
+            embedded[0].replace("a" * 64, "b" * 64),
+            embedded[0].replace("a" * 64, "bad"),
             embedded[0].replace("embedded", "external"),
             embedded[0].replace("RZUI-PROCESS 1", ""),
             embedded[0].replace("RZUI-PROCESS 1", "RZUI-PROCESS 9"),
@@ -491,13 +536,13 @@ F 1 1 1 85 90 95 301
                 collect([bad, *embedded[1:]])
         table = io.StringIO()
         report_csv(result, table)
-        self.assertEqual(len(table.getvalue().splitlines()), 7)
+        self.assertEqual(len(table.getvalue().splitlines()), 4)
         self.assertIn("exec-shown_ms", table.getvalue().splitlines()[0])
         later = (
             logs[0].replace("RZUI-DISPLAY 1", "RZUI-DISPLAY 2")
             + "F 2 2 1 96 97 98 301\n"
         )
-        row = collect([later, *logs[1:]])["jit", "hello", "checked"][0]
+        row = collect([later, *logs[1:]])["vm", "hello", "checked"][0]
         self.assertEqual((row["frame"], row["superseded"]), (2, 1))
         self.assertEqual(row["ms"]["submit-shown"], (1000 - 98) / 1e6)
         for bad in (logs[:-1], logs + [logs[0]], [logs[0], *logs[:-1]]):
@@ -506,7 +551,7 @@ F 1 1 1 85 90 95 301
         with self.assertRaises(ValueError):
             collect(logs[:4], 2)
         for old, new in [
-            ("compiler jit", "compiler vm"),
+            ("worker vm", "worker invalid"),
             ("input 60", ""),
             ("input 60", "input 75"),
             ("built 80", "built 80\\nbuilt 80"),
@@ -515,8 +560,8 @@ F 1 1 1 85 90 95 301
             ("direct", "cache"),
             ('"source": "', '"source": "broken'),
             ("exec 50", "exec 70"),
-            ("clijit-1", "clijit-2"),
-            ("homejit-1", "homejit-2"),
+            ("clivm-1", "clivm-2"),
+            ("homevm-1", "homevm-2"),
             ('"trial": 1', '"trial": 2'),
             ("F 1 1", "F 2 1"),
         ]:
@@ -565,22 +610,6 @@ RZUI-STARTUP F 1 1 1 185 190 195 301
         ):
             with self.assertRaises(ValueError):
                 list(launches(start + bad))
-
-    def test_compiler_does_not_double_count_nested_spans(self):
-        timings = """RINZU_COMPILE_TIMING={"id":1,"phase":"driver.command","parent":null}
-RINZU_COMPILE_TIMING={"id":2,"phase":"frontend.package","parent":1,"elapsed_ns":9000000}
-RINZU_COMPILE_TIMING={"id":3,"phase":"frontend.package","parent":2,"elapsed_ns":4000000}
-RINZU_COMPILE_TIMING={"id":4,"phase":"jit.runtime.dlopen","parent":1,"elapsed_ns":1000000}
-RINZU_COMPILE_TIMING={"id":5,"phase":"jit.execute.native_dlopen","parent":7,"elapsed_ns":2000000}
-RINZU_COMPILE_TIMING={"id":6,"phase":"jit.execute.native_startup","parent":7,"elapsed_ns":3000000}
-RINZU_COMPILE_TIMING={"id":8,"phase":"jit.managed.precompiled","parent":1,"elapsed_ns":5000000}
-RINZU_COMPILE_TIMING={"id":7,"phase":"jit.execute","parent":1,"elapsed_ns":4000000}"""
-        row = compiler(timings)
-        self.assertEqual(row["frontend.package"], 9)
-        self.assertEqual(row["jit.managed.precompiled"], 5)
-        self.assertEqual(row["jit.runtime.dlopen"], 1)
-        self.assertEqual(row["jit.execute.native_dlopen"], 2)
-        self.assertEqual(sum(row.values()), 17)
 
 
 class Trace(unittest.TestCase):

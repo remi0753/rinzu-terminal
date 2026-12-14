@@ -8,7 +8,6 @@ import shutil
 import socket
 import statistics
 import subprocess
-import tarfile
 import tempfile
 import time
 import unittest
@@ -134,10 +133,8 @@ def inventory(app):
         for pair in tools
         if pair[0].relative_to(sdk / "rzui-tools").parts[0].startswith("rzui-vm")
     ]
-    members = []
-    if archive.exists():
-        with tarfile.open(archive) as tar:
-            members = tar.getmembers()
+    if archive.exists() or compiler:
+        raise ValueError("unexpected compiler assets")
     with tempfile.TemporaryDirectory() as work:
         home = Path(work).resolve() / "home"
         home.mkdir(mode=0o700)
@@ -150,11 +147,6 @@ def inventory(app):
         "worker": totals(worker),
         "manager": totals(x for x in tools if x not in compiler and x not in worker),
         "archive": archive.stat().st_size if archive.exists() else 0,
-        "unpacked": {
-            "files": sum(t.isfile() for t in members),
-            "links": sum(t.issym() or t.islnk() for t in members),
-            "bytes": sum(t.size for t in members if t.isfile()),
-        },
         "direct": direct,
         "shared": shared,
         "dependencies": dependencies(entries),
@@ -339,7 +331,7 @@ def input_result(path):
     return report
 
 
-def trace(app, engine, run, *, embedded=False):
+def trace(app, run, *, embedded=False):
     from analyze_rzui_startup import comparison_session
     from compare_rzui import display_runner, inventory as app_info
     from rzui_trials import identity as inode
@@ -352,7 +344,7 @@ def trace(app, engine, run, *, embedded=False):
         folder = Path(work).resolve()
         home = folder / "home"
         home.mkdir(mode=0o700)
-        plan = {"engine": engine, "sample": "orbit", "condition": "initial", "trial": 1}
+        plan = {"engine": "vm", "sample": "orbit", "condition": "initial", "trial": 1}
         env = dict(
             os.environ,
             RINZU_RZUI_TEST_ROOT=str(ROOT),
@@ -364,14 +356,13 @@ def trace(app, engine, run, *, embedded=False):
             RINZU_RZUI_TEST_USAGE=str(folder),
             RINZU_TERMINAL_CELL_TRACE_DIR=str(folder),
             RINZU_RZUI_TEST_STARTUP_HOME=str(home),
-            RINZU_RZUI_ENGINE=engine,
             RINZU_RZUI_SAMPLE="orbit",
             RINZU_RZUI_CONDITION="initial",
             RINZU_RZUI_TRIAL="1",
             RINZU_RZUI_TEST_STARTUP="" if playback else "compare",
             RINZU_RZUI_TEST_FIXED="1" if playback else "",
             RINZU_RZUI_TEST_INPUT="1" if playback else "",
-            RINZU_RZUI_ORBIT_INPUT=engine if playback else "",
+            RINZU_RZUI_ORBIT_INPUT="1" if playback else "",
             RINZU_TERMINAL_CELL_DURATION="30" if playback else "",
         )
         log = folder / "output"
@@ -387,7 +378,7 @@ def trace(app, engine, run, *, embedded=False):
                     check=True,
                     timeout=240,
                 )
-            if log.read_text().splitlines().count(f"compiler {engine}") != 3:
+            if log.read_text().splitlines().count("worker vm") != 3:
                 raise ValueError("expected three trials with the requested engine")
             trials = [
                 input_result(folder / f"script-field-{i}.log") for i in range(1, 4)
@@ -423,9 +414,7 @@ def trace(app, engine, run, *, embedded=False):
                 time.sleep(max(0, due - time.monotonic()))
             if terminal.returncode:
                 raise RuntimeError(log.read_text()[-1400:])
-        if log.read_text().splitlines().count(f"compiler {engine}") != (
-            1 if playback else 3
-        ):
+        if log.read_text().splitlines().count("worker vm") != (1 if playback else 3):
             raise ValueError("wrong engine")
         if playback:
             from analyze_rzui import series
@@ -444,7 +433,7 @@ def trace(app, engine, run, *, embedded=False):
                 + log.read_text()
             )
         report = monitor.report(1 if playback else 3, cost)
-        worker = "rzui-vm" if engine == "vm" else "rinzu-script"
+        worker = "rzui-vm"
         observed = {
             item["parent"]
             for item in monitor.stats.values()
@@ -464,8 +453,7 @@ def trace(app, engine, run, *, embedded=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--a", type=Path, required=True)
-    parser.add_argument("--b", type=Path, required=True)
+    parser.add_argument("--app", type=Path, required=True)
     parser.add_argument(
         "--embedded", action="store_true", help="run each app's signed display fixture"
     )
@@ -476,24 +464,17 @@ def main():
         default=["inventory", "reopen", "playback"],
     )
     args = parser.parse_args()
-    if args.embedded:
-        if args.a.samefile(args.b):
-            raise ValueError("the two builds must be distinct")
-        for source in (args.a, args.b):
-            subprocess.run(
-                ["rinzu", "bundle-verify", source.resolve(strict=True)],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
+    app = args.app.resolve(strict=True)
+    subprocess.run(
+        ["rinzu", "bundle-verify", app], check=True, stdout=subprocess.DEVNULL
+    )
     for run in args.measure:
-        for engine, source in (("jit", args.a), ("vm", args.b)):
-            app = source.resolve(strict=True)
-            result = (
-                inventory(app)
-                if run == "inventory"
-                else trace(app, engine, run, embedded=args.embedded)
-            )
-            print(json.dumps(dict(engine=engine, run=run, **result)), flush=True)
+        result = (
+            inventory(app)
+            if run == "inventory"
+            else trace(app, run, embedded=args.embedded)
+        )
+        print(json.dumps(dict(engine="vm", run=run, **result)), flush=True)
 
 
 if __name__ == "__main__":

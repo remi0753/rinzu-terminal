@@ -1,4 +1,4 @@
-"""Supplemental child timings, kept separate from the two signed display runs."""
+"""Supplemental child timings, kept separate from signed display runs."""
 
 import json
 import os
@@ -10,11 +10,10 @@ import tempfile
 import time
 import unittest
 
-from analyze_rzui_startup import compiler, unique
-from cell_broker import ROOT, command
+from analyze_rzui_startup import unique
+from cell_broker import ROOT
 from rzui_replay import words
 from rzui_trials import sample_bytes, sha
-from test_cell_tool import broker_directory
 from test_rzui_replay import hello, orbit
 
 
@@ -73,46 +72,7 @@ def build_probe(work):
     return exe
 
 
-def generated(test, work, root, sample):
-    cli = root / "assets/cell-ui/rzui-tools/rzui"
-    source = root / "assets/rzui" / f"{sample}.rzui"
-    test.assertEqual(source.read_bytes(), sample_bytes("jit", sample, "initial"))
-    env = dict(
-        HOME=str(work),
-        TMPDIR=str(work),
-        PATH="/usr/bin:/bin",
-        RINZU_RZUI_TOOL=str(cli),
-        RINZU_RZUI_DEVELOPMENT="1",
-        RINZU_CELL_UI_TOOL=str(root / "assets/cell-ui/tool.sh"),
-    )
-    with command(
-        test, [cli, "run", source], env=env, directory=broker_directory(test), cwd=work
-    ) as peer:
-        peer.open(panel=True)
-        peer.frame(pixels=sample == "orbit")
-        (entry,) = work.glob("rzui-*/entry")
-        data = entry.read_text()
-        peer.result()
-        peer.key(53)
-        peer.finish()
-    data = "import rinzu_terminal.rzui_clock as watch; import rinzu.process;\n" + data
-    data = replace(
-        data,
-        "async fn main() {",
-        'async fn main() { try { let entered = rinzu.process.writeErrorLine(f"PROBE {watch.timestamp()}"); } catch errors {}',
-    )
-    if sample == "orbit":
-        data = replace(
-            data,
-            "let rzuiState = setup(rzuiCtx);",
-            """let beforeSetup = watch.timestamp();
-         let rzuiState = setup(rzuiCtx);
-         let note = rinzu.process.writeErrorLine(f"SETUP {beforeSetup} {watch.timestamp()}");""",
-        )
-    return data.encode()
-
-
-def measure(test, sample, engine, scene, profile, entry):
+def measure(test, sample, scene, profile, entry):
     args = [
         "/usr/bin/sandbox-exec",
         "-D",
@@ -124,15 +84,7 @@ def measure(test, sample, engine, scene, profile, entry):
         scene,
     ]
     env = {"RINZU_EVIDENCE_OUTPUT": "/dev/null"}
-    if engine == "jit":
-        env.update(
-            RINZU_TOOLCHAIN_ROOT=f"{scene}.resources/stdlib",
-            RINZU_COMPILE_TIMINGS="1",
-            PATH="/usr/bin:/bin",
-        )
-        args += ["__script-host", "run", f"{scene}.resources", entry]
-    else:
-        args += ["run", entry]
+    args += ["run", entry]
     packet = words(40, 1, 1, 1, 1, 80, 24, 1, 1048576, 0, 0) + words(4, 0)
     start = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
     result = subprocess.run(
@@ -149,19 +101,13 @@ def measure(test, sample, engine, scene, profile, entry):
     marks = list(map(int, unique(log, "PROBE ").split()))
     test.assertTrue(start <= marks[0] <= marks[-1] <= end)
     phases = {}
-    if engine == "jit":
-        phases.update(compiler(log))
-        if sample == "orbit":
-            before, after = map(int, unique(log, "SETUP ").split())
-            phases["setup"] = (after - before) / 1e6
-    else:
-        for key, a, b in zip(
-            ("read", "check", "lower", "verify", "setup"),
-            marks[:-1],
-            marks[1:],
-            strict=True,
-        ):
-            phases[key] = (b - a) / 1e6
+    for key, a, b in zip(
+        ("read", "check", "lower", "verify", "setup"),
+        marks[:-1],
+        marks[1:],
+        strict=True,
+    ):
+        phases[key] = (b - a) / 1e6
     if any(x < 0 for x in phases.values()):
         raise ValueError("nonmonotonic child stamp")
     phases["total"] = (end - start) / 1e6
@@ -177,46 +123,20 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp).resolve()
         test = unittest.TestCase()
-        roots = {
-            k: Path(os.environ[f"RZUI_APP_{k.upper()}"]).resolve()
-            / "Contents/Resources/app"
-            for k in ("jit", "vm")
-        }
-        scenes = {
-            "jit": roots["jit"] / "assets/cell-ui/rzui-tools/rinzu-script",
-            "vm": build_probe(work),
-        }
-        print("probe", sha(scenes["vm"].read_bytes()), flush=True)
-        try:
-            for sample in ("hello", "orbit"):
-                sources = {
-                    "jit": generated(test, work, roots["jit"], sample),
-                    "vm": sample_bytes("vm", sample, "initial"),
-                }
-                for trial in (1, 2, 3):
-                    for engine in ("jit", "vm") if trial % 2 else ("vm", "jit"):
-                        profile = (
-                            "drawing.sb" if engine == "jit" else "rzui-tools/vm.sb"
-                        )
-                        entry = work / "entry"
-                        entry.write_bytes(sources[engine])
-                        data = measure(
-                            test,
-                            sample,
-                            engine,
-                            scenes[engine],
-                            roots[engine] / "assets/cell-ui" / profile,
-                            entry,
-                        )
-                        print(
-                            "PHASES",
-                            json.dumps(
-                                dict(sample=sample, engine=engine, trial=trial, ms=data)
-                            ),
-                            flush=True,
-                        )
-        finally:
-            test.doCleanups()
+        app = Path(os.environ["RZUI_APP_VM"]).resolve(strict=True)
+        profile = app / "Contents/Resources/app/assets/cell-ui/rzui-tools/vm.sb"
+        scene = build_probe(work)
+        print("probe", sha(scene.read_bytes()), flush=True)
+        for sample in ("hello", "orbit"):
+            entry = work / "entry"
+            entry.write_bytes(sample_bytes(sample, "initial"))
+            for trial in (1, 2, 3):
+                data = measure(test, sample, scene, profile, entry)
+                print(
+                    "PHASES",
+                    json.dumps(dict(sample=sample, engine="vm", trial=trial, ms=data)),
+                    flush=True,
+                )
 
 
 if __name__ == "__main__":

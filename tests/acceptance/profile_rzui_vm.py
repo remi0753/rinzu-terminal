@@ -29,7 +29,6 @@ def build(path):
         tree = Path(tmp)
         for item in (
             "commands/rzui/vm",
-            "commands/rzui/scene/clock",
             "packages/rzui-runtime",
             "packages/rzui-drawing",
             "packages/rzui-vm",
@@ -105,7 +104,6 @@ def measure(name, worker, expected=None):
                 worker,
                 ROOT / "commands/rzui/compat/vm.sb",
                 ROOT / f"examples/rzui-vm/{name}.rzui",
-                vm=True,
                 expected=expected,
                 diagnostics=log,
                 observe=observe,

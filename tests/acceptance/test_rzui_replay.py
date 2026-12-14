@@ -1,4 +1,4 @@
-"""VM1 reference inputs. Only the original scripts and the public wire format
+"""VM1 reference inputs. Only the packaged scripts and the public wire format
 are needed to reproduce the oracle. No VM code is used to build expectations.
 """
 
@@ -13,13 +13,13 @@ import tempfile
 import unittest
 
 from cell_broker import ROOT, command, read_exact
-from rzui_replay import event, words
+from rzui_replay import event, invocation, words
 from test_cell_tool import broker_directory
 from test_rzui import ASSETS
 
 SOURCES = {
-    "hello": "912e20fb79b5236f2bb87b4d5d8bb26e348adb9a158c0d26d87dc8ea91dd1d52",
-    "orbit": "af62409681ed3b6052ee9e5826495f182b09369f847c85cc0280a74e639ba5cf",
+    "hello": "22c34bb3e5098c1440b7a25bce682bfab1afddf1b0c34550cb0562e20102ed98",
+    "orbit": "6bfc7ad1c347c3c72692663701cb681421aa9eea1eb5ff8b3e41a9443e2d0cc6",
 }
 FRAMES = {
     "hello": "9fb2d7eb291dbeace075f73714d32ce92913803d02b9fe9aef7b1b0c4c4b14e2",
@@ -121,12 +121,12 @@ class Reference(unittest.TestCase):
         sdk = ASSETS / "cell-ui"
         tools = sdk / "rzui-tools"
         cli = tools / "rzui"
-        scene = (tools / "rinzu-script").resolve()
+        scene = (tools / "rzui-vm").resolve()
         for name, digest in SOURCES.items():
             path = ASSETS / "rzui" / f"{name}.rzui"
             self.assertEqual(sha256(path.read_bytes()).hexdigest(), digest)
             self.assertEqual(
-                path.read_bytes(), (ROOT / "examples/rzui" / path.name).read_bytes()
+                path.read_bytes(), (ROOT / "examples/rzui-vm" / path.name).read_bytes()
             )
             results = []
             for attempt in range(2):
@@ -134,7 +134,6 @@ class Reference(unittest.TestCase):
                     self.subTest(name=name, attempt=attempt),
                     tempfile.TemporaryDirectory() as home,
                 ):
-                    entry = Path(home).resolve() / "replay"
                     env = dict(
                         HOME=home,
                         TMPDIR=home,
@@ -165,8 +164,6 @@ class Reference(unittest.TestCase):
                         peer.panel = True
                         peer.resize(80, 24)
                         first = peer.frame(pixels=name == "orbit")
-                        (generated,) = Path(home).glob("rzui-*/entry")
-                        entry.write_bytes(generated.read_bytes())
                         peer.result()
                         if name == "hello":
                             peer.quiet()
@@ -185,31 +182,8 @@ class Reference(unittest.TestCase):
                         os.write(master, b"marker\n")
                         self.assertEqual(peer.finish(), (b"pty-marker\n", b""))
                     self.assertFalse(list(Path(home).glob("rzui-*")))
-                    args = [
-                        "/usr/bin/sandbox-exec",
-                        "-D",
-                        f"SCENE={scene}",
-                        "-D",
-                        f"INPUT={entry}",
-                        "-f",
-                        sdk / "drawing.sb",
-                        scene,
-                        "__script-host",
-                        "run",
-                        f"{scene}.resources",
-                        entry,
-                    ]
-                    results.append(
-                        replay(
-                            self,
-                            args,
-                            dict(
-                                RINZU_EVIDENCE_OUTPUT="/dev/null",
-                                RINZU_TOOLCHAIN_ROOT=f"{scene}.resources/stdlib",
-                            ),
-                            name,
-                        )
-                    )
+                    args, env = invocation(scene, tools / "vm.sb", path)
+                    results.append(replay(self, args, env, name))
             self.assertEqual(len(results), 2)
             self.assertEqual(results[0], results[1])
 

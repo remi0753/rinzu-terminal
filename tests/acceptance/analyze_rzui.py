@@ -216,7 +216,7 @@ def series(section, require_target=False, *, realtime=False):
     acks = {}
     before = {}
     gaps = last_ticket = last_id = generation = last_sent = 0
-    if name.startswith(("script-", "local-")):
+    if name.startswith("script-"):
         if "RZUI-FRAMES\n" not in section or "\nRZUI-END" not in section:
             raise ValueError("incomplete frame log")
         raw = section.split("RZUI-FRAMES\n", 1)[1].split("\nRZUI-END", 1)[0]
@@ -518,10 +518,8 @@ def main():
         parser.error("--queue-csv needs fixed playback")
     expected = [
         "flock",
-        "local-flock",
         "script-flock",
         "fluid",
-        "local-fluid",
         "script-fluid",
     ]
     if args.scripts_only:

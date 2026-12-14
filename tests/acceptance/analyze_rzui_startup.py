@@ -1,7 +1,8 @@
-"""Summarize physical-display RZUI startup sessions or child compiler traces."""
+"""Summarize physical-display RZUI VM startup sessions."""
 
 import argparse
 import csv
+import hashlib
 from collections import defaultdict
 import json
 import math
@@ -84,40 +85,6 @@ def launches(text):
         seen.add(name)
 
 
-def compiler(text):
-    # Only count direct children of the driver, except for native_dlopen.
-    # Its containing native_startup and jit.execute both include the load.
-    spans = [
-        json.loads(line.split("=", 1)[1])
-        for line in text.splitlines()
-        if line.startswith("RINZU_COMPILE_TIMING=")
-    ]
-    (root,) = [s for s in spans if s["phase"] == "driver.command"]
-    execute = {
-        s["id"]
-        for s in spans
-        if s["parent"] == root["id"] and s["phase"] == "jit.execute"
-    }
-    row = defaultdict(float)
-    for s in spans:
-        if s["parent"] == root["id"] or (
-            s["parent"] in execute and s["phase"] == "jit.execute.native_dlopen"
-        ):
-            row[s["phase"]] += s["elapsed_ns"] / 1e6
-    return {
-        key: row[key]
-        for key in (
-            "frontend.package",
-            "jit.managed.precompiled",
-            "jit.managed.analysis",
-            "jit.managed.lower",
-            "jit.runtime.dlopen",
-            "jit.execute.native_dlopen",
-            "jit.managed.publish",
-        )
-    }
-
-
 def unique(text, prefix):
     values = [
         line[len(prefix) :] for line in text.splitlines() if line.startswith(prefix)
@@ -190,14 +157,16 @@ def comparison_session(text):
     from rzui_trials import sample_bytes, sha
 
     plan = json.loads(unique(text, "RZUI-PLAN "))
-    host = plan.get("host", "legacy")
-    if host not in ("legacy", "external", "test", "embedded"):
+    host = plan.get("host")
+    if host not in ("external", "test", "embedded"):
         raise ValueError("invalid display host")
-    if host != "legacy":
-        launch = int(unique(text, "RZUI-PROCESS "))
-        session = int(unique(text, "RZUI-SESSION ").split()[0])
-        if not 0 < launch <= session:
-            raise ValueError("inconsistent process and workspace clocks")
+    launch = int(unique(text, "RZUI-PROCESS "))
+    session = int(unique(text, "RZUI-SESSION ").split()[0])
+    if not 0 < launch <= session:
+        raise ValueError("inconsistent process and workspace clocks")
+    manifest = plan.get("manifest", "")
+    if len(manifest) != 64 or any(ch not in "0123456789abcdef" for ch in manifest):
+        raise ValueError("invalid VM manifest digest")
     sections = text.split("RZUI-SCENE ")[1:]
     names = (
         ["initial", "again", "modified"]
@@ -212,9 +181,13 @@ def comparison_session(text):
         for field in ("trial", "sample", "engine", "home", "app", "bundled"):
             if not plan.get(field) or info.get(field) != plan[field]:
                 raise ValueError(f"unexpected {field}")
-        if unique(section, "compiler ") != plan["engine"] or info["condition"] != name:
+        if (
+            plan["engine"] != "vm"
+            or unique(section, "worker ") != "vm"
+            or info["condition"] != name
+        ):
             raise ValueError("engine or condition mismatch")
-        expected = sha(sample_bytes(plan["engine"], plan["sample"], name))
+        expected = sha(sample_bytes(plan["sample"], name))
         if expected != info["source"]:
             raise ValueError("input mismatch")
         if not info["cli"] or not info["path"]:
@@ -260,13 +233,14 @@ def comparison_session(text):
         if name == "checked":
             unique(section, "RZUI-CHECK ")
         times["request-shown"] = duration(requested, shown)
-        if not rows and host != "legacy":
+        if not rows:
             times["process-session"] = duration(launch, session)
             times["process-shown"] = duration(launch, shown)
         rows.append(
             dict(
                 info,
                 host=host,
+                manifest=plan["manifest"],
                 shown=shown,
                 frame=frame,
                 superseded=frame - 1,
@@ -279,14 +253,11 @@ def comparison_session(text):
 
 
 def compare(logs, *, conditions, samples, trials):
-    """Require a complete paired matrix, including an independent trial ID per pair."""
-    from rzui_trials import ENGINES
-
+    """Check every VM session and every requested trial ID."""
     if trials < 3 or not samples or not conditions:
-        raise ValueError("at least three paired trials are required")
+        raise ValueError("at least three trials are required")
     expected = {
-        (engine, sample, condition, i)
-        for engine in ENGINES
+        ("vm", sample, condition, i)
         for sample in samples
         for condition in conditions
         for i in range(1, trials + 1)
@@ -300,9 +271,9 @@ def compare(logs, *, conditions, samples, trials):
     for text in logs:
         rows = comparison_session(text)
         first = rows[0]
-        hosts.update((row["host"], row["detail"]) for row in rows)
+        hosts.update((row["host"], row["detail"], row["manifest"]) for row in rows)
         if len(hosts) > 1:
-            raise ValueError("mixed display hosts or trace settings")
+            raise ValueError("mixed runtime manifests, display hosts or trace settings")
         engine, sample, condition, i = (
             first[x] for x in ("engine", "sample", "condition", "trial")
         )
@@ -400,15 +371,63 @@ def report_csv(groups, stream):
     writer.writerows(sorted(records, key=lambda r: r["shown"]))
 
 
+# The VM4-03 records were sealed before retiring the original implementation.
+REFERENCE_SHA256 = "88cb7b5f8c7df699009d668b566f5891e6a5df80b8706dd26d03b60758582716"
+
+
+def release_gate(groups, reference):
+    """Compare exec to actual presentation against the signed fixture baseline."""
+    from rzui_trials import CONDITIONS, SAMPLES
+
+    data = reference.read_bytes()
+    if hashlib.sha256(data).hexdigest() != REFERENCE_SHA256:
+        raise ValueError("unexpected reference measurements")
+    previous = defaultdict(list)
+    for row in csv.DictReader(data.decode().splitlines()):
+        previous[row["sample"], row["condition"]].append(float(row["exec-shown_ms"]))
+    required = {("vm", s, c) for s in SAMPLES for c in CONDITIONS}
+    if set(groups) != required:
+        raise ValueError("incomplete release matrix")
+    failures = []
+    for (_, sample, condition), rows in sorted(groups.items()):
+        if len(rows) < 20 or any(r["host"] != "embedded" or r["detail"] for r in rows):
+            raise ValueError(
+                "need at least 20 trials per condition in the signed fixture without detailed tracing"
+            )
+        a = previous[sample, condition]
+        if len(a) != 20:
+            raise ValueError("incomplete reference measurements")
+        b = [r["ms"]["exec-shown"] for r in rows]
+        print(
+            "exec-shown ms",
+            sample,
+            condition,
+            "reference and VM (median, p95, max)",
+            *(
+                round(t, 3)
+                for values in (a, b)
+                for t in (median(values), percentile95(values), max(values))
+            ),
+        )
+        if condition == "initial" and (
+            median(b) > 150
+            or median(b) >= median(a)
+            or percentile95(b) >= percentile95(a)
+        ):
+            failures.append(sample)
+    if failures:
+        raise ValueError("startup requirement failed for " + ", ".join(failures))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs="+")
-    parser.add_argument(
-        "--compiler",
-        action="store_true",
-        help="read RINZU_COMPILE_TIMINGS=1 stderr from one script host per file",
-    )
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument(
+        "--reference",
+        type=Path,
+        help="enforce the VM4 release gate against the sealed VM4-03 CSV",
+    )
     parser.add_argument(
         "--csv", type=Path, help="save validated per-trial comparison data"
     )
@@ -416,7 +435,7 @@ def main():
     parser.add_argument("--samples", default="hello,orbit")
     parser.add_argument("--conditions", default="initial,shared,same,reopen,checked")
     args = parser.parse_args()
-    if args.compare:
+    if args.compare or args.reference:
         groups = compare(
             (path.read_text() for path in args.logs),
             conditions=args.conditions.split(","),
@@ -427,24 +446,22 @@ def main():
             with args.csv.open("x", newline="") as stream:
                 report_csv(groups, stream)
         summarize(groups)
+        if args.reference:
+            release_gate(groups, args.reference)
         return
     groups = defaultdict(lambda: defaultdict(list))
     for path in args.logs:
         text = path.read_text()
-        if args.compiler:
-            for phase, value in compiler(text).items():
-                groups["worker"][phase].append(value)
-        else:
-            for name, repeated, row in launches(text):
-                for phase, value in row.items():
-                    if "session-shown" in row:
-                        groups["session"][phase].append(value)
-                    if not phase.startswith("session-") and phase not in (
-                        "ready-key",
-                        "key-request",
-                    ):
-                        label = f"{name} {'repeat' if repeated else 'first'}"
-                        groups[label][phase].append(value)
+        for name, repeated, row in launches(text):
+            for phase, value in row.items():
+                if "session-shown" in row:
+                    groups["session"][phase].append(value)
+                if not phase.startswith("session-") and phase not in (
+                    "ready-key",
+                    "key-request",
+                ):
+                    label = f"{name} {'repeat' if repeated else 'first'}"
+                    groups[label][phase].append(value)
     for label, phases in groups.items():
         print(label, "ms (n, first, median, p95)")
         for phase, values in phases.items():

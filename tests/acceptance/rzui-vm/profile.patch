@@ -4,7 +4,7 @@
  entry = "src/vm.rinzu"
 
  [dependencies]
-+"rinzu_terminal.rzui_clock" = { path = "../../commands/rzui/scene/clock" }
++"rinzu_terminal.rzui_clock" = { path = "../../commands/rzui/vm/clock" }
  "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }
  "rinzu_terminal.rzui_runtime" = { path = "../rzui-runtime" }
 
@@ -14,7 +14,7 @@
  entry = "src/runtime.rinzu"
 
  [dependencies]
-+"rinzu_terminal.rzui_clock" = { path = "../../commands/rzui/scene/clock" }
++"rinzu_terminal.rzui_clock" = { path = "../../commands/rzui/vm/clock" }
  "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }
 --- a/packages/rzui-vm/src/scene.rinzu
 +++ b/packages/rzui-vm/src/scene.rinzu

@@ -985,7 +985,6 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
             || example == "fluid"
             || example == "panel"
             || example == "ripples"
-            || example == "trusted"
             || example == "rzui"
             || example == "bundled",
         "invalid prebuilt example"
@@ -1029,12 +1028,10 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
             let label = rinzu.stdio.writeLine(f"RZUI-SCENE {workload}");
             if rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "") == "compare" {
                 let resource = shellPath(support.resourceRoot());
-                let engine = shellPath(rinzu.process.setting("RINZU_RZUI_ENGINE", ""));
                 let sceneName = shellPath(rinzu.process.setting("RINZU_RZUI_SAMPLE", ""));
                 let number = shellPath(rinzu.process.setting("RINZU_RZUI_TRIAL", ""));
                 let caseName = shellPath(workload);
-                command =
-                    f"--rzui \"$RINZU_RZUI_TOOL\" run --compare {resource} {engine} {sceneName} {caseName} {number}";
+                command = f"--rzui \"$RINZU_RZUI_TOOL\" run --compare {resource} {sceneName} {caseName} {number}";
             }
             else if workload == "bundled" {
                 let helloPath = shellPath(f"{support.resourceRoot()}/assets/rzui/hello.rzui");
@@ -1067,10 +1064,6 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
                 let benchBinary = shellPath(f"{checkout}/build/examples/{workload}");
                 command = f"--example {benchBinary}";
             }
-        }
-        else if example == "trusted" {
-            let source = shellPath(f"{support.resourceRoot()}/examples/cell-ui/ripples/src/main.rinzu");
-            command = f"--rzui \"$RINZU_RZUI_TOOL\" run --trusted {source}";
         }
         else if example == "bundled" {
             let tool = shellPath(
@@ -1189,8 +1182,7 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
             let launchLine = f"CELL-EXAMPLE {example} exec_to_first_ms={elapsed}";
             let result = rinzu.stdio.writeLine(launchLine);
             let sceneTrace = TraceOutput.create(trial, workload, f"RZUI-SCENE {workload}\n{launchLine}");
-            if example == "trusted"
-                || workload == "script-flock"
+            if workload == "script-flock"
                 || workload == "script-fluid"
                 || workload == "script-field"
                 || rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "") != "" {
@@ -1239,8 +1231,7 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
                 await playbackMeasure(pane, sceneTrace, recorder, directory, frames);
                 return;
             }
-            if example == "trusted"
-                || example == "rzui"
+            if example == "rzui"
                 || example == "ripples"
                 || example == "bundled"
                 || example == "flock"
@@ -1522,7 +1513,7 @@ async fn trialsOf(
         while trial <= repeats {
             var workloads = [fieldMode];
             if rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "") == "rzui" {
-                workloads = ["flock", "local-flock", "script-flock", "fluid", "local-fluid", "script-fluid"];
+                workloads = ["flock", "script-flock", "fluid", "script-fluid"];
                 if rinzu.process.setting("RINZU_RZUI_TEST_SCRIPTS_ONLY", "") == "1" {
                     workloads = ["script-flock", "script-fluid"];
                 }

@@ -1,4 +1,4 @@
-"""Run the same visible right-panel startup test on two separately built apps."""
+"""Measure VM startup through physical presentation of the first right-panel frame."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from analyze_rzui_startup import compare, comparison_session, summarize
-from rzui_trials import ROOT, ENGINES, SAMPLES, identity, sha
+from rzui_trials import ROOT, SAMPLES, identity, sha
 
 CONDITIONS = ("initial", "shared", "same", "reopen", "checked")
 
@@ -48,7 +48,6 @@ def run_session(app, home, plan, path, *, embedded=False):
         RINZU_TERMINAL_CELL_REPEAT="",
         RINZU_RZUI_TEST_STARTUP="compare",
         RINZU_RZUI_TEST_STARTUP_HOME=str(home),
-        RINZU_RZUI_ENGINE=plan["engine"],
         RINZU_RZUI_SAMPLE=plan["sample"],
         RINZU_RZUI_CONDITION=plan["condition"],
         RINZU_RZUI_TRIAL=str(plan["trial"]),
@@ -89,50 +88,44 @@ def run_session(app, home, plan, path, *, embedded=False):
 
 
 def run(args, work):
-    apps = {"jit": args.a.resolve(strict=True), "vm": args.b.resolve(strict=True)}
-    if apps["jit"].samefile(apps["vm"]):
-        raise ValueError("the two builds must be distinct")
-    for app in apps.values():
-        subprocess.run(["rinzu", "bundle-verify", app], check=True)
-    order = tuple(ENGINES)
+    source = args.app.resolve(strict=True)
+    subprocess.run(["rinzu", "bundle-verify", source], check=True)
     logs = []
     for sample in args.samples:
         for condition in args.conditions:
             for trial in range(1, args.trials + 1):
-                for engine in order:
-                    label = f"{engine}-{sample}-{condition}"
-                    tag = f"{label}-{trial}"
-                    home = work / ("home-" + (label if condition == "reopen" else tag))
-                    if not home.exists():
-                        home.mkdir(mode=0o700)
-                    if condition != "reopen" and any(home.iterdir()):
-                        raise ValueError("nonempty trial home")
-                    fresh = condition in ("initial", "shared", "checked")
-                    parent = work / (tag if fresh else label)
-                    app = parent / "Rinzu Terminal.app"
-                    if fresh or not app.exists():
-                        parent.mkdir(mode=0o700)
-                        if condition == "shared":
-                            # Exercise the shared-parent rule inside private work.
-                            parent.chmod(0o720)
-                        shutil.copytree(apps[engine], app, symlinks=True)
-                    plan = dict(
-                        engine=engine, sample=sample, condition=condition, trial=trial
+                label = f"vm-{sample}-{condition}"
+                tag = f"{label}-{trial}"
+                home = work / ("home-" + (label if condition == "reopen" else tag))
+                if not home.exists():
+                    home.mkdir(mode=0o700)
+                if condition != "reopen" and any(home.iterdir()):
+                    raise ValueError("nonempty trial home")
+                fresh = condition in ("initial", "shared", "checked")
+                parent = work / (tag if fresh else label)
+                app = parent / "Rinzu Terminal.app"
+                if fresh or not app.exists():
+                    parent.mkdir(mode=0o700)
+                    if condition == "shared":
+                        # Exercise the shared-parent rule inside private work.
+                        parent.chmod(0o720)
+                    shutil.copytree(source, app, symlinks=True)
+                plan = dict(
+                    engine="vm", sample=sample, condition=condition, trial=trial
+                )
+                if trial == 1 and condition == "reopen":
+                    # Establish the first session in this home, kept apart
+                    # from the reopened-session measurements.
+                    run_session(
+                        app,
+                        home,
+                        dict(plan, condition="same"),
+                        args.logs / (label + ".setup"),
+                        embedded=args.embedded,
                     )
-                    if trial == 1 and condition == "reopen":
-                        # Establish the first session in this home, kept apart
-                        # from the reopened-session measurements.
-                        run_session(
-                            app,
-                            home,
-                            dict(plan, condition="same"),
-                            args.logs / (label + ".setup"),
-                            embedded=args.embedded,
-                        )
-                    path = args.logs / (tag + ".log")
-                    run_session(app, home, plan, path, embedded=args.embedded)
-                    logs.append(path)
-                order = order[::-1]
+                path = args.logs / (tag + ".log")
+                run_session(app, home, plan, path, embedded=args.embedded)
+                logs.append(path)
     if args.trials >= 3:
         summarize(
             compare(
@@ -143,13 +136,12 @@ def run(args, work):
             )
         )
     else:
-        print("Smoke run only. At least three paired trials are required.")
+        print("Smoke run only. At least three trials are required.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--a", type=Path, required=True)
-    parser.add_argument("--b", type=Path, required=True)
+    parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--logs", type=Path, required=True)
     parser.add_argument(
         "--embedded",

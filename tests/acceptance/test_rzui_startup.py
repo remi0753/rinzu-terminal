@@ -1,4 +1,4 @@
-"""Compare the signed bundles through the same ABI without timing a display."""
+"""Exercise the signed VM bundle without timing a display."""
 
 import json
 import os
@@ -11,19 +11,18 @@ import tempfile
 import unittest
 
 from cell_broker import command
-from rzui_trials import ENGINES, SAMPLES, sample_bytes, sha
+from rzui_trials import SAMPLES, sample_bytes, sha
 from test_cell_tool import broker_directory
 from test_rzui_replay import orbit
 
 LAUNCHER = Path(__file__).with_name("cell_launcher.py")
 
 
-class Pair(unittest.TestCase):
-    def isolation_failures(self, engine, sdk, cli, env, directory):
+class Startup(unittest.TestCase):
+    def isolation_failures(self, sdk, cli, env, directory):
         # Omit or corrupt one profile in a private staging area. Restore
         # the signed profiles for the following session in this very pane.
         sample = sdk.parent / "rzui/hello.rzui"
-        profiles = ("vm",) if engine == "vm" else ("parse", "drawing")
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
             tool = folder / "tool.sh"
@@ -31,43 +30,34 @@ class Pair(unittest.TestCase):
             options = dict(
                 env, RINZU_CELL_UI_TOOL=str(tool), RINZU_RZUI_DEVELOPMENT="1"
             )
-            source = sdk
-            if engine == "vm":
-                source = sdk / "rzui-tools"
-                shutil.copy2(source / "rzui-vm", folder / "rzui-vm")
-                options["RINZU_RZUI_TOOL"] = str(folder / "rzui")
-            for stage in profiles:
-                for name in profiles:
-                    (folder / f"{name}.sb").write_bytes(
-                        (source / f"{name}.sb").read_bytes()
-                    )
-                path = folder / f"{stage}.sb"
-                path.unlink()
-                for broken in (False, True):
-                    if broken:
-                        path.write_text("(invalid policy)")
-                    for verb in ("check", "run"):
-                        with self.subTest(stage=stage, broken=broken, verb=verb):
-                            result = subprocess.run(
-                                [cli, verb, sample],
-                                env=options,
-                                capture_output=True,
-                                cwd=folder,
-                                timeout=10,
-                                check=False,
-                            )
-                            self.assertNotEqual(result.returncode, 0)
-                            self.assertTrue(
-                                b"sandbox" in result.stderr
-                                or path.name.encode() in result.stderr,
-                                result.stderr,
-                            )
-                            self.assertFalse((directory / "attach").exists())
-                            self.assertFalse((Path(env["HOME"]) / "fallback").exists())
-                            self.assertFalse(list(Path(env["TMPDIR"]).glob("rzui-*")))
+            shutil.copy2(sdk / "rzui-tools/rzui-vm", folder / "rzui-vm")
+            options["RINZU_RZUI_TOOL"] = str(folder / "rzui")
+            path = folder / "vm.sb"
+            for broken in (False, True):
+                if broken:
+                    path.write_text("(invalid policy)")
+                for verb in ("check", "run"):
+                    with self.subTest(broken=broken, verb=verb):
+                        result = subprocess.run(
+                            [cli, verb, sample],
+                            env=options,
+                            capture_output=True,
+                            cwd=folder,
+                            timeout=10,
+                            check=False,
+                        )
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertTrue(
+                            b"sandbox" in result.stderr
+                            or path.name.encode() in result.stderr,
+                            result.stderr,
+                        )
+                        self.assertFalse((directory / "attach").exists())
+                        self.assertFalse((Path(env["HOME"]) / "fallback").exists())
+                        self.assertFalse(list(Path(env["TMPDIR"]).glob("rzui-*")))
 
-    def session(self, engine, sample):
-        app = Path(os.environ[f"RZUI_APP_{engine.upper()}"]).resolve(strict=True)
+    def session(self, sample):
+        app = Path(os.environ["RZUI_APP_VM"]).resolve(strict=True)
         root = app / "Contents/Resources/app"
         sdk = root / "assets/cell-ui"
         directory = broker_directory(self)
@@ -94,7 +84,7 @@ class Pair(unittest.TestCase):
             address.unlink()
             self.assertTrue(cli.samefile(sdk / "rzui-tools/rzui"))
             if sample == "hello":
-                self.isolation_failures(engine, sdk, cli, env, directory)
+                self.isolation_failures(sdk, cli, env, directory)
             for condition in ("initial", "again", "modified", "checked"):
                 capture = Path(work) / condition
                 capture.mkdir()
@@ -106,7 +96,6 @@ class Pair(unittest.TestCase):
                     "run",
                     "--compare",
                     root,
-                    engine,
                     sample,
                     condition,
                     "1",
@@ -138,18 +127,15 @@ class Pair(unittest.TestCase):
                     peer.finish()
                 info = json.loads((capture / "identity").read_text())
                 self.assertEqual(info["install"], "direct")
-                self.assertEqual(
-                    info["source"], sha(sample_bytes(engine, sample, condition))
-                )
-                self.assertIn(f"compiler {engine}\n", (capture / "build").read_text())
+                self.assertEqual(info["source"], sha(sample_bytes(sample, condition)))
+                self.assertIn("worker vm\n", (capture / "build").read_text())
                 self.assertEqual((capture / "check").exists(), condition == "checked")
                 self.assertFalse(list(Path(work).glob("rzui-*")))
 
-    def test_signed_pair(self):
-        for engine in ENGINES:
-            for sample in SAMPLES:
-                with self.subTest(engine=engine, sample=sample):
-                    self.session(engine, sample)
+    def test_signed_vm(self):
+        for sample in SAMPLES:
+            with self.subTest(sample=sample):
+                self.session(sample)
 
 
 if __name__ == "__main__":

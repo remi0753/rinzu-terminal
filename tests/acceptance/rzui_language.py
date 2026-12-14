@@ -44,6 +44,9 @@ on dispose() { flag = true; }
     "bounds": HEADER + "state n = 2147483647; on draw() { repeat 0 {} repeat 1024 {} }",
 }
 ERRORS = [
+    (8, HEADER + 'on setup(){^selection("a",1);} on draw(){}'),
+    (8, HEADER + 'on draw(){let accepted=^confirm("a",1);}'),
+    (8, HEADER + 'on draw(){^selectByKey("a","b",1);}'),
     (7, HEADER + "state a=grid(^true,1); on draw(){}"),
     (10, HEADER + "state a=grid(2,^0); on draw(){}"),
     (10, HEADER + "state a=^grid(513,512); on draw(){}"),

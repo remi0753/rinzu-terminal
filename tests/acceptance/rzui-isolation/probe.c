@@ -55,20 +55,20 @@ int main(int argc, char **argv) {
     fputs("inherited private data\n", stderr);
     return 2;
   }
-  if (vm) {
-    FILE *source = fopen(argv[2], "r");
-    if (!source)
-      return 4;
-    int code = getc(source);
-    fclose(source);
-    if (inspect || code == 'W') {
-      fprintf(stderr, "fixture %c %d %llu\n", code, getpid(),
-              (unsigned long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-      if (code == 'M')
-        return exhaust_memory();
-      pause();
-      return 5;
-    }
+  if (!vm)
+    return 2;
+  FILE *source = fopen(argv[2], "r");
+  if (!source)
+    return 4;
+  int scenario = getc(source);
+  fclose(source);
+  if (inspect || scenario == 'W') {
+    fprintf(stderr, "fixture %c %d %llu\n", scenario, getpid(),
+            (unsigned long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    if (scenario == 'M')
+      return exhaust_memory();
+    pause();
+    return 5;
   }
   uint32_t ready[2] = {4, 0};
   if (write(1, ready, sizeof ready) != sizeof ready)
@@ -77,13 +77,6 @@ int main(int argc, char **argv) {
   if (fread(input, 1, sizeof input, stdin) != sizeof input || input[0] != 40 || input[1] != 1 ||
       input[10] != 0)
     return 3;
-  char path[4096];
-  snprintf(path, sizeof path, "%s.resources/case", argv[0]);
-  FILE *file = fopen(vm ? argv[2] : path, "r");
-  if (!file)
-    return 4;
-  int scenario = getc(file);
-  fclose(file);
   fprintf(stderr, "fixture %c %d\n", scenario, getpid());
   // Lower-case cases first complete one legitimate offer. A new ticket
   // must not authorize retransmission of any part of the previous reply.

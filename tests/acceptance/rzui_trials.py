@@ -1,4 +1,4 @@
-"""Shared, fixed input and installation identities for the two startup engines."""
+"""Shared, fixed input and installation identities for VM startup measurements."""
 
 import hashlib
 import json
@@ -9,7 +9,6 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLES = ("hello", "orbit")
-ENGINES = {"jit": "rzui", "vm": "rzui-vm"}
 CONDITIONS = ("initial", "shared", "same", "reopen", "again", "modified", "checked")
 
 
@@ -22,10 +21,10 @@ def identity(path):
     return f"{info.st_dev}-{info.st_ino}"
 
 
-def sample_bytes(engine, sample, condition):
-    if sample not in SAMPLES or engine not in ENGINES or condition not in CONDITIONS:
+def sample_bytes(sample, condition):
+    if sample not in SAMPLES or condition not in CONDITIONS:
         raise ValueError("unknown RZUI trial")
-    data = (ROOT / "examples" / ENGINES[engine] / f"{sample}.rzui").read_bytes()
+    data = (ROOT / "examples" / "rzui-vm" / f"{sample}.rzui").read_bytes()
     if condition == "modified":
         before, after = (
             (b"Hello", b"Hallo") if sample == "hello" else (b"75dbce", b"f27935")
@@ -36,13 +35,13 @@ def sample_bytes(engine, sample, condition):
     return data
 
 
-def prepare(directory, cli, app_root, engine, sample, condition, number):
+def prepare(directory, cli, app_root, sample, condition, number):
     """Called by the foreground launcher before exec, outside the measured interval."""
     sdk = app_root / "assets/cell-ui"
     bundled = sdk / "rzui-tools/rzui"
     path = directory.parent / f"{sample}.rzui"
-    original = sample_bytes(engine, sample, "initial")
-    data = sample_bytes(engine, sample, condition)
+    original = sample_bytes(sample, "initial")
+    data = sample_bytes(sample, condition)
     if (app_root / "assets/rzui" / path.name).read_bytes() != original:
         raise ValueError("wrong packaged input")
     if condition in ("again", "modified"):
@@ -61,7 +60,7 @@ def prepare(directory, cli, app_root, engine, sample, condition, number):
     facts = dict(
         trial=int(number),
         sample=sample,
-        engine=engine,
+        engine="vm",
         condition=condition,
         source=sha(path.read_bytes()),
         path=identity(path),

@@ -51,9 +51,8 @@ def edge_events(step):
     return []
 
 
-def invocation(scene, profile, source, vm):
+def invocation(scene, profile, source):
     path = scene.resolve()
-    root = f"{path}.resources"
     entry = source.resolve()
     args = [
         "/usr/bin/sandbox-exec",
@@ -66,18 +65,14 @@ def invocation(scene, profile, source, vm):
         path,
     ]
     env = {"RINZU_EVIDENCE_OUTPUT": "/dev/null"}
-    if vm:
-        args += ["run", entry]
-        args = [
-            "/bin/sh",
-            "-c",
-            'ulimit -f 128 && ulimit -t 120 && exec "$@"',
-            "rzui-vm",
-            *args,
-        ]
-    else:
-        args += ["__script-host", "run", root, entry]
-        env["RINZU_TOOLCHAIN_ROOT"] = f"{root}/stdlib"
+    args += ["run", entry]
+    args = [
+        "/bin/sh",
+        "-c",
+        'ulimit -f 128 && ulimit -t 120 && exec "$@"',
+        "rzui-vm",
+        *args,
+    ]
     return args, env
 
 
@@ -89,11 +84,10 @@ def replay(
     source,
     *,
     diagnostics=None,
-    vm=False,
     expected=None,
     observe=None,
 ):
-    args, env = invocation(scene, profile, source, vm)
+    args, env = invocation(scene, profile, source)
     frames = []
     # The diagnostic stream must not block a long replay while the parent
     # reads full RGBA frames from the other pipe.
@@ -175,7 +169,7 @@ def replay(
             test.assertEqual(digest.hexdigest(), REFERENCE[name])
             if expected is not None:
                 test.assertEqual(len(frames), len(expected))
-            print(name, "vm" if vm else "jit", ticket, digest.hexdigest(), flush=True)
+            print(name, "vm", ticket, digest.hexdigest(), flush=True)
             return frames
         except Exception:
             if diagnostics is None:

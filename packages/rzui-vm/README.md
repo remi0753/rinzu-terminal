@@ -1,7 +1,7 @@
 # RZUI 2 の言語仕様
 
 [Hello](../../examples/rzui-vm/hello.rzui) はセル、[Orbit](../../examples/rzui-vm/orbit.rzui) は RGBA の完全なプログラム。格子を使う [群れ](../../examples/rzui-vm/flock.rzui) と [流体](../../examples/rzui-vm/fluid.rzui) は [再生試験](../../docs/rzui-plan.md#vm3-の検証) で比較する。
-移行中は試作版で読む。VM4-04 で旧実装をすべて削除した後は、開発、配布、試験のすべてでこの VM を使う。ファイルと標準入力の規則は同じ。
+開発、配布、試験のすべてでこの VM を使う。ファイルと標準入力の規則は同じ。
 [試験入力](../../tests/acceptance/rzui_language.py) は正常例、拒否例、診断を出す位置を含む。
 
 ## 版と字句
@@ -56,19 +56,22 @@ literal = integer | decimal | "true" | "false" | string | color
 | draw()                            | 最新状態を描画                                                                                                            |
 | dispose()                         | 通常終了時に 1 回                                                                                                         |
 
-| 呼出し                              | 場所と結果                                                    |
-| ----------------------------------- | ------------------------------------------------------------- |
-| number(String, Float, Float, Float) | setup。名前、初期値、最小、最大。重複不可                     |
-| image(Int, Int)                     | setup。幅、高さ。最大 8192、積は 262140 まで。1 回だけ        |
-| fps(Int)                            | フック内。0〜60。0 は変更時のみ（既定）                       |
-| value(String)                       | data 専用。宣言した値を Float で返す                          |
-| text(Int, Int, String, Color)       | draw。セル x、y、文字列、前景色。右端の不完全な文字は描かない |
-| target(String, Int, Int, Int, Int)  | draw。空でない ID、セル x、y、幅、高さ。画面内、重複不可      |
-| clear(Color)                        | draw。画像を指定色で塗る                                      |
-| circle(Point, Float, Color)         | draw。中心、半径、色。画像外は切り取る                        |
-| point(Float, Float)                 | 純粋。Point を返す                                            |
-| float(Int)                          | 純粋。Float に変換する                                        |
-| sin(Float), cos(Float)              | 純粋。ラジアンを受け取り Float を返す。絶対値 1e9 まで        |
+| 呼出し                              | 場所と結果                                                         |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| number(String, Float, Float, Float) | setup。名前、初期値、最小、最大。重複不可                          |
+| image(Int, Int)                     | setup。幅、高さ。最大 8192、積は 262140 まで。1 回だけ             |
+| fps(Int)                            | フック内。0〜60。0 は変更時のみ（既定）                            |
+| value(String)                       | data 専用。宣言した値を Float で返す                               |
+| text(Int, Int, String, Color)       | draw。セル x、y、文字列、前景色。右端の不完全な文字は描かない      |
+| target(String, Int, Int, Int, Int)  | draw。空でない ID、セル x、y、幅、高さ。画面内、重複不可           |
+| selection(String, Int)              | draw。登録した対象の選択 ID・版を 1 回指定する                     |
+| selectByKey(String, String, Int)    | key。矢印による移動前に元の ID、次の ID、版を渡す                  |
+| confirm(String, Int)                | key。Enter の参照元と ID・版が一致し、未消費なら true。結果は Bool |
+| clear(Color)                        | draw。画像を指定色で塗る                                           |
+| circle(Point, Float, Color)         | draw。中心、半径、色。画像外は切り取る                             |
+| point(Float, Float)                 | 純粋。Point を返す                                                 |
+| float(Int)                          | 純粋。Float に変換する                                             |
+| sin(Float), cos(Float)              | 純粋。ラジアンを受け取り Float を返す。絶対値 1e9 まで             |
 
 文として呼べるのは戻り値なしの組み込みだけ。画像モードの text、セルモードの clear / circle は実行時に拒否する。
 
@@ -80,31 +83,31 @@ literal = integer | decimal | "true" | "false" | string | color
 
 以下の表で g、dst、src、a、b、u、v、xs、ys、matrix、bias、pa、pb は Grid、中心 p と傾き q は成分が −8192〜8192 の整数である Point。引数はほかに指定しなければ Int。結果のない操作は文として書く。配列演算は各フックで使える。配列演算以外の純粋な数値処理は関数内でも使える。数式中の除算は 0 方向に切り捨てる。
 
-| 組み込み | 動作 |
-| --- | --- |
-| integer(x) | Int 範囲内の Float を 0 方向へ切り捨てる |
-| min(x,y)、max(x,y)、clamp(x,low,high)、mod(x,y) | 小さい値、大きい値、両端を含む制限、切り捨て除算の剰余。low ≤ high、剰余の y は 0 以外 |
-| nextSeed(seed) | 1〜2147483646 の種を 48271 倍し、2147483647 で割った余りを返す。状態に保存するのは呼出側 |
-| rgb(n)、pixel(x,y,color) | 0〜16777215 を Color に変換。pixel は draw で指定した Color の 1 点を描く |
-| get(g,i)、put(g,i,n) | i 番目の Int の取得、設定。各 1 要素 |
-| swap(a,b) | 同じ寸法の配列の内容を参照交換。要素のコピーは 0 |
-| ramp(dst,dx,dy,k,d) | 各座標 (x,y) に (k + dx×x + dy×y) / d を格納。出力 N 要素で N 回 |
-| distances(dst,xs,ys,n) | 正方行列に先頭 n 点の全組のユークリッド距離の二乗を設定。n は 0 以上で、各入力の長さと行数以下。残りは 0。5N 回 |
-| rowCounts(dst,matrix,low,high) | low 以上 high 未満の要素数を各行で数える。出力の長さは行数と同じ。行列の要素数 M + N 回 |
-| rowDeltas(dst,matrix,src,low,high,k,b,s) | 上と同じ区間で、行 i、列 j、値 z ごとの (src[j] − src[i]) × k / (b + s×z) の和を出力。正方行列の一辺が両配列の長さ。3M + N 回 |
-| splat(dst,p,r,k) | 距離の二乗を z とし、半径 r の内側で現在値と k×(r²−z)/r² の大きい方を格納 |
-| impulse(dst,p,q,k,r,h,d,limit) | 格子間隔 h、中心からの差が (a,b) なら z = a²+b²。半径内で (k + q.x×a + q.y×b)×(r²−z)/d を加算し ±limit に制限。d は正、limit は非負 |
-| stencil(dst,src,bias,k,d) | 同寸法の格子に (中心×k + 上下左右の合計 + bias の同一位置の値) / d を格納。外周は 0。7N 回 |
-| warp(dst,src,u,v,unit,gain) | 同寸法の入力の (x−u/unit, y−v/unit) を四辺に制限し双一次補間。整数化後に gain/256 を掛け再度整数化。u、v は同寸法で両辺が出力を割り切る格子。各区画で同じ変位を使う。unit は 1〜8192、gain は 0〜256。7N 回 |
-| combine(dst,a,b,k,l,base,d,n) | 先頭 n 個について (a[i]×k+b[i]×l+base)/d、d は 0 以外。各積と各加算も Int で検査。3n 回 |
-| quotient(dst,a,b,k,n) | a[i]/(b[i]+k)。分母は 0 以外。3n 回 |
-| peak(dst,a,b,k,n) | k と a[i]、b[i] の絶対値の最大値。3n 回 |
-| bound(dst,src,lo,hi,n) | src[i] を閉区間 [lo,hi] に制限して格納。2n 回 |
-| reflect(a,b,lo,hi,n) | a[i] が閉区間 [lo,hi] の外なら、a[i] をその範囲に制限し b[i] の符号を反転。異なる 2 配列を使う。4n 回 |
-| stamp(g,x,y,u,v,ink) | draw で 7 列の各行 (dx,dy,k,d,l,s,c) から、(x+dx+u×k/d+v×l/s, y+dy+v×k/d−u×l/s) に点を描く。d と s は正。各商と座標は Int 範囲。c は RGB 整数または −1 で Color の ink を使用。1 行 7 読出しと 1 画素 |
-| freeze(g,pa) | setup で g の各要素 i に pa[i] を適用し、不透明な RGBA の画像を g に 1 回だけ記録。元の格子の変更・交換は記録済み画像に影響しない。5N 回を予約 |
-| roll(g,y) | draw で記録済み画像の y 行目を先頭にし、末尾から先頭に折り返して描く。y は 0 以上で高さ未満。宣言した画像と同寸法。最大 4N 回と N 画素 |
-| palette(a,b,pa,pb,base) | draw で同寸法の a、b の全要素について Color の base の RGB 整数値と pa[a[i]]、pb[b[i]] の和を不透明な RGB として描く。5N 回に加えて N 画素 |
+| 組み込み                                        | 動作                                                                                                                                                                                                        |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| integer(x)                                      | Int 範囲内の Float を 0 方向へ切り捨てる                                                                                                                                                                    |
+| min(x,y)、max(x,y)、clamp(x,low,high)、mod(x,y) | 小さい値、大きい値、両端を含む制限、切り捨て除算の剰余。low ≤ high、剰余の y は 0 以外                                                                                                                      |
+| nextSeed(seed)                                  | 1〜2147483646 の種を 48271 倍し、2147483647 で割った余りを返す。状態に保存するのは呼出側                                                                                                                    |
+| rgb(n)、pixel(x,y,color)                        | 0〜16777215 を Color に変換。pixel は draw で指定した Color の 1 点を描く                                                                                                                                   |
+| get(g,i)、put(g,i,n)                            | i 番目の Int の取得、設定。各 1 要素                                                                                                                                                                        |
+| swap(a,b)                                       | 同じ寸法の配列の内容を参照交換。要素のコピーは 0                                                                                                                                                            |
+| ramp(dst,dx,dy,k,d)                             | 各座標 (x,y) に (k + dx×x + dy×y) / d を格納。出力 N 要素で N 回                                                                                                                                            |
+| distances(dst,xs,ys,n)                          | 正方行列に先頭 n 点の全組のユークリッド距離の二乗を設定。n は 0 以上で、各入力の長さと行数以下。残りは 0。5N 回                                                                                             |
+| rowCounts(dst,matrix,low,high)                  | low 以上 high 未満の要素数を各行で数える。出力の長さは行数と同じ。行列の要素数 M + N 回                                                                                                                     |
+| rowDeltas(dst,matrix,src,low,high,k,b,s)        | 上と同じ区間で、行 i、列 j、値 z ごとの (src[j] − src[i]) × k / (b + s×z) の和を出力。正方行列の一辺が両配列の長さ。3M + N 回                                                                               |
+| splat(dst,p,r,k)                                | 距離の二乗を z とし、半径 r の内側で現在値と k×(r²−z)/r² の大きい方を格納                                                                                                                                   |
+| impulse(dst,p,q,k,r,h,d,limit)                  | 格子間隔 h、中心からの差が (a,b) なら z = a²+b²。半径内で (k + q.x×a + q.y×b)×(r²−z)/d を加算し ±limit に制限。d は正、limit は非負                                                                         |
+| stencil(dst,src,bias,k,d)                       | 同寸法の格子に (中心×k + 上下左右の合計 + bias の同一位置の値) / d を格納。外周は 0。7N 回                                                                                                                  |
+| warp(dst,src,u,v,unit,gain)                     | 同寸法の入力の (x−u/unit, y−v/unit) を四辺に制限し双一次補間。整数化後に gain/256 を掛け再度整数化。u、v は同寸法で両辺が出力を割り切る格子。各区画で同じ変位を使う。unit は 1〜8192、gain は 0〜256。7N 回 |
+| combine(dst,a,b,k,l,base,d,n)                   | 先頭 n 個について (a[i]×k+b[i]×l+base)/d、d は 0 以外。各積と各加算も Int で検査。3n 回                                                                                                                     |
+| quotient(dst,a,b,k,n)                           | a[i]/(b[i]+k)。分母は 0 以外。3n 回                                                                                                                                                                         |
+| peak(dst,a,b,k,n)                               | k と a[i]、b[i] の絶対値の最大値。3n 回                                                                                                                                                                     |
+| bound(dst,src,lo,hi,n)                          | src[i] を閉区間 [lo,hi] に制限して格納。2n 回                                                                                                                                                               |
+| reflect(a,b,lo,hi,n)                            | a[i] が閉区間 [lo,hi] の外なら、a[i] をその範囲に制限し b[i] の符号を反転。異なる 2 配列を使う。4n 回                                                                                                       |
+| stamp(g,x,y,u,v,ink)                            | draw で 7 列の各行 (dx,dy,k,d,l,s,c) から、(x+dx+u×k/d+v×l/s, y+dy+v×k/d−u×l/s) に点を描く。d と s は正。各商と座標は Int 範囲。c は RGB 整数または −1 で Color の ink を使用。1 行 7 読出しと 1 画素       |
+| freeze(g,pa)                                    | setup で g の各要素 i に pa[i] を適用し、不透明な RGBA の画像を g に 1 回だけ記録。元の格子の変更・交換は記録済み画像に影響しない。5N 回を予約                                                              |
+| roll(g,y)                                       | draw で記録済み画像の y 行目を先頭にし、末尾から先頭に折り返して描く。y は 0 以上で高さ未満。宣言した画像と同寸法。最大 4N 回と N 画素                                                                      |
+| palette(a,b,pa,pb,base)                         | draw で同寸法の a、b の全要素について Color の base の RGB 整数値と pa[a[i]]、pb[b[i]] の和を不透明な RGB として描く。5N 回に加えて N 画素                                                                  |
 
 combine、quotient、peak、bound、reflect は各配列の先頭 n 個を処理し、残りは変えない。n は 0 以上、各配列の長さ以下。reflect 以外の 4 操作は添字ごとに読み終えてから書き込むため、入力と出力に同じ配列を指定できる。
 
@@ -122,7 +125,7 @@ splat と impulse の半径と間隔は 1〜8192。中心付近の走査範囲�
 | コード | 対処                                                                                                                                                |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | RZV01  | 旧形式や版なし。State を state、setup の初期値をリテラルに、フックを on に、canvas のメソッドを draw 内の組み込みに移す。版を付けるだけでは動かない |
-| RZV02  | 未知の版。この仕様がサポートする v2 の機能を使って書き直す |
+| RZV02  | 未知の版。この仕様がサポートする v2 の機能を使って書き直す                                                                                          |
 | RZV03  | 字句、文字コード、リテラルの誤りを直す                                                                                                              |
 | RZV04  | 構文・宣言順・欠けた区切りを直す                                                                                                                    |
 | RZV05  | 未宣言名や不変名への代入。宣言位置、綴り、state を確認する                                                                                          |
@@ -134,12 +137,12 @@ splat と impulse の半径と間隔は 1〜8192。中心付近の走査範囲�
 | RZV11  | 実行中の数値、添字、描画条件を修正する                                                                                                              |
 | RZV12  | 内部命令の検証失敗。実行を止め、処理系を確認する                                                                                                    |
 
-## 試作版の実行と上限
+## 実行と上限
 
-macOS でリポジトリのルートから `scripts/build-rzui-vm.sh` を実行すると、`build/vm` に管理側と実行器を作る。標準配布版と同じ実行器と vm.sb を配置する。開発時に確認済みの例だけを単発で起動する。公開する `script.run` は false のまま。
+macOS でリポジトリのルートから `scripts/build-rzui-vm.sh` を実行すると、`build/commands` に管理側と実行器を作る。標準配布版と同じ実行器と vm.sb を配置する。開発時に確認済みの例だけを単発で起動する。公開する `script.run` は false のまま。
 
 ```sh
-export RZUI_VM="$PWD/build/vm/rzui-vm"
+export RZUI_VM="$PWD/build/commands/rzui-vm"
 python3 tests/acceptance/test_rzui_vm.py -v
 python3 tests/acceptance/test_rzui_vm_limits.py -v
 python3 tests/acceptance/test_rzui_vm_manager.py -v
@@ -160,115 +163,33 @@ export RINZU_RZUI_TEST_ROOT="$PWD"
 
 `check` は入力を静的に検査し、隔離された子で命令の検証までを行う。実行時の上限超過で作りかけの画面を公開しない。OS の RSS は標本値であり、検査間隔内の瞬間的な最大値を保証するものではない。
 
-## 直接配置版との比較
+## 配布版の検証
 
-以下の 2 方式の手順は VM4-03 までの測定用。VM4-04 以降は固定した A の数値・入力列・基準ハッシュを比較に使う。A の実装、起動分岐や試験用の実行入口は残さない。配布を保留した場合も新 VM で修正・検証する。
-
-A は Terminal `be04c10`、B はこの比較試験を含む版。両方で Rinzu `ca4e2ee7` のリリースビルド、同じロック済み SDK を使う。各版を別の作業コピーに展開し、ビルド出力、`RINZU_CACHE_DIR` と一時領域を分ける。[配布準備](../../docs/rzui-plan.md#5a-移行前の配布確認) に従い、各コピーで `rinzu modules sync` まで済ませる。配布先は新規パスを使う。
+[配布確認](../../docs/rzui-plan.md#vm-の配布確認)で生成したアプリから、同じ CLI、実行器、隔離設定を持つ計測用アプリを作る。
+[実表示の試験](../../tests/acceptance/compare_rzui.py)は、毎回新しいアプリ・ホームでの初回と、同一ペインでの再実行・編集、共有場所、同じアプリ、新しいセッション、事前検査後を区別する。
+記録は各条件の入力ハッシュ、設置先、画面 ID、実表示完了時刻まで照合する。旧版の実行ファイルやビルド環境は使わない。
 
 ```sh
-# A のルート
-mkdir -p build
-scripts/bundle-app.sh "$PWD/build/Rinzu Terminal.app"
-export RZUI_APP_JIT="$PWD/build/Rinzu Terminal.app"
-
-# B のルート
-mkdir -p build
-scripts/bundle-app.sh "$PWD/build/Rinzu Terminal.app"
 export RZUI_APP_VM="$PWD/build/Rinzu Terminal.app"
-for app in "$RZUI_APP_JIT" "$RZUI_APP_VM"; do
-  rinzu bundle-verify "$app"
-  (cd "$app/Contents/Resources/app/assets/cell-ui/rzui-tools" && shasum -a 256 -c ../rzui.sha256)
-done
-python3 tests/acceptance/test_cell_metrics.py -v
-python3 tests/acceptance/test_rzui_pair.py -v
+export RZUI_TEST_ASSETS="$RZUI_APP_VM/Contents/Resources/app/assets"
+export RZUI_TEST_PROFILE_ROOT="$RZUI_TEST_ASSETS/cell-ui"
+export RZUI_VM_TOOLS="$RZUI_TEST_PROFILE_ROOT/rzui-tools"
+export RZUI_VM_TOOL="$RZUI_TEST_PROFILE_ROOT/tool.sh"
+export RZUI_VM="$RZUI_VM_TOOLS/rzui-vm"
+python3 tests/acceptance/test_rzui_startup.py -v
+python3 tests/acceptance/test_rzui_replay.py -v
+python3 tests/acceptance/test_rzui_vm_manager.py -v
+python3 tests/acceptance/rzui-isolation/test_profiles.py -v
+python3 tests/acceptance/profile_rzui_resources.py --app "$RZUI_APP_VM" --measure inventory
+display="$PWD/build/display/Rinzu Terminal.app"
+scripts/build-rzui-display.sh "$display" "$RZUI_APP_VM"
+python3 tests/acceptance/compare_rzui.py --app "$display" --embedded --trials 20 --logs build/startup
+python3 tests/acceptance/analyze_rzui_startup.py --reference docs/rzui-vm4-reference.csv \
+  --trials 20 --csv build/startup.csv build/startup/*.log
+python3 tests/acceptance/profile_rzui_resources.py --app "$display" --embedded --measure input
+python3 tests/acceptance/profile_rzui_resources.py --app "$display" --embedded --measure reopen playback
 ```
 
-各アプリ内の `Contents/Resources/app/assets/cell-ui/rzui.sha256` が実行環境の全ファイルとハッシュの一覧。A は rzui、rinzu-script、rinzu-declarations、B は rzui と rzui-vm を持つ。両版とも互換機能の toolchain.tar.gz は比較用に残す。B の子にこの資材を読む権限はない。
-
-実画面が利用できるときに B のルートで同じ表示試験を実行する。試行中は並行ビルドを止める。次のコマンドは比較に使う実行ファイルを 1 回だけ作る。`RINZU_RZUI_DISPLAY_RUNNER` を省略すると、各セッションで `rinzu test tests/acceptance/cell-ui-fps.test.rinzu --timeout-ms 600000` を使用する。
-
-```sh
-scripts/build-rzui-display.sh
-export RINZU_RZUI_DISPLAY_RUNNER="$PWD/build/rzui-display"
-python3 tests/acceptance/compare_rzui.py --a "$RZUI_APP_JIT" --b "$RZUI_APP_VM" --logs build/paired --trials 3
-python3 tests/acceptance/analyze_rzui_startup.py --compare build/paired/*.log
-```
-
-`--samples hello orbit --conditions initial shared same reopen checked` が既定。initial は同じペインでの再実行と編集後も測る。shared は専用の一時ディレクトリ内で、アプリの親だけにグループ書込権限を付ける。same はアプリのみ、reopen はアプリと HOME を維持する。reopen の準備セッションは .setup に分離する。checked は空の HOME で先に同一入力を検査する。各条件の両版を続けて実行して順を交替し、各試行に別の番号を付ける。動作確認だけなら `--trials 1` で起動できる。3 試行未満の結果は比較の集計に使えない。記録を転記したらログ、複製、バイナリ、キャッシュを含む作業用コピーを削除する。
-
-集計時に `--csv build/measurements.csv` を追加すると、実表示の早い順に 1 起動 1 行を出力する。各行で exec から実表示までの区間の和が総時間と 1 ns 以内で一致することを確認する。アニメーションで初表示より前に提出された枚数は superseded に記録し、初表示の ID と一致する時刻を使う。
-
-子の処理内訳は上記の比較終了後、同じ環境変数のまま `python3 tests/acceptance/profile_rzui_startup.py` で別に測る。A は一時コピーしたエントリに時計を追加し、Rinzu のコンパイラ計測も有効にする。B は検査・命令生成・検証・初期化に時計を追加した試験専用の実行器を一時ビルドする。どちらも各 3 回、隔離下で同一の初回要求を与え、出力を照合する。補足試験の時間は実表示試験の区間に加算しない。
-
-### 配布資材、プロセス、入力の測定
-
-同じ AOT 表示試験と 2 つの配布物を使う。macOS の画面と試験用 PTY が必要になる。
-
-```sh
-python3 tests/acceptance/profile_rzui_resources.py --a "$RZUI_APP_JIT" --b "$RZUI_APP_VM" --measure input
-python3 tests/acceptance/profile_rzui_resources.py --a "$RZUI_APP_JIT" --b "$RZUI_APP_VM" --measure inventory reopen playback
-```
-
-input は tests/acceptance/rzui-input の Orbit を使い、8 枚で一時停止した後、再生開始の押下に続いて 10 回ずつ PTY 行入力とパネル押下を交互に送る。押下で色を切り替え、変更後の最初の画面にだけ press を付ける。1 組 30 秒、3 組の実表示と行受信を照合する。CPU や RSS の採取は行わない。
-
-inventory は通常ファイルの論理容量とリンク数、Mach-O の依存、直接設置と共有親のキャッシュを調べる。reopen は同じ右パネルを閉じて 3 回起動し、playback は input と同じ 1 組を別途再生する。ps はそれぞれ 10 ms、50 ms 間隔を目安に対象 PID のみを採取する。プロセスごとの CPU は proc_pid_rusage の最後の標本、RSS は観測した最大値。wait4 は回収済みの子孫を含むため、プロセスごとの値に加算しない。
-
-### 方式ごとの隔離と停止の確認
-
-A の開発用 CLI は A で `scripts/build-rzui.sh` を実行して準備する。配布版は前節の両アプリを使う。以下は専用の作業コピーで実行する。
-
-```sh
-# A のルート
-python3 tests/acceptance/test_rzui_dev.py Development.test_input_interrupt Development.test_script_input \
-  Development.test_missing_policy Development.test_unresponsive Development.test_frame_limits \
-  Development.test_static_and_targets Development.test_press_sequence -v
-python3 tests/acceptance/test_rzui.py Packaged -v
-
-# B のルート。開発版は「試作版の実行と上限」の手順を実施する
-jit="$RZUI_APP_JIT/Contents/Resources/app/assets/cell-ui"
-vm="$RZUI_APP_VM/Contents/Resources/app/assets/cell-ui"
-RZUI_TEST_PROFILE_ROOT="$jit" RZUI_TEST_PROFILE_VARIANT=jit python3 tests/acceptance/rzui-isolation/test_profiles.py -v
-RZUI_TEST_PROFILE_ROOT="$vm" RZUI_TEST_PROFILE_VARIANT=vm python3 tests/acceptance/rzui-isolation/test_profiles.py -v
-python3 tests/acceptance/test_rzui_pair.py -v
-(
-  export RZUI_VM_TOOLS="$vm/rzui-tools" RZUI_VM_TOOL="$vm/tool.sh" RZUI_VM="$vm/rzui-tools/rzui-vm"
-  python3 tests/acceptance/test_rzui_vm.py -v
-  python3 tests/acceptance/test_rzui_vm_limits.py -v
-  python3 tests/acceptance/test_rzui_vm_manager.py -v
-)
-```
-
-プロファイルの試験は、隔離外で対照操作が成功してから拒否を数える。読み取りには配布物の実ファイルも含め、書き込み先は試験用ディレクトリに限定する。プロファイル欠損や異常な子の模擬は一時コピーに限定し、配布物を変更しない。test_vm_only は CLI、VM とそれぞれのランタイムだけを新しい場所に配置して、従来例への移行診断と新しい両例の描画を確認する。
-
-### 表示試験の起動場所を比較する
-
-アプリ内で最初に起動する実行ファイルの影響は、配布物と別に署名した試験アプリで調べる。引数 2 個の build-rzui-display.sh は、元の配布物の実行資材に触れず、同じ CLI、子、実行時資材を持つ新しいアプリを作る。その入口は表示試験なので配布には使わない。
-
-```sh
-a="$PWD/build/display-jit/Rinzu Terminal.app"
-b="$PWD/build/display-vm/Rinzu Terminal.app"
-scripts/build-rzui-display.sh "$a" "$RZUI_APP_JIT"
-scripts/build-rzui-display.sh "$b" "$RZUI_APP_VM"
-for app in "$a" "$b"; do
-  (cd "$app/Contents/Resources/app/assets/cell-ui/rzui-tools" && shasum -a 256 -c ../rzui.sha256)
-done
-scripts/build-rzui-display.sh
-export RINZU_RZUI_DISPLAY_RUNNER="$PWD/build/rzui-display"
-python3 tests/acceptance/compare_rzui.py --a "$a" --b "$b" --trials 5 --conditions initial --logs build/separate
-python3 tests/acceptance/compare_rzui.py --a "$a" --b "$b" --trials 5 --conditions initial --logs build/inside --embedded
-python3 tests/acceptance/profile_rzui_resources.py --a "$a" --b "$b" --measure input --embedded
-python3 tests/acceptance/profile_rzui_resources.py --a "$a" --b "$b" --measure reopen playback --embedded
-for mode in separate inside; do
-  python3 tests/acceptance/analyze_rzui_startup.py --compare --trials 5 --conditions initial \
-    --csv "build/$mode.csv" "build/$mode/"*.log
-done
-```
-
-1 組目はアプリ外の単体の AOT 計測器から新しいアプリ内の CLI を起動する。2 組目は --embedded により新しいアプリ自身を起動する。外部計測器に別の .app の実行ファイルを指定すると、そのアプリの資材が優先されるので使用しない。両方とも同じアプリの複製を試行ごとに用意し、最初の CLI は対象例の run とする。process は親からのプロセス生成直前、session はワークスペース開始。process → shown にはシェルの準備や試験用ランチャーも含まれる。主指標は両方とも exec → shown。異なる計測器の結果は混ぜず、計測器変更前のログは従来分だけで集計する。
-
-入力と CPU・RSS の試験も `--embedded` で各版の表示試験用アプリを起動できる。署名と試験用の印を確認し、環境変数で指定した外部計測器は使用しない。配布容量を調べる inventory には元の配布アプリを指定する。
-
-再試行の観測は --embedded で環境変数 `RINZU_TERMINAL_CELL_DETAIL=1` を設定し、別ディレクトリに出力する。集計も別に行う。CSV の detail は詳細記録の有無、frame1Surfaces は提出 ID 1 の surface-done の件数、frame1FirstRetryMs は最初の再試行要求とその直前の surface-done の時刻差。OS の GPU 完了通知と同時刻とは限らない。初表示 ID が 2 以上でもこれらの列は ID 1 に関する記録。表示時刻は実際に表示された ID のものを使う。
-
-詳細記録の `CELL-HOST` は ID ごとの端末内の時刻、`CELL-DRAWABLE` は Metal の取得順（0 始まり）、取得開始、取得完了、実表示の時刻を ns で示す。CSV の firstShownIndex は最初に実表示された drawable の取得順。これより前に取得した分のうち、表示通知の時刻が 0 だった件数を priorDropped、観測時点で通知がまだない件数を priorPending とする。未通知の最終状態は推定しない。acquireToShownMs は最初に表示された drawable 自身の取得完了から実表示までの ms。
+起動測定では詳細トレースを無効にし、他のビルド・画面試験を止める。`--reference` は [VM4-03 の 280 件](../../docs/rzui-vm4-reference.csv)の SHA-256 と測定の組み合わせを検査し、初回の中央値 150 ms 以下、中央値と P95 の両方が保存値未満であることを各例で確認する。
+短い試行は `--trials 3` と `--compare` で集計し、配布判定から分ける。入力試験と CPU・RSS の採取は別に行う。
+子の内訳は `python3 tests/acceptance/profile_rzui_startup.py` で計測用コピーを作って照合する。署名済みアプリの実表示時間と合算しない。

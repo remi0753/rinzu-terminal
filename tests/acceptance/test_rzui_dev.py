@@ -1,4 +1,4 @@
-"""Run after scripts/build-rzui.sh in a development checkout."""
+"""Run after scripts/build-rzui-vm.sh in a development checkout."""
 
 import json
 import os
@@ -12,7 +12,6 @@ import time
 import unittest
 
 from cell_broker import ROOT, command
-from build_rzui_probe import build_local
 from test_cell_tool import broker_directory
 
 CLI = ROOT / "build/commands/rzui"
@@ -24,16 +23,19 @@ class ScriptInput:
 
     def test_input_interrupt(self):
         for verb in ("check", "run"):
-            with self.subTest(verb=verb), subprocess.Popen(
-                [self.cli, verb, "-"],
-                env=dict(self.env, RINZU_RZUI_DEVELOPMENT="1"),
-                cwd=self.cwd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            ) as child:
+            with (
+                self.subTest(verb=verb),
+                subprocess.Popen(
+                    [self.cli, verb, "-"],
+                    env=dict(self.env, RINZU_RZUI_DEVELOPMENT="1"),
+                    cwd=self.cwd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                ) as child,
+            ):
                 try:
-                    child.stdin.write(b"fn draw(")
+                    child.stdin.write(b"rzui 2; on draw(")
                     child.stdin.flush()
                     deadline = time.monotonic() + 10
                     scratch = Path(self.env["TMPDIR"])
@@ -76,8 +78,8 @@ class ScriptInput:
             os.close(slave)
         path = Path(self.env["TMPDIR"]) / "stdin.rzui"
         for nl in (b"\n", b"\r\n"):
-            marker = b"// rzui: 1" + nl
-            source = marker + b'fn draw(c:rzui.Canvas){c.text(0,0,"x",0); }' + nl
+            marker = b"rzui 2;" + nl
+            source = marker + b'on draw(){text(0,0,"x",#ffffff); }' + nl
             for use_pipe in (True, False):
 
                 def check(data, verb="check"):
@@ -90,23 +92,13 @@ class ScriptInput:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 for verb in ("check", "run"):
                     for data, expected in (
-                        (b"// rzui: 99" + nl, b"RZUI05"),
+                        (b"// rzui: 99" + nl, b"RZV02"),
                         (
-                            marker
-                            + b"fn draw(c:rzui.Canvas){"
-                            + nl
-                            + b"    missing();"
-                            + nl
-                            + b"}",
+                            marker + b"on draw(){" + nl + b"    missing();" + nl + b"}",
                             b":3:5:",
                         ),
                         (
-                            marker
-                            + b"fn draw(c:rzui.Canvas){"
-                            + nl
-                            + b"    let = ;"
-                            + nl
-                            + b"}",
+                            marker + b"on draw(){" + nl + b"    let = ;" + nl + b"}",
                             b":3:9:",
                         ),
                     ):
@@ -141,6 +133,23 @@ class ScriptInput:
                 result = check(limit + b"b")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b"256 KiB", result.stderr)
+
+
+def event_log(program, alphabet, offset=0):
+    """Keep a bounded log of delivered events in the VM and render each cell."""
+    result = "rzui 2; state events = grid(40,1); state count = 0;\n" + program
+    paint = []
+    for index, char in enumerate(alphabet):
+        result = result.replace(
+            f"record({char});", f"put(events,count,{index}); count=count+1;"
+        )
+        paint.append(f'if token=={index} {{text(i+{offset},0,"{char}",#ffffff);}}')
+    return result.replace(
+        "paint();",
+        "repeat 40 as i { if i<count {let token=get(events,i);"
+        + " ".join(paint)
+        + "}}",
+    )
 
 
 class Development(ScriptInput, unittest.TestCase):
@@ -185,21 +194,30 @@ class Development(ScriptInput, unittest.TestCase):
         )
 
     def test_pointer_capture(self):
-        source = """class State { log:String, layout:Int }
-fn setup(ctx:rzui.Context) -> State { return State(log:"-",layout:0); }
-fn onKey(s:State, e:rzui.Key) { s.layout=e.key; }
-fn onPointer(s:State, e:rzui.Pointer) {
-    if e.kind==rzui.cancel { s.log=f"{s.log}C"; }
-    if e.kind==rzui.down { s.log=f"{s.log}D{e.target}"; }
-    if e.kind==rzui.move { s.log=f"{s.log}M{e.target}"; }
-    if e.kind==rzui.up { s.log=f"{s.log}U{e.target}"; }
+        source = event_log(
+            """
+state layout=0;
+on key(code,mods,chars) { layout=code; }
+on pointer(kind,x,y,inside,id) {
+    if kind==cancel { record(C); }
+    else {
+        if kind==down { record(D); }
+        if kind==move { record(M); }
+        if kind==up { record(U); }
+        if id=="A" { record(A); }
+        if id=="B" { record(B); }
+    }
 }
-fn draw(s:State,c:rzui.Canvas) {
-    c.text(0,0,s.log,0xffffff);
-    if s.layout==2 { c.target("A",4,0,4,1); c.target("B",0,0,4,1); }
-    else if s.layout==0 { c.target("A",0,0,4,1); }
+on draw() {
+    text(0,0,"-",#ffffff);
+    paint();
+    if layout==2 { target("A",4,0,4,1); target("B",0,0,4,1); }
+    if layout==0 { target("A",0,0,4,1); }
 }
-"""
+""",
+            "CDMUAB",
+            1,
+        )
         with self.script(source) as peer:
             peer.open(panel=True)
 
@@ -255,21 +273,29 @@ fn draw(s:State,c:rzui.Canvas) {
             peer.finish()
 
     def test_resize_in_flight(self):
-        source = """class State { log:String, count:Int }
-fn setup(ctx:rzui.Context) -> State { return State(log:"",count:0); }
-fn onResize(s:State, v:rzui.Viewport) { s.log=f"{s.log}R"; }
-fn onPointer(s:State, e:rzui.Pointer) {
-    if e.kind==rzui.cancel {s.log=f"{s.log}C";}
-    else {s.log=f"{s.log}P";}
+        source = event_log(
+            """
+state keys=0;
+on resize(w,h,g) { record(R); }
+on pointer(kind,x,y,inside,id) {
+    if kind==cancel {record(C);} else {record(P);}
 }
-fn onKey(s:State, e:rzui.Key) {
-    if e.key==14 { s.count=s.count+1; }
-    else if e.key==13 && e.modifiers==131072 && e.text=="界" { s.log=f"{s.log}B"; }
-    else if e.key==12 { s.log=f"{s.log}A"; }
-    else { s.log=f"{s.log}?"; }
+on key(code,mods,chars) {
+    if code==14 { keys=keys+1; } else {
+        if code==13 && mods==131072 && chars=="界" {record(B);} else {
+            if code==12 {record(A);} else {record(?);}
+        }
+    }
 }
-fn draw(s:State,c:rzui.Canvas) { c.text(0,0,f"{s.log}{s.count}",0xffffff); }
-"""
+on draw() {
+    paint();
+    if keys==0 { text(count,0,"0",#ffffff); }
+    if keys==63 { text(count,0,"63",#ffffff); }
+    if keys==70 { text(count,0,"70",#ffffff); }
+}
+""",
+            "RCPBA?",
+        )
         for mode in (
             "resize",
             "control",
@@ -340,176 +366,136 @@ fn draw(s:State,c:rzui.Canvas) { c.text(0,0,f"{s.log}{s.count}",0xffffff); }
 
     def test_selection_in_flight(self):
         # Even an unverified Enter is delivered once to free drawing (raw).
-        source = """class State { id:String, rev:Int, mode:Int, raw:Int, log:String }
-fn setup(ctx:rzui.Context) -> State {
-    return State(id:"A",rev:7,mode:0,raw:0,log:"-");
+        source = event_log(
+            """
+state selected="A";
+state rev=7;
+state mode=0;
+state raw=0;
+on resize(w,h,g) {
+    if w<33 { selected="B"; }
 }
-fn onResize(s:State, v:rzui.Viewport) {
-    if v.columns<=32 { s.id="B"; }
-}
-fn onPointer(s:State,e:rzui.Pointer) {}
-fn update(s:State,dt:Float) {}
-fn onKey(s:State, e:rzui.Key) {
-    if e.key==36 || e.key==76 {
-        s.raw=s.raw+1;
-        if e.confirm(s.id,s.rev) { s.log=f"{s.log}{s.id}"; }
-        else { s.log=f"{s.log}?"; }
-        if e.confirm(s.id,s.rev) { s.log="duplicate"; }
+on key(code,mods,chars) {
+    if code==36 || code==76 {
+        raw=raw+1;
+        if confirm(selected,rev) {
+            if selected=="A" {record(A);} else {record(B);}
+        } else {record(?);}
+        if confirm(selected,rev) {record(!);}
     }
-    if e.key==125 {
-        e.selectByKey(s.id,"B",s.rev);
-        s.id="B";
+    if code==125 {
+        selectByKey(selected,"B",rev);
+        selected="B";
     }
-    if e.key==13 { s.mode=1; s.rev=8; }
-    if e.key==14 { s.mode=2; s.id="B"; }
-    if e.key==15 { s.mode=1; }
+    if code==13 { mode=1; rev=8; }
+    if code==14 { mode=2; selected="B"; }
+    if code==15 { mode=1; }
 }
-fn draw(s:State,c:rzui.Canvas) {
-    if s.mode==1 { c.target("B",0,0,1,1); c.target("A",1,0,1,1); }
+on draw() {
+    if mode==1 { target("B",0,0,1,1); target("A",1,0,1,1); }
     else {
-        if s.mode==0 { c.target("A",0,0,1,1); }
-        c.target("B",1,0,1,1);
+        if mode==0 { target("A",0,0,1,1); }
+        target("B",1,0,1,1);
     }
-    c.selection(s.id,s.rev);
-    c.text(0,0,f"{s.id}:{s.log}:{s.raw}",0xffffff);
+    selection(selected,rev);
+    text(0,0,selected,#ffffff);
+    text(1,0,":-",#ffffff);
+    paint();
+    if raw==0 {text(count+3,0,":0",#ffffff);}
+    if raw==1 {text(count+3,0,":1",#ffffff);}
+    if raw==2 {text(count+3,0,":2",#ffffff);}
+    if raw==3 {text(count+3,0,":3",#ffffff);}
 }
-"""
-        for local in (False, True):
-            binary = self.directory / "local-selection"
-            if local:
-                build_local(source, binary)
-            for mode, key, change, expected in (
-                ("resize", 36, 12, "B:-?"),
-                ("twice", 76, 12, "B:-?"),
-                ("unchanged", 36, 12, "A:-A"),
-                ("reorder", 76, 15, "A:-A"),
-                ("revision", 36, 13, "A:-?"),
-                ("removed", 36, 14, "B:-?"),
-                ("arrow", 36, 125, "B:-B"),
-                ("unknown", 76, 12, "A:-?"),
-                ("batch", 36, 12, "B:-B"),
-            ):
-                launch = (
-                    command(
-                        self,
-                        [binary],
-                        directory=self.broker,
-                        env=self.env,
-                        cwd=self.directory,
-                    )
-                    if local
-                    else self.script(source)
+""",
+            "AB?!",
+            3,
+        )
+        for mode, key, change, expected in (
+            ("resize", 36, 12, "B:-?"),
+            ("twice", 76, 12, "B:-?"),
+            ("unchanged", 36, 12, "A:-A"),
+            ("reorder", 76, 15, "A:-A"),
+            ("revision", 36, 13, "A:-?"),
+            ("removed", 36, 14, "B:-?"),
+            ("arrow", 36, 125, "B:-B"),
+            ("unknown", 76, 12, "A:-?"),
+            ("batch", 36, 12, "B:-B"),
+        ):
+            with self.subTest(mode=mode), self.script(source) as peer:
+                peer.open(panel=True)
+                self.assertEqual(peer.text_frame(), "A:-:0")
+                peer.result()
+                peer.key(change)
+                self.assertEqual(
+                    peer.text_frame(),
+                    expected[0] + ":-:0" if change in (14, 125) else "A:-:0",
                 )
-                with self.subTest(local=local, mode=mode), launch as peer:
-                    peer.open(panel=True)
-                    self.assertEqual(peer.text_frame(), "A:-:0")
-                    peer.result()
-                    peer.key(change)
+                if mode == "batch":
+                    peer.key(125, frame=1)
+                peer.key(key, frame=2 if mode == "unknown" else 1)
+                resize = mode in ("resize", "twice")
+                if resize:
+                    peer.resize(32, 12)
+                    if mode == "twice":
+                        peer.resize(31, 10)
+                peer.result(rejected=resize)
+                self.assertEqual(peer.text_frame(), expected + ":1")
+                peer.result()
+                peer.key(key, frame=1)
+                self.assertEqual(peer.text_frame(), expected + "?:2")
+                peer.result()
+                if expected.endswith("?"):
+                    peer.key(key)
                     self.assertEqual(
-                        peer.text_frame(),
-                        expected[0] + ":-:0" if change in (14, 125) else "A:-:0",
+                        peer.text_frame(), expected + "?" + expected[0] + ":3"
                     )
-                    if mode == "batch":
-                        peer.key(125, frame=1)
-                    peer.key(key, frame=2 if mode == "unknown" else 1)
-                    resize = mode in ("resize", "twice")
-                    if resize:
-                        peer.resize(32, 12)
-                        if mode == "twice":
-                            peer.resize(31, 10)
-                    peer.result(rejected=resize)
-                    self.assertEqual(peer.text_frame(), expected + ":1")
                     peer.result()
-                    peer.key(key, frame=1)
-                    self.assertEqual(peer.text_frame(), expected + "?:2")
-                    peer.result()
-                    if expected.endswith("?"):
-                        peer.key(key)
-                        self.assertEqual(
-                            peer.text_frame(), expected + "?" + expected[0] + ":3"
-                        )
-                        peer.result()
-                    peer.key(53)
-                    peer.finish()
+                peer.key(53)
+                peer.finish()
 
     def test_frame_limits(self):
-        template = """class State { value:Int }
-fn setup(ctx:rzui.Context) -> State { MODE return State(value:1); }
-fn onResize(s:State, v:rzui.Viewport) {}
-fn onPointer(s:State,e:rzui.Pointer) {}
-fn onKey(s:State,e:rzui.Key) {}
-fn update(s:State,dt:Float) {}
-fn draw(s:State,c:rzui.Canvas) { PAINT }
-"""
+        template = "rzui 2; on setup(){MODE} on draw(){PAINT}"
 
         def failure(peer, expected):
             _, err = peer.finish(1)
             self.assertEqual(os.read(peer.reader, 1), b"")
-            self.assertNotIn(b"draw executed", err)
+            self.assertNotIn(b"division by zero", err)
             self.assertIn(expected, err)
 
         for mode, paint, size in (
-            ("ctx.image(180,180);", 'panic("draw executed");', 129616),
-            ("ctx.image(34,30);", "c.clear(0x102030);", 4096),
-            ("", 'c.text(0,0,"A",0);', 36),
-            ("", 'c.text(0,0,"界",0);', 38),
+            ("image(180,180);", "let fail=1/0;", 129616),
+            ("image(34,30);", "clear(#102030);", 4096),
+            ("", 'text(0,0,"A",#000000);', 36),
+            ("", 'text(0,0,"界",#000000);', 38),
         ):
             source = template.replace("MODE", mode).replace("PAINT", paint)
-            for local in (False, True):
-                binary = self.directory / f"local-{size}"
-                if local:
-                    build_local(source, binary)
-
-                def launch():
-                    if local:
-                        return command(
-                            self,
-                            [binary],
-                            directory=self.broker,
-                            env=self.env,
-                            cwd=self.directory,
+            limits = [4096] if size == 129616 else [size - 1, size, size + 1]
+            for limit in limits:
+                with self.subTest(size=size, limit=limit), self.script(source) as peer:
+                    peer.open(panel=True, limit=limit)
+                    if size > limit:
+                        failure(peer, f"requires {size} bytes, limit {limit}".encode())
+                        continue
+                    if mode:
+                        peer.frame(dimensions=(34, 30))
+                    else:
+                        self.assertEqual(peer.text_frame(), "A" if size == 36 else "界")
+                    peer.result()
+                    if limit == size:
+                        peer.resize(40, 10, limit=size - 1)
+                        failure(
+                            peer, f"requires {size} bytes, limit {size - 1}".encode()
                         )
-                    return self.script(source)
+                    else:
+                        peer.key(53)
+                        peer.finish()
+            if size == 129616:
+                with self.script(source) as peer:
+                    peer.open(panel=True, flags=0)
+                    failure(peer, b"unsupported script viewport")
 
-                limits = [4096] if size == 129616 else [size - 1, size, size + 1]
-                for limit in limits:
-                    with self.subTest(
-                        size=size, limit=limit, local=local
-                    ), launch() as peer:
-                        peer.open(panel=True, limit=limit)
-                        if size > limit:
-                            failure(
-                                peer, f"requires {size} bytes, limit {limit}".encode()
-                            )
-                            continue
-                        if mode:
-                            peer.frame(dimensions=(34, 30))
-                        else:
-                            self.assertEqual(
-                                peer.text_frame(), "A" if size == 36 else "界"
-                            )
-                        peer.result()
-                        if limit == size:
-                            peer.resize(40, 10, limit=size - 1)
-                            failure(
-                                peer, f"requires {size} bytes, limit {size-1}".encode()
-                            )
-                        else:
-                            peer.key(53)
-                            peer.finish()
-                if size == 129616:
-                    with launch() as peer:
-                        peer.open(panel=True, flags=0)
-                        failure(peer, b"unsupported script viewport")
-
-    def test_missing_policy(self):
-        # No parser profile is available in this empty directory.
-        self.env["RINZU_CELL_UI_TOOL"] = str(self.directory / "tool.sh")
-        original = (ROOT / "examples/rzui/hello.rzui").read_bytes()
-        for verb in ("check", "run"):
-            result = self.invoke(verb, "-", input=original)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(b"parse.sb", result.stderr)
+    def test_no_implicit_trust(self):
+        original = (ROOT / "examples/rzui-vm/hello.rzui").read_bytes()
         caps = self.invoke("capabilities", "--json")
         self.assertFalse(json.loads(caps.stdout)["script"]["run"])
         self.assertNotEqual(
@@ -522,9 +508,9 @@ fn draw(s:State,c:rzui.Canvas) { PAINT }
     def test_fixed_images(self):
         image = runpy.run_path(str(ROOT / "examples/ui-support"))["image_frame"]
         source = (
-            (Path(__file__).parent / "field.rzui")
+            (Path(__file__).parent / "rzui-input/field-vm.rzui")
             .read_text()
-            .replace("let samples = 60;", "let samples = 180;")
+            .replace("state samples = 60;", "state samples = 180;")
         )
         with self.script(source) as peer:
             peer.open(panel=True)
@@ -540,7 +526,7 @@ fn draw(s:State,c:rzui.Canvas) { PAINT }
 
     def test_press_sequence(self):
         image = runpy.run_path(str(ROOT / "examples/ui-support"))["image_frame"]
-        source = (Path(__file__).parent / "field.rzui").read_text()
+        source = (Path(__file__).parent / "rzui-input/field-vm.rzui").read_text()
         with self.script(source) as peer:
             peer.open(panel=True)
             for i in range(1, 26):
@@ -556,28 +542,21 @@ fn draw(s:State,c:rzui.Canvas) { PAINT }
             peer.finish()
 
     def test_cadence(self):
-        text = """class State { n:Int }
-fn setup(ctx:rzui.Context) -> State { ctx.fps(60); return State(n:0); }
-fn draw(s:State,c:rzui.Canvas) { c.text(0,0,"A",0xffffff); }
+        text = """rzui 2;
+on setup() { fps(60); }
+on draw() { text(0,0,"A",#ffffff); }
 """
-        image = """class State { n:Int, a:ByteArray, b:ByteArray }
-fn setup(ctx:rzui.Context) -> State {
-    ctx.image(180,180); ctx.fps(60);
-    let pixels=rzui.PixelBuffer.create(180,180);
-    pixels.clear(0x4488cc);
-    let a=pixels.snapshot();
-    pixels.clear(0xcc8844);
-    return State(n:0,a:a,b:pixels.snapshot());
-}
-fn draw(s:State,c:rzui.Canvas) {
-    if s.n%2==0 { c.rgba(180,180,s.a); }
-    else { c.rgba(180,180,s.b); }
-    s.n=s.n+1;
+        image = """rzui 2;
+state toggle=false;
+on setup() { image(180,180); fps(60); }
+on draw() {
+    if toggle {clear(#4488cc);} else {clear(#cc8844);}
+    toggle=!toggle;
 }
 """
         for name, source in (
             ("text", text),
-            ("image", image.replace("s.n=s.n+1;", "")),
+            ("image", image.replace("toggle=!toggle;", "")),
             ("pair", image),
         ):
             for trial in range(1, 4):
@@ -587,22 +566,22 @@ fn draw(s:State,c:rzui.Canvas) {
                     peer.key(53)
                     peer.finish()
                     print(
-                        f"CADENCE {name} {trial} fps={180000/sum(spans):.2f} median_ms={median(spans):.3f} p95_ms={sorted(spans)[170]:.3f}",
+                        f"CADENCE {name} {trial} fps={180000 / sum(spans):.2f} median_ms={median(spans):.3f} p95_ms={sorted(spans)[170]:.3f}",
                         flush=True,
                     )
 
     def test_static_and_targets(self):
         path = self.directory / "静止 例.rzui"
         path.write_text(
-            """class State { value:String }
-fn setup(ctx:rzui.Context) -> State {return State(value:"idle");}
-fn onPointer(s:State, event:rzui.Pointer) {
-    if event.kind==rzui.down {s.value=event.target;}
+            """rzui 2;
+state label="idle";
+on pointer(kind,x,y,inside,id) {
+    if kind==down {label=id;}
 }
-fn draw(s:State,canvas:rzui.Canvas) {
-    canvas.text(0,0,s.value,0xffffff);
-    canvas.target("A",0,0,4,2);
-    canvas.target("B",1,0,3,2);
+on draw() {
+    text(0,0,label,#ffffff);
+    target("A",0,0,4,2);
+    target("B",1,0,3,2);
 }
 """
         )
@@ -624,23 +603,11 @@ fn draw(s:State,canvas:rzui.Canvas) {
             peer.key(53)
             peer.finish()
 
-    def test_unresponsive(self):
-        path = self.directory / "waiting.rzui"
-        path.write_text("fn draw(canvas:rzui.Canvas) {while true {}}")
-        with command(
-            self,
-            [CLI, "run", path],
-            env=self.env,
-            directory=self.broker,
-            cwd=self.directory,
-            timeout=120,
-        ) as peer:
-            peer.open(panel=True)
-            peer.quiet(0.2)
-            start = time.monotonic()
-            peer.key(53, frame=0)
-            peer.finish()
-            self.assertLess(time.monotonic() - start, 1.5)
+    def test_unbounded_loop_rejected(self):
+        result = self.invoke("run", "-", input=b"rzui 2; on draw() {while true {}}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"RZV", result.stderr)
+        self.assertFalse((self.broker / "attach").exists())
 
 
 if __name__ == "__main__":
