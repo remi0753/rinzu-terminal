@@ -102,11 +102,12 @@ class Packaged(ScriptInput, unittest.TestCase):
         self.assertEqual(list(self.cwd.iterdir()), [])
         self.assertEqual(list(self.root.glob("rzui-*")), [])
 
-    def invoke(self, *args, **kwargs):
+    def invoke(self, *args, trace=None, **kwargs):
+        env = self.env if trace is None else dict(self.env, RINZU_RZUI_TRACE=str(trace))
         return subprocess.run(
             [self.cli, *args],
             cwd=self.cwd,
-            env=self.env,
+            env=env,
             capture_output=True,
             timeout=120,
             **kwargs,
@@ -178,11 +179,21 @@ class Packaged(ScriptInput, unittest.TestCase):
                 f'rzui 2; on draw() {{text(0,0,"{path.stem}",#ffffff);}}'.encode()
             )
             path.write_bytes(originals[path])
+        # Each invocation atomically installs its own timing record.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda path: self.invoke("check", path), paths))
+            results = list(
+                pool.map(
+                    lambda path: self.invoke(
+                        "check", path, trace=path.with_suffix(".trace")
+                    ),
+                    paths,
+                )
+            )
         for path, result in zip(paths, results):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(path.read_bytes(), originals[path])
+            self.assertIn("worker vm", path.with_suffix(".trace").read_text())
+        self.assertFalse(self.trace.exists())
 
     def test_diagnostics(self):
         report = self.invoke("capabilities", "--json")
