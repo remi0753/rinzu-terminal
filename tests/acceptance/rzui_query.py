@@ -97,8 +97,66 @@ def probes():
     assert not call("capabilities", "--json", env=legacy)["available"]
 
 
+def mcp(busy, session=None, delegate=False):
+    # One server in the foreground group and one with no controlling tty.
+    # The latter gets only the explicitly requested subject and operations.
+    command = [CLI, "mcp"]
+    if delegate:
+        command = [
+            CLI,
+            "delegate",
+            "--allow",
+            "status",
+            "--ttl-ms",
+            "5000",
+            "--",
+            *command,
+        ]
+    messages = [
+        {
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "clientInfo": {"name": "query", "version": "1"},
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+            },
+        },
+        {"method": "notifications/initialized"},
+        {
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "ui_capabilities", "arguments": {}},
+        },
+    ]
+    if session:
+        messages.append(
+            {
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "ui_status", "arguments": {"id": session}},
+            }
+        )
+    data = b"".join(
+        json.dumps(dict(jsonrpc="2.0", **packet)).encode() + b"\n"
+        for packet in messages
+    )
+    process = subprocess.run(command, input=data, capture_output=True, timeout=6)
+    assert process.returncode == 0, process.stderr
+    replies = [json.loads(row) for row in process.stdout.splitlines()]
+    info = replies[1]["result"]["structuredContent"]
+    assert info["available"] and info["session"]["busy"] is busy, info
+    if delegate:
+        assert info["delegation"]["operations"] == ["status"], info
+    if session:
+        state = replies[2]["result"]["structuredContent"]
+        assert state["status"] == ("unknown" if delegate else "active"), state
+
+
 def first():
     probes()
+    mcp(False)
+    mcp(False, delegate=True)
     publish("idle")
     wait("proceed")
     capabilities(False)
@@ -116,6 +174,8 @@ def first():
         call("show", "--ui", "-", data=json.dumps(VIEW).encode(), status=4)["status"]
         == "busy"
     )
+    mcp(True, ident)
+    mcp(True, ident, delegate=True)
     publish("busy")
     wait("release")
     status = call("close", ident)
@@ -125,6 +185,7 @@ def first():
             break
         time.sleep(0.02)
     capabilities(False)
+    mcp(False)
     publish("done")
 
 

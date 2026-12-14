@@ -108,6 +108,18 @@ closes the panel after an answer, cancellation or timeout.
 The owner releases the panel when the program exits or loses the foreground.
 Automatic script execution stays disabled.
 
+Read the [panel skill](commands/rzui/skills/rzui-panel/SKILL.md) or run
+`rzui describe examples --json`. Use `rzui check - --json` for structured
+diagnostics. The [stdio MCP server](docs/rzui-script.md#cli-と-mcp-の共通操作)
+runs as `rzui mcp` inside the managed foreground job. Start with
+`ui_capabilities`. It accepts inline data and source, with the same VM limits.
+
+To give a program without a controlling terminal a scoped session, launch it
+from the foreground with explicit operations and a lifetime. For example,
+`rzui delegate --allow show,status,events,close --ttl-ms 60000 -- PROGRAM`
+allows those four operations for up to one minute. The panel closes when
+the grant expires. The conversation can continue in text.
+
 ## Write a Cell UI command
 
 Create a new directory in a pane of the packaged terminal.

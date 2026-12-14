@@ -3,6 +3,7 @@
 import array
 from contextlib import contextmanager, ExitStack
 import fcntl
+import errno
 import json
 import os
 from pathlib import Path
@@ -178,43 +179,44 @@ class PanelCase(unittest.TestCase):
 
     def start(self, sample=None, *, allow=None, ttl=30000):
         master, slave = os.openpty()
-        self.addCleanup(os.close, master)
-        self.master = master
+        controller = self.enterContext(os.fdopen(master, "r+b", buffering=0))
+        self.master = controller.fileno()
         tty.setraw(slave)
         try:
-            self.owner = self.enterContext(
-                subprocess.Popen(
-                    [
-                        CLI,
-                        *(
-                            ["delegate", "--allow", allow, "--ttl-ms", str(ttl)]
-                            if allow
-                            else ["agent"]
-                        ),
-                        *(["--sample", sample] if sample else []),
-                        "--",
-                        sys.executable,
-                        Path(__file__).resolve(),
-                        "--agent",
-                        "保った引数",
-                    ],
-                    env=self.env,
-                    stdin=slave,
-                    stdout=slave,
-                    stderr=slave,
-                    cwd=self.root,
-                    preexec_fn=controlling,
-                )
+            self.owner = subprocess.Popen(
+                [
+                    CLI,
+                    *(
+                        ["delegate", "--allow", allow, "--ttl-ms", str(ttl)]
+                        if allow
+                        else ["agent"]
+                    ),
+                    *(["--sample", sample] if sample else []),
+                    "--",
+                    sys.executable,
+                    Path(__file__).resolve(),
+                    "--agent",
+                    "保った引数",
+                ],
+                env=self.env,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                cwd=self.root,
+                preexec_fn=controlling,
             )
 
             def stop(child):
+                # A Darwin session leader can wait for the slave to drain
+                # on exit. Release the test master before reaping failures.
+                controller.close()
                 if child.poll() is None:
                     child.terminate()
                     try:
                         child.wait(timeout=4)
                     except subprocess.TimeoutExpired:
                         child.kill()
-                        child.wait()
+                        child.wait(timeout=4)
 
             self.addCleanup(stop, self.owner)
         finally:
@@ -284,8 +286,27 @@ class PanelCase(unittest.TestCase):
         self.assertEqual(result["status"], "starting", result)
         return result["id"]
 
+    def worker(self):
+        rows = subprocess.check_output(
+            ["/bin/ps", "-axo", "pid=,ppid=,comm="], text=True
+        )
+        workers = []
+        for row in rows.splitlines():
+            if "rzui-vm" in row and row.split()[1] == str(self.owner.pid):
+                workers.append(int(row.split()[0]))
+        self.assertEqual(len(workers), 1, workers)
+        return workers[0]
+
     @contextmanager
     def panel(self, expected="first"):
+        with self.connection() as peer:
+            peer.open(panel=True)
+            self.assertIn(expected, peer.text_frame())
+            peer.result()
+            yield peer
+
+    @contextmanager
+    def connection(self):
         client, _ = self.listener.accept()
         with client:
             client.settimeout(3)
@@ -302,9 +323,6 @@ class PanelCase(unittest.TestCase):
                     os.close(incoming)
                     os.close(outgoing)
                 peer = Broker(self, self.owner, reader, writer)
-                peer.open(panel=True)
-                self.assertIn(expected, peer.text_frame())
-                peer.result()
                 yield peer
             finally:
                 os.close(writer)
@@ -314,9 +332,35 @@ class PanelCase(unittest.TestCase):
         self.assertTrue(select.select([peer.reader], [], [], 3)[0])
         self.assertEqual(os.read(peer.reader, 128), b"")
 
+    def wait_owner(self, timeout=4):
+        # Keep servicing the PTY as a real terminal does. The session
+        # leader can be waiting for trailing diagnostics to drain on exit.
+        deadline = time.monotonic() + timeout
+        output = bytearray(self.buffer)
+        self.buffer.clear()
+        while self.owner.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if not select.select([self.master], [], [], min(0.04, remaining))[0]:
+                continue
+            try:
+                data = os.read(self.master, 65536)
+            except OSError as e:
+                if e.errno != errno.EIO:
+                    raise
+                break
+            if not data:
+                break
+            if len(output) < 16384:
+                output.extend(data[: 16384 - len(output)])
+        if output:
+            print("PTY exit", repr(bytes(output)[:320]), flush=True)
+        return self.owner.wait(timeout=max(0, deadline - time.monotonic()))
+
     def finish(self):
         self.assertEqual(self.send("exit"), "bye")
-        self.assertEqual(self.owner.wait(timeout=4), 37)
+        self.assertEqual(self.wait_owner(), 37)
         self.assertFalse(Path(self.address).exists())
         self.assertFalse(list(self.root.glob("rzui-*")))
 
@@ -538,17 +582,6 @@ class Owner(PanelCase):
             except EOFError:
                 return self.line()[0]
             peer.result()
-
-    def worker(self):
-        rows = subprocess.check_output(
-            ["/bin/ps", "-axo", "pid=,ppid=,comm="], text=True
-        )
-        workers = []
-        for row in rows.splitlines():
-            if "rzui-vm" in row and row.split()[1] == str(self.owner.pid):
-                workers.append(int(row.split()[0]))
-        self.assertEqual(len(workers), 1, workers)
-        return workers[0]
 
     def edit(self, session, patch, rev=1, token=None):
         suffix = ["--request-id", token] if token else []
@@ -849,7 +882,7 @@ class Owner(PanelCase):
             worker = self.worker()
             os.kill(self.agent, signal.SIGTERM)
             self.closed(peer)
-            self.assertEqual(self.owner.wait(timeout=5), 128 + signal.SIGTERM)
+            self.assertEqual(self.wait_owner(5), 128 + signal.SIGTERM)
             self.assertFalse(Path(self.address).exists())
             with self.assertRaises(ProcessLookupError):
                 os.kill(worker, 0)
@@ -1037,7 +1070,7 @@ class Owner(PanelCase):
         with self.panel() as peer:
             os.kill(self.agent, signal.SIGTERM)
             self.closed(peer)
-            self.assertEqual(self.owner.wait(timeout=3), 128 + signal.SIGTERM)
+            self.assertEqual(self.wait_owner(3), 128 + signal.SIGTERM)
             self.assertFalse(Path(self.address).exists())
             self.assertFalse(list(self.root.glob("rzui-*")))
         self.start()
@@ -1051,7 +1084,7 @@ class Owner(PanelCase):
         with self.panel() as peer:
             self.owner.terminate()
             self.closed(peer)
-            self.assertEqual(self.owner.wait(timeout=3), 128 + signal.SIGTERM)
+            self.assertEqual(self.wait_owner(3), 128 + signal.SIGTERM)
             with self.assertRaises(ProcessLookupError):
                 os.kill(self.agent, 0)
             self.assertFalse(Path(self.address).exists())

@@ -160,6 +160,36 @@ class Stdio(unittest.TestCase):
                     self.assertFalse(validator.is_valid(dict(args, path="/dev/null")))
                     self.assertFalse(validator.is_valid({"script": "", "ui": VIEW}))
 
+    def test_installed_samples(self):
+        assets = os.environ.get("RZUI_TEST_ASSETS")
+        root = (
+            Path(assets) / "rzui"
+            if assets
+            else Path(__file__).resolve().parents[2] / "examples/rzui-vm"
+        )
+        examples = sorted(root.glob("*.rzui"))
+        self.assertEqual(len(examples), 5)
+        alias = Path(self.env["HOME"]) / "bin" / "rzui"
+        alias.parent.mkdir()
+        # install-rzui --reuse links both commands. Resolve reference files
+        # beside the CLI and require the separately installed worker.
+        alias.symlink_to(CLI)
+        alias.with_name("rzui-vm").symlink_to(CLI.with_name("rzui-vm"))
+        self.env["RINZU_RZUI_TOOL"] = str(alias)
+        rows = self.exchange(
+            call("describe", 2, topic="examples"),
+            *(
+                call("check", i, script=path.read_text())
+                for i, path in enumerate(examples, 3)
+            ),
+        )
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(value(self, rows[0]), topic("examples"))
+        for i, row in enumerate(rows[1:], 3):
+            self.assertEqual(
+                value(self, row, i)["status"], "ok", (examples[i - 3], row)
+            )
+
     def test_unavailable(self):
         caps, status, run, ask = self.exchange(
             call("capabilities"),
@@ -280,7 +310,7 @@ class Stdio(unittest.TestCase):
         self.assertEqual(replies[4]["error"]["code"], -32602)
 
 
-class Conversation(PanelCase):
+class ToolCase(PanelCase):
     def exchange(self, *items, read=1):
         return self.send({"rpc": items, "read": read})["replies"]
 
@@ -299,6 +329,66 @@ class Conversation(PanelCase):
 
     def shutdown(self):
         self.assertEqual(self.send({"rpc": None}), [0, "", ""])
+
+
+class Conversation(ToolCase):
+    def test_approved_updates(self):
+        self.finish()
+        scene = Path(__file__).parent / "rzui-input/data.rzui"
+        self.env["RINZU_RZUI_DEVELOPMENT"] = "1"
+        self.start(scene)
+        self.begin()
+        source = scene.read_text()
+        self.assertEqual(
+            self.tool("show", script=source + " ")["status"], "unavailable"
+        )
+        session = self.tool("show", script=source)["id"]
+        with self.panel() as peer:
+            worker = self.worker()
+            for rev, patch in enumerate(
+                [{"speed": 0}, {"rows": [{"name": "changed", "x": 0}]}], 1
+            ):
+                self.write(
+                    {
+                        "rpc": [
+                            call(
+                                "update",
+                                100 + rev,
+                                id=session,
+                                ifRevision=rev,
+                                data=patch,
+                            )
+                        ]
+                    }
+                )
+                while True:
+                    ready = select.select([peer.reader, self.master], [], [], 4)[0]
+                    self.assertTrue(ready)
+                    if self.master in ready:
+                        answer = value(self, self.line()["replies"][0], 100 + rev)
+                        self.assertEqual(
+                            (answer["status"], answer["revision"]), ("applied", rev + 1)
+                        )
+                        break
+                    peer.text_frame()
+                    peer.result()
+                self.assertIn("first" if rev == 1 else "changed", peer.text_frame())
+                peer.result()
+            self.assertEqual(self.worker(), worker)
+            events = self.tool("events", id=session, after=0)["events"]
+            self.assertFalse(any(e["source"] == "user" for e in events))
+            phases = [
+                (e["revision"], e["value"]) for e in events if e.get("name") == "phase"
+            ]
+            frozen = max(v for r, v in phases if r == 1)
+            self.assertGreater(frozen, 0)
+            self.assertTrue({2, 3} <= {r for r, _ in phases})
+            self.assertEqual({v for r, v in phases if r > 1}, {frozen})
+            self.assertEqual(self.tool("close", id=session)["status"], "closed")
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker, 0)
+        self.shutdown()
+        self.finish()
 
     def test_operations(self):
         self.begin()
