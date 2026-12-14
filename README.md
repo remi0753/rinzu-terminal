@@ -59,6 +59,10 @@ The packaged terminal puts `rzui` on the shell's `PATH`. Start scripts with
 The CLI rejects `--trusted` and the launcher rejects `tool.sh run`.
 Build ordinary Rinzu projects separately in your development environment.
 
+For a table or interactive controls, pass [declarative JSON](docs/rzui-script.md#既製部品)
+to `rzui check --ui view.json` and `rzui run --ui view.json`. Both commands
+accept `-` for standard input. The worker accepts data only in this mode.
+
 `rzui check` accepts a UTF-8 script file or standard input up to 256 KiB.
 Automatic script execution stays disabled. Use the restricted worker only
 with reviewed development examples. Inside the packaged app, try

@@ -6,7 +6,7 @@ import rinzu.io;
 import rinzu.option;
 import "job.rinzu" as job;
 
-async fn read(path: String, check: Bool, deadline: Int) throws(Error) -> ByteArray {
+async fn read(path: String, check: Bool, ui: Bool, deadline: Int) throws(Error) -> ByteArray {
     let excess = f"{path}:1:1: RZV10: source exceeds 256 KiB";
     if path != "-" {
         try {
@@ -23,6 +23,9 @@ async fn read(path: String, check: Bool, deadline: Int) throws(Error) -> ByteArr
         var verb = "run";
         if check {
             verb = "check";
+        }
+        if ui {
+            throw error(1, f"Standard input is a terminal. Use rzui {verb} --ui view.json or pipe JSON.");
         }
         let examples = f"cat scene.rzui | rzui {verb} -\nrzui {verb} scene.rzui\nrzui {verb} - <<'RZUI'\n";
         let hello = "rzui 2; on draw() { text(0, 0, \"Hello\", #ffffff); }\nRZUI";

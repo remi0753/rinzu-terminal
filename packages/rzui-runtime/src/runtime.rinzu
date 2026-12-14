@@ -1,3 +1,5 @@
+import "components.rinzu" as components;
+import "widgets.rinzu" as widgets;
 import "limits.rinzu" as policy;
 import "channel.rinzu" as channel;
 import rinzu.bytes;
@@ -183,3 +185,5 @@ async fn play(model: scene.Scene, timestamp: fn () -> Int) throws(Error) {
 }
 
 export play;
+export widgets.bounds;
+export components.Controls;

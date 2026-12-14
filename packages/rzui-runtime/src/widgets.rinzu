@@ -1,0 +1,230 @@
+import rinzu.json as json;
+import rinzu.int;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.string;
+import rinzu.bytes;
+import rinzu_terminal.rzui_drawing as draw;
+
+// Decode once, outside the render loop. No expressions, paths, or callbacks.
+let bounds: json.ParseLimits = {
+    maxInputBytes = 65536,
+    maxDepth = 16,
+    maxNodes = 4096
+};
+
+fn field(obj: json.Value, key: String) throws(Error) -> json.Value {
+    return rinzu.option.require(json.field(obj, key), f"missing UI field {key}");
+}
+
+fn only(obj: json.Value, names: List<String>, root: Bool) throws(Error) {
+    var i = 0;
+    while i < json.objectLength(obj) {
+        let entry = rinzu.option.require(json.entryAt(obj, i), "missing UI entry");
+        var valid = root && entry.key == "version";
+        for key in names {
+            if key == entry.key {
+                valid = true;
+            }
+        }
+        if !valid {
+            throw error(1, "unexpected UI field");
+        }
+        i = i + 1;
+    }
+}
+
+fn at(array: json.Value, index: Int) throws(Error) -> json.Value {
+    return rinzu.option.require(json.at(array, index), "missing UI element");
+}
+
+fn percent(number: Int) throws(Error) -> Int {
+    if !rinzu.int.between(number, 0, 100) {
+        throw error(1, "expected UI value in 0..100");
+    }
+    return number;
+}
+
+fn spacing(obj: json.Value, name: String) throws(Error) -> Int {
+    switch json.field(obj, name) {
+        case Option.Some(value): {
+            let size = json.asInt(value);
+            if !rinzu.int.between(size, 0, 32) {
+                throw error(1, "expected spacing in 0..32");
+            }
+            return size;
+        }
+        case Option.None: {
+            return 0;
+        }
+    }
+}
+
+fn labels(array: json.Value) throws(Error) -> List<String> {
+    let count = json.arrayLength(array);
+    if !rinzu.int.between(count, 1, 32) {
+        throw error(1, "expected 1..32 columns");
+    }
+    var result: List<String> = [];
+    var i = 0;
+    while i < count {
+        result = rinzu.list.append(result, json.asString(at(array, i)));
+        i = i + 1;
+    }
+    return result;
+}
+
+class Item {
+    const id: String,
+    const kind: String,
+    const index: Int,
+    value: Int,
+    left: Int,
+    width: Int
+}
+
+type Row = { id: String, cells: List<String> };
+
+enum Node {
+    Stack(horizontal: Bool, padding: Int, gap: Int, children: List<Int>),
+    Label(text: String, wrap: Bool),
+    Table(columns: List<String>, rows: List<Row>),
+    Button(item: Item, label: String),
+    Meter(item: Item),
+    Graph(values: List<Int>)
+}
+
+class Tree {
+    nodes: List<Node>,
+    items: Map<String, Item>,
+    order: List<Item>
+
+    private fn add(self: Tree, obj: json.Value, kind: String, number: Int) throws(Error) -> Item {
+        let id = json.asString(field(obj, "id"));
+        let bytes = rinzu.string.encodeUtf8(id);
+        let size = rinzu.bytes.length(bytes);
+        if size < 1 || size > draw.limits.targetBytes || rinzu.map.length(self.items) >= draw.limits.targets {
+            throw error(1, "invalid or excessive UI ids");
+        }
+        var i = 0;
+        while i < size {
+            let code = Int(rinzu.option.require(rinzu.bytes.get(bytes, i), "invalid UI id"));
+            if code < 32 || code == 127 {
+                throw error(1, "control in UI id");
+            }
+            i = i + 1;
+        }
+        switch rinzu.map.get(self.items, id) {
+            case Option.Some(duplicate): {
+                throw error(1, "duplicate UI id");
+            }
+            case Option.None: {}
+        }
+        let item = Item(id: id, kind: kind, index: rinzu.list.length(self.order), value: number, left: 0, width: 0);
+        self.items = rinzu.map.insert(self.items, id, item);
+        if kind != "progress" {
+            self.order = rinzu.list.append(self.order, item);
+        }
+        return item;
+    }
+
+    fn decode(self: Tree, obj: json.Value, root: Bool) throws(Error) -> Node {
+        let kind = json.asString(field(obj, "type"));
+        if kind == "row" || kind == "column" {
+            only(obj, ["type", "padding", "gap", "children"], root);
+            let children = field(obj, "children");
+            var indices: List<Int> = [];
+            var i = 0;
+            while i < json.arrayLength(children) {
+                let child = self.decode(at(children, i), false);
+                indices = rinzu.list.append(indices, rinzu.list.length(self.nodes));
+                self.nodes = rinzu.list.append(self.nodes, child);
+                i = i + 1;
+            }
+            return Node.Stack(
+                horizontal: kind == "row",
+                padding: spacing(obj, "padding"),
+                gap: spacing(obj, "gap"),
+                children: indices
+            );
+        }
+        if kind == "text" {
+            only(obj, ["type", "text", "wrap"], root);
+            var wrap = false;
+            switch json.field(obj, "wrap") {
+                case Option.Some(flag): {
+                    wrap = json.asBool(flag);
+                }
+                case Option.None: {}
+            }
+            return Node.Label(text: json.asString(field(obj, "text")), wrap: wrap);
+        }
+        if kind == "table" {
+            only(obj, ["type", "columns", "rows", "selection"], root);
+            if json.asString(field(obj, "selection")) != "single" {
+                throw error(1, "expected single selection");
+            }
+            let columns = labels(field(obj, "columns"));
+            let input = field(obj, "rows");
+            var rows: List<Row> = [];
+            var r = 0;
+            while r < json.arrayLength(input) {
+                let row = at(input, r);
+                only(row, ["id", "cells"], false);
+                let entry = self.add(row, kind, 0);
+                let cells = labels(field(row, "cells"));
+                if rinzu.list.length(columns) != rinzu.list.length(cells) {
+                    throw error(1, "UI table row width mismatch");
+                }
+                rows = rinzu.list.append(rows, { id = entry.id, cells = cells });
+                r = r + 1;
+            }
+            return Node.Table(columns: columns, rows: rows);
+        }
+        if kind == "button" {
+            only(obj, ["type", "id", "label"], root);
+            return Node.Button(item: self.add(obj, kind, 0), label: json.asString(field(obj, "label")));
+        }
+        if kind == "progress" || kind == "slider" {
+            only(obj, ["type", "id", "value"], root);
+            return Node.Meter(item: self.add(obj, kind, percent(json.asInt(field(obj, "value")))));
+        }
+        if kind == "graph" {
+            only(obj, ["type", "values"], root);
+            let data = field(obj, "values");
+            var samples: List<Int> = [];
+            var j = 0;
+            while j < json.arrayLength(data) {
+                samples = rinzu.list.append(samples, percent(json.asInt(at(data, j))));
+                j = j + 1;
+            }
+            return Node.Graph(values: samples);
+        }
+        throw error(1, "unknown UI component");
+    }
+}
+
+fn empty() -> Tree {
+    return Tree(nodes: [], items: {}, order: []);
+}
+
+fn parse(text: String) throws(Error) -> Tree {
+    let obj = json.parseStringWithLimits(text, bounds);
+    if json.asInt(field(obj, "version")) != 1 {
+        throw error(1, "expected UI version 1");
+    }
+    let tree = empty();
+    let root = tree.decode(obj, true);
+    tree.nodes = rinzu.list.append(tree.nodes, root);
+    return tree;
+}
+
+export empty;
+export parse;
+export bounds;
+export percent;
+export Item;
+export Node;
+export Row;
+export Tree;

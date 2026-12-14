@@ -280,10 +280,16 @@ class Canvas {
     }
 
     fn text(self: Canvas, x: Int, y: Int, text: String, color: Int) throws(Error) {
+        self.paragraph(x, y, self.columns - x, 1, text, color, false);
+    }
+
+    // Clip in cell coordinates, before placing a grapheme. The same width
+    // calculation drives both line breaks and the submitted cell runs.
+    fn paragraph(self: Canvas, x: Int, y: Int, w: Int, h: Int, text: String, color: Int, wrap: Bool) throws(Error) {
         if self.width != 0 || !rinzu.int.between(color, 0, 0xffffff) {
             throw error(1, "invalid cell mode or color");
         }
-        if y < 0 || y >= self.rows || x >= self.columns {
+        if y < 0 || y >= self.rows || x >= self.columns || w < 1 || h < 1 {
             return;
         }
         let tables = unicode.Tables.create();
@@ -304,11 +310,25 @@ class Canvas {
                 clusters = unicode.graphemes(tables, text);
             }
         }
+        let right = x + rinzu.int.minimum(w, self.columns - x);
+        let bottom = y + rinzu.int.minimum(h, self.rows - y);
         var column = x;
+        var row = y;
         for cluster in clusters {
             let size = unicode.columns(tables, cluster.scalars);
-            if column + size > self.columns {
-                break;
+            let newline = wrap && (cluster.text == "\n" || cluster.text == "\r\n" || cluster.text == "\r");
+            if newline || column + size > right {
+                if !wrap || row + 1 >= bottom {
+                    break;
+                }
+                if !newline && size > right - x {
+                    continue;
+                }
+                row = row + 1;
+                column = x;
+                if newline {
+                    continue;
+                }
             }
             if size > 0 && column >= 0 {
                 let bytes = rinzu.string.encodeUtf8(cluster.text);
@@ -319,7 +339,7 @@ class Canvas {
                     throw error(1, "excessive cell text");
                 }
                 let run: output.Run = {
-                    row = y,
+                    row = row,
                     column = column,
                     columns = size,
                     foreground = color,

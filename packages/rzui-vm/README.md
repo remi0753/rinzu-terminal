@@ -56,24 +56,42 @@ literal = integer | decimal | "true" | "false" | string | color
 | draw()                            | 最新状態を描画                                                                                                            |
 | dispose()                         | 通常終了時に 1 回                                                                                                         |
 
-| 呼出し                              | 場所と結果                                                         |
-| ----------------------------------- | ------------------------------------------------------------------ |
-| number(String, Float, Float, Float) | setup。名前、初期値、最小、最大。重複不可                          |
-| image(Int, Int)                     | setup。幅、高さ。最大 8192、積は 262140 まで。1 回だけ             |
-| fps(Int)                            | フック内。0〜60。0 は変更時のみ（既定）                            |
-| value(String)                       | data 専用。宣言した値を Float で返す                               |
-| text(Int, Int, String, Color)       | draw。セル x、y、文字列、前景色。右端の不完全な文字は描かない      |
-| target(String, Int, Int, Int, Int)  | draw。空でない ID、セル x、y、幅、高さ。画面内、重複不可           |
-| selection(String, Int)              | draw。登録した対象の選択 ID・版を 1 回指定する                     |
-| selectByKey(String, String, Int)    | key。矢印による移動前に元の ID、次の ID、版を渡す                  |
-| confirm(String, Int)                | key。Enter の参照元と ID・版が一致し、未消費なら true。結果は Bool |
-| clear(Color)                        | draw。画像を指定色で塗る                                           |
-| circle(Point, Float, Color)         | draw。中心、半径、色。画像外は切り取る                             |
-| point(Float, Float)                 | 純粋。Point を返す                                                 |
-| float(Int)                          | 純粋。Float に変換する                                             |
-| sin(Float), cos(Float)              | 純粋。ラジアンを受け取り Float を返す。絶対値 1e9 まで             |
+| 呼出し                              | 場所と結果                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------- |
+| number(String, Float, Float, Float) | setup。名前、初期値、最小、最大。重複不可                                             |
+| image(Int, Int)                     | setup。幅、高さ。最大 8192、積は 262140 まで。1 回だけ                                |
+| fps(Int)                            | フック内。0〜60。0 は変更時のみ（既定）                                               |
+| value(String)                       | data 専用。宣言した値を Float で返す                                                  |
+| text(Int, Int, String, Color)       | draw。セル x、y、文字列、前景色。右端の不完全な文字は描かない                         |
+| target(String, Int, Int, Int, Int)  | draw。空でない ID、セル x、y、幅、高さ。画面内、重複不可                              |
+| selection(String, Int)              | draw。登録した対象の選択 ID・版を 1 回指定する                                        |
+| selectByKey(String, String, Int)    | key。矢印による移動前に元の ID、次の ID、版を渡す                                     |
+| confirm(String, Int)                | key。Enter の参照元と ID・版が一致し、未消費なら true。結果は Bool                    |
+| components(String)                  | setup。1 回だけ。[部品](../../docs/rzui-script.md#既製部品)の JSON リテラルを指定する |
+| isSelected(String)                  | フック内。フォーカスがこの ID にあるかを Bool で返す                                  |
+| activated(String)                   | フック内。部品の直近の確定 ID と一致すれば true。描画完了で消える                     |
+| controlValue(String)                | フック内。スライダーまたは進捗の値を Int で返す                                       |
+| setControl(String, Int)             | フック内。スライダーまたは進捗に 0〜100 を設定する                                    |
+| clear(Color)                        | draw。画像を指定色で塗る                                                              |
+| circle(Point, Float, Color)         | draw。中心、半径、色。画像外は切り取る                                                |
+| point(Float, Float)                 | 純粋。Point を返す                                                                    |
+| float(Int)                          | 純粋。Float に変換する                                                                |
+| sin(Float), cos(Float)              | 純粋。ラジアンを受け取り Float を返す。絶対値 1e9 まで                                |
 
 文として呼べるのは戻り値なしの組み込みだけ。画像モードの text、セルモードの clear / circle は実行時に拒否する。
+
+部品は入力フックより先に入力を処理し、draw の最後に同じキャンバスへ描画する。選択と操作対象は自動登録する。
+`activated` はシーン内で直近の操作に反応するための値。外部に利用者の承認を通知する権限は持たない。
+
+```rzui
+rzui 2;
+on setup() {
+    components("{\"version\":1,\"type\":\"column\",\"children\":[{\"type\":\"slider\",\"id\":\"speed\",\"value\":25},{\"type\":\"progress\",\"id\":\"done\",\"value\":0}]}");
+}
+on draw() {
+    if isSelected("speed") { setControl("done", controlValue("speed")); }
+}
+```
 
 ### 数値配列と画素
 
@@ -144,6 +162,7 @@ macOS でリポジトリのルートから `scripts/build-rzui-vm.sh` を実行�
 ```sh
 export RZUI_VM="$PWD/build/commands/rzui-vm"
 python3 tests/acceptance/test_rzui_vm.py -v
+python3 tests/acceptance/test_rzui_components.py -v
 python3 tests/acceptance/test_rzui_vm_limits.py -v
 python3 tests/acceptance/test_rzui_vm_manager.py -v
 python3 tests/acceptance/rzui-isolation/test_profiles.py -v
@@ -152,15 +171,15 @@ export RINZU_RZUI_TEST_ROOT="$PWD"
 (cd tests/acceptance/rzui-state && rinzu test tests --timeout-ms 600000)
 ```
 
-| 適用範囲     | 上限                                                                                                                              |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| ソース       | 256 KiB、8192 トークン、識別子 128 バイト、文字列 4096 バイト、式とブロック各 32 段、式 4096、命令 8192                           |
-| 状態と呼出し | 状態 128、関数 64、局所変数と引数の合計 128 / 関数、引数 8、呼出し 16 段、評価スタック 128 / 関数、フックごとに 10 万命令         |
-| 画像         | 各辺 8192、面積 262140 画素、clear とクリップ後の円の外接矩形の累計 1048576 画素 / 枚                                             |
-| セル         | 上書き込みで 8192 区間、描画する文字列の累計 1 MiB、重なり処理の走査 1048576 区間 / 枚                                            |
-| 入出力       | 操作対象 256、入力 64 件 / 要求、待機 256 件、本文 1 MiB、子の返信 1114112 バイト                                                 |
-| 監視 | 読込、検査・起動は各 5 秒、最初の表示領域を待つ時間 4 秒、描画要求 2 秒。観測した子の RSS が 256 MiB を超えると停止する |
-| OS の制限 | 子の CPU 時間 120 秒、出力ファイル 1 個につき 128 KiB。診断の読み込みは 64 KiB |
+| 適用範囲     | 上限                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| ソース       | 256 KiB、8192 トークン、識別子 128 バイト、文字列 4096 バイト、式とブロック各 32 段、式 4096、命令 8192                   |
+| 状態と呼出し | 状態 128、関数 64、局所変数と引数の合計 128 / 関数、引数 8、呼出し 16 段、評価スタック 128 / 関数、フックごとに 10 万命令 |
+| 画像         | 各辺 8192、面積 262140 画素、clear とクリップ後の円の外接矩形の累計 1048576 画素 / 枚                                     |
+| セル         | 上書き込みで 8192 区間、描画する文字列の累計 1 MiB、重なり処理の走査 1048576 区間 / 枚                                    |
+| 入出力       | 操作対象 256、入力 64 件 / 要求、待機 256 件、本文 1 MiB、子の返信 1114112 バイト                                         |
+| 監視         | 読込、検査・起動は各 5 秒、最初の表示領域を待つ時間 4 秒、描画要求 2 秒。観測した子の RSS が 256 MiB を超えると停止する   |
+| OS の制限    | 子の CPU 時間 120 秒、出力ファイル 1 個につき 128 KiB。診断の読み込みは 64 KiB                                            |
 
 `rzui capabilities --json` は[管理側と VM の上限](../rzui-runtime/src/limits.rinzu)、[描画の上限](../rzui-drawing/src/limits.rinzu)、[送受信する本文の上限](../rzui-runtime/src/protocol.rinzu)を `limits` に整数で返す。`requestBytes` は許可と入力 64 件を含む 84776 バイト、`replyBytes` は画像と操作対象を含む 1114112 バイト。`frameBytes` は端末に提出する本文だけに適用する。`maxFps` はシーンが指定できる更新頻度で、入力やリサイズによる更新は別途発生する。`script.run` は開発用の明示実行中も `false`。自動実行の公開判定は 4C と承認後に行う。
 

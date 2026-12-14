@@ -1,0 +1,127 @@
+import rinzu_terminal.rzui_runtime as runtime;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu.testing;
+import rinzu.list;
+
+fn table(rows: String) -> String {
+    let header = r#"{"version":1,"type":"table","columns":["名前"],"selection":"single","rows":["#;
+    let end = "]}";
+    return f"{header}{rows}{end}";
+}
+
+fn render(view: runtime.Scene, generation: Int, revision: Int, events: List<runtime.Input>) -> runtime.Reply {
+    return view.render(
+        {
+            permit = {
+                ticket = 1,
+                revision = revision,
+                screen = {
+                    generation = generation,
+                    rows = 3,
+                    columns = 8
+                },
+                maxFrameBytes = 1048576,
+                pixels = false
+            },
+            elapsed = 0,
+            events = events
+        }
+    );
+}
+
+fn revisions() throws(Error) {
+    let a = r#"{"id":"a","cells":["A"]}"#;
+    let b = r#"{"id":"b","cells":["B"]}"#;
+    let c = r#"{"id":"c","cells":["C"]}"#;
+    let data = runtime.Controls.create();
+    data.replace(table(f"{a},{b}"), 1);
+    let view = data.open();
+    try {
+        let first = render(view, 1, 1, []);
+        rinzu.testing.assertTrue(first.selection.id == "a", "first item");
+        let down: runtime.Input = {
+            kind = 6,
+            key = 125,
+            modifiers = 0,
+            text = "",
+            target = "",
+            row = 0,
+            column = 0,
+            source = {
+                generation = 1,
+                frame = 1,
+                selection = first.selection
+            }
+        };
+        let second = render(view, 1, 1, [down]);
+        rinzu.testing.assertTrue(second.selection.id == "b", "move by keyboard");
+        data.replace(table(f"{c},{a},{b}"), 2);
+        let added = render(view, 1, 2, []);
+        rinzu.testing.assertTrue(added.selection.id == "b" && added.selection.revision == 2, "follow inserted row");
+        rinzu.testing.assertTrue(
+            rinzu.list.length(added.frame.targets) == 2
+                && !draw.registered({ id = "c", revision = 2 }, added.frame.targets),
+            "scroll and clip targets"
+        );
+        data.replace(table(f"{b},{c},{a}"), 3);
+        let moved = render(view, 1, 3, []);
+        rinzu.testing.assertTrue(moved.selection.id == "b" && moved.selection.revision == 3, "follow sorted row");
+        let keys = draw.Keyboard.create();
+        keys.reset(1);
+        keys.publish(moved.selection, moved.frame.targets);
+        let stale = draw.Key.create(
+            36,
+            0,
+            "",
+            {
+                generation = 1,
+                frame = 2,
+                selection = added.selection
+            },
+            keys
+        );
+        data.key(stale);
+        rinzu.testing.assertTrue(!data.activated("b"), "same id from previous revision");
+        let enter = draw.Key.create(
+            36,
+            0,
+            "",
+            {
+                generation = 1,
+                frame = 3,
+                selection = moved.selection
+            },
+            keys
+        );
+        data.key(enter);
+        rinzu.testing.assertTrue(data.activated("b"), "current id and version");
+        var refused = false;
+        try {
+            data.replace(table(f"{c},{c}"), 4);
+        }
+        catch errors {
+            refused = true;
+        }
+        let previous = render(view, 1, 3, []);
+        rinzu.testing.assertTrue(
+            refused && previous.selection == moved.selection,
+            "reject duplicate without committing"
+        );
+        data.replace(table(f"{c},{a}"), 4);
+        let deleted = render(view, 2, 4, []);
+        rinzu.testing.assertTrue(deleted.selection.id == "c" && !data.activated("c"), "removed selection");
+        data.replace(table(""), 5);
+        let empty = render(view, 2, 5, []);
+        rinzu.testing.assertTrue(
+            empty.selection == draw.noSelection && rinzu.list.length(empty.frame.targets) == 0,
+            "no stale id"
+        );
+    }
+    finally {
+        view.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("UI table follows ids and commits revisions atomically", revisions);
+}

@@ -74,9 +74,89 @@ class Manager(unittest.TestCase):
             peer.finish()
         self.assertIn("worker vm", (self.cwd / "trace").read_text())
 
+    def test_declarative(self):
+        from test_rzui_components import TABLE, encode, script
+
+        page = dict(TABLE, version=1)
+        path = self.cwd / "表.json"
+        path.write_text(encode(page))
+        for args, data in (((path,), b""), (("-",), path.read_bytes())):
+            result = self.invoke("check", "--ui", *args, input=data)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b"")
+        # No script execution permission in the environment.
+        with command(
+            self,
+            [self.cli, "run", "--ui", path],
+            directory=self.broker,
+            env=self.env,
+            cwd=self.cwd,
+        ) as peer:
+            peer.open(panel=True, flags=0)
+            self.assertEqual(peer.text_frame(), "番号名前>1山2✈️")
+            peer.result()
+            peer.quiet()
+            down, up = (peer.packet(7, peer.id, k, 0, 0, 4, 2) for k in [8, 9])
+            os.write(peer.writer, down + up)
+            self.assertEqual(peer.text_frame(), "番号名前1山>2✈️")
+            peer.result()
+            peer.key(126)
+            self.assertEqual(peer.text_frame(), "番号名前>1山2✈️")
+            peer.result()
+            peer.key(53)
+            peer.finish()
+        self.assertIn(
+            b"script.run unavailable",
+            self.invoke("run", "-", input=script(page).encode()).stderr,
+        )
+
+    def test_declarative_refusal(self):
+        from test_rzui_components import TABLE, encode, script
+
+        page = dict(TABLE, version=1)
+        for bad in [
+            dict(page, version=2),
+            dict(page, path="/ignored"),
+            dict(page, script="rzui 2;"),
+            dict(page, columns=[]),
+            dict(page, columns=["one"]),
+            dict(page, rows=TABLE["rows"] * 2),
+            dict(page, selection="none"),
+            dict(page, version=True),
+            dict(version=1, type="slider", value=101, id="x"),
+            dict(version=1, type="progress", id="x", value=0.5),
+            dict(version=1, type="button", id="山" * 43, label=""),
+            dict(version=1, type="row", children=[page]),
+            dict(version=1, type="graph", values=[-1]),
+            dict(version=1, type="text", text="x", wrap=1),
+            dict(version=1, type="column", children=[], gap=33),
+        ]:
+            for mode, data in [(("--ui", "-"), encode(bad)), (("-",), script(bad))]:
+                with self.subTest(case=bad, mode=mode):
+                    result = self.invoke("check", *mode, input=data.encode())
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(
+                        b"RZUI01" if len(mode) == 2 else b"RZV07", result.stderr
+                    )
+        for data in [
+            b"\xff",
+            b'{"version":1,"version":1,"type":"row","children":[]}',
+            script(page).encode(),
+            encode(page).encode() + b" " * 65536,
+        ]:
+            for verb in ["check", "run"]:
+                result = self.invoke(verb, "--ui", "-", input=data)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"RZUI01", result.stderr)
+        self.assertFalse((self.cwd / "trace").exists())
+
     def test_policy(self):
         advertised = self.invoke("capabilities", "--json")
         self.assertEqual(advertised.returncode, 0, advertised.stderr)
+        self.assertEqual(
+            json.loads(advertised.stdout)["ui"],
+            dict(version=1, maxInputBytes=65536, maxDepth=16, maxNodes=4096),
+        )
         limits = json.loads(advertised.stdout)["limits"]
         self.assertEqual(
             limits,

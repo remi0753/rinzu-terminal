@@ -64,9 +64,12 @@ async fn ready(deadline: Int) throws(Error) {
     throw error(1, "script startup deadline exceeded");
 }
 
-async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> Int {
+async fn scriptEntry(work: String, path: String, check: Bool, ui: Bool) throws(Error) -> Int {
     let started = job.now();
-    if path != "-" && !ends(path, ".rzui") {
+    if ui && path != "-" && !ends(path, ".json") {
+        throw error(1, "expected a .json file or -");
+    }
+    if !ui && path != "-" && !ends(path, ".rzui") {
         throw error(1, "expected a .rzui file or -");
     }
     let cli = rinzu.process.setting("RINZU_RZUI_TOOL", "");
@@ -75,7 +78,7 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
     }
     let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
     let inputDeadline = started + runtime.limits.inputMs * 1000000;
-    let original = await sourceApi.read(path, check, inputDeadline);
+    let original = await sourceApi.read(path, check, ui, inputDeadline);
     job.checkInterrupted();
     let input = job.now();
     if job.remaining(input, inputDeadline) == 0 {
@@ -83,7 +86,7 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
     }
     let log = f"{work}/diagnostics";
     let raw = await rinzu.io.replaceBytes(f"{work}/entry", original);
-    let args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check);
+    let args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check, ui);
     let prepared = job.now();
     let child = job.startJob(args, work, log);
     if child <= 0 {
@@ -116,17 +119,17 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
     return 0;
 }
 
-async fn launch(path: String, check: Bool) throws(Error) -> Int {
+async fn launch(path: String, check: Bool, ui: Bool) throws(Error) -> Int {
     let tool = rinzu.process.setting("RINZU_CELL_UI_TOOL", "");
     if !ends(tool, "/tool.sh") {
         throw error(1, "launch rzui from a Rinzu Terminal pane");
     }
-    if !check && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" {
+    if !ui && !check && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" {
         throw error(1, "script.run unavailable: restricted development samples only");
     }
     let work = job.temporary();
     try {
-        return await scriptEntry(job.canonical(work), path, check);
+        return await scriptEntry(job.canonical(work), path, check, ui);
     }
     finally {
         await job.cleanup(work);

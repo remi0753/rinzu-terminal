@@ -196,6 +196,19 @@ class Parser {
         if sig.context != "pure" && (self.function != "" || (sig.context != "any" && self.context != sig.context)) {
             m.fail(token, "08", f"{name} is not available here");
         }
+        if name == "components" {
+            let literal = self.peek();
+            if literal.kind != "literal" || literal.data.kind != "String" {
+                m.fail(token, "07", "components requires a JSON string literal");
+            }
+            try {
+                let controls = runtime.Controls.create();
+                controls.replace(literal.data.text, 1);
+            }
+            catch errors {
+                m.fail(literal, "07", "invalid UI version 1 document");
+            }
+        }
         var args: List<String> = [];
         if !self.accept(")") {
             while true {

@@ -1,0 +1,217 @@
+import "widgets.rinzu" as ui;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu.list;
+import rinzu.option;
+import rinzu.int;
+
+type Box = {
+    x: Int,
+    y: Int,
+    w: Int,
+    h: Int
+};
+
+let ink = 0xdce5ee;
+
+let accent = 0x70e1bb;
+
+let muted = 0x889ab3;
+
+let bars: List<String> = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+
+fn label(canvas: draw.Canvas, box: Box, text: String, color: Int) throws(Error) {
+    canvas.paragraph(box.x, box.y, box.w, 1, text, color, false);
+}
+
+fn line(canvas: draw.Canvas, box: Box, cells: List<String>, color: Int) throws(Error) {
+    let width = box.w - 2;
+    if width < 1 {
+        return;
+    }
+    let count = rinzu.list.length(cells);
+    var i = 0;
+    for text in cells {
+        let start = width * i / count;
+        let end = width * (i + 1) / count;
+        canvas.paragraph(box.x + 2 + start, box.y, end - start, 1, text, color, false);
+        i = i + 1;
+    }
+}
+
+fn copies(symbol: String, count: Int) throws(Error) -> String {
+    if count > draw.limits.cellPlacements {
+        throw error(1, "excessive meter width");
+    }
+    var chunk = symbol;
+    var result = "";
+    var n = count;
+    while n > 0 {
+        if n % 2 == 1 {
+            result = f"{result}{chunk}";
+        }
+        chunk = f"{chunk}{chunk}";
+        n = n / 2;
+    }
+    return result;
+}
+
+// A single traversal determines both the clipped drawing and the hit areas.
+class Layout {
+    const canvas: draw.Canvas,
+    const tree: ui.Tree,
+    const selected: String,
+    const revision: Int
+
+    private fn target(self: Layout, id: String, box: Box) throws(Error) -> Int {
+        self.canvas.target(id, box.x, box.y, box.w, 1);
+        if id == self.selected {
+            self.canvas.selection(id, self.revision);
+            return accent;
+        }
+        return ink;
+    }
+
+    private fn table(self: Layout, box: Box, columns: List<String>, rows: List<ui.Row>) throws(Error) {
+        line(self.canvas, box, columns, muted);
+        if box.h < 2 {
+            return;
+        }
+        var first = 0;
+        var i = 0;
+        for row in rows {
+            if row.id == self.selected {
+                first = rinzu.int.maximum(0, i + 2 - box.h);
+                break;
+            }
+            i = i + 1;
+        }
+        var j = first;
+        while j < rinzu.list.length(rows) && j - first < box.h - 1 {
+            let item = rinzu.option.require(rinzu.list.get(rows, j), "missing row");
+            let area = { ...box, y = box.y + 1 + j - first };
+            let color = self.target(item.id, area);
+            if self.selected == item.id {
+                label(self.canvas, area, ">", color);
+            }
+            line(self.canvas, area, item.cells, color);
+            j = j + 1;
+        }
+    }
+
+    private fn stack(self: Layout, box: Box, horizontal: Bool, padding: Int, gap: Int, children: List<Int>) throws(
+        Error
+    ) {
+        let count = rinzu.list.length(children);
+        let inner: Box = {
+            x = box.x + padding,
+            y = box.y + padding,
+            w = box.w - padding * 2,
+            h = box.h - padding * 2
+        };
+        var space = inner.h;
+        if horizontal {
+            space = inner.w;
+        }
+        if count == 0 || inner.h < 1 || inner.w < 1 {
+            return;
+        }
+        // Let gaps collapse before hiding the last child.
+        var step = gap;
+        if count > 1 {
+            step = rinzu.int.clamp((space - count) / (count - 1), 0, gap);
+        }
+        let usable = space - step * (count - 1);
+        var i = 0;
+        for child in children {
+            let start = (usable * i + count - 1) / count;
+            let end = (usable * (i + 1) + count - 1) / count;
+            let offset = start + i * step;
+            if horizontal {
+                self.render(
+                    child,
+                    {
+                        ...inner,
+                        x = inner.x + offset,
+                        w = end - start
+                    }
+                );
+            }
+            else {
+                self.render(
+                    child,
+                    {
+                        ...inner,
+                        y = inner.y + offset,
+                        h = end - start
+                    }
+                );
+            }
+            i = i + 1;
+        }
+    }
+
+    fn render(self: Layout, index: Int, box: Box) throws(Error) {
+        if box.w <= 0 || box.h <= 0 {
+            return;
+        }
+        let node = rinzu.option.require(rinzu.list.get(self.tree.nodes, index), "missing UI node");
+        switch node {
+            case ui.Node.Stack(horizontal, padding, gap, children): {
+                self.stack(box, horizontal, padding, gap, children);
+            }
+            case ui.Node.Label(text, wrap): {
+                self.canvas.paragraph(box.x, box.y, box.w, box.h, text, ink, wrap);
+            }
+            case ui.Node.Table(columns, rows): {
+                self.table(box, columns, rows);
+            }
+            case ui.Node.Button(button, title): {
+                let color = self.target(button.id, box);
+                label(self.canvas, box, f"[{title}]", color);
+            }
+            case ui.Node.Meter(item): {
+                if item.kind == "slider" {
+                    let tint = self.target(item.id, box);
+                    item.left = box.x;
+                    item.width = box.w;
+                    let point = (item.width - 1) * item.value / 100;
+                    let before = copies("=", point);
+                    let after = copies("-", item.width - 1 - point);
+                    label(self.canvas, box, f"{before}O{after}", tint);
+                }
+                else {
+                    let fill = box.w * item.value / 100;
+                    let full = copies("█", fill);
+                    let empty = copies("░", box.w - fill);
+                    label(self.canvas, box, f"{full}{empty}", accent);
+                }
+            }
+            case ui.Node.Graph(samples): {
+                var column = 0;
+                for sample in samples {
+                    if column >= box.w {
+                        break;
+                    }
+                    let bar = rinzu.option.require(rinzu.list.get(bars, sample * 7 / 100), "missing graph level");
+                    self.canvas.paragraph(box.x + column, box.y, 1, 1, bar, accent, false);
+                    column = column + 1;
+                }
+            }
+        }
+    }
+}
+
+fn paint(canvas: draw.Canvas, tree: ui.Tree, selected: String, revision: Int) throws(Error) {
+    let view = Layout(canvas: canvas, tree: tree, selected: selected, revision: revision);
+    view.render(
+        rinzu.list.length(tree.nodes) - 1,
+        {
+            x = 0,
+            y = 0,
+            w = canvas.columns,
+            h = canvas.rows
+        }
+    );
+}
+
+export paint;

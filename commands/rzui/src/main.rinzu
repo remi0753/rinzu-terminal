@@ -12,6 +12,12 @@ async fn command(args: List<String>) throws(Error) -> Int {
     if rinzu.list.length(args) >= 2 && argument(args, 0) == "run" && argument(args, 1) == "--trusted" {
         throw error(1, "--trusted removed: use a separate Rinzu development environment or migrate to rzui 2;");
     }
+    if rinzu.list.length(args) == 3 && argument(args, 1) == "--ui" {
+        let op = argument(args, 0);
+        if op == "check" || op == "run" {
+            return await manager.launch(argument(args, 2), op == "check", true);
+        }
+    }
     if rinzu.list.length(args) == 2 {
         let verb = argument(args, 0);
         if verb == "capabilities" && argument(args, 1) == "--json" {
@@ -19,10 +25,10 @@ async fn command(args: List<String>) throws(Error) -> Int {
             return 0;
         }
         if verb == "check" || verb == "run" {
-            return await manager.launch(argument(args, 1), verb == "check");
+            return await manager.launch(argument(args, 1), verb == "check", false);
         }
     }
-    throw error(1, "Usage: rzui {check|run} {file.rzui|-} or rzui capabilities --json");
+    throw error(1, "Usage: rzui {check|run} {file.rzui|-|--ui file.json|--ui -} or rzui capabilities --json");
 }
 
 async fn main() nothrow {

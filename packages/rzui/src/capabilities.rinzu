@@ -59,7 +59,15 @@ fn capabilities() throws(Error) -> String {
                     {
                         "run": json.boolean(false), "version": json.intValue(2)
                     }
-                ), "limits": limits
+                ), "limits": limits, "ui": json.object(
+                    {
+                        "version": json.intValue(1), "maxInputBytes": json.intValue(
+                            runtime.bounds.maxInputBytes
+                        ), "maxDepth": json.intValue(runtime.bounds.maxDepth), "maxNodes": json.intValue(
+                            runtime.bounds.maxNodes
+                        )
+                    }
+                )
             }
         )
     );

@@ -390,6 +390,36 @@ let builtins: List<Signature> = [
         context = "draw"
     },
     {
+        name = "components",
+        args = ["String"],
+        result = "Unit",
+        context = "setup"
+    },
+    {
+        name = "isSelected",
+        args = ["String"],
+        result = "Bool",
+        context = "any"
+    },
+    {
+        name = "activated",
+        args = ["String"],
+        result = "Bool",
+        context = "any"
+    },
+    {
+        name = "controlValue",
+        args = ["String"],
+        result = "Int",
+        context = "any"
+    },
+    {
+        name = "setControl",
+        args = ["String", "Int"],
+        result = "Unit",
+        context = "any"
+    },
+    {
         name = "selection",
         args = ["String", "Int"],
         result = "Unit",

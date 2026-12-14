@@ -1,3 +1,4 @@
+import rinzu.string;
 import rinzu_terminal.rzui_clock as clock;
 import rinzu_terminal.rzui_runtime as runtime;
 import rinzu_terminal.rzui_vm as vm;
@@ -36,30 +37,55 @@ async fn source(path: String) throws(Error) -> ByteArray {
     return rinzu.bytes.concatAll(parts);
 }
 
+async fn play(model: runtime.Scene) throws(Error) {
+    try {
+        await runtime.play(model, clock.timestamp);
+    }
+    finally {
+        model.close();
+    }
+}
+
+fn controls(input: ByteArray) throws(Error) -> runtime.Controls {
+    let view = runtime.Controls.create();
+    try {
+        view.replace(rinzu.string.decodeUtf8(input), 1);
+    }
+    catch [problem: Error, ...rest] {
+        throw error(1, f"1:1: RZUI01: {problem.message}");
+    }
+    return view;
+}
+
 async fn main() nothrow {
     var path = "-";
     try {
         let args = rinzu.process.arguments();
         let mode = rinzu.option.require(rinzu.list.get(args, 0), "missing mode");
         path = rinzu.option.require(rinzu.list.get(args, 1), "missing script");
-        if rinzu.list.length(args) != 2 || (mode != "check" && mode != "inspect" && mode != "run") {
+        let ui = mode == "inspect-ui" || mode == "run-ui";
+        if rinzu.list.length(args) != 2 || (!ui && mode != "check" && mode != "inspect" && mode != "run") {
             throw error(1, "invalid worker arguments");
         }
         let input = await source(path);
-        let program = vm.compile(input);
+        if ui {
+            let view = controls(input);
+            if mode == "run-ui" {
+                await play(view.open());
+                return;
+            }
+        }
+        else {
+            let program = vm.compile(input);
+            if mode == "run" {
+                await play(vm.open(vm.Machine.create(program)));
+                return;
+            }
+        }
         // Managed checks share the monitored channel. No hooks or panel.
-        if mode == "inspect" {
+        if mode != "check" {
             let output = await rinzu.io.standardOutput();
             let sent = await rinzu.io.writeAll(output, runtime.words([4, 0]));
-        }
-        if mode == "run" {
-            let model = vm.open(vm.Machine.create(program));
-            try {
-                await runtime.play(model, clock.timestamp);
-            }
-            finally {
-                model.close();
-            }
         }
     }
     catch [problem: Error, ...rest] {

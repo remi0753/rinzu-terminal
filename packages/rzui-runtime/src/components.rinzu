@@ -1,0 +1,162 @@
+import "widgets.rinzu" as ui;
+import "layout.rinzu" as layout;
+import "scene.rinzu" as scene;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu.int;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+
+class Controls {
+    private tree: ui.Tree,
+    private focus: String,
+    private pressed: String,
+    private action: String,
+    private version: Int
+
+    fn create() -> Controls {
+        return Controls(tree: ui.empty(), focus: "", pressed: "", action: "", version: 0);
+    }
+
+    // A failed replacement must leave the old selection and layout intact.
+    fn replace(self: Controls, text: String, revision: Int) throws(Error) {
+        if revision != self.version + 1 || revision > 2147483647 {
+            throw error(1, "invalid UI revision");
+        }
+        let next = ui.parse(text);
+        var focus = "";
+        for item in next.order {
+            if focus == "" || item.id == self.focus {
+                focus = item.id;
+            }
+        }
+        self.tree = next;
+        self.focus = focus;
+        self.version = revision;
+        self.pressed = "";
+        self.action = "";
+    }
+
+    private fn meter(self: Controls, id: String) throws(Error) -> ui.Item {
+        let item = rinzu.option.require(rinzu.map.get(self.tree.items, id), "unknown control id");
+        if item.kind != "slider" && item.kind != "progress" {
+            throw error(1, "expected slider or progress");
+        }
+        return item;
+    }
+
+    fn value(self: Controls, id: String) throws(Error) -> Int {
+        let item = self.meter(id);
+        return item.value;
+    }
+
+    fn set(self: Controls, id: String, number: Int) throws(Error) {
+        let item = self.meter(id);
+        item.value = ui.percent(number);
+    }
+
+    fn selected(self: Controls, id: String) -> Bool {
+        return id != "" && self.focus == id;
+    }
+
+    fn activated(self: Controls, id: String) -> Bool {
+        return id != "" && self.action == id;
+    }
+
+    fn pointer(self: Controls, event: draw.Pointer) throws(Error) {
+        if event.kind == draw.cancel || event.kind == draw.down {
+            self.pressed = "";
+        }
+        if !event.inside || event.target == "" {
+            return;
+        }
+        switch rinzu.map.get(self.tree.items, event.target) {
+            case Option.Some(item): {
+                if item.kind == "progress" {
+                    return;
+                }
+                if event.kind == draw.down {
+                    self.pressed = item.id;
+                    self.focus = item.id;
+                }
+                if self.pressed != item.id {
+                    return;
+                }
+                if item.kind == "slider" && item.width > 1 {
+                    let span = item.width - 1;
+                    let offset = rinzu.int.clamp(event.column - item.left, 0, span);
+                    item.value = (100 * offset + span / 2) / span;
+                }
+                if event.kind == draw.up {
+                    self.pressed = "";
+                    self.action = item.id;
+                }
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn key(self: Controls, event: draw.Key) throws(Error) {
+        if self.focus == "" || self.pressed != "" {
+            return;
+        }
+        let item = rinzu.option.require(rinzu.map.get(self.tree.items, self.focus), "unknown focus");
+        if event.key == 36 || event.key == 76 {
+            if event.confirm(item.id, self.version) {
+                self.action = item.id;
+            }
+            return;
+        }
+        if event.key < 123 || event.key > 126 {
+            return;
+        }
+        var delta = 1;
+        if event.key == 123 || event.key == 126 {
+            delta = -1;
+        }
+        if event.key <= 124 && item.kind == "slider" {
+            item.value = rinzu.int.clamp(item.value + delta, 0, 100);
+            return;
+        }
+        switch rinzu.list.get(self.tree.order, item.index + delta) {
+            case Option.Some(next): {
+                event.selectByKey(item.id, next.id, self.version);
+                self.focus = next.id;
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn paint(self: Controls, canvas: draw.Canvas) throws(Error) {
+        if self.version == 0 {
+            return;
+        }
+        layout.paint(canvas, self.tree, self.focus, self.version);
+        self.action = "";
+    }
+
+    fn open(self: Controls) throws(Error) -> scene.Scene {
+        return scene.Scene.create(
+            fn (ctx: draw.Context) -> scene.Hooks {
+                return scene.hooks(
+                    fn (data: draw.Data) {},
+                    fn (view: draw.Viewport) {},
+                    fn (pointer: draw.Pointer) {
+                        self.pointer(pointer);
+                    },
+                    fn (key: draw.Key) {
+                        self.key(key);
+                    },
+                    fn (dt: Float) {},
+                    fn (canvas: draw.Canvas) {
+                        canvas.limitWork();
+                        self.paint(canvas);
+                    },
+                    fn () {}
+                );
+            }
+        );
+    }
+}
+
+export Controls;
