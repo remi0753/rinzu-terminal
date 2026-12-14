@@ -215,6 +215,8 @@ scripts/build-rzui-display.sh
 export RINZU_RZUI_DISPLAY_RUNNER="$PWD/build/rzui-display"
 python3 tests/acceptance/compare_rzui.py --a "$a" --b "$b" --trials 5 --conditions initial --logs build/separate
 python3 tests/acceptance/compare_rzui.py --a "$a" --b "$b" --trials 5 --conditions initial --logs build/inside --embedded
+python3 tests/acceptance/profile_rzui_resources.py --a "$a" --b "$b" --measure input --embedded
+python3 tests/acceptance/profile_rzui_resources.py --a "$a" --b "$b" --measure reopen playback --embedded
 for mode in separate inside; do
   python3 tests/acceptance/analyze_rzui_startup.py --compare --trials 5 --conditions initial \
     --csv "build/$mode.csv" "build/$mode/"*.log
@@ -222,6 +224,8 @@ done
 ```
 
 1 組目はアプリ外の単体の AOT 計測器から新しいアプリ内の CLI を起動する。2 組目は --embedded により新しいアプリ自身を起動する。外部計測器に別の .app の実行ファイルを指定すると、そのアプリの資材が優先されるので使用しない。両方とも同じアプリの複製を試行ごとに用意し、最初の CLI は対象例の run とする。process は親からのプロセス生成直前、session はワークスペース開始。process → shown にはシェルの準備や試験用ランチャーも含まれる。主指標は両方とも exec → shown。異なる計測器の結果は混ぜず、計測器変更前のログは従来分だけで集計する。
+
+入力と CPU・RSS の試験も `--embedded` で各版の表示試験用アプリを起動できる。署名と試験用の印を確認し、環境変数で指定した外部計測器は使用しない。配布容量を調べる inventory には元の配布アプリを指定する。
 
 再試行の観測は --embedded で環境変数 `RINZU_TERMINAL_CELL_DETAIL=1` を設定し、別ディレクトリに出力する。集計も別に行う。CSV の detail は詳細記録の有無、frame1Surfaces は提出 ID 1 の surface-done の件数、frame1FirstRetryMs は最初の再試行要求とその直前の surface-done の時刻差。OS の GPU 完了通知と同時刻とは限らない。初表示 ID が 2 以上でもこれらの列は ID 1 に関する記録。表示時刻は実際に表示された ID のものを使う。
 

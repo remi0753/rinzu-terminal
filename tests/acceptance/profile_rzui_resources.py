@@ -337,11 +337,14 @@ def input_result(path):
     return report
 
 
-def trace(app, engine, run):
+def trace(app, engine, run, *, embedded=False):
     from analyze_rzui_startup import comparison_session
-    from compare_rzui import inventory as app_info
+    from compare_rzui import display_runner, inventory as app_info
     from rzui_trials import identity as inode
 
+    runner, host = display_runner(app, embedded=embedded)
+    if not runner:
+        raise ValueError("set RINZU_RZUI_DISPLAY_RUNNER or use --embedded")
     playback = run in ("input", "playback")
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work).resolve()
@@ -374,7 +377,7 @@ def trace(app, engine, run):
             env.update(RINZU_TERMINAL_CELL_REPEAT="1", RINZU_RZUI_TEST_USAGE="")
             with log.open("w") as output:
                 subprocess.run(
-                    [env["RINZU_RZUI_DISPLAY_RUNNER"]],
+                    [runner],
                     cwd=ROOT,
                     stdout=output,
                     stderr=subprocess.STDOUT,
@@ -390,10 +393,11 @@ def trace(app, engine, run):
             if len({row["window"][0] for row in trials}) != 3:
                 raise ValueError("duplicate trial")
             return {"trials": trials}
+        launch = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
         with (
             log.open("w") as output,
             subprocess.Popen(
-                [env["RINZU_RZUI_DISPLAY_RUNNER"]],
+                [runner],
                 cwd=ROOT,
                 stdout=output,
                 stderr=subprocess.STDOUT,
@@ -430,11 +434,11 @@ def trace(app, engine, run):
             if len(result["panel"]) != 10:
                 raise ValueError("missing input")
         else:
-            expected = dict(plan, **app_info(app), home=inode(home))
+            expected = dict(plan, **app_info(app), home=inode(home), host=host)
             comparison_session(
                 "RZUI-PLAN "
                 + json.dumps(expected, separators=(",", ":"))
-                + "\n"
+                + f"\nRZUI-PROCESS {launch}\n"
                 + log.read_text()
             )
         report = monitor.report(1 if playback else 3, cost)
@@ -461,16 +465,32 @@ def main():
     parser.add_argument("--a", type=Path, required=True)
     parser.add_argument("--b", type=Path, required=True)
     parser.add_argument(
+        "--embedded", action="store_true", help="run each app's signed display fixture"
+    )
+    parser.add_argument(
         "--measure",
         choices=("inventory", "reopen", "playback", "input"),
         nargs="+",
         default=["inventory", "reopen", "playback"],
     )
     args = parser.parse_args()
+    if args.embedded:
+        if args.a.samefile(args.b):
+            raise ValueError("the two builds must be distinct")
+        for source in (args.a, args.b):
+            subprocess.run(
+                ["rinzu", "bundle-verify", source.resolve(strict=True)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
     for run in args.measure:
         for engine, source in (("jit", args.a), ("vm", args.b)):
             app = source.resolve(strict=True)
-            result = inventory(app) if run == "inventory" else trace(app, engine, run)
+            result = (
+                inventory(app)
+                if run == "inventory"
+                else trace(app, engine, run, embedded=args.embedded)
+            )
             print(json.dumps(dict(engine=engine, run=run, **result)), flush=True)
 
 

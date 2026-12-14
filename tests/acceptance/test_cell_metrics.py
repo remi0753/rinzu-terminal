@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from collections import defaultdict
+from unittest.mock import patch
 
 from analyze_cell_fps import measure, trials
 from analyze_rzui import queue_depth, series
@@ -305,6 +306,28 @@ class TargetCLI(unittest.TestCase):
 
 
 class StartupTrace(unittest.TestCase):
+    def test_embedded_runner_is_bound_to_the_selected_fixture(self):
+        from compare_rzui import display_runner
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict("os.environ", RINZU_RZUI_DISPLAY_RUNNER="/external"),
+        ):
+            app = Path(tmp) / "test.app"
+            marker = app / "Contents/Resources/app/assets/rzui-display-test.txt"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("unknown\n")
+            with self.assertRaises(ValueError):
+                display_runner(app, embedded=True)
+            marker.write_text("displayFps 1\n")
+            self.assertEqual(
+                display_runner(app, embedded=True),
+                (str(app / "Contents/MacOS/rinzu_terminal"), "embedded"),
+            )
+            self.assertEqual(
+                display_runner(app, embedded=False), ("/external", "external")
+            )
+
     def test_two_engine_comparison(self):
         from rzui_trials import sample_bytes, sha
         from analyze_rzui_startup import compare, report_csv

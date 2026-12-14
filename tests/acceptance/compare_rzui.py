@@ -25,16 +25,18 @@ def inventory(app):
     )
 
 
-def run_session(app, home, plan, path, *, embedded=False):
+def display_runner(app, *, embedded):
     harness = os.environ.get("RINZU_RZUI_DISPLAY_RUNNER")
     if embedded:
         marker = app / "Contents/Resources/app/assets/rzui-display-test.txt"
         if marker.read_text() != "displayFps 1\n":
             raise ValueError("expected a signed display test bundle")
-        harness = str(app / "Contents/MacOS/rinzu_terminal")
-        host = "embedded"
-    else:
-        host = "external" if harness else "test"
+        return str(app / "Contents/MacOS/rinzu_terminal"), "embedded"
+    return harness, "external" if harness else "test"
+
+
+def run_session(app, home, plan, path, *, embedded=False):
+    harness, host = display_runner(app, embedded=embedded)
     expected = dict(plan, **inventory(app), home=identity(home), host=host)
     env = dict(
         os.environ,
