@@ -241,7 +241,60 @@ fn verifyImages() {
     }
 }
 
+fn layers() throws(Error) {
+    let view: protocol.Viewport = {
+        generation = 5,
+        columns = 3,
+        rows = 2
+    };
+    let rgba = protocol.words([5, 8, 1, 1, 0xff00ff00]);
+    let runs = rinzu.bytes.from(
+        b"\x05\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00A Z"
+    );
+    let valid = rinzu.bytes.concat(rgba, runs);
+    let offer: protocol.Offer = {
+        generation = 5,
+        frameId = 8,
+        size = rinzu.bytes.length(valid)
+    };
+    let decoded = rinzu.option.require(protocol.verifyLayers(valid, view, offer), "layers");
+    rinzu.testing.assertTrue(
+        decoded.image == protocol.Image.Rgba(width: 1, height: 1, data: rinzu.bytes.from(b"\x00\xff\x00\xff"))
+            && rinzu.list.length(decoded.rows) == 2,
+        "both planes"
+    );
+    for invalid in [
+        rgba,
+        runs,
+        rinzu.bytes.concat(protocol.words([5, 8, 4294967295, 4294967295, 0]), runs),
+        rinzu.bytes.concat(protocol.words([5, 9, 1, 1, 0]), runs),
+        rinzu.bytes.concat(
+            rgba,
+            rinzu.bytes.from(b"\x05\x00\x00\x00\x09\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+        ),
+        rinzu.bytes.concat(
+            rgba,
+            rinzu.bytes.from(b"\x05\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x00\x00\x00")
+        ),
+        rinzu.bytes.concat(valid, rinzu.bytes.from(b"X"))
+    ] {
+        let result = protocol.verifyLayers(
+            invalid,
+            view,
+            {
+                ...offer,
+                size = rinzu.bytes.length(invalid)
+            }
+        );
+        rinzu.testing.assertTrue(
+            result == Option<protocol.Decoded>.None(),
+            "never accept a partial or mismatched layer"
+        );
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("reject mismatched or partial layers", layers);
     rinzu.testing.runCase("defer panel replay until display settles", presentationRetry);
     rinzu.testing.runCase("bound first presentation recovery", firstPresentation);
     rinzu.testing.runCase("pace grants without catch-up bursts", pacing);

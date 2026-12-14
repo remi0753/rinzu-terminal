@@ -59,6 +59,7 @@ literal = integer | decimal | "true" | "false" | string | color
 | 呼出し                              | 場所と結果                                                                            |
 | ----------------------------------- | ------------------------------------------------------------------------------------- |
 | number(String, Float, Float, Float) | setup。名前、初期値、最小、最大。重複不可                                             |
+| layers(Int, Int)                    | setup。画像とセルを一緒に描く。image と合わせて 1 回だけ                              |
 | image(Int, Int)                     | setup。幅、高さ。最大 8192、積は 262140 まで。1 回だけ                                |
 | fps(Int)                            | フック内。0〜60。0 は変更時のみ（既定）                                               |
 | value(String)                       | data 専用。宣言した値を Float で返す                                                  |
@@ -78,7 +79,10 @@ literal = integer | decimal | "true" | "false" | string | color
 | float(Int)                          | 純粋。Float に変換する                                                                |
 | sin(Float), cos(Float)              | 純粋。ラジアンを受け取り Float を返す。絶対値 1e9 まで                                |
 
-文として呼べるのは戻り値なしの組み込みだけ。画像モードの text、セルモードの clear / circle は実行時に拒否する。
+文として呼べるのは戻り値なしの組み込みだけ。image での text と部品、セルモードでの clear / circle は描画時に拒否する。
+[混在表示](../../examples/rzui-vm/layers.rzui)の `layers` は画像の上にセル背景・文字・部品を重ねる。
+対応パネルに限り、ポインターを拡大後の物理位置から論理画素に変換する。部品 ID はセル座標から照合する。
+`scrollUp`（12）、`scrollDown`（13）は混在表示での上下スクロール。座標がないため `inside` は偽。表示中でフォーカスのあるスライダーを調整できる。押下・確定は発生しない。
 
 部品は入力フックより先に入力を処理し、draw の最後に同じキャンバスへ描画する。選択と操作対象は自動登録する。
 `activated` はシーン内で直近の操作に反応するための値。外部に利用者の承認を通知する権限は持たない。

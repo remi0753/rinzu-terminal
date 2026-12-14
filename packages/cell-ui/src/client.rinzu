@@ -85,6 +85,17 @@ native {
         frame: Buffer
     ) -> CInt symbol "rzui_submit_pixels";
 
+    fn submitLayers(
+        session: Session,
+        generation: CUInt32,
+        width: CUInt32,
+        height: CUInt32,
+        data: ByteArray,
+        bytes: CSize,
+        builder: Builder,
+        frame: Buffer
+    ) -> CInt symbol "rzui_frame_submit_layers";
+
     fn closeSession(session: Session) -> Unit symbol "rzui_close";
 }
 
@@ -231,6 +242,13 @@ class Client {
         if !self.ready() {
             return Option<Int>.None();
         }
+        self.build(runs, textBytes);
+        let rect = ShellRectangle(column: 0, row: 0, columns: 0, rows: 0);
+        let status = submit(self.session, CUInt32(self.screen.generation), rect, self.builder, self.buffer);
+        return self.offered(status);
+    }
+
+    private fn build(self: Client, runs: List<Run>, textBytes: Int) throws(Error) {
         let builder = self.builder;
         check(begin(builder, CSize(rinzu.list.length(runs)), CSize(textBytes)));
         for run in runs {
@@ -248,9 +266,34 @@ class Client {
                 )
             );
         }
-        let rect = ShellRectangle(column: 0, row: 0, columns: 0, rows: 0);
-        let status = submit(self.session, CUInt32(self.screen.generation), rect, builder, self.buffer);
-        return self.offered(status);
+    }
+
+    fn supportsLayers(self: Client) -> Bool {
+        return rinzu.number.bitAnd(self.flags, 5) == 5;
+    }
+
+    fn presentLayersId(self: Client, width: Int, height: Int, rgba: ByteArray, runs: List<Run>, textBytes: Int) throws(
+        Error
+    ) -> Option<Int> {
+        if !self.ready() {
+            return Option<Int>.None();
+        }
+        if !self.supportsLayers() {
+            throw error(1, "panel lacks layers support: use a cell-only or image-only scene");
+        }
+        self.build(runs, textBytes);
+        return self.offered(
+            submitLayers(
+                self.session,
+                CUInt32(self.screen.generation),
+                CUInt32(width),
+                CUInt32(height),
+                rgba,
+                rinzu.bytes.byteLength(rgba),
+                self.builder,
+                self.buffer
+            )
+        );
     }
 
     fn supportsPixels(self: Client) -> Bool {

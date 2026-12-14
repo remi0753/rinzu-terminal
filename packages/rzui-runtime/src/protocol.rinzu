@@ -7,8 +7,8 @@ import rinzu.string;
 import rinzu_terminal.rzui_drawing as draw;
 import "scene.rinzu" as scene;
 
-// Length-prefixed, little-endian messages on two private pipes. RGBA is
-// always the last field and never crosses a text encoding boundary.
+// Length-prefixed, little-endian messages on two private pipes. RGBA and
+// cell runs stay in the same packet and carry a single permit identity.
 let maxBytes = 1114112;
 
 // 40-byte header + 64 events, each with 11 words, 1024 UTF-8
@@ -160,30 +160,38 @@ fn reply(value: scene.Reply, completed: Int) -> ByteArray {
         parts = rinzu.list.append(parts, words([item.x, item.y, item.width, item.height, rinzu.bytes.length(id)]));
         parts = rinzu.list.append(parts, id);
     }
+    var mode = 0;
     switch frame.content {
         case draw.Content.Image(w, h, data): {
-            parts = rinzu.list.append(parts, words([1, w, h, rinzu.bytes.length(data)]));
+            mode = 1;
+            if frame.layered {
+                mode = 2;
+            }
+            parts = rinzu.list.append(parts, words([mode, w, h, rinzu.bytes.length(data)]));
             parts = rinzu.list.append(parts, data);
         }
         case draw.Content.Cells: {
-            parts = rinzu.list.append(parts, words([0, rinzu.list.length(frame.runs)]));
-            for run in frame.runs {
-                parts = rinzu.list.append(
-                    parts,
-                    words(
-                        [
-                            run.row,
-                            run.column,
-                            run.columns,
-                            run.foreground,
-                            run.background,
-                            run.attributes,
-                            rinzu.bytes.length(run.text)
-                        ]
-                    )
-                );
-                parts = rinzu.list.append(parts, run.text);
-            }
+            parts = rinzu.list.append(parts, words([0]));
+        }
+    }
+    if mode != 1 {
+        parts = rinzu.list.append(parts, words([rinzu.list.length(frame.runs)]));
+        for run in frame.runs {
+            parts = rinzu.list.append(
+                parts,
+                words(
+                    [
+                        run.row,
+                        run.column,
+                        run.columns,
+                        run.foreground,
+                        run.background,
+                        run.attributes,
+                        rinzu.bytes.length(run.text)
+                    ]
+                )
+            );
+            parts = rinzu.list.append(parts, run.text);
         }
     }
     return packet(parts, maxBytes);

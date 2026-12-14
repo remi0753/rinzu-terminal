@@ -43,12 +43,19 @@ enum rzui_input_kind {
   RZUI_POINTER_UP = 9,
   RZUI_POINTER_MOVE = 10,
   /* The original down frame is supplied. No release coordinates are valid. */
-  RZUI_POINTER_CANCEL = 11
+  RZUI_POINTER_CANCEL = 11,
+  /* Only after opting in with a layered frame. */
+  RZUI_SCROLL_UP = 12,
+  RZUI_SCROLL_DOWN = 13
 };
 
 enum rzui_panel_edge { RZUI_RIGHT = 1, RZUI_BOTTOM = 2 };
 
-enum rzui_panel_flag { RZUI_PANEL_PIXELS = 1, RZUI_PANEL_HIDDEN = 2 };
+enum rzui_panel_flag {
+  RZUI_PANEL_PIXELS = 1,
+  RZUI_PANEL_HIDDEN = 2,
+  RZUI_PANEL_LAYERS = 4
+};
 
 enum rzui_style {
   RZUI_BOLD = 1,
@@ -155,6 +162,19 @@ RZUI_API int32_t rzui_frame_submit(rzui_session *session, uint32_t generation,
                                    uint32_t *frame_id);
 
 RZUI_API void rzui_close(rzui_session *session);
+
+/* Submit an RGBA image and a foreground cell frame as a single panel frame.
+   Requires RZUI_PANEL_PIXELS | RZUI_PANEL_LAYERS. The shell is always empty.
+   Opts in to scroll events and normalized pointer positions on that panel.
+   Pointer key_code holds x in the low 16 bits and y in the high 16 bits,
+   relative to the displayed image. column and row still identify the cell.
+   Wheel events have no coordinates. Use the displayed selection only. */
+RZUI_API int32_t rzui_frame_submit_layers(rzui_session *session,
+                                          uint32_t generation, uint32_t width,
+                                          uint32_t height, const uint8_t *rgba,
+                                          size_t bytes,
+                                          const rzui_frame_builder *builder,
+                                          uint32_t *frame_id);
 
 #ifdef __cplusplus
 }

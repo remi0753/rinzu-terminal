@@ -150,6 +150,107 @@ class Manager(unittest.TestCase):
                 self.assertIn(b"RZUI01", result.stderr)
         self.assertFalse((self.cwd / "trace").exists())
 
+    def test_mixed_panel(self):
+        source = self.cwd / "mixed.rzui"
+        example = (EXAMPLES / "layers.rzui").read_text()
+        source.write_text(example.replace("fps(30)", "fps(0)"))
+        with self.launch(source) as peer:
+            peer.open(panel=True, flags=1)
+            _, err = peer.finish(1)
+            self.assertIn(b"panel lacks layers support", err)
+            self.assertEqual(os.read(peer.reader, 1), b"")
+        with self.launch(source) as peer:
+            peer.open(panel=True, flags=5)
+            image, cells = peer.layers()
+            self.assertEqual(cells[0, 2][-1], "軌")
+            self.assertEqual(cells[1, 0][-1], ">")
+            self.assertEqual(cells[0, 42][-1], "O")
+            peer.result()
+            first = peer.id
+
+            def mouse(kind, x, y, frame=None):
+                return peer.packet(7, frame or peer.id, kind, 0, 0, x, y)
+
+            def click(x, y):
+                os.write(peer.writer, mouse(8, x, y) + mouse(9, x, y))
+                result = peer.layers()
+                peer.result()
+                return result
+
+            # A wheel event has no coordinates. Its target is the displayed
+            # selection, which is still the table on this particular frame.
+            os.write(peer.writer, mouse(12, 55, 0))
+            ignored, labels = peer.layers()
+            self.assertEqual(ignored, image)
+            self.assertEqual(labels[0, 42][-1], "O")
+            peer.result()
+            far, labels = click(4, 2)
+            self.assertEqual(labels[2, 0][-1], ">")
+            self.assertNotEqual(far, image)
+            self.assertEqual(
+                far.count(b"\xff\xff\xff\xff"), image.count(b"\xff\xff\xff\xff")
+            )
+            still, labels = click(55, 0)
+            self.assertEqual(still, far)
+            self.assertEqual(labels[0, 55][-1], "O")
+            os.write(peer.writer, mouse(13, 0, 0, first))
+            _, labels = peer.layers()
+            self.assertEqual(labels[0, 55][-1], "O")
+            peer.result()
+            os.write(peer.writer, mouse(13, 0, 0))
+            _, labels = peer.layers()
+            self.assertEqual(labels[0, 54][-1], "O")
+            peer.result()
+            os.write(peer.writer, mouse(12, 0, 0))
+            _, labels = peer.layers()
+            self.assertEqual(labels[0, 55][-1], "O")
+            peer.result()
+            peer.resize(38, 18, flags=5)
+            resized, labels = peer.layers()
+            self.assertEqual(resized, far)
+            self.assertEqual(labels[0, 37][-1], "O")
+            peer.result()
+            os.write(peer.writer, mouse(8, 3, 1, first) + mouse(9, 3, 1, first))
+            stale, labels = peer.layers()
+            self.assertEqual(stale, far)
+            self.assertNotIn((1, 0), labels)
+            peer.result()
+            peer.key(53)
+            peer.finish()
+        with self.launch(EXAMPLES / "layers.rzui") as peer:
+            peer.open(panel=True, flags=5)
+            a, _ = peer.layers()
+            peer.result()
+            b, _ = peer.layers()
+            self.assertNotEqual(a, b)
+            peer.result()
+            peer.key(53)
+            peer.finish()
+
+    def test_mixed_precision(self):
+        source = self.cwd / "precision.rzui"
+        source.write_text("""rzui 2;
+        state px=0;
+        state py=0;
+        on setup(){layers(180,180);}
+        on pointer(k,x,y,inside,id){ if inside {px=integer(x);py=integer(y);} }
+        on draw(){clear(#000000);pixel(px,py,#ff00ff);}""")
+        with self.launch(source) as peer:
+            peer.open(panel=True, flags=5)
+            peer.layers()
+            peer.result()
+            for u, v in [(65535, 65535), (0, 0), (3400, 1710), (3520, 2000)]:
+                peer.send(
+                    7, peer.id, 10, u + 65536 * v, 0, u * 56 // 65536, v * 24 // 65536
+                )
+                body, labels = peer.layers()
+                self.assertFalse(labels)
+                index = (v * 180 // 65536 * 180 + u * 180 // 65536) * 4
+                self.assertEqual(body[index : index + 4], b"\xff\x00\xff\xff")
+                peer.result()
+            peer.key(53)
+            peer.finish()
+
     def test_policy(self):
         advertised = self.invoke("capabilities", "--json")
         self.assertEqual(advertised.returncode, 0, advertised.stderr)

@@ -34,6 +34,10 @@ class Host {
         else if name == "fps" {
             self.ctx.fps(a.n);
         }
+        else if name == "layers" {
+            let rows = bc.at(args, 1);
+            self.ctx.layers(a.n, rows.n);
+        }
         else if name == "image" {
             let height = bc.at(args, 1);
             self.ctx.image(a.n, height.n);

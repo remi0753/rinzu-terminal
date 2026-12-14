@@ -122,13 +122,21 @@ class Scene {
             self.keyboard.cancel();
         }
         let inside = event.kind != draw.cancel
+            && event.kind != draw.scrollUp
+            && event.kind != draw.scrollDown
             && rinzu.int.between(event.column, 0, screen.columns - 1)
             && rinzu.int.between(event.row, 0, screen.rows - 1);
         var x = event.column;
         var y = event.row;
         if inside && self.ctx.width() > 0 {
-            x = (event.column * 2 + 1) * self.ctx.width() / (2 * screen.columns);
-            y = (event.row * 2 + 1) * self.ctx.height() / (2 * screen.rows);
+            if self.ctx.layered() {
+                x = (event.key % 65536) * self.ctx.width() / 65536;
+                y = (event.key / 65536) * self.ctx.height() / 65536;
+            }
+            else {
+                x = (event.column * 2 + 1) * self.ctx.width() / (2 * screen.columns);
+                y = (event.row * 2 + 1) * self.ctx.height() / (2 * screen.rows);
+            }
         }
         if event.kind == draw.cancel || event.kind == draw.up {
             if !self.pressed {

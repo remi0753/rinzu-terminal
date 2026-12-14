@@ -341,6 +341,69 @@ class Client(unittest.TestCase):
             self.assertEqual(self.event[7], kind)
         self.assertEqual(self.send(11, 2, 1, 1, 1048576, 2), 0)
 
+    def test_layers_require_capability_and_one_combined_budget(self):
+        self.connect()
+        lib = self.lib
+        lib.rzui_frame_create.restype = c.c_void_p
+        builder = c.c_void_p(lib.rzui_frame_create())
+        self.assertTrue(builder)
+        self.addCleanup(lib.rzui_frame_destroy, builder)
+        rgba = (c.c_ubyte * 4)(1, 2, 3, 4)
+
+        def submit():
+            return lib.rzui_frame_submit_layers(
+                self.handle,
+                self.event[3],
+                1,
+                1,
+                rgba,
+                c.c_size_t(4),
+                builder,
+                c.byref(self.frame),
+            )
+
+        self.assertEqual(lib.rzui_frame_begin(builder, c.c_size_t(1), c.c_size_t(1)), 0)
+        self.assertEqual(
+            lib.rzui_frame_add(builder, 0, 0, 1, 0xFFFFFF, 0, 0, b"A", c.c_size_t(1)), 0
+        )
+        for i, (flags, limit) in enumerate(
+            [(0, 1048576), (1, 1048576), (4, 1048576), (5, 55)], 1
+        ):
+            self.assertEqual(self.send(11, i, 24, 16, limit, flags), 0)
+            self.assertEqual(submit(), -1)
+        self.assertEqual(self.send(11, 5, 24, 16, 56, 5), 0)
+        self.assertEqual(submit(), 0)
+        original = bytes(rgba)
+        rgba[0] = 99
+        self.assertEqual(lib.rzui_frame_begin(builder, c.c_size_t(0), c.c_size_t(0)), 0)
+        self.assertEqual(self.read(), (3, struct.pack("<III", 5, 1, 56)))
+        self.assertEqual(self.send(4, 1), 1)
+        kind, body = self.read()
+        self.assertEqual(kind, 12)
+        self.assertEqual(
+            body,
+            struct.pack("<IIII", 5, 1, 1, 1)
+            + original
+            + struct.pack("<IIHHHHH", 5, 1, 0, 0, 0, 0, 1)
+            + struct.pack("<HHHIIBH", 0, 0, 1, 0xFFFFFF, 0, 0, 1)
+            + b"A",
+        )
+        self.assertEqual(self.send(6, 1, 0), 0)
+
+    def test_cell_request_survives_layer_advertisement(self):
+        self.connect()
+        for generation, flags in enumerate([1, 5], 1):
+            self.assertEqual(self.send(11, generation, 24, 16, 1048576, flags), 0)
+            self.assertEqual(self.submit(generation), 0)
+            self.assertEqual(
+                self.read(), (3, struct.pack("<III", generation, generation, 18))
+            )
+            self.assertEqual(self.send(4, generation), 1)
+            self.assertEqual(
+                self.read(), (5, struct.pack("<II", generation, generation) + bytes(10))
+            )
+            self.assertEqual(self.send(6, generation, 0), 0)
+
     def test_pixels_require_capability_and_copy_exactly_one_image(self):
         self.connect()
         data = (c.c_ubyte * 8)(1, 2, 3, 4, 5, 6, 7, 8)

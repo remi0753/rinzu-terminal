@@ -744,6 +744,54 @@ async fn heldImage(recorder: telemetry.Recorder, previous: Int, expected: ByteAr
     return id;
 }
 
+async fn layerGestures(pane: desktop.Pane, recorder: telemetry.Recorder) throws(Error) {
+    let grid = pane.grid();
+    let x = grid.inset + grid.width * 0.5;
+    let y = grid.verticalInset + grid.height * 0.5;
+    let outer = pane.paneBounds();
+    expect(fixture.resetCellPresentation() == 0, "arm layered input");
+    recorder.start();
+    try {
+        expect(fixture.panelPointer(8, x, y) == 0, "press layered slider");
+        expect(fixture.panelPointer(9, -2.0, y) == 0, "release outside layered slider");
+        await waitUntil(
+            fn () -> Bool {
+                return recorder.rgba == rinzu.bytes.from(b"\xff\x00\x00\xff\x00\xff\x00\xff");
+            },
+            "cancel outside panel without an activation"
+        );
+        await waitForDisplay(recorder, recorder.imageId);
+        // The test bridge's kind 11 dispatches a native positive wheel step.
+        expect(fixture.panelPointer(11, x, y) == 0, "wheel over slider");
+        await waitUntil(
+            fn () -> Bool {
+                return recorder.rgba == rinzu.bytes.from(b"\xff\x00\x00\xff\x00\x00\xff\xff");
+            },
+            "wheel should advance speed by one"
+        );
+        await waitForDisplay(recorder, recorder.imageId);
+        let version = recorder.generation;
+        let last = recorder.imageId;
+        pane.place(macos.Rect(x: outer.x, y: outer.y, width: outer.width - 100.0, height: outer.height - 80.0));
+        let held = await heldImage(recorder, last, recorder.rgba);
+        expect(recorder.generation > version, "new layer generation");
+        expect(fixture.panelPointer(8, x, y) == 0, "new layer press");
+        expect(fixture.panelPointer(9, x, y) == 0, "new layer release");
+        await waitUntil(
+            fn () -> Bool {
+                return recorder.rgba == rinzu.bytes.from(b"\xff\xff\xff\xff\x00\xff\x00\xff");
+            },
+            "confirm newly displayed slider"
+        );
+        await waitForDisplay(recorder, recorder.imageId);
+        let line = rinzu.stdio.writeLine(f"CELL-LAYERS cancel=1 wheel=1 resize={held} confirm=1");
+    }
+    finally {
+        exampleKey(53, rinzu.bytes.from(b"\x1b"));
+        pane.place(outer);
+    }
+}
+
 async fn simulationCycle(app: workspace.Workspace, pane: desktop.Pane, recorder: telemetry.Recorder) throws(Error) {
     let tab = app.active;
     let outer = pane.paneBounds();
@@ -996,7 +1044,7 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
     let pid = shellPid(pane);
     let recorder = telemetry.Recorder.create();
     recorder.detail = rinzu.process.setting("RINZU_TERMINAL_CELL_DETAIL", "") == "1";
-    recorder.captureRgba = cycleRequested();
+    recorder.captureRgba = cycleRequested() || workload == "layers";
     let transitions = workload == "transition" || workload == "identical";
     if tracing || example == "tracked" || example == "table" || transitions {
         app.observeCellFrames(pane.viewId, recorder);
@@ -1032,6 +1080,10 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
                 let number = shellPath(rinzu.process.setting("RINZU_RZUI_TRIAL", ""));
                 let caseName = shellPath(workload);
                 command = f"--rzui \"$RINZU_RZUI_TOOL\" run --compare {resource} {sceneName} {caseName} {number}";
+            }
+            else if workload == "layers" {
+                let layerSource = shellPath(f"{checkout}/tests/acceptance/rzui-input/layers.rzui");
+                command = f"--rzui \"$RINZU_RZUI_TOOL\" run {layerSource}";
             }
             else if workload == "bundled" {
                 let helloPath = shellPath(f"{support.resourceRoot()}/assets/rzui/hello.rzui");
@@ -1221,6 +1273,10 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
             if example == "tracked" {
                 checkShell(pane, mode, true);
                 await trackedGestures(pane, directory, mode, recorder);
+                return;
+            }
+            if workload == "layers" {
+                await layerGestures(pane, recorder);
                 return;
             }
             if cycleRequested() {
@@ -1482,7 +1538,7 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
             },
             "the command did not return to the original shell"
         );
-        if workload == "script-field" || liveScene() != "" {
+        if workload == "script-field" || workload == "layers" || liveScene() != "" {
             pane.focusView();
             let returnPath = shellPath(f"{directory}/returned");
             pane.submit(rinzu.string.encodeUtf8(f"echo ok >{returnPath}\r"));
@@ -1516,6 +1572,9 @@ async fn trialsOf(
                 workloads = ["flock", "script-flock", "fluid", "script-fluid"];
                 if rinzu.process.setting("RINZU_RZUI_TEST_SCRIPTS_ONLY", "") == "1" {
                     workloads = ["script-flock", "script-fluid"];
+                }
+                if rinzu.process.setting("RINZU_RZUI_TEST_LAYERS", "") == "1" {
+                    workloads = ["layers"];
                 }
                 if liveScene() != "" {
                     let name = liveScene();

@@ -1,0 +1,22 @@
+rzui 2;
+
+state lost = false;
+state accepted = false;
+
+on setup() {
+    layers(2, 1);
+    components("{\"version\":1,\"type\":\"slider\",\"id\":\"speed\",\"value\":50}");
+}
+
+on pointer(kind, x, y, inside, id) {
+    if kind == cancel { lost = true; }
+    if kind == up && activated("speed") { accepted = true; }
+}
+
+on draw() {
+    clear(#101722);
+    if lost { pixel(0, 0, #ff0000); }
+    if accepted { pixel(0, 0, #ffffff); }
+    if controlValue("speed") == 0 { pixel(1, 0, #00ff00); }
+    if controlValue("speed") == 1 { pixel(1, 0, #0000ff); }
+}

@@ -12,6 +12,7 @@ state a = grid(4, 1);
 on setup() { repeat 4 as i { put(a, i, nextSeed(i + 1)); } }
 on draw() { repeat 4 as i { pixel(i, 0, rgb(mod(get(a, i), 256))); } }
 """,
+    "layers": (EXAMPLES / "layers.rzui").read_text(),
     "hello": (EXAMPLES / "hello.rzui").read_text(),
     "orbit": (EXAMPLES / "orbit.rzui").read_text(),
     "minimal": "rzui 2; on draw() {}",

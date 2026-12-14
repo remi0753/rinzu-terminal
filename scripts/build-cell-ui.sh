@@ -10,5 +10,5 @@ out=${1:-"$sdk"}
 # be built without putting a binary in the source tree.
 /usr/bin/xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14.0 \
 	-std=c11 -D_DARWIN_C_SOURCE -O2 -Wall -Wextra -Werror -fvisibility=hidden -dynamiclib \
-	-install_name @rpath/librzui.1.dylib -current_version 1.3.0 -compatibility_version 1.0.0 \
+	-install_name @rpath/librzui.1.dylib -current_version 1.4.0 -compatibility_version 1.0.0 \
 	-I"$sdk/include" -I"$pty" "$sdk/native/rzui.c" "$pty/cell_ui_socket.c" -o "$out/librzui.1.dylib"

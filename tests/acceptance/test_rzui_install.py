@@ -92,7 +92,16 @@ class Installed(unittest.TestCase):
             return (broker / "bin/rzui").resolve(strict=True)
         self.assertFalse((broker / "bin/rzui").exists())
 
-    def play(self, args, *, panel=False, cells=56, pixels=False, size=(180, 180)):
+    def play(
+        self,
+        args,
+        *,
+        panel=False,
+        cells=56,
+        pixels=False,
+        size=(180, 180),
+        layered=False,
+    ):
         with command(
             self,
             self.invocation(args),
@@ -101,8 +110,12 @@ class Installed(unittest.TestCase):
             env=self.env,
             timeout=12,
         ) as peer:
-            peer.open(panel=panel, cells=cells)
-            data = peer.frame(pixels=pixels, dimensions=size)
+            peer.open(panel=panel, cells=cells, flags=5 if layered else 1)
+            if layered:
+                data, labels = peer.layers(size)
+                self.assertEqual(labels[0, 2][-1], "軌")
+            else:
+                data = peer.frame(pixels=pixels, dimensions=size)
             self.assertTrue(data)
             peer.result()
             peer.key(53)
@@ -162,7 +175,12 @@ class Installed(unittest.TestCase):
             with self.subTest(name=name):
                 script = self.sdk.parent / f"rzui/{name}.rzui"
                 self.call(self.cli, "check", script)
-                self.play([self.cli, "run", script], panel=True, pixels=name != "hello")
+                self.play(
+                    [self.cli, "run", script],
+                    panel=True,
+                    pixels=name != "hello",
+                    layered=name == "layers",
+                )
         for name in CLIENTS:
             with self.subTest(name=name):
                 cells = {"panel": 24, "ripples": 32, "flock": 56, "fluid": 56}.get(name)

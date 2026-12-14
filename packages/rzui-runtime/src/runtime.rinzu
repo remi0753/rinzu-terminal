@@ -105,13 +105,16 @@ fn receive(data: ByteArray) throws(Error) -> Received {
     var content = draw.Content.Cells();
     var runs: List<draw.Run> = [];
     var bytes = 0;
-    if mode == 1 {
+    if mode > 2 {
+        throw error(1, "unknown drawing mode");
+    }
+    if mode != 0 {
         let w = reader.word();
         let h = reader.word();
         draw.imageSize(w, h);
         content = draw.Content.Image(width: w, height: h, data: reader.field(w * h * 4));
     }
-    else if mode == 0 {
+    if mode != 1 {
         let n = reader.word();
         if n > draw.limits.cellPlacements {
             throw error(1, "excessive cell count");
@@ -142,11 +145,8 @@ fn receive(data: ByteArray) throws(Error) -> Received {
             j = j + 1;
         }
     }
-    else {
-        throw error(1, "unknown drawing mode");
-    }
     reader.end();
-    let frame = draw.frame(content, runs, bytes, targets);
+    let frame = draw.compose(content, runs, bytes, targets, mode == 2);
     return {
         completed = seconds * 1000000000 + nanos,
         result = {

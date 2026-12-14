@@ -1,0 +1,218 @@
+import rinzu.bytes;
+import rinzu.macos as macos;
+import rinzu.testing;
+import rinzu.stdio;
+import rinzu_terminal.pty as pty;
+import "../../src/cell-ui/protocol.rinzu" as protocol;
+import "../../src/desktop/packed.rinzu" as packing;
+import "../../src/desktop/renderer.rinzu" as painting;
+import "../../src/desktop/pointer.rinzu" as pointer;
+import "../../src/vt/support.rinzu" as util;
+import "../../src/vt/vt.rinzu" as vt;
+
+fn glyph(x: Int, text: String) -> vt.PaintCell {
+    return {
+        column = x,
+        columns = 2,
+        text = text,
+        foreground = 0xffffff,
+        background = 0,
+        underline = 0,
+        attrs = 0
+    };
+}
+
+fn sample() -> vt.Frame {
+    let row = vt.PaintRow(id: 1, offset: 0, revision: 1, cells: [glyph(0, "日"), glyph(2, "本"), glyph(4, "語")]);
+    let empty = vt.PaintRow(id: 2, offset: 0, revision: 1, cells: []);
+    return vt.Frame(
+        generation: 1,
+        revision: 1,
+        columns: 12,
+        firstRow: 0,
+        rows: [row, empty],
+        background: 0,
+        foreground: 0xffffff,
+        synchronized: false,
+        bell: 0,
+        cursor: {
+            row = 0,
+            column = 0,
+            columns = 1,
+            shape = 0,
+            visible = false,
+            onscreen = false,
+            blink = false,
+            color = 0xffffff
+        }
+    );
+}
+
+fn checkHit(renderer: painting.Renderer, frame: vt.Frame, scale: Float) throws(Error) {
+    let grid = renderer.grid();
+    let firstX = grid.x(0, scale);
+    let firstY = grid.y(0, scale);
+    let width = grid.x(12, scale) - firstX;
+    let height = grid.y(2, scale) - firstY;
+    let pad = pointer.hit(frame, grid, (Float(firstX) - 0.5) / scale, Float(firstY) / scale, scale);
+    rinzu.testing.assertTrue(!pad.inside, "panel padding");
+    let edge = pointer.hit(frame, grid, Float(firstX + width) / scale, Float(firstY) / scale, scale);
+    rinzu.testing.assertTrue(!edge.inside, "outside release");
+    for x in [0, 1, width / 2, width - 1] {
+        for y in [0, height / 2, height - 1] {
+            let hit = pointer.hit(
+                frame,
+                grid,
+                (Float(firstX + x) + 0.5) / scale,
+                (Float(firstY + y) + 0.5) / scale,
+                scale
+            );
+            let xy = pointer.normalized(frame, grid, hit, scale);
+            rinzu.testing.assertTrue(
+                hit.inside
+                    && xy % 65536 * 2 / 65536 == (x * 2 + 1) / width
+                    && xy / 65536 * 2 / 65536 == (y * 2 + 1) / height,
+                "normalized coordinate samples the displayed texel"
+            );
+        }
+    }
+}
+
+async fn compare(
+    renderer: painting.Renderer,
+    target: macos.Texture,
+    batch: packing.PackedBatch,
+    scale: Int,
+    baked: ByteArray
+) throws(Error) -> ByteArray {
+    let info = target.info();
+    let details = macos.FrameInfo(
+        sequence: 1,
+        width: info.width,
+        height: info.height,
+        scale: Float(scale),
+        time: 0.0,
+        delta: 0.0
+    );
+    let frame = sample();
+    let grid = renderer.grid();
+    checkHit(renderer, frame, Float(scale));
+    let red = rinzu.bytes.from(b"\xff\x00\x00\xff");
+    let black = rinzu.bytes.from(b"\x00\x00\x00\xff");
+    let transparent = rinzu.bytes.from(b"\xff\xff\x00\x00");
+    let data = rinzu.bytes.concatAll([red, red, red, transparent]);
+    renderer.updatePanel(frame, protocol.Image.Rgba(width: 2, height: 2, data: data), true);
+    let area = grid.cell(0, 0, 6, Float(scale));
+    let crop = macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height);
+    let clear = painting.color(0, 1.0);
+    batch.reset(info.width, info.height);
+    renderer.drawPacked(details, batch);
+    let normal = await batch.renderTexture(target, clear);
+    let reference = target.read(crop);
+    let full = macos.Scissor(x: 0, y: 0, width: info.width, height: info.height);
+    var image = rinzu.bytes.from(b"");
+    for i in [0, 1, 2, 3, 4, 5] {
+        batch.reset(info.width, info.height);
+        let start = pty.uptimeNanoseconds();
+        let drawn = renderer.drawRetained(details, batch, Option<macos.Texture>.None(), target.identity());
+        let done = await batch.renderTexture(target, clear);
+        let layersNs = pty.uptimeNanoseconds() - start;
+        rinzu.testing.assertTrue(drawn && target.read(crop) == reference, "native Japanese glyphs over moving pixels");
+        let x = grid.x(9, Float(scale));
+        let y = grid.y(1, Float(scale));
+        rinzu.testing.assertTrue(
+            target.read(macos.Scissor(x: x, y: y, width: 1, height: 1)) == black,
+            "transparent over black"
+        );
+        rinzu.testing.assertTrue(
+            target.read(macos.Scissor(x: x, y: area.y, width: 1, height: 1)) == red,
+            "uncovered image"
+        );
+        if i == 0 {
+            image = target.read(full);
+        }
+        if scale == 2 {
+            // Give the single-image path a pre-composited 1x source. Its
+            // measured cost excludes text rasterization and composition.
+            batch.reset(info.width, info.height);
+            let begin = pty.uptimeNanoseconds();
+            batch.rgbaImage(
+                160,
+                64,
+                baked,
+                {
+                    x = 0,
+                    y = 0,
+                    width = info.width,
+                    height = info.height
+                },
+                0
+            );
+            let flat = await batch.renderTexture(target, clear);
+            let flatNs = pty.uptimeNanoseconds() - begin;
+            let low = target.read(crop);
+            var different = 0;
+            var n = 0;
+            while n < rinzu.bytes.length(reference) {
+                if util.byte(reference, n) != util.byte(low, n) {
+                    different = different + 1;
+                }
+                n = n + 4;
+            }
+            rinzu.testing.assertTrue(different > 0, "scaled 1x labels lose native detail");
+            let note = rinzu.stdio.writeLine(f"LAYER {i} {flatNs} {layersNs} {different} {area.width} {area.height}");
+        }
+    }
+    return image;
+}
+
+async fn run() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        try {
+            let batch = packing.PackedBatch.create(device, 256);
+            try {
+                var baked = rinzu.bytes.from(b"");
+                for scale in [1, 2] {
+                    let renderer = painting.Renderer.configured(session, device, "Menlo", 13.0, true);
+                    try {
+                        let target = device.texture2D(
+                            160 * scale,
+                            64 * scale,
+                            macos.pixelRGBA8Srgb,
+                            macos.textureRenderTarget
+                        );
+                        try {
+                            baked = await compare(renderer, target, batch, scale, baked);
+                        }
+                        finally {
+                            let retired = target.destroy();
+                        }
+                    }
+                    finally {
+                        renderer.close();
+                    }
+                }
+            }
+            finally {
+                batch.destroy();
+            }
+        }
+        finally {
+            let retiredDevice = device.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0 && stats.textureBytes == 0 && stats.bufferBytes == 0 && stats.commands == 0,
+        "release all layer resources"
+    );
+}
+
+async fn main() {
+    await rinzu.testing.runAsyncCase("compare scaled RGBA and native text with a shared hit transform", run);
+}

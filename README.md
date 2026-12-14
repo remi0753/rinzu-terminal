@@ -79,7 +79,9 @@ RINZU_RZUI_DEVELOPMENT=1 rzui run "$samples/orbit.rzui"
 
 The same commands work with [Flock](examples/rzui-vm/flock.rzui) and
 [Fluid](examples/rzui-vm/fluid.rzui). Click and drag to steer the flock or stir
-the ink. Space pauses or resumes these two simulations.
+the ink. Space pauses or resumes these two simulations. In
+[Layers](examples/rzui-vm/layers.rzui), select an orbit and adjust its speed
+using the slider. This example requires a panel with layer support.
 
 To build the CLI and VM for a source checkout, put the local Rinzu compiler
 on `PATH` and run these commands from the repository root.

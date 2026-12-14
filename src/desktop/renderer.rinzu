@@ -182,6 +182,7 @@ class Renderer {
     private preparedKey: String,
     private preparedFirstRow: Int,
     private panelImage: wire.Image,
+    private overlay: Bool,
     private imageIdentity: Int,
     private paintedBell: Bool,
     prepared: Int,
@@ -278,6 +279,7 @@ class Renderer {
                         preparedKey: "",
                         preparedFirstRow: 0,
                         panelImage: wire.Image.None(),
+                        overlay: false,
                         imageIdentity: 0,
                         paintedBell: false,
                         prepared: 0,
@@ -636,7 +638,7 @@ class Renderer {
         }
     }
 
-    fn updatePanel(self: Renderer, frame: terminal.Frame, image: wire.Image) throws(Error) {
+    fn updatePanel(self: Renderer, frame: terminal.Frame, image: wire.Image, overlay: Bool) throws(Error) {
         // Direct images have no retained cell texture. Invalidate the plan
         // on either transition, even if an intermediate draw is coalesced.
         if (self.panelImage == wire.Image.None()) != (image == wire.Image.None()) {
@@ -645,6 +647,7 @@ class Renderer {
         }
         let contentChanged = self.update(frame);
         self.panelImage = image;
+        self.overlay = overlay;
     }
 
     fn update(self: Renderer, frame: terminal.Frame) throws(Error) -> Bool {
@@ -1631,6 +1634,24 @@ class Renderer {
         }
     }
 
+    // The image is the background. Draw only occupied cells over it, then
+    // rasterize glyphs at the current backing scale in the same Metal pass.
+    private fn paintOverlay(self: Renderer, batch: painting.Paint, frame: vt.Frame, scale: Float) throws(Error) {
+        self.resources.cache.begin(scale);
+        var y = 0;
+        for row in frame.rows {
+            for cell in row.cells {
+                batch.fill(self.resources.grid.cell(y, cell.column, cell.columns, scale), cell.background, 1.0);
+            }
+            y = y + 1;
+        }
+        y = 0;
+        for row in frame.rows {
+            self.paintRow(batch, row, frame.cursor, false, y, scale, false);
+            y = y + 1;
+        }
+    }
+
     /// Full drawPacked remains an independent oracle/fallback. The canvas passes
     /// only an image whose GPU render completed; failed attempts cannot become a base.
     fn drawRetained(
@@ -1657,6 +1678,9 @@ class Renderer {
                             height = grid.y(rinzu.list.length(source.rows), info.scale) - y
                         };
                         batch.rgbaImage(width, height, pixels, area, source.background);
+                        if self.overlay {
+                            self.paintOverlay(painting.Paint.compact(batch), source, info.scale);
+                        }
                         return true;
                     }
                     case wire.Image.None: {}

@@ -47,6 +47,7 @@ class Work {
 class Canvas {
     const columns: Int,
     const rows: Int,
+    private const layered: Bool,
     private const width: Int,
     private const height: Int,
     private background: Option<ByteArray>,
@@ -62,6 +63,7 @@ class Canvas {
         return Canvas(
             columns: screen.columns,
             rows: screen.rows,
+            layered: ctx.layered(),
             width: ctx.width(),
             height: ctx.height(),
             background: Option<ByteArray>.None(),
@@ -286,7 +288,7 @@ class Canvas {
     // Clip in cell coordinates, before placing a grapheme. The same width
     // calculation drives both line breaks and the submitted cell runs.
     fn paragraph(self: Canvas, x: Int, y: Int, w: Int, h: Int, text: String, color: Int, wrap: Bool) throws(Error) {
-        if self.width != 0 || !rinzu.int.between(color, 0, 0xffffff) {
+        if (self.width != 0 && !self.layered) || !rinzu.int.between(color, 0, 0xffffff) {
             throw error(1, "invalid cell mode or color");
         }
         if y < 0 || y >= self.rows || x >= self.columns || w < 1 || h < 1 {
@@ -414,17 +416,12 @@ class Canvas {
                             bytes = canvasBuffer.snapshot();
                         }
                     }
-                    return output.frame(
-                        output.Content.Image(width: self.width, height: self.height, data: bytes),
-                        [],
-                        0,
-                        self.targets
-                    );
+                    self.content = output.Content.Image(width: self.width, height: self.height, data: bytes);
                 }
                 case output.Content.Image(w, h, data): {}
             }
         }
-        return output.frame(self.content, self.runs, self.bytes, self.targets);
+        return output.compose(self.content, self.runs, self.bytes, self.targets, self.layered);
     }
 }
 
@@ -434,6 +431,7 @@ export output.Content;
 export output.Target;
 export output.Run;
 export output.frame;
+export output.compose;
 export raster.PixelBuffer;
 export raster.imageSize;
 export raster.requirePixels;
@@ -455,6 +453,8 @@ export context.down;
 export context.up;
 export context.move;
 export context.cancel;
+export context.scrollUp;
+export context.scrollDown;
 export context.sin;
 export context.cos;
 export context.Parameter;

@@ -29,25 +29,38 @@ enum Content {
 // Immutable across the prepare/submit boundary, including hit-test order.
 type Frame = {
     content: Content,
+    layered: Bool,
     runs: List<Run>,
     textBytes: Int,
     targets: List<Target>
 };
 
 fn frame(content: Content, runs: List<Run>, textBytes: Int, targets: List<Target>) throws(Error) -> Frame {
+    return compose(content, runs, textBytes, targets, false);
+}
+
+fn compose(content: Content, runs: List<Run>, textBytes: Int, targets: List<Target>, layered: Bool) throws(Error)
+    -> Frame {
+    var size = 0;
     switch content {
         case Content.Cells: {
-            if rinzu.list.length(runs) > 65535
-                || textBytes < 0
-                || 18 + 17 * rinzu.list.length(runs) + textBytes > policy.limits.frameBytes {
-                throw error(1, "cell frame exceeds the panel budget");
+            if layered {
+                throw error(1, "layers require an image");
             }
         }
         case Content.Image(w, h, data): {
             pixels.imageSize(w, h);
-            if rinzu.list.length(runs) != 0 || textBytes != 0 || rinzu.bytes.length(data) != w * h * 4 {
+            if rinzu.bytes.length(data) != w * h * 4 || (!layered && (rinzu.list.length(runs) != 0 || textBytes != 0)) {
                 throw error(1, "expected a single complete image without cells");
             }
+            size = 16 + w * h * 4;
+        }
+    }
+    if size == 0 || layered {
+        if rinzu.list.length(runs) > 65535
+            || textBytes < 0
+            || textBytes > policy.limits.frameBytes - size - 18 - 17 * rinzu.list.length(runs) {
+            throw error(1, "cell frame exceeds the panel budget");
         }
     }
     if rinzu.list.length(targets) > policy.limits.targets {
@@ -55,6 +68,7 @@ fn frame(content: Content, runs: List<Run>, textBytes: Int, targets: List<Target
     }
     return {
         content = content,
+        layered = layered,
         runs = runs,
         textBytes = textBytes,
         targets = targets
@@ -66,3 +80,4 @@ export Target;
 export Content;
 export Frame;
 export frame;
+export compose;

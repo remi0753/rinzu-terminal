@@ -31,6 +31,10 @@ let pixels = 10;
 
 let panelViewport = 11;
 
+let layers = 12;
+
+let layerCapability = 4;
+
 let pixelCapability = 1;
 
 let hiddenFlag = 2;
@@ -136,6 +140,8 @@ export openPanel;
 export panelViewport;
 export pixels;
 export pixelCapability;
+export layerCapability;
+export layers;
 export hiddenFlag;
 export Image;
 export Dock;

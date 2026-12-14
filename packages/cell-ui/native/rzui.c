@@ -29,6 +29,7 @@ enum {
   record_open_panel = 9,
   record_pixels = 10,
   record_panel_viewport = 11,
+  record_layers = 12,
   handled_grant = 3
 };
 
@@ -594,9 +595,10 @@ int32_t rzui_submit(rzui_session *session, uint32_t generation,
   return offer_frame(session, generation, id, size, frame_id);
 }
 
-int32_t rzui_submit_pixels(rzui_session *session, uint32_t generation,
-                           uint32_t width, uint32_t height, const uint8_t *rgba,
-                           size_t bytes, uint32_t *frame_id) {
+static int32_t send_image(rzui_session *session, uint32_t generation,
+                          uint32_t width, uint32_t height, const uint8_t *rgba,
+                          size_t bytes, const rzui_frame_builder *overlay,
+                          uint32_t *frame_id) {
   int32_t status = can_submit(session, generation, frame_id);
   if (status != RZUI_OK)
     return status;
@@ -605,7 +607,19 @@ int32_t rzui_submit_pixels(rzui_session *session, uint32_t generation,
       bytes != (size_t)width * height * 4 ||
       bytes > session->viewport.max_frame_bytes - 16)
     return RZUI_INVALID;
-  uint8_t *body = reserve_frame(session, record_pixels, 16 + bytes);
+  const rzui_rect empty = {0};
+  size_t size = 16 + bytes;
+  if (overlay) {
+    if (!overlay->begun || !(session->panel_flags & RZUI_PANEL_LAYERS))
+      return RZUI_INVALID;
+    size_t cells = frame_size(session->viewport, &empty, overlay->runs,
+                              overlay->run_count);
+    if (!cells || cells > session->viewport.max_frame_bytes - size)
+      return RZUI_INVALID;
+    size += cells;
+  }
+  uint8_t *body =
+      reserve_frame(session, overlay ? record_layers : record_pixels, size);
   if (!body)
     return RZUI_NO_MEMORY;
   uint32_t id = session->last_frame + 1;
@@ -614,7 +628,28 @@ int32_t rzui_submit_pixels(rzui_session *session, uint32_t generation,
   put32(body + 8, width);
   put32(body + 12, height);
   memcpy(body + 16, rgba, bytes);
-  return offer_frame(session, generation, id, 16 + bytes, frame_id);
+  if (overlay)
+    encode_frame(body + 16 + bytes, generation, id, &empty, overlay->runs,
+                 overlay->run_count);
+  return offer_frame(session, generation, id, size, frame_id);
+}
+
+int32_t rzui_submit_pixels(rzui_session *session, uint32_t generation,
+                           uint32_t width, uint32_t height, const uint8_t *rgba,
+                           size_t bytes, uint32_t *frame_id) {
+  return send_image(session, generation, width, height, rgba, bytes, NULL,
+                    frame_id);
+}
+
+int32_t rzui_frame_submit_layers(rzui_session *session, uint32_t generation,
+                                 uint32_t width, uint32_t height,
+                                 const uint8_t *rgba, size_t bytes,
+                                 const rzui_frame_builder *builder,
+                                 uint32_t *frame_id) {
+  if (!builder)
+    return RZUI_INVALID;
+  return send_image(session, generation, width, height, rgba, bytes, builder,
+                    frame_id);
 }
 
 rzui_frame_builder *rzui_frame_create(void) {

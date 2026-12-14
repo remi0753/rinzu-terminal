@@ -41,6 +41,16 @@ fn input(value: ui.Input, history: ui.TargetHistory, generation: Int, revision: 
             }
         }
     }
+    else if kind == draw.scrollUp || kind == draw.scrollDown {
+        switch history.lookup(generation, value.frameId) {
+            case Option.Some(frame): {
+                if frame.revision == revision {
+                    target = frame.selection;
+                }
+            }
+            case Option.None: {}
+        }
+    }
     else {
         switch history.resolve(value, generation, revision, "") {
             case ui.Action.None: {}

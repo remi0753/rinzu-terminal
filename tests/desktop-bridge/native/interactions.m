@@ -367,7 +367,8 @@ int64_t rinzu_terminal_test_panel_pointer(int64_t kind, double x, double y,
   for (NSWindow *window in NSApp.windows) {
     NSView *view = surface_in(window.contentView, @"cell-ui");
     if (view && !view.hidden)
-      return dispatch_pointer(view, kind, x, y, 0, 0, 0, 0, 0, 0, 0, uptime_ns);
+      return dispatch_pointer(view, kind, x, y, 0, 0, 0, kind == 11 ? 1.0 : 0,
+                              0, 0, 0, uptime_ns);
   }
   return -1;
 }

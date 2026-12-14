@@ -115,39 +115,42 @@ class Permits {
             ) {
             throw error(1, "selection requires a registered target and revision");
         }
-        let checked = draw.frame(frame.content, frame.runs, frame.textBytes, frame.targets);
+        let checked = draw.compose(frame.content, frame.runs, frame.textBytes, frame.targets, frame.layered);
+        var imageBytes = 0;
         switch frame.content {
             case draw.Content.Image(width, height, data): {
                 if !permit.pixels {
                     throw error(1, "pixels not permitted");
                 }
-                runtime.requireBody(16 + 4 * width * height, permit.maxFrameBytes);
+                imageBytes = 16 + 4 * width * height;
+                runtime.requireBody(imageBytes, permit.maxFrameBytes);
             }
-            case draw.Content.Cells: {
-                var row = 0;
-                var end = 0;
-                var size = 0;
-                for run in frame.runs {
-                    if run.row < row
-                        || run.row >= permit.screen.rows
-                        || run.column < 0
-                        || (run.row == row && run.column < end)
-                        || run.columns < 1
-                        || run.columns > permit.screen.columns - run.column
-                        || !rinzu.int.between(run.foreground, 0, 0xffffff)
-                        || !rinzu.int.between(run.background, 0, 0xffffff)
-                        || !rinzu.int.between(run.attributes, 0, 15) {
-                        throw error(1, "invalid cell run");
-                    }
-                    row = run.row;
-                    end = run.column + run.columns;
-                    size = size + rinzu.bytes.length(run.text);
+            case draw.Content.Cells: {}
+        }
+        if imageBytes == 0 || frame.layered {
+            var row = 0;
+            var end = 0;
+            var size = 0;
+            for run in frame.runs {
+                if run.row < row
+                    || run.row >= permit.screen.rows
+                    || run.column < 0
+                    || (run.row == row && run.column < end)
+                    || run.columns < 1
+                    || run.columns > permit.screen.columns - run.column
+                    || !rinzu.int.between(run.foreground, 0, 0xffffff)
+                    || !rinzu.int.between(run.background, 0, 0xffffff)
+                    || !rinzu.int.between(run.attributes, 0, 15) {
+                    throw error(1, "invalid cell run");
                 }
-                if size != frame.textBytes {
-                    throw error(1, "invalid cell byte count");
-                }
-                runtime.requireBody(18 + 17 * rinzu.list.length(frame.runs) + size, permit.maxFrameBytes);
+                row = run.row;
+                end = run.column + run.columns;
+                size = size + rinzu.bytes.length(run.text);
             }
+            if size != frame.textBytes {
+                throw error(1, "invalid cell byte count");
+            }
+            runtime.requireBody(imageBytes + 18 + 17 * rinzu.list.length(frame.runs) + size, permit.maxFrameBytes);
         }
         for item in frame.targets {
             if item.x < 0

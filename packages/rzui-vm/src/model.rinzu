@@ -156,6 +156,12 @@ let builtins: List<Signature> = [
         context = "setup"
     },
     {
+        name = "layers",
+        args = ["Int", "Int"],
+        result = "Unit",
+        context = "setup"
+    },
+    {
         name = "image",
         args = ["Int", "Int"],
         result = "Unit",

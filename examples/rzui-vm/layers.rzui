@@ -1,0 +1,28 @@
+rzui 2;
+
+// Select an orbit, then drag the adjacent slider. The wheel adjusts the focused slider.
+state phase = 0.0;
+state outer = false;
+
+on setup() {
+    layers(180, 180);
+    components("{\"version\":1,\"type\":\"row\",\"gap\":2,\"children\":[{\"type\":\"table\",\"columns\":[\"軌道\"],\"selection\":\"single\",\"rows\":[{\"id\":\"near\",\"cells\":[\"内側\"]},{\"id\":\"far\",\"cells\":[\"外側\"]}]},{\"type\":\"slider\",\"id\":\"speed\",\"value\":50}]}");
+    fps(30);
+}
+
+on update(dt) {
+    if isSelected("near") { outer = false; }
+    if isSelected("far") { outer = true; }
+    phase = phase + dt * float(controlValue("speed")) * 0.04;
+}
+
+on draw() {
+    clear(#101722);
+    let a = point(90.0 + 28.0 * cos(phase), 100.0 + 28.0 * sin(phase));
+    let b = point(90.0 + 61.0 * cos(phase * 0.7), 100.0 + 61.0 * sin(phase * 0.7));
+    if outer { circle(b, 9.0, #ffffff); }
+    else { circle(a, 9.0, #ffffff); }
+    circle(a, 6.0, #75dbce);
+    circle(b, 6.0, #f09577);
+    text(0, 4, "速度 →", #889ab3);
+}

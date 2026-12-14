@@ -15,6 +15,7 @@ import "renderer.rinzu" as painting;
 
 type InputTarget = {
     frame: Int,
+    code: Int,
     column: Int,
     row: Int
 };
@@ -27,6 +28,7 @@ class Panel {
     private previous: List<vt.PaintRow>,
     private generation: Int,
     private firstRevision: Int,
+    private firstLayer: Int,
     private latestRevision: Int,
     private const submissions: protocol.Submissions,
     private pendingBounds: Option<macos.Rect>,
@@ -61,6 +63,7 @@ class Panel {
                 previous: [],
                 generation: 0,
                 firstRevision: 0,
+                firstLayer: 0,
                 latestRevision: 0,
                 submissions: protocol.Submissions.create(),
                 pendingBounds: Option<macos.Rect>.None(),
@@ -102,6 +105,7 @@ class Panel {
             rows = rinzu.list.append(rows, row);
             index = index + 1;
         }
+        let overlay = index > 0 && data.image != protocol.Image.None();
         switch data.image {
             case protocol.Image.Rgba(width, height, pixels): {
                 self.output.directImage = true;
@@ -151,10 +155,14 @@ class Panel {
                 color = foreground
             }
         );
-        self.renderer.updatePanel(frame, data.image);
+        self.renderer.updatePanel(frame, data.image, overlay);
         if self.generation != screen.generation {
             self.generation = screen.generation;
             self.firstRevision = frameId;
+            self.firstLayer = 0;
+        }
+        if overlay && self.firstLayer == 0 {
+            self.firstLayer = frameId;
         }
         self.submissions.accept(screen.generation, frameId);
         self.latestRevision = frameId;
@@ -222,6 +230,10 @@ class Panel {
         self.pendingBounds = Option<macos.Rect>.Some(value: bounds);
     }
 
+    fn precise(self: Panel) -> Bool {
+        return self.firstLayer != 0;
+    }
+
     fn inputTarget(self: Panel, event: macos.UiEvent, generation: Int) -> Option<InputTarget> {
         let pointerEvent = event.kind == macos.eventMouseDown
             || event.kind == macos.eventMouseUp
@@ -230,6 +242,22 @@ class Panel {
             case Option.Some(presented): {
                 if presented.frame.generation != generation {
                     return Option<InputTarget>.None();
+                }
+                if event.kind == macos.eventScroll {
+                    // A raw wheel event exposes deltas only. Refer to the actual
+                    // displayed selection and never infer a pointer position.
+                    let visible = self.displayed();
+                    if self.generation != generation || self.firstLayer == 0 || visible < self.firstLayer {
+                        return Option<InputTarget>.None();
+                    }
+                    return Option<InputTarget>.Some(
+                        value: {
+                            frame = visible,
+                            code = 0,
+                            column = 0,
+                            row = 0
+                        }
+                    );
                 }
                 if pointerEvent {
                     // Geometry is constant within a viewport. Its frame IDs increase
@@ -244,9 +272,14 @@ class Panel {
                     if !hit.inside {
                         return Option<InputTarget>.None();
                     }
+                    var code = event.keyCode;
+                    if self.firstLayer > 0 && shown >= self.firstLayer {
+                        code = pointer.normalized(presented.frame, presented.grid, hit, event.scale);
+                    }
                     return Option<InputTarget>.Some(
                         value: {
                             frame = shown,
+                            code = code,
                             column = hit.column,
                             row = hit.row
                         }
@@ -255,6 +288,7 @@ class Panel {
                 return Option<InputTarget>.Some(
                     value: {
                         frame = presented.frame.revision,
+                        code = event.keyCode,
                         column = 0,
                         row = 0
                     }

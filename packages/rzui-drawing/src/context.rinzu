@@ -14,6 +14,10 @@ let move = 10;
 
 let cancel = 11;
 
+let scrollUp = 12;
+
+let scrollDown = 13;
+
 type Viewport = {
     generation: Int,
     columns: Int,
@@ -183,10 +187,11 @@ class Context {
     private rate: Int,
     private w: Int,
     private h: Int,
+    private mixed: Bool,
     private sealed: Bool
 
     fn create() -> Context {
-        return Context(parameters: [], rate: 0, w: 0, h: 0, sealed: false);
+        return Context(parameters: [], rate: 0, w: 0, h: 0, mixed: false, sealed: false);
     }
 
     fn number(self: Context, name: String, value: Float, minimum: Float, maximum: Float) throws(Error) {
@@ -227,6 +232,15 @@ class Context {
         pixels.imageSize(width, height);
         self.w = width;
         self.h = height;
+    }
+
+    fn layers(self: Context, width: Int, height: Int) throws(Error) {
+        self.image(width, height);
+        self.mixed = true;
+    }
+
+    fn layered(self: Context) -> Bool {
+        return self.mixed;
     }
 
     fn defaults(self: Context) -> Data {
@@ -329,6 +343,8 @@ export down;
 export up;
 export move;
 export cancel;
+export scrollUp;
+export scrollDown;
 export Viewport;
 export Pointer;
 export Key;

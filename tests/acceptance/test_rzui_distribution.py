@@ -18,7 +18,7 @@ from test_cell_tool import broker_directory
 APP = Path(os.environ.get("RZUI_APP_VM", ROOT / "build/Rinzu Terminal.app")).resolve()
 ASSETS = APP / "Contents/Resources/app/assets"
 SDK = ASSETS / "cell-ui"
-SAMPLES = ("hello", "orbit", "flock", "fluid")
+SAMPLES = ("hello", "orbit", "flock", "fluid", "layers")
 CLIENTS = ("hello", "table", "motion", "panel", "ripples", "flock", "fluid")
 TOOLS = ("rzui", "rzui-vm")
 PROHIBITED = re.compile(

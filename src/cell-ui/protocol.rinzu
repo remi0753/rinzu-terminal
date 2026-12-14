@@ -414,6 +414,43 @@ fn decodeFrame(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) thr
     };
 }
 
+// A layers record is a complete pixel body followed by a complete cell
+// body. The repeated identity ties both planes to the one accepted offer.
+fn verifyLayers(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) -> Option<Decoded> {
+    try {
+        checkIdentity(data, screen, expected);
+        let width = wire.u32(data, 8);
+        let height = wire.u32(data, 12);
+        if width < 1 || height < 1 || width > 8192 || height > 8192 {
+            return Option<Decoded>.None();
+        }
+        let offset = 16 + 4 * width * height;
+        if offset + 18 > expected.size {
+            return Option<Decoded>.None();
+        }
+        let cells = decodeFrame(
+            util.bytes(data, offset, expected.size),
+            screen,
+            {
+                ...expected,
+                size = expected.size - offset
+            }
+        );
+        if cells.shell.columns != 0 || cells.shell.rows != 0 {
+            return Option<Decoded>.None();
+        }
+        return Option<Decoded>.Some(
+            value: {
+                ...cells,
+                image = wire.Image.Rgba(width: width, height: height, data: util.bytes(data, 16, offset))
+            }
+        );
+    }
+    catch errors {
+        return Option<Decoded>.None();
+    }
+}
+
 fn verify(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) -> Option<Decoded> {
     try {
         return Option<Decoded>.Some(value: decodeFrame(data, screen, expected));
@@ -446,6 +483,9 @@ export wire.openPanel;
 export wire.panelViewport;
 export wire.pixels;
 export wire.pixelCapability;
+export wire.layerCapability;
+export wire.layers;
+export verifyLayers;
 export wire.hiddenFlag;
 export wire.Image;
 export verifyPixels;

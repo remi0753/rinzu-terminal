@@ -28,6 +28,8 @@ export client.mouseDown;
 export client.mouseUp;
 export client.mouseMove;
 export client.mouseCancel;
+export raster.scrollUp;
+export raster.scrollDown;
 export program.Program;
 export program.view;
 export program.run;

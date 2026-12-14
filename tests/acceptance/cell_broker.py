@@ -84,6 +84,40 @@ class Broker:
             return body[16:]
         return body[18:]
 
+    def layers(self, dimensions=(180, 180)):
+        kind, offer = self.read()
+        self.test.assertEqual(kind, 3)
+        generation, identifier, size = struct.unpack("<III", offer)
+        self.test.assertEqual((generation, identifier), (self.generation, self.id + 1))
+        self.id = identifier
+        self.send(4, identifier)
+        kind, body = self.read()
+        self.test.assertEqual(kind, 12)
+        self.test.assertEqual(len(body), size)
+        self.test.assertEqual(body[:8], offer[:8])
+        self.test.assertEqual(struct.unpack_from("<II", body, 8), dimensions)
+        end = 16 + 4 * dimensions[0] * dimensions[1]
+        self.test.assertEqual(body[end : end + 16], offer[:8] + bytes(8))
+        n = struct.unpack_from("<H", body, end + 16)[0]
+        cells = {}
+        offset = end + 18
+        for _ in range(n):
+            row, col, width, fg, bg, style, length = struct.unpack_from(
+                "<HHHIIBH", body, offset
+            )
+            offset += 17
+            self.test.assertNotIn((row, col), cells)
+            cells[(row, col)] = (
+                width,
+                fg,
+                bg,
+                style,
+                body[offset : offset + length].decode(),
+            )
+            offset += length
+        self.test.assertEqual(offset, len(body))
+        return body[16:end], cells
+
     def result(self, rejected=False):
         self.send(6, self.id, int(rejected))
 

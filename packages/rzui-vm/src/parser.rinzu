@@ -37,7 +37,7 @@ let unsupported: List<String> = [
     "return"
 ];
 
-let pointers: List<String> = ["down", "up", "move", "cancel"];
+let pointers: List<String> = ["down", "up", "move", "cancel", "scrollUp", "scrollDown"];
 
 fn precedence(name: String) -> Int {
     if name == "||" {

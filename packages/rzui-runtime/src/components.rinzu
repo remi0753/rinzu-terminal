@@ -67,12 +67,23 @@ class Controls {
         if event.kind == draw.cancel || event.kind == draw.down {
             self.pressed = "";
         }
-        if !event.inside || event.target == "" {
+        let wheel = event.kind == draw.scrollUp || event.kind == draw.scrollDown;
+        if (!event.inside && !wheel) || event.target == "" {
             return;
         }
         switch rinzu.map.get(self.tree.items, event.target) {
             case Option.Some(item): {
                 if item.kind == "progress" {
+                    return;
+                }
+                if wheel {
+                    var delta = 1;
+                    if event.kind == draw.scrollDown {
+                        delta = -1;
+                    }
+                    if item.kind == "slider" && self.focus == item.id && self.pressed == "" {
+                        item.value = rinzu.int.clamp(item.value + delta, 0, 100);
+                    }
                     return;
                 }
                 if event.kind == draw.down {

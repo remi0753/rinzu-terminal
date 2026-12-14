@@ -84,6 +84,19 @@ fn hit(frame: vt.Frame, grid: geometry.Grid, x: Float, y: Float, scale: Float) -
     };
 }
 
+// Use the centre of the same physical pixel sampled by the nearest
+// neighbour image shader. Padding never enters the normalized coordinates.
+fn normalized(frame: vt.Frame, grid: geometry.Grid, value: Hit, scale: Float) throws(Error) -> Int {
+    let w = grid.x(frame.columns, scale) - grid.x(0, scale);
+    let h = grid.y(rinzu.list.length(frame.rows), scale) - grid.y(0, scale);
+    if !value.inside || value.pixelX < 1 || value.pixelX > w || value.pixelY < 1 || value.pixelY > h {
+        throw error(1, "pointer outside panel image");
+    }
+    let x = (2 * value.pixelX - 1) * 32768 / w;
+    let y = (2 * value.pixelY - 1) * 32768 / h;
+    return 65536 * y + x;
+}
+
 fn point(frame: vt.Frame, hit: Hit) -> Point {
     let row = util.get(frame.rows, hit.row);
     var offset = row.offset;
@@ -282,3 +295,4 @@ export hit;
 export point;
 export report;
 export wheel;
+export normalized;

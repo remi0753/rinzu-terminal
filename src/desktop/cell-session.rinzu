@@ -86,7 +86,7 @@ class CellSession {
         let view = self.screen;
         switch self.reservation {
             case protocol.Placement.Panel(spec): {
-                var flags = protocol.pixelCapability;
+                var flags = protocol.pixelCapability + protocol.layerCapability;
                 if self.collapsed {
                     flags = flags + protocol.hiddenFlag;
                 }
@@ -405,7 +405,8 @@ class CellSession {
     ) throws(Error) {
         telemetry.mark(self.recorder, offer.frameId, "received");
         let image = message.kind == protocol.pixels && self.reservation != protocol.Placement.Full();
-        if (!image && message.kind != protocol.frame) || rinzu.bytes.length(message.body) != offer.size {
+        let layered = message.kind == protocol.layers && self.reservation != protocol.Placement.Full();
+        if (!image && !layered && message.kind != protocol.frame) || rinzu.bytes.length(message.body) != offer.size {
             throw error(1, "cell UI record does not match grant");
         }
         let screen = self.screen;
@@ -415,6 +416,9 @@ class CellSession {
             if image {
                 // Only constant-size metadata and the exact byte count need validation.
                 decoded = protocol.verifyPixels(message.body, screen, offer);
+            }
+            else if layered {
+                decoded = await spawn protocol.verifyLayers(message.body, screen, offer);
             }
             else {
                 decoded = await spawn protocol.verify(message.body, screen, offer);
@@ -619,7 +623,9 @@ class CellSession {
                         self.cancelPointer();
                         let focused = value.output.view.focus();
                     }
-                    if event.kind == macos.eventKeyDown
+                    let scroll = event.kind == macos.eventScroll && event.deltaY != 0.0 && value.precise();
+                    if scroll
+                        || event.kind == macos.eventKeyDown
                         || event.kind == macos.eventKeyUp
                         || event.kind == macos.eventMouseDown
                         || event.kind == macos.eventMouseUp
@@ -631,12 +637,19 @@ class CellSession {
                             case Option.Some(target): {
                                 let data = rinzu.string.encodeUtf8(event.text);
                                 if rinzu.bytes.length(data) <= 1024 {
+                                    var kind = event.kind;
+                                    if scroll {
+                                        kind = 12;
+                                        if event.deltaY < 0.0 {
+                                            kind = 13;
+                                        }
+                                    }
                                     let message = rinzu.bytes.concat(
                                         protocol.words(
                                             [
                                                 target.frame,
-                                                event.kind,
-                                                event.keyCode,
+                                                kind,
+                                                target.code,
                                                 event.modifiers,
                                                 target.column,
                                                 target.row

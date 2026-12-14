@@ -269,6 +269,9 @@ fn submit(client: ui.Client, frame: raster.Frame) throws(Error) -> Option<Int> {
             return client.presentId(frame.runs, frame.textBytes);
         }
         case raster.Content.Image(width, height, data): {
+            if frame.layered {
+                return client.presentLayersId(width, height, data, frame.runs, frame.textBytes);
+            }
             return client.presentPixelsId(width, height, data);
         }
     }
