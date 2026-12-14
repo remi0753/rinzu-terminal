@@ -86,6 +86,7 @@ def replay(
     diagnostics=None,
     expected=None,
     observe=None,
+    intervals=(),
 ):
     args, env = invocation(scene, profile, source)
     frames = []
@@ -155,7 +156,8 @@ def replay(
             if not edges:
                 render(0)
             for i in range(120 if edges else 180):
-                frame = render(16667, edge_events(i) if edges else events(i))
+                elapsed = intervals[i] if i < len(intervals) else 16667
+                frame = render(elapsed, edge_events(i) if edges else events(i))
                 digest.update(frame)
                 if not edges and i == 31:
                     space = [event(6, key=49)]

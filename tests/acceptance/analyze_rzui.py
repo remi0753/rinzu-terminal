@@ -88,11 +88,16 @@ def input_latencies(lines, frames, first, planned, start, end):
 def step_budget(name, fraction, elapsed):
     """Reconstruct the example's accumulator independently of the draw markers."""
     fraction += min(50000, elapsed) / 1000000 * 60
+    if name == "script-fluid":
+        if not elapsed or fraction < 0.25:
+            return 0, fraction, 0
+        # Spend one step, retaining sub-tick credit after a late frame.
+        lost = max(0, int(fraction - 1))
+        return 1, fraction - (1 + lost), lost
     due = 0
     if elapsed:
         due = 1 if 0.25 <= fraction < 1.75 else min(3, max(0, int(fraction + 0.5)))
-    applied = min(1, due) if name == "script-fluid" else due
-    return applied, fraction - due, due - applied
+    return due, fraction - due, 0
 
 
 def simulation(name, lines, frames, timing, first, planned, start, end):

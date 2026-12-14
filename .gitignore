@@ -24,6 +24,15 @@ __pycache__/
 !/docs/rzui-vm3-startup.csv
 !/docs/rzui-vm4-reference.csv
 !/docs/rzui-vm4-startup.csv
+!/docs/rzui-vm4-input.csv
+!/docs/rzui-vm4-costs.csv
+!/docs/rzui-vm4-display.csv
+!/docs/rzui-vm4-verified-startup.csv
+!/docs/rzui-vm4-verified-input.csv
+!/docs/rzui-vm4-verified-costs.csv
+!/docs/rzui-vm4-final-startup.csv
+!/docs/rzui-vm4-final-input.csv
+!/docs/rzui-vm4-final-costs.csv
 !/docs/user-guide.md
 /tests/acceptance/cell-profile.rinzu
 /tests/acceptance/manual-input.rinzu

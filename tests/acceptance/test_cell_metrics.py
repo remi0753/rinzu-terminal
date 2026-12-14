@@ -244,6 +244,22 @@ class ScriptTrace(unittest.TestCase):
         self.assertEqual(step_budget("script-flock", -0.6, 10000), (0, 0, 0))
         self.assertEqual(step_budget("script-flock", 0.5, 25000), (2, 0, 0))
 
+    def test_fluid_discards_only_complete_excess_steps(self):
+        def step(credit, us):
+            return step_budget("script-fluid", credit, us)
+
+        self.assertEqual(step(0.25, 25000), (1, 0.75, 0))
+        self.assertEqual(step(0.75, 0), (0, 0.75, 0))
+        self.assertEqual(step(0.50, 25000), (1, 0, 1))
+        self.assertEqual(step(0.75, 50000), (1, 0.75, 2))
+        count, credit, lost = step(0, 30000)
+        self.assertEqual((count, lost), (1, 0))
+        self.assertAlmostEqual(credit, 0.8)
+        count, credit, lost = step(credit, 6000)
+        self.assertEqual((count, lost), (1, 0))
+        self.assertAlmostEqual(credit, 0.16)
+        self.assertEqual(step(credit, 1000), (0, credit + 0.06, 0))
+
     def test_drain_does_not_extend_the_30_second_window(self):
         trace, shown = self.fixed_trace(1800, 30_745_000_000, 16_700_000)
         result = series(trace)

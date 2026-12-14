@@ -349,6 +349,18 @@ class Packaged(ScriptInput, unittest.TestCase):
                         )
                         if reference is None:
                             reference = frames
+                if case == "fluid":
+                    # A late frame followed by an early frame still earns two
+                    # steps. A full three-tick interval adds only one more.
+                    replay(
+                        self,
+                        case,
+                        self.cli.parent / "rzui-vm",
+                        self.cli.parent / "vm.sb",
+                        path,
+                        intervals=(30000, 6000, 50000),
+                        expected=reference,
+                    )
 
     def test_worker_failures(self):
         self.env.update(RINZU_RZUI_DEVELOPMENT="1", RZUI_TEST_SECRET="synthetic")
