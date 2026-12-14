@@ -14,6 +14,9 @@ struct RzCellUiPipes {
 };
 
 void *rinzu_cell_ui_listen(void);
+void *rinzu_cell_ui_query(void);
+bool rinzu_cell_ui_query_live(int64_t pid, int64_t birth, int64_t micros,
+                              int64_t session, int64_t group, int64_t tty);
 const rinzu_native_byte_array_t *rinzu_cell_ui_path(void *listener);
 void rinzu_cell_ui_unlisten(void *listener);
 int32_t rinzu_cell_ui_accept(void *listener);

@@ -1,0 +1,241 @@
+{
+  "version": 1,
+  "topic": "canvas",
+  "functions": [
+    {
+      "name": "layers",
+      "args": ["Int", "Int"],
+      "result": "Unit",
+      "context": "setup"
+    },
+    {
+      "name": "image",
+      "args": ["Int", "Int"],
+      "result": "Unit",
+      "context": "setup"
+    },
+    {
+      "name": "fps",
+      "args": ["Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "text",
+      "args": ["Int", "Int", "String", "Color"],
+      "result": "Unit",
+      "context": "draw"
+    },
+    {
+      "name": "clear",
+      "args": ["Color"],
+      "result": "Unit",
+      "context": "draw"
+    },
+    {
+      "name": "circle",
+      "args": ["Point", "Float", "Color"],
+      "result": "Unit",
+      "context": "draw"
+    },
+    {
+      "name": "point",
+      "args": ["Float", "Float"],
+      "result": "Point",
+      "context": "pure"
+    },
+    {
+      "name": "float",
+      "args": ["Int"],
+      "result": "Float",
+      "context": "pure"
+    },
+    {
+      "name": "sin",
+      "args": ["Float"],
+      "result": "Float",
+      "context": "pure"
+    },
+    {
+      "name": "cos",
+      "args": ["Float"],
+      "result": "Float",
+      "context": "pure"
+    },
+    {
+      "name": "integer",
+      "args": ["Float"],
+      "result": "Int",
+      "context": "pure"
+    },
+    {
+      "name": "mod",
+      "args": ["Int", "Int"],
+      "result": "Int",
+      "context": "pure"
+    },
+    {
+      "name": "min",
+      "args": ["Int", "Int"],
+      "result": "Int",
+      "context": "pure"
+    },
+    {
+      "name": "max",
+      "args": ["Int", "Int"],
+      "result": "Int",
+      "context": "pure"
+    },
+    {
+      "name": "clamp",
+      "args": ["Int", "Int", "Int"],
+      "result": "Int",
+      "context": "pure"
+    },
+    {
+      "name": "nextSeed",
+      "args": ["Int"],
+      "result": "Int",
+      "context": "pure"
+    },
+    {
+      "name": "rgb",
+      "args": ["Int"],
+      "result": "Color",
+      "context": "pure"
+    },
+    {
+      "name": "pixel",
+      "args": ["Int", "Int", "Color"],
+      "result": "Unit",
+      "context": "draw"
+    },
+    {
+      "name": "get",
+      "args": ["Grid", "Int"],
+      "result": "Int",
+      "context": "any"
+    },
+    {
+      "name": "put",
+      "args": ["Grid", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "swap",
+      "args": ["Grid", "Grid"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "ramp",
+      "args": ["Grid", "Int", "Int", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "distances",
+      "args": ["Grid", "Grid", "Grid", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "rowCounts",
+      "args": ["Grid", "Grid", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "rowDeltas",
+      "args": ["Grid", "Grid", "Grid", "Int", "Int", "Int", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "splat",
+      "args": ["Grid", "Point", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "impulse",
+      "args": ["Grid", "Point", "Point", "Int", "Int", "Int", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "stencil",
+      "args": ["Grid", "Grid", "Grid", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "warp",
+      "args": ["Grid", "Grid", "Grid", "Grid", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "combine",
+      "args": ["Grid", "Grid", "Grid", "Int", "Int", "Int", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "quotient",
+      "args": ["Grid", "Grid", "Grid", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "peak",
+      "args": ["Grid", "Grid", "Grid", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "bound",
+      "args": ["Grid", "Grid", "Int", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "reflect",
+      "args": ["Grid", "Grid", "Int", "Int", "Int"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "freeze",
+      "args": ["Grid", "Grid"],
+      "result": "Unit",
+      "context": "setup"
+    },
+    {
+      "name": "roll",
+      "args": ["Grid", "Int"],
+      "result": "Unit",
+      "context": "draw"
+    },
+    {
+      "name": "stamp",
+      "args": ["Grid", "Int", "Int", "Int", "Int", "Color"],
+      "result": "Unit",
+      "context": "draw"
+    },
+    {
+      "name": "palette",
+      "args": ["Grid", "Grid", "Grid", "Grid", "Color"],
+      "result": "Unit",
+      "context": "draw"
+    }
+  ],
+  "rules": [
+    "The default is a cell grid. text(column, row, label, foreground) starts at zero.",
+    "In setup choose image(width, height) for RGBA or layers(width, height) to place cells over the image. Layers require mixed panel support.",
+    "Use clear before any pixels. Color literals have six hexadecimal digits. A Point has Float elements 0 and 1.",
+    "fps(0) waits for input or data. Positive rates are capped at 60. Use dt in the update hook.",
+    "Grid reads and writes, rasterization and output bytes have separate limits. Grid declarations are fixed-size state."
+  ]
+}

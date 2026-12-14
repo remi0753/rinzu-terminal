@@ -160,6 +160,25 @@ int64_t rz_owner_peer(int32_t fd, int32_t agent) {
   return (int64_t)p.pbi_start_tvsec * 1000000 + p.pbi_start_tvusec;
 }
 
+int32_t rz_query_connect(const char *address) {
+  struct sockaddr_un un = {0};
+  struct stat st;
+  if (!endpoint(&un, address) || lstat(address, &st) || !S_ISSOCK(st.st_mode) ||
+      st.st_uid != geteuid())
+    return -1;
+  int fd = local_fd(socket(AF_UNIX, SOCK_STREAM, 0));
+  uid_t user;
+  gid_t group;
+  if (fd < 0)
+    return -1;
+  if (connect(fd, (struct sockaddr *)&un, un.sun_len) ||
+      getpeereid(fd, &user, &group) || user != geteuid()) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
 int32_t rz_owner_connect(const char *address) {
   struct sockaddr_un un = {0};
   struct proc_bsdinfo self;

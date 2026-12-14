@@ -170,6 +170,28 @@ async fn readAttach(socket: transport.Endpoint) -> Bool {
     return data == rinzu.bytes.from(b"RZUI\x01");
 }
 
+// The query lane never accepts an attach handshake. Require exactly
+// one versioned request followed by shutdown(SHUT_WR).
+async fn readQuery(socket: transport.Endpoint) -> Bool {
+    let deadline = rinzu.io.monotonicMillis() + 150;
+    var data = rinzu.bytes.from(b"");
+    while rinzu.bytes.length(data) <= 5 && rinzu.io.monotonicMillis() < deadline {
+        switch socket.read(6 - rinzu.bytes.length(data)) {
+            case transport.Read.Data(part): {
+                data = rinzu.bytes.concat(data, part);
+            }
+            case transport.Read.End: {
+                return data == rinzu.bytes.from(b"RZUQ\x01");
+            }
+            case transport.Read.Pending: {
+                await rinzu.timer.sleep(4);
+            }
+        }
+    }
+    return false;
+}
+
+export readQuery;
 export Channel;
 export Record;
 export readAttach;

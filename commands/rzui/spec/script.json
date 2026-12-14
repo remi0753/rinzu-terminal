@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "topic": "script",
+  "language": 2,
+  "header": "rzui 2;",
+  "grammar": [
+    "program = \"rzui\" \"2\" \";\" { state } { function } { hook }",
+    "state = \"state\" name \"=\" ( literal | \"grid\" \"(\" integer \",\" integer \")\" ) \";\"",
+    "function = \"fn\" name \"(\" name \":\" type \")\" \"->\" type \"=\" expr \";\"",
+    "hook = \"on\" name \"(\" [ name { \",\" name } ] \")\" block",
+    "block = \"{\" { statement } \"}\"",
+    "statement = \"let\" name \"=\" expr \";\" | name \"=\" expr \";\" | call \";\"",
+    "          | \"if\" expr block [ \"else\" block ] | \"repeat\" integer [ \"as\" name ] block",
+    "call = name \"(\" [ expr { \",\" expr } ] \")\"",
+    "primary = literal | name | call | \"(\" expr \")\"",
+    "expr = primary | expr \"[\" expr \"]\" | ( \"!\" | \"-\" ) expr | expr binary expr",
+    "binary = \"*\" | \"/\" | \"+\" | \"-\" | \"<\" | \"==\" | \"&&\" | \"||\"",
+    "type = \"Int\" | \"Float\" | \"Bool\" | \"String\" | \"Color\" | \"Point\"",
+    "literal = integer | decimal | \"true\" | \"false\" | string | color"
+  ],
+  "hooks": [
+    {
+      "name": "setup",
+      "args": [],
+      "result": "Unit",
+      "context": "hook"
+    },
+    {
+      "name": "data",
+      "args": [],
+      "result": "Unit",
+      "context": "hook"
+    },
+    {
+      "name": "resize",
+      "args": ["Int", "Int", "Int"],
+      "result": "Unit",
+      "context": "hook"
+    },
+    {
+      "name": "pointer",
+      "args": ["Int", "Float", "Float", "Bool", "String"],
+      "result": "Unit",
+      "context": "hook"
+    },
+    {
+      "name": "key",
+      "args": ["Int", "Int", "String"],
+      "result": "Unit",
+      "context": "hook"
+    },
+    {
+      "name": "update",
+      "args": ["Float"],
+      "result": "Unit",
+      "context": "hook"
+    },
+    {
+      "name": "draw",
+      "args": [],
+      "result": "Unit",
+      "context": "hook"
+    },
+    {
+      "name": "dispose",
+      "args": [],
+      "result": "Unit",
+      "context": "hook"
+    }
+  ],
+  "rules": [
+    "UTF-8. Identifiers use ASCII letters, digits and underscore. Start with a letter or underscore.",
+    "Declare state before pure functions and hooks. Only state is assignable. Use literals for initial values and repeat counts.",
+    "Declare draw exactly once. Other hooks are optional and unique. Inputs and updates are serial. Times are seconds.",
+    "Use Int or Float consistently. Use < with reversed operands for a greater-than comparison. No implicit conversions.",
+    "Call check before any approved run. Do not run generated code if script.run is false."
+  ],
+  "builtins": ["canvas", "events", "components"]
+}

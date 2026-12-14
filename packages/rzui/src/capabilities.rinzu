@@ -1,9 +1,92 @@
+import "portal.rinzu" as portal;
+import rinzu.bytes;
 import rinzu.json as json;
+import rinzu.map;
+import rinzu.process;
+import rinzu.timer;
+import rinzu.string;
 import rinzu_terminal.rzui_drawing as draw;
 import rinzu_terminal.rzui_runtime as runtime;
 
-// Local policy only. Reporting the budgets never opens a pane or starts a worker.
-fn capabilities() throws(Error) -> String {
+native {
+    fn connectQuery(address: String) -> CInt symbol "rz_query_connect";
+}
+
+type Access = {
+    available: Bool,
+    busy: Bool,
+    reason: String
+};
+
+fn unavailable(reason: String) -> Access {
+    return {
+        available = false,
+        busy = false,
+        reason = reason
+    };
+}
+
+// Only this dedicated endpoint accepts queries. An old host must never
+// see a speculative request on the descriptor handoff socket.
+async fn discover() -> Access {
+    let address = rinzu.process.setting("RINZU_CELL_UI_QUERY", "");
+    let suffix = rinzu.string.length(address) - 6;
+    if address == "" {
+        return unavailable("no-query");
+    }
+    if address == rinzu.process.setting("RINZU_UI_SOCKET", "")
+        || suffix < 1
+        || rinzu.string.find(address, "/query", suffix) != Option<Int>.Some(value: suffix) {
+        return unavailable("invalid-query");
+    }
+    let fd = connectQuery(address);
+    if fd < 0 {
+        return unavailable("unreachable");
+    }
+    let peer = portal.Peer.create(fd, 0, 600);
+    try {
+        if !peer.write(rinzu.bytes.from(b"RZUQ\x01"), 5) {
+            return unavailable("unreachable");
+        }
+        while true {
+            switch peer.receive() {
+                case Option.Some(response): {
+                    if response == rinzu.bytes.from(b"RZUQ\x01\x00\x05") {
+                        return {
+                            available = true,
+                            busy = false,
+                            reason = ""
+                        };
+                    }
+                    if response == rinzu.bytes.from(b"RZUQ\x01\x01\x05") {
+                        return {
+                            available = true,
+                            busy = true,
+                            reason = ""
+                        };
+                    }
+                    if response == rinzu.bytes.from(b"RZUQ\x01\x02\x00") {
+                        return unavailable("denied");
+                    }
+                    return unavailable("incompatible");
+                }
+                case Option.None: {
+                    await rinzu.timer.sleep(4);
+                }
+            }
+        }
+    }
+    catch errors {
+        return unavailable("query-failed");
+    }
+    finally {
+        peer.close();
+    }
+    return unavailable("query-failed");
+}
+
+async fn capabilities() throws(Error) -> String {
+    let access = await discover();
     let limits = json.object(
         {
             "sourceBytes": json.intValue(runtime.limits.sourceBytes), "tokens": json.intValue(
@@ -52,25 +135,68 @@ fn capabilities() throws(Error) -> String {
                 ), "replyBytes": json.intValue(runtime.maxBytes)
         }
     );
-    return json.stringify(
-        json.object(
+    var result: Map<String, json.Value> = {
+        "version": json.intValue(1), "available": json.boolean(access.available), "reason": json.text(
+            access.reason
+        ), "topics": json.array(
+            [
+                json.text("script"),
+                json.text("canvas"),
+                json.text("components"),
+                json.text("events"),
+                json.text("examples"),
+                json.text("control"),
+                json.text("diagnostics")
+            ]
+        ), "control": json.object(
             {
-                "script": json.object(
-                    {
-                        "run": json.boolean(false), "version": json.intValue(2)
-                    }
-                ), "limits": limits, "ui": json.object(
-                    {
-                        "version": json.intValue(1), "maxInputBytes": json.intValue(
-                            runtime.bounds.maxInputBytes
-                        ), "maxDepth": json.intValue(runtime.bounds.maxDepth), "maxNodes": json.intValue(
-                            runtime.bounds.maxNodes
-                        )
-                    }
-                )
+                "maxRequestBytes": json.intValue(portal.maximum), "pending": json.intValue(8), "requestMs":
+                    json.intValue(2000), "events": json.intValue(64), "page": json.intValue(16), "replay":
+                    json.intValue(32), "replayMs": json.intValue(60000), "askMs": json.intValue(120000)
+            }
+        ), "script": json.object(
+            {
+                "run": json.boolean(false), "version": json.intValue(2)
+            }
+        ), "limits": limits, "ui": json.object(
+            {
+                "version": json.intValue(1), "maxInputBytes": json.intValue(runtime.bounds.maxInputBytes), "maxDepth":
+                    json.intValue(runtime.bounds.maxDepth), "maxNodes": json.intValue(runtime.bounds.maxNodes)
             }
         )
-    );
+    };
+    if access.available {
+        result = rinzu.map.insert(
+            result,
+            "session",
+            json.object(
+                {
+                    "persistent": json.boolean(true), "slots": json.intValue(1), "busy": json.boolean(access.busy)
+                }
+            )
+        );
+        result = rinzu.map.insert(
+            result,
+            "panel",
+            json.object(
+                {
+                    "edges": json.array([json.text("right"), json.text("bottom")]), "modes": json.array(
+                        [json.text("cells"), json.text("rgba"), json.text("layers")]
+                    ), "mixed": json.boolean(true)
+                }
+            )
+        );
+        result = rinzu.map.insert(
+            result,
+            "input",
+            json.object(
+                {
+                    "pointer": json.text("normalized"), "scroll": json.boolean(true)
+                }
+            )
+        );
+    }
+    return json.stringify(json.object(result));
 }
 
 export capabilities;

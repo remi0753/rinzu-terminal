@@ -210,6 +210,9 @@ export RINZU_RZUI_TEST_ROOT="$PWD"
 | 監視         | 読込、検査・起動は各 5 秒、最初の表示領域を待つ時間 4 秒、描画要求 2 秒。観測した子の RSS が 256 MiB を超えると停止する   |
 | OS の制限    | 子の CPU 時間 120 秒、出力ファイル 1 個につき 128 KiB。診断の読み込みは 64 KiB                                            |
 
+`rzui capabilities --json` の `available` と `reason` で[前景ペインの利用可否](../../docs/cell-ui-protocol.md#パネルの利用可否を照会する)を確認する。
+照合できたときだけ `session.busy`・`panel`・`input` が付く。`topics` の仕様は CLI と同じマニフェストで検証する [spec](../../commands/rzui/spec) にある。
+
 `rzui capabilities --json` は[管理側と VM の上限](../rzui-runtime/src/limits.rinzu)、[描画の上限](../rzui-drawing/src/limits.rinzu)、[送受信する本文の上限](../rzui-runtime/src/protocol.rinzu)を `limits` に整数で返す。`requestBytes` は許可と入力 64 件を含む 84776 バイト、`replyBytes` は画像と操作対象を含む 1114112 バイト。`frameBytes` は端末に提出する本文だけに適用する。`maxFps` はシーンが指定できる更新頻度で、入力やリサイズによる更新は別途発生する。`script.run` は開発用の明示実行中も `false`。自動実行の公開判定は 4C と承認後に行う。
 
 [管理側の試験](../../tests/acceptance/test_rzui_vm_manager.py)で OS の実効値、無応答時の終了、取消から回収まで 250 ms 以内、連続 97 枚の最大サイズの描画と PTY 復帰を確認する。`LIMIT` 行は入口、負荷名、上限からの差、起動から終了までの実測 ms。負荷の生成方法は[境界入力](../../tests/acceptance/test_rzui_vm_limits.py)にある。

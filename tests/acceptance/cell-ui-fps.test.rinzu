@@ -1555,6 +1555,104 @@ class TrialFailure {
     message: String
 }
 
+async fn queryResult(folder: String, label: String) throws(Error) {
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while rinzu.io.monotonicMillis() < deadline {
+        var failed = "";
+        try {
+            failed = await rinzu.io.readText(f"{folder}/failure", 16384);
+        }
+        catch errors {}
+        if failed != "" {
+            throw error(1, failed);
+        }
+        try {
+            let observed = await rinzu.io.readText(f"{folder}/{label}", 64);
+            if observed == "ok" {
+                return;
+            }
+        }
+        catch errors {}
+        await rinzu.timer.sleep(20);
+    }
+    var detail = "";
+    try {
+        detail = await rinzu.io.readText(f"{folder}/error", 16384);
+    }
+    catch errors {}
+    throw error(1, f"query did not reach {label}: {detail}");
+}
+
+async fn discovery(app: workspace.Workspace, folder: String) throws(Error) {
+    let pane = firstPane(app);
+    let pid = shellPid(pane);
+    let tab = app.active;
+    pane.focusView();
+    await waitUntil(
+        fn () -> Bool {
+            return pane.inputEligible();
+        },
+        "query focus"
+    );
+    let checkout = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", support.resourceRoot());
+    let script = shellPath(f"{checkout}/tests/acceptance/rzui_query.py");
+    let path = shellPath(folder);
+    expect(sessionCount(app) == 0, "query initial count");
+    pane.submit(rinzu.string.encodeUtf8(f"rzui agent -- python3 {script} first {path} 2>{path}/error\r"));
+    await queryResult(folder, "idle");
+    expect(
+        sessionCount(app) == 0 && pane.inputEligible() && pid == shellPid(pane),
+        "queries allocated a session or changed the input target"
+    );
+    await signal(f"{folder}/proceed");
+    await queryResult(folder, "busy");
+    expect(sessionCount(app) == 1 && pane.inputEligible(), "busy queries changed the active panel or PTY focus");
+    await action(app, "new-tab");
+    await waitUntil(
+        fn () -> Bool {
+            return app.active != tab && pane.paneSuppressed();
+        },
+        "activate second query tab"
+    );
+    let other = firstPane(app);
+    other.focusView();
+    await waitUntil(
+        fn () -> Bool {
+            return other.inputEligible();
+        },
+        "second query focus"
+    );
+    other.submit(rinzu.string.encodeUtf8(f"python3 {script} second {path} 2>>{path}/error\r"));
+    await queryResult(folder, "other");
+    expect(sessionCount(app) == 1 && other.inputEligible() && pane.paneSuppressed(), "other pane affected the session");
+    await waitUntil(
+        fn () -> Bool {
+            return outerShell(other);
+        },
+        "query client exit"
+    );
+    await action(app, "close-tab");
+    await waitUntil(
+        fn () -> Bool {
+            return app.active == tab && pane.inputEligible();
+        },
+        "resume first query pane"
+    );
+    await signal(f"{folder}/release");
+    await queryResult(folder, "done");
+    await waitUntil(
+        fn () -> Bool {
+            return outerShell(pane) && sessionCount(app) == 0;
+        },
+        "release queried pane"
+    );
+    expect(shellPid(pane) == pid && pane.inputEligible(), "query shell changed");
+    let answer = shellPath(f"{folder}/return");
+    pane.submit(rinzu.string.encodeUtf8(f"echo ok >{answer}\r"));
+    let ack = await waitForFile(f"{folder}/return");
+    let line = rinzu.stdio.writeLine("CELL-QUERY idle=12 busy=6 other=6 sessions=0/1/1/0 rights=0");
+}
+
 async fn trialsOf(
     controller: workspace.Workspace,
     home: String,
@@ -1614,6 +1712,9 @@ async fn trialsOf(
                     }
                 }
             }
+            if rinzu.process.setting("RINZU_RZUI_TEST_QUERY", "") == "1" {
+                workloads = ["query"];
+            }
             if fieldMode == "compare" {
                 workloads = ["rgba", "cells"];
                 if trial % 2 == 0 {
@@ -1624,7 +1725,10 @@ async fn trialsOf(
                 let folder = f"{home}/trial-{trial}-{workload}";
                 let prepared = await support.command("/bin/mkdir", ["-m", "700", folder], home);
                 let label = rinzu.stdio.writeLine(f"CELL-TRIAL {trial}");
-                if listenerMode == "" {
+                if workload == "query" {
+                    await discovery(controller, folder);
+                }
+                else if listenerMode == "" {
                     await measure(trial, controller, folder, tracing, workload);
                 }
                 else {

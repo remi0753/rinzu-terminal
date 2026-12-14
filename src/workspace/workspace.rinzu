@@ -144,6 +144,7 @@ class Workspace {
     private displays: List<state.Screen>,
     private groups: Map<Int, Group>,
     private tabs: Map<Int, tabs.Tab>,
+    private const queryListener: Option<pty.Listener>,
     private const cellListener: Option<pty.Listener>,
     private cellSessions: Map<Int, cells.CellSession>,
     private cellObservation: Option<CellObservation>,
@@ -172,10 +173,17 @@ class Workspace {
     ) -> Workspace {
         let menu = actions.install(app.primary, config.registry);
         var listener = Option<pty.Listener>.None();
+        var query = Option<pty.Listener>.None();
         var defaults = shellDefaults;
         try {
             let broker = pty.Listener.create();
             listener = Option<pty.Listener>.Some(value: broker);
+            try {
+                query = Option<pty.Listener>.Some(value: pty.Listener.queries());
+            }
+            catch errors {
+                note("Cell UI capability query unavailable");
+            }
             try {
                 defaults = await shellDefaults.withRzui(broker.path);
             }
@@ -200,6 +208,7 @@ class Workspace {
             displays: state.screens(app.session),
             groups: {},
             tabs: {},
+            queryListener: query,
             cellListener: listener,
             cellSessions: {},
             cellObservation: Option<CellObservation>.None(),
@@ -351,11 +360,21 @@ class Workspace {
         var spec = planned.spec;
         switch self.cellListener {
             case Option.Some(listener): {
+                var environment = spec.environment;
+                switch self.queryListener {
+                    case Option.Some(query): {
+                        environment = rinzu.list.append(
+                            environment,
+                            pty.EnvEntry(name: "RINZU_CELL_UI_QUERY", value: query.path)
+                        );
+                    }
+                    case Option.None: {}
+                }
                 spec = pty.LaunchSpec(
                     executable: spec.executable,
                     arguments: spec.arguments,
                     environment: rinzu.list.append(
-                        spec.environment,
+                        environment,
                         pty.EnvEntry(name: "RINZU_UI_SOCKET", value: listener.path)
                     ),
                     cwd: spec.cwd,
@@ -428,6 +447,33 @@ class Workspace {
             case Option.None: {}
         }
         return Option<telemetry.Recorder>.None();
+    }
+
+    // Derive the target solely from the kernel credentials of the caller.
+    // No session creation, input registration or transfer of descriptors.
+    private fn queryCells(self: Workspace, socket: pty.Endpoint) {
+        var reply = rinzu.bytes.from(b"RZUQ\x01\x02\x00");
+        switch socket.identity() {
+            case Option.Some(peer): {
+                switch self.cellOwner(peer) {
+                    case Option.Some(pane): {
+                        if !pane.scope.isStopping() && socket.canQuery(peer) {
+                            switch rinzu.map.get(self.cellSessions, pane.viewId) {
+                                case Option.Some(active): {
+                                    reply = rinzu.bytes.from(b"RZUQ\x01\x01\x05");
+                                }
+                                case Option.None: {
+                                    reply = rinzu.bytes.from(b"RZUQ\x01\x00\x05");
+                                }
+                            }
+                        }
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        let sent = socket.write(reply, 0);
     }
 
     private fn attachCells(self: Workspace, socket: pty.Endpoint) throws(Error) {
@@ -516,13 +562,16 @@ class Workspace {
     private async fn acceptCells(
         self: Workspace,
         listener: pty.Listener,
+        query: Bool,
         job: macos.UiJob,
         watchListener: fn (pty.Listener) -> pty.ReadWatch
     ) {
         var watcher = Option<pty.ReadWatch>.None();
         try {
             watcher = Option<pty.ReadWatch>.Some(value: watchListener(listener));
-            self.listenerWatched = true;
+            if !query {
+                self.listenerWatched = true;
+            }
         }
         catch errors {}
         try {
@@ -530,7 +579,12 @@ class Workspace {
                 switch listener.accept() {
                     case Option.Some(socket): {
                         try {
-                            if await cellWire.readAttach(socket) && !job.isStopping() {
+                            if query {
+                                if await cellWire.readQuery(socket) && !job.isStopping() {
+                                    self.queryCells(socket);
+                                }
+                            }
+                            else if await cellWire.readAttach(socket) && !job.isStopping() {
                                 self.attachCells(socket);
                             }
                         }
@@ -548,7 +602,9 @@ class Workspace {
                                 await rinzu.timer.sleep(32);
                             }
                         }
-                        self.listenerWakes = self.listenerWakes + 1;
+                        if !query {
+                            self.listenerWakes = self.listenerWakes + 1;
+                        }
                     }
                 }
             }
@@ -1924,7 +1980,9 @@ class Workspace {
         let shellEnvironment = rinzu.list.filter(
             environment,
             fn (entry: pty.EnvEntry) -> Bool {
-                return entry.name != "RINZU_UI_SOCKET";
+                return entry.name != "RINZU_UI_SOCKET"
+                    && entry.name != "RINZU_CELL_UI_QUERY"
+                    && entry.name != "RINZU_RZUI_OWNER";
             }
         );
         let shellDefaults = await shell.baseFor(root, shellEnvironment);
@@ -1961,7 +2019,17 @@ class Workspace {
                     case Option.Some(listener): {
                         let registered = app.primary.start(
                             async fn (job: macos.UiJob) {
-                                await controller.acceptCells(listener, job, watchListener);
+                                await controller.acceptCells(listener, false, job, watchListener);
+                            }
+                        );
+                    }
+                    case Option.None: {}
+                }
+                switch controller.queryListener {
+                    case Option.Some(query): {
+                        let subscribed = app.primary.start(
+                            async fn (task: macos.UiJob) {
+                                await controller.acceptCells(query, true, task, watchListener);
                             }
                         );
                     }
@@ -1984,6 +2052,12 @@ class Workspace {
                     await controller.close();
                 }
                 finally {
+                    switch controller.queryListener {
+                        case Option.Some(queryToClose): {
+                            queryToClose.close();
+                        }
+                        case Option.None: {}
+                    }
                     switch controller.cellListener {
                         case Option.Some(listener): {
                             listener.close();

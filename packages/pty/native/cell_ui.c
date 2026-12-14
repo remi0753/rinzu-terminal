@@ -38,7 +38,7 @@ static int own_socket(int fd) {
   return fd;
 }
 
-void *rinzu_cell_ui_listen(void) {
+static void *listener_at(const char *name) {
   struct Listener *listener = calloc(1, sizeof(*listener));
   if (!listener)
     return NULL;
@@ -51,8 +51,7 @@ void *rinzu_cell_ui_listen(void) {
   listener->address.sun_family = AF_UNIX;
   strlcpy(listener->address.sun_path, listener->directory,
           sizeof(listener->address.sun_path));
-  strlcat(listener->address.sun_path, "/attach",
-          sizeof(listener->address.sun_path));
+  strlcat(listener->address.sun_path, name, sizeof(listener->address.sun_path));
   listener->address.sun_len = SUN_LEN(&listener->address);
   rz_pty_lock_descriptors();
   listener->fd = own_socket(socket(AF_UNIX, SOCK_STREAM, 0));
@@ -69,6 +68,9 @@ void *rinzu_cell_ui_listen(void) {
                                   strlen(listener->address.sun_path)};
   return listener;
 }
+
+void *rinzu_cell_ui_listen(void) { return listener_at("/attach"); }
+void *rinzu_cell_ui_query(void) { return listener_at("/query"); }
 
 const rinzu_native_byte_array_t *rinzu_cell_ui_path(void *opaque) {
   struct Listener *listener = opaque;
@@ -137,6 +139,15 @@ bool rinzu_cell_ui_peer_live(int64_t pid, int64_t birth, int64_t micros,
          info.pbi_pgid == group && info.e_tdev == tty &&
          info.pbi_start_tvsec == (uint64_t)birth &&
          info.pbi_start_tvusec == (uint64_t)micros;
+}
+
+bool rinzu_cell_ui_query_live(int64_t pid, int64_t birth, int64_t micros,
+                              int64_t session, int64_t group, int64_t tty) {
+  struct proc_bsdinfo leader;
+  return process_info((pid_t)session, &leader) &&
+         getsid((pid_t)session) == session && leader.e_tdev == tty &&
+         leader.e_tpgid == group &&
+         rinzu_cell_ui_peer_live(pid, birth, micros, session, group, tty);
 }
 
 static int make_channels(int frames[2], int events[2]) {

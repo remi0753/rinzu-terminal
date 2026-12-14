@@ -23,6 +23,8 @@ native {
         writeFd: Int
     }
 
+    fn listenQuery() -> ListenerHandle symbol "rinzu_cell_ui_query";
+
     fn listen() -> ListenerHandle symbol "rinzu_cell_ui_listen";
 
     fn path(handle: ListenerHandle) -> ByteArray symbol "rinzu_cell_ui_path";
@@ -32,6 +34,9 @@ native {
     fn accept(handle: ListenerHandle) -> CInt symbol "rinzu_cell_ui_accept";
 
     fn peer(fd: CInt, result: Peer) -> CBool symbol "rinzu_cell_ui_peer";
+
+    fn queryLive(pid: Int, birth: Int, micros: Int, session: Int, group: Int, tty: Int)
+        -> CBool symbol "rinzu_cell_ui_query_live";
 
     fn live(pid: Int, birth: Int, micros: Int, session: Int, group: Int, tty: Int)
         -> CBool symbol "rinzu_cell_ui_peer_live";
@@ -120,6 +125,10 @@ class Endpoint {
         return Option<Peer>.None();
     }
 
+    fn canQuery(self: Endpoint, value: Peer) -> Bool {
+        return !self.closed && queryLive(value.pid, value.birth, value.micros, value.session, value.group, value.tty);
+    }
+
     fn handoff(self: Endpoint) throws(Error) -> Pipes {
         let result = Pipes(readFd: -1, writeFd: -1);
         let status = bridge.checkStatus(Int(handoff(CInt(self.fd), result)), "cellUI.handoff");
@@ -152,6 +161,11 @@ class Listener {
 
     fn create() -> Listener {
         let handle = listen();
+        return Listener(handle: handle, path: rinzu.string.decodeUtf8(path(handle)));
+    }
+
+    fn queries() -> Listener {
+        let handle = listenQuery();
         return Listener(handle: handle, path: rinzu.string.decodeUtf8(path(handle)));
     }
 

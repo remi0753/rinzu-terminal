@@ -36,7 +36,7 @@ open "build/Rinzu Terminal.app"
 Use a fresh output path for each bundle. The build needs a local Rinzu
 compiler supporting `executableResources`. The app contains the precompiled
 CLI and VM in `assets/cell-ui/rzui-tools`, their runtime files and sandbox
-policy, four editable v2 scripts, seven prebuilt Cell UI examples and
+policy, the offline API reference, five editable v2 scripts, seven prebuilt Cell UI examples and
 `librzui.1.dylib` with its public header.
 
 The terminal checks the app signature and verifies the tool manifest before
@@ -58,6 +58,11 @@ The packaged terminal puts `rzui` on the shell's `PATH`. Start scripts with
 `rzui 2;`. For older files, follow the [migration instructions](packages/rzui-vm/README.md#診断と移行).
 The CLI rejects `--trusted` and the launcher rejects `tool.sh run`.
 Build ordinary Rinzu projects separately in your development environment.
+
+Run `rzui capabilities --json` to check whether the foreground pane can open
+a panel. The [query](docs/cell-ui-protocol.md#パネルの利用可否を照会する) leaves
+existing panels and input routing unchanged. Check `available` before using
+`session.busy`. The application checks access again when opening a panel.
 
 For a table or interactive controls, pass [declarative JSON](docs/rzui-script.md#既製部品)
 to `rzui check --ui view.json` and `rzui run --ui view.json`. Both commands

@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "topic": "components",
+  "functions": [
+    {
+      "name": "components",
+      "args": ["String"],
+      "result": "Unit",
+      "context": "setup"
+    },
+    {
+      "name": "isSelected",
+      "args": ["String"],
+      "result": "Bool",
+      "context": "any"
+    },
+    {
+      "name": "activated",
+      "args": ["String"],
+      "result": "Bool",
+      "context": "any"
+    },
+    {
+      "name": "controlValue",
+      "args": ["String"],
+      "result": "Int",
+      "context": "any"
+    },
+    {
+      "name": "setControl",
+      "args": ["String", "Int"],
+      "result": "Unit",
+      "context": "any"
+    }
+  ],
+  "required": {
+    "row": ["children"],
+    "column": ["children"],
+    "text": ["text"],
+    "table": ["columns", "rows", "selection"],
+    "button": ["id", "label"],
+    "progress": ["id", "value"],
+    "graph": ["values"],
+    "slider": ["id", "value"]
+  },
+  "rules": [
+    "Use version 1 on the root object only. Each object needs a type. Send data, never executable source or file paths.",
+    "Rows and columns contain component objects in children. Optional padding and gap are integers in 0..32. Text may include a boolean wrap.",
+    "Use selection single and 1..32 column titles for tables. Each row needs a stable id and a cells string array of matching length. IDs are unique nonempty strings of up to 128 UTF-8 bytes.",
+    "Values are integers in 0..100. For graphs provide an array. Buttons and sliders use an id.",
+    "Use ask for one answer. Use show, status, update, events and close to keep the panel during a conversation."
+  ]
+}

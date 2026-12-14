@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "topic": "events",
+  "functions": [
+    {
+      "name": "parameter",
+      "args": ["String", "String", "String"],
+      "result": "Unit",
+      "context": "setup"
+    },
+    {
+      "name": "signal",
+      "args": ["String", "String"],
+      "result": "Unit",
+      "context": "setup"
+    },
+    {
+      "name": "dataString",
+      "args": ["String"],
+      "result": "String",
+      "context": "data"
+    },
+    {
+      "name": "dataBool",
+      "args": ["String"],
+      "result": "Bool",
+      "context": "data"
+    },
+    {
+      "name": "dataNumber",
+      "args": ["String"],
+      "result": "Float",
+      "context": "data"
+    },
+    {
+      "name": "dataLength",
+      "args": ["String"],
+      "result": "Int",
+      "context": "data"
+    },
+    {
+      "name": "emit",
+      "args": ["String", "String"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "emitString",
+      "args": ["String", "String"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "emitNumber",
+      "args": ["String", "Float"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "emitBool",
+      "args": ["String", "Bool"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "number",
+      "args": ["String", "Float", "Float", "Float"],
+      "result": "Unit",
+      "context": "setup"
+    },
+    {
+      "name": "value",
+      "args": ["String"],
+      "result": "Float",
+      "context": "data"
+    },
+    {
+      "name": "target",
+      "args": ["String", "Int", "Int", "Int", "Int"],
+      "result": "Unit",
+      "context": "draw"
+    },
+    {
+      "name": "selection",
+      "args": ["String", "Int"],
+      "result": "Unit",
+      "context": "draw"
+    },
+    {
+      "name": "confirm",
+      "args": ["String", "Int"],
+      "result": "Bool",
+      "context": "key"
+    },
+    {
+      "name": "selectByKey",
+      "args": ["String", "String", "Int"],
+      "result": "Unit",
+      "context": "key"
+    }
+  ],
+  "rules": [
+    "pointer(kind,x,y,inside,id) reports coordinates, a hit-tested ID and one of down, up, move, cancel, scrollUp or scrollDown. A wheel step targets the selected slider.",
+    "number(name,default,min,max) declares a numeric parameter. Read it with value(name) in data.",
+    "parameter(name,schemaJSON,initialJSON) supports boolean, string with maxBytes, number with minimum and maximum, array with items and maxItems, and object with properties. All record fields are required. Read paths such as rows/0/name in data.",
+    "Declare signal(name,schemaJSON) in setup. emit accepts a JSON string. Typed emit functions accept the indicated primitive.",
+    "Script notifications have source script. Only a confirmed answer to a data-only ask is a user selection. Poll events with the returned next cursor, and check dropped."
+  ]
+}

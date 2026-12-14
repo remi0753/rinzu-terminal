@@ -111,7 +111,10 @@ class Distribution(unittest.TestCase):
             for suffix in ("", ".resources", ".source-packages")
         }
         if names == TOOLS:
-            required.add("vm.sb")
+            required.update(("vm.sb", "spec"))
+            self.assertEqual(
+                contents(folder / "spec"), contents(ROOT / "commands/rzui/spec")
+            )
         self.assertEqual(entries(folder), required)
         for name in names:
             self.assertTrue(os.access(folder / name, os.X_OK))

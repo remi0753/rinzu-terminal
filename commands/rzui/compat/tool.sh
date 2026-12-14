@@ -93,7 +93,7 @@ verified_rzui() (
 	for name in * .[!.]* ..?*; do
 		[ -e "$name" ] || continue
 		case "$name" in
-		rzui | rzui-vm | vm.sb | rzui.resources | rzui-vm.resources | rzui.source-packages | rzui-vm.source-packages) ;;
+		rzui | rzui-vm | vm.sb | spec | rzui.resources | rzui-vm.resources | rzui.source-packages | rzui-vm.source-packages) ;;
 		*) exit 1 ;;
 		esac
 	done
@@ -164,7 +164,7 @@ cached_rzui() (
 	printf '%s' "$PWD/$key/tools"
 )
 
-# Install only the signed CLI, VM and their runtime files.
+# Install only the signed CLI, VM and their runtime and reference files.
 install_rzui() {
 	RINZU_UI_SOCKET=$1
 	session_directory || fail "Invalid RZUI session directory"

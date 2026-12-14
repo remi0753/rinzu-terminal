@@ -46,7 +46,8 @@ async fn command(args: List<String>) throws(Error) -> Int {
     if rinzu.list.length(args) == 2 {
         let verb = argument(args, 0);
         if verb == "capabilities" && argument(args, 1) == "--json" {
-            let printed = rinzu.stdio.writeLine(manager.capabilities());
+            let caps = await manager.capabilities();
+            let printed = rinzu.stdio.writeLine(caps);
             return 0;
         }
         if verb == "check" || verb == "run" {

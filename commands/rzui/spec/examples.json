@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "topic": "examples",
+  "examples": [
+    {
+      "name": "selection",
+      "ui": {
+        "version": 1,
+        "type": "table",
+        "selection": "single",
+        "columns": ["Test", "Result"],
+        "rows": [
+          {
+            "id": "cart",
+            "cells": ["cart", "failed"]
+          },
+          {
+            "id": "login",
+            "cells": ["login", "failed"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "progress",
+      "ui": {
+        "version": 1,
+        "type": "row",
+        "children": [
+          {
+            "type": "text",
+            "text": "Build"
+          },
+          {
+            "type": "progress",
+            "id": "build",
+            "value": 65
+          }
+        ]
+      }
+    },
+    {
+      "name": "hello",
+      "script": "rzui 2;\non draw() { text(0, 0, \"Hello\", #ffffff); }"
+    },
+    {
+      "name": "moving-point",
+      "script": "rzui 2;\nstate t = 0.0;\nstate rate = 1.0;\non setup() { image(64, 64); number(\"speed\", 1.0, 0.0, 4.0); fps(30); }\non data() { rate = value(\"speed\"); }\non update(dt) { t = t + dt * rate; }\non draw() { clear(#14253c); circle(point(32.0 + 15.0 * cos(t), 32.0), 4.0, #70e6dd); }"
+    }
+  ]
+}

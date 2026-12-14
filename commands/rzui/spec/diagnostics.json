@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "topic": "diagnostics",
+  "positions": "One-based Unicode scalar line and column in the original source.",
+  "repair": "Look up the indicated topic and fix the name, arity or type. Check again. Stop if a diagnostic repeats.",
+  "example": {
+    "invalid": "rzui 2;\non draw() { let label = \"日本語🌐\"; circl(point(4.0, 4.0), 3.0, #abcdef); }",
+    "line": 2,
+    "column": 33,
+    "code": "RZV05",
+    "topic": "canvas",
+    "suggestion": "circle",
+    "fixed": "rzui 2;\non setup() { image(16,16); }\non draw() { clear(#101722); let label = \"日本語🌐\"; circle(point(4.0, 4.0), 3.0, #abcdef); }"
+  }
+}

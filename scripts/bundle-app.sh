@@ -58,7 +58,7 @@ commands="$scratch/commands"
 "$project_root/scripts/build-rzui-vm.sh" "$commands"
 (
 	cd "$commands"
-	set -- rzui rzui.resources rzui.source-packages rzui-vm rzui-vm.resources rzui-vm.source-packages vm.sb
+	set -- rzui rzui.resources rzui.source-packages rzui-vm rzui-vm.resources rzui-vm.source-packages vm.sb spec
 	/bin/mv "$@" "$sdk/rzui-tools/"
 	cd "$sdk/rzui-tools"
 	/usr/bin/find "$@" -type f -exec /usr/bin/shasum -a 256 {} +
