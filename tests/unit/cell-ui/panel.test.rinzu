@@ -19,6 +19,45 @@ fn pacing() {
     rinzu.testing.assertTrue(protocol.nextGrant(first, idle) == idle + period, "do not catch up a paused stream");
 }
 
+fn presentationRetry() {
+    let check = protocol.PresentationRetry.create();
+    // ID 1 is published at 100, completes at 102, then ID 2 obtains a
+    // grant and a press stalls the main thread until the 50 ms deadline.
+    check.arm(100);
+    rinzu.testing.assertTrue(!check.retry(150, 102, false, true, false), "still waiting for presentation");
+    rinzu.testing.assertTrue(!check.retry(153, 102, false, true, false), "newer grant pending");
+    rinzu.testing.assertTrue(!check.retry(154, 102, false, true, true) && !check.due(999), "ID 1 displayed once");
+    check.arm(160);
+    rinzu.testing.assertTrue(!check.retry(210, 102, true, false, false), "ID 2 drawing");
+    rinzu.testing.assertTrue(!check.retry(213, 212, false, false, false), "late GPU completion");
+    rinzu.testing.assertTrue(!check.retry(215, 212, false, false, true), "ID 2 presented");
+    // A missing presentation after reattachment still retries, with a cap.
+    check.arm(300);
+    rinzu.testing.assertTrue(!check.retry(349, 300, false, false, false), "early");
+    rinzu.testing.assertTrue(check.retry(350, 300, false, false, false), "lost drawable");
+    rinzu.testing.assertTrue(!check.retry(449, 351, false, false, false), "backoff");
+    rinzu.testing.assertTrue(check.retry(450, 351, false, false, false), "retry twice");
+    rinzu.testing.assertTrue(check.retry(650, 451, false, false, false) && !check.due(1000), "bounded");
+    check.arm(1000);
+    rinzu.testing.assertTrue(!check.retry(1050, 1001, false, false, true) && !check.due(2000), "visible again");
+}
+
+fn outstandingDrawables() {
+    let pending = protocol.Submissions.create();
+    rinzu.testing.assertTrue(!pending.backlogged(1, 0), "no active frame");
+    pending.accept(1, 2);
+    pending.accept(1, 200);
+    rinzu.testing.assertTrue(!pending.backlogged(1, 0), "sparse IDs still leave one slot");
+    pending.accept(1, 202);
+    rinzu.testing.assertTrue(pending.backlogged(1, 0), "all three presentations pending");
+    rinzu.testing.assertTrue(!pending.backlogged(1, 2), "first tag frees a slot");
+    pending.accept(1, 207);
+    rinzu.testing.assertTrue(pending.backlogged(1, 2), "three newer submissions");
+    rinzu.testing.assertTrue(!pending.backlogged(2, 2), "new viewport has no backlog");
+    pending.retireBefore(202);
+    rinzu.testing.assertTrue(!pending.backlogged(1, 202), "retired slots are not pending");
+}
+
 fn historyLimit() {
     let submissions = protocol.Submissions.create();
     var frame = 1;
@@ -182,7 +221,9 @@ fn verifyImages() {
 }
 
 fn main() {
+    rinzu.testing.runCase("defer panel replay until display settles", presentationRetry);
     rinzu.testing.runCase("pace grants without catch-up bursts", pacing);
+    rinzu.testing.runCase("count outstanding panel drawables", outstandingDrawables);
     rinzu.testing.runCase("retain displayed targets while presentation stalls", historyLimit);
     rinzu.testing.runCase("validate RGBA dimensions, generation and length", verifyImages);
     rinzu.testing.runCase("open panel fields", requests);

@@ -18,6 +18,7 @@ fn reply(ticket: Int, generation: Int, revision: Int, rate: Int) throws(Error) -
         generation = generation,
         revision = revision,
         fps = rate,
+        selection = draw.noSelection,
         frame = draw.frame(draw.Content.Cells(), [], 0, [])
     };
 }

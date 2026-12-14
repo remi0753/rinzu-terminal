@@ -19,7 +19,7 @@ def words(*args):
 
 
 def event(kind, x=0, y=0, key=0):
-    return words(kind, key, 0, x, y, 0, 0)
+    return words(kind, key, 0, x, y, 0, 0, 0, 0, 0, 0)
 
 
 def events(step):
@@ -93,12 +93,12 @@ def replay(test, name, scene, profile, source, *, diagnostics=subprocess.PIPE):
             worker.stdin.flush()
             fd = worker.stdout.fileno()
             (size,) = struct.unpack("<I", read_exact(fd, 4))
-            test.assertEqual(size, 44 + 129600)
+            test.assertEqual(size, 52 + 129600)
             body = read_exact(fd, size)
             test.assertEqual(body[:16], words(ticket, generation, 1, rate))
-            test.assertEqual(body[24:44], words(0, 1, 180, 180, 129600))
+            test.assertEqual(body[24:52], words(0, 0, 0, 1, 180, 180, 129600))
             worker.stdin.write(words(12, 2, ticket, 1))
-            return body[44:]
+            return body[52:]
 
         try:
             test.assertEqual(read_exact(worker.stdout.fileno(), 8), words(4, 0))

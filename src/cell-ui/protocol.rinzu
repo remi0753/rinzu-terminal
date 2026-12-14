@@ -18,6 +18,45 @@ fn nextGrant(deadline: Int, issued: Int) -> Int {
     return deadline + grantPeriod;
 }
 
+/// A GPU completion is not proof of presentation. Give the callback
+/// its own grace period, and let a newer granted frame supersede a retry.
+class PresentationRetry {
+    private delay: Int,
+    deadline: Int
+
+    fn create() -> PresentationRetry {
+        return PresentationRetry(delay: 0, deadline: 0);
+    }
+
+    fn arm(self: PresentationRetry, now: Int) {
+        self.delay = 50;
+        self.deadline = now + self.delay;
+    }
+
+    fn due(self: PresentationRetry, now: Int) -> Bool {
+        return self.deadline != 0 && now >= self.deadline;
+    }
+
+    fn retry(self: PresentationRetry, now: Int, complete: Int, pending: Bool, newer: Bool, shown: Bool) -> Bool {
+        if !self.due(now) {
+            return false;
+        }
+        if shown {
+            self.deadline = 0;
+            return false;
+        }
+        if pending || newer || now - complete < 50 {
+            return false;
+        }
+        self.deadline = 0;
+        if self.delay < 200 {
+            self.delay = self.delay * 2;
+            self.deadline = now + self.delay;
+        }
+        return true;
+    }
+}
+
 /// TargetHistory keeps 64 accepted snapshots. Keep the displayed ID and all
 /// newer submissions within that window even if Metal drops many drawables.
 /// Frame IDs may skip values, so count successful submissions only.
@@ -31,6 +70,13 @@ class Submissions {
 
     fn full(self: Submissions, generation: Int) -> Bool {
         return self.generation == generation && rinzu.list.length(self.ids) >= 64;
+    }
+
+    /// Three accepted frames newer than the visible tag can occupy all
+    /// drawables. Count submissions, not consecutive numeric IDs.
+    fn backlogged(self: Submissions, generation: Int, displayed: Int) -> Bool {
+        let count = rinzu.list.length(self.ids);
+        return self.generation == generation && count >= 3 && util.get(self.ids, count - 3) > displayed;
     }
 
     fn accept(self: Submissions, generation: Int, id: Int) {
@@ -356,6 +402,7 @@ export wire.Viewport;
 export wire.Offer;
 export nextGrant;
 export Submissions;
+export PresentationRetry;
 export Decoded;
 export Launch;
 export wire.Header;

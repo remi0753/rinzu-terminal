@@ -12,12 +12,13 @@ type Stamp = {
 /// test collects the data after the stream has settled.
 class Recorder {
     private active: Bool,
+    detail: Bool,
     private samples: List<Stamp>,
     sampleFrame: Int,
     pixel: ByteArray
 
     fn create() -> Recorder {
-        return Recorder(active: false, samples: [], sampleFrame: 0, pixel: rinzu.bytes.from(b""));
+        return Recorder(active: false, detail: false, samples: [], sampleFrame: 0, pixel: rinzu.bytes.from(b""));
     }
 
     fn start(self: Recorder) {
@@ -49,6 +50,17 @@ class Recorder {
     }
 }
 
+fn detailed(recorder: Option<Recorder>) -> Bool {
+    switch recorder {
+        case Option.Some(value): {
+            return value.detail;
+        }
+        case Option.None: {
+            return false;
+        }
+    }
+}
+
 fn now(recorder: Option<Recorder>) -> Int {
     switch recorder {
         case Option.Some(value): {
@@ -74,6 +86,7 @@ fn mark(recorder: Option<Recorder>, frame: Int, phase: String) {
 }
 
 export Recorder;
+export detailed;
 export Stamp;
 export now;
 export at;

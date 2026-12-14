@@ -10,7 +10,9 @@ import "scene.rinzu" as scene;
 // always the last field and never crosses a text encoding boundary.
 let maxBytes = 1114112;
 
-let maxRequest = 98304;
+// 40-byte header + 64 events, each with 11 words, 1024 UTF-8
+// text bytes and two 128-byte IDs. Fits the 96 KiB channel cap.
+let maxRequest = 40 + 64 * (44 + 1024 + 128 + 128);
 
 fn words(values: List<Int>) -> ByteArray {
     var chunks: List<ByteArray> = [];
@@ -59,43 +61,6 @@ class Reader {
     }
 }
 
-fn request(value: scene.Request) -> ByteArray {
-    let permit = value.permit;
-    let view = permit.screen;
-    var pixels = 0;
-    if permit.pixels {
-        pixels = 1;
-    }
-    var parts = [
-        words(
-            [
-                1,
-                permit.ticket,
-                view.generation,
-                permit.revision,
-                view.columns,
-                view.rows,
-                pixels,
-                permit.maxFrameBytes,
-                value.elapsed,
-                rinzu.list.length(value.events)
-            ]
-        )
-    ];
-    for event in value.events {
-        let text = rinzu.string.encodeUtf8(event.text);
-        let target = rinzu.string.encodeUtf8(event.target);
-        parts = rinzu.list.append(
-            parts,
-            words([event.kind, event.key, event.modifiers, event.column, event.row, rinzu.bytes.length(text)])
-        );
-        parts = rinzu.list.append(parts, text);
-        parts = rinzu.list.append(parts, words([rinzu.bytes.length(target)]));
-        parts = rinzu.list.append(parts, target);
-    }
-    return packet(parts, maxRequest);
-}
-
 fn readRequest(reader: Reader) throws(Error) -> scene.Request {
     let ticket = reader.word();
     let generation = reader.word();
@@ -119,6 +84,10 @@ fn readRequest(reader: Reader) throws(Error) -> scene.Request {
         let y = reader.word();
         let text = rinzu.string.decodeUtf8(reader.field(1024));
         let target = rinzu.string.decodeUtf8(reader.field(128));
+        let origin = reader.word();
+        let frame = reader.word();
+        let version = reader.word();
+        let selected = rinzu.string.decodeUtf8(reader.field(128));
         events = rinzu.list.append(
             events,
             {
@@ -128,6 +97,11 @@ fn readRequest(reader: Reader) throws(Error) -> scene.Request {
                 column = x,
                 row = y,
                 text = text,
+                source = {
+                    generation = origin,
+                    frame = frame,
+                    selection = { revision = version, id = selected }
+                },
                 target = target
             }
         );
@@ -153,6 +127,7 @@ fn readRequest(reader: Reader) throws(Error) -> scene.Request {
 
 fn reply(value: scene.Reply, completed: Int) -> ByteArray {
     let frame = value.frame;
+    let selected = rinzu.string.encodeUtf8(value.selection.id);
     var parts = [
         words(
             [
@@ -162,9 +137,12 @@ fn reply(value: scene.Reply, completed: Int) -> ByteArray {
                 value.fps,
                 completed / 1000000000,
                 completed % 1000000000,
-                rinzu.list.length(frame.targets)
+                rinzu.list.length(frame.targets),
+                value.selection.revision,
+                rinzu.bytes.length(selected)
             ]
-        )
+        ),
+        selected
     ];
     for item in frame.targets {
         let id = rinzu.string.encodeUtf8(item.id);
@@ -200,115 +178,10 @@ fn reply(value: scene.Reply, completed: Int) -> ByteArray {
     return packet(parts, maxBytes);
 }
 
-type Received = { result: scene.Reply, completed: Int };
-
-fn receive(data: ByteArray) throws(Error) -> Received {
-    if rinzu.bytes.length(data) > maxBytes {
-        throw error(1, "excessive script reply");
-    }
-    let reader = Reader(data: data, offset: 0);
-    let ticket = reader.word();
-    let generation = reader.word();
-    let revision = reader.word();
-    let fps = reader.word();
-    let seconds = reader.word();
-    let nanos = reader.word();
-    let count = reader.word();
-    if count > 256 || fps > 60 || nanos >= 1000000000 {
-        throw error(1, "invalid script reply");
-    }
-    var targets: List<draw.Target> = [];
-    var i = 0;
-    while i < count {
-        let x = reader.word();
-        let y = reader.word();
-        let width = reader.word();
-        let height = reader.word();
-        let id = rinzu.string.decodeUtf8(reader.field(128));
-        if id == "" {
-            throw error(1, "empty target");
-        }
-        for item in targets {
-            if item.id == id {
-                throw error(1, "duplicate target");
-            }
-        }
-        targets = rinzu.list.append(
-            targets,
-            {
-                id = id,
-                x = x,
-                y = y,
-                width = width,
-                height = height
-            }
-        );
-        i = i + 1;
-    }
-    let mode = reader.word();
-    var content = draw.Content.Cells();
-    var runs: List<draw.Run> = [];
-    var bytes = 0;
-    if mode == 1 {
-        let w = reader.word();
-        let h = reader.word();
-        draw.imageSize(w, h);
-        content = draw.Content.Image(width: w, height: h, data: reader.field(w * h * 4));
-    }
-    else if mode == 0 {
-        let n = reader.word();
-        if n > 8192 {
-            throw error(1, "excessive cell count");
-        }
-        var j = 0;
-        while j < n {
-            let row = reader.word();
-            let col = reader.word();
-            let columns = reader.word();
-            let fg = reader.word();
-            let bg = reader.word();
-            let flags = reader.word();
-            let text = reader.field(64);
-            let valid = rinzu.string.decodeUtf8(text);
-            bytes = bytes + rinzu.bytes.length(text);
-            runs = rinzu.list.append(
-                runs,
-                {
-                    row = row,
-                    column = col,
-                    columns = columns,
-                    foreground = fg,
-                    background = bg,
-                    attributes = flags,
-                    text = text
-                }
-            );
-            j = j + 1;
-        }
-    }
-    else {
-        throw error(1, "unknown drawing mode");
-    }
-    reader.end();
-    let frame = draw.frame(content, runs, bytes, targets);
-    return {
-        completed = seconds * 1000000000 + nanos,
-        result = {
-            ticket = ticket,
-            generation = generation,
-            revision = revision,
-            fps = fps,
-            frame = frame
-        }
-    };
-}
-
 export Reader;
 export words;
-export request;
+export packet;
 export readRequest;
 export reply;
-export receive;
-export Received;
 export maxBytes;
 export maxRequest;

@@ -3,6 +3,7 @@ import rinzu.list;
 import rinzu.number;
 import rinzu.string;
 import "pixels.rinzu" as pixels;
+import "frame.rinzu" as output;
 
 let down = 8;
 
@@ -28,11 +29,133 @@ type Pointer = {
     target: String
 };
 
-type Key = {
-    key: Int,
-    modifiers: Int,
-    text: String
+type Selection = { id: String, revision: Int };
+
+type KeySource = {
+    generation: Int,
+    frame: Int,
+    selection: Selection
 };
+
+let noSelection: Selection = { id = "", revision = 0 };
+
+let unknownKey: KeySource = {
+    generation = 0,
+    frame = 0,
+    selection = noSelection
+};
+
+fn registered(selection: Selection, items: List<output.Target>) -> Bool {
+    for item in items {
+        if item.id == selection.id {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The source is frozen by the manager on receipt. The current selection
+// belongs to the scene and can change even between keys in one batch.
+class Keyboard {
+    private generation: Int,
+    private current: Selection,
+    private items: List<output.Target>,
+    private moved: Int,
+    private consumed: Int
+
+    fn create() -> Keyboard {
+        return Keyboard(generation: 0, current: noSelection, items: [], moved: 0, consumed: 0);
+    }
+
+    fn reset(self: Keyboard, generation: Int) {
+        self.generation = generation;
+        self.current = noSelection;
+        self.items = [];
+        self.moved = 0;
+        self.consumed = 0;
+    }
+
+    fn publish(self: Keyboard, selected: Selection, items: List<output.Target>) {
+        if self.current != selected {
+            self.moved = 0;
+        }
+        self.current = selected;
+        self.items = items;
+    }
+
+    fn cancel(self: Keyboard) {
+        self.moved = 0;
+    }
+
+    fn matches(self: Keyboard, source: KeySource, selected: Selection) -> Bool {
+        if source.generation != self.generation
+            || source.frame <= self.consumed
+            || source.selection.id == ""
+            || source.selection.revision != selected.revision
+            || selected != self.current
+            || selected.id == "" {
+            return false;
+        }
+        if self.moved != 0 {
+            return source.frame >= self.moved;
+        }
+        return selected == source.selection;
+    }
+
+    fn move(self: Keyboard, source: KeySource, previous: Selection, next: Selection) {
+        let valid = self.matches(source, previous) && registered(next, self.items);
+        self.moved = 0;
+        if valid {
+            self.moved = source.frame;
+            self.current = next;
+        }
+    }
+
+    fn confirm(self: Keyboard, source: KeySource, selected: Selection) -> Bool {
+        let valid = self.matches(source, selected);
+        self.moved = 0;
+        // Both a decision and a prompt to reconfirm consume this source.
+        if source.generation == self.generation && source.frame > self.consumed {
+            self.consumed = source.frame;
+        }
+        return valid;
+    }
+}
+
+class Key {
+    const key: Int,
+    const modifiers: Int,
+    const text: String,
+    private const source: KeySource,
+    private const keyboard: Keyboard,
+    private active: Bool
+
+    fn create(key: Int, modifiers: Int, text: String, source: KeySource, keyboard: Keyboard) -> Key {
+        return Key(key: key, modifiers: modifiers, text: text, source: source, keyboard: keyboard, active: true);
+    }
+
+    fn selectByKey(self: Key, previous: String, next: String, revision: Int) {
+        if self.active && self.key >= 123 && self.key <= 126 {
+            self.active = false;
+            self.keyboard.move(self.source, { id = previous, revision = revision }, { id = next, revision = revision });
+        }
+    }
+
+    fn confirm(self: Key, selected: String, revision: Int) -> Bool {
+        if !self.active || (self.key != 36 && self.key != 76) {
+            return false;
+        }
+        self.active = false;
+        return self.keyboard.confirm(self.source, { id = selected, revision = revision });
+    }
+
+    fn finish(self: Key) {
+        if self.active && (self.key == 36 || self.key == 76) {
+            self.keyboard.cancel();
+        }
+        self.active = false;
+    }
+}
 
 type Parameter = {
     name: String,
@@ -208,6 +331,12 @@ export cancel;
 export Viewport;
 export Pointer;
 export Key;
+export Keyboard;
+export Selection;
+export KeySource;
+export registered;
+export noSelection;
+export unknownKey;
 export Data;
 export Context;
 export Stepper;

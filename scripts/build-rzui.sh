@@ -38,9 +38,14 @@ for module in scene protocol; do
 	sed 's/^import rinzu_terminal\.rzui_drawing as draw;$/import "drawing.rinzu" as draw;/' \
 		"$root/packages/rzui-runtime/src/$module.rinzu" >"$package/src/$module.rinzu"
 done
-rinzu __script-host prepare "$host.resources"
 cp "$(command -v rinzu)" "$host"
 /usr/bin/strip -x "$host"
 /usr/bin/codesign -s - -f "$host"
+# Prepare with the exact executable that will load the compiled functions.
+"$host" __script-host prepare "$host.resources"
+test -s "$host.resources/jit-functions.bin" || {
+	echo 'Rebuild Rinzu with support for precompiled script functions.' >&2
+	exit 1
+}
 /bin/rm -rf -- "$out/rinzu-script.resources"
 mv "$host" "$host.resources" "$out/"

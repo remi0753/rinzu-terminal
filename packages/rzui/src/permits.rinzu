@@ -107,6 +107,14 @@ class Permits {
             throw error(1, "expired or mismatched drawing permit");
         }
         let frame = reply.frame;
+        if reply.selection != draw.noSelection
+            && (
+                reply.selection.id == ""
+                    || !rinzu.int.between(reply.selection.revision, 1, 4294967295)
+                    || !draw.registered(reply.selection, frame.targets)
+            ) {
+            throw error(1, "selection requires a registered target and revision");
+        }
         let checked = draw.frame(frame.content, frame.runs, frame.textBytes, frame.targets);
         switch frame.content {
             case draw.Content.Image(width, height, data): {

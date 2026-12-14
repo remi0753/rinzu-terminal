@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
   fprintf(stderr, "fixture %c %d\n", scenario, getpid());
   if (scenario == 'I') {
     // Ignore a correctly received budget and send a 20-byte 1x1 RGBA body.
-    uint32_t image[] = {48, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 4, 0};
+    uint32_t image[] = {56, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 4, 0};
     if (input[8] != 19 ||
         write(STDOUT_FILENO, image, sizeof image) != sizeof image)
       return 9;
@@ -88,8 +88,12 @@ int main(int argc, char **argv) {
   if (scenario == 'E')
     return 8;
   // Length, ticket, generation, revision, fps, seconds, nanos,
-  // target count, content kind and run count.
-  uint32_t response[] = {36, 1, 1, 1, 0, 1, 0, 0, 0, 0};
+  // target count, selection revision and length, content kind and run count.
+  uint32_t response[] = {44, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0};
+  if (scenario == 'K')
+    response[8] = 1;
+  if (scenario == 'D')
+    response[9] = 129;
   if (scenario == 'T')
     response[1] = 42;
   if (scenario == 'G')

@@ -65,6 +65,8 @@ def trials(log):
         elif trial is None:
             continue
         elif line.startswith("CELL-FIRST "):
+            if "first" in trial:
+                raise ValueError(f"trial {trial['number']}: duplicate CELL-FIRST")
             trial["first"] = tuple(map(int, line.split()[1:]))
         elif line.startswith("CELL-CLIENT "):
             trial["client"] = json.loads(line.removeprefix("CELL-CLIENT "))
@@ -271,11 +273,14 @@ def main():
     parser.add_argument(
         "--require-target",
         action="store_true",
-        help="require three 60-frame trials or one 1800-frame trial at 59+ fps and host P95 <= 12 ms",
+        help="require at least three distinct CELL-FIRST starts for each workload and length (60 or 1800 frames), 59+ fps and host P95 <= 12 ms",
     )
     parser.add_argument("trace", type=argparse.FileType("r"))
     args = parser.parse_args()
-    observed = list(trials(args.trace))
+    try:
+        observed = list(trials(args.trace))
+    except ValueError as error:
+        parser.error(str(error))
     if not observed or any(
         "client" not in trial
         or "first" not in trial
@@ -286,22 +291,41 @@ def main():
             "incomplete trace; run the display test with RINZU_TERMINAL_CELL_TRACE=1"
         )
     groups = defaultdict(list)
+    starts = set()
     for trial in observed:
         client = trial["client"]
-        groups[client.get("workload", "dashboard")].append(trial)
+        if args.require_target:
+            if len(trial["first"]) != 2 or trial["first"][0] in starts:
+                parser.error(
+                    f"trial {trial['number']}: invalid or duplicate CELL-FIRST start {trial['first']}"
+                )
+            starts.add(trial["first"][0])
+        workload = client.get("workload", "dashboard")
+        groups[workload, client.get("abi", False), client["submitted"]].append(trial)
     passed = True
-    for name, group in groups.items():
+    for (name, abi, count), group in groups.items():
         print(
-            f"Workload {name}, {group[0]['client'].get('frame_bytes','?')} body bytes"
+            f"Workload {name}, abi={abi}, frames={count}, {group[0]['client'].get('frame_bytes','?')} body bytes"
         )
         aggregate = defaultdict(list)
-        passed &= summarize(group, aggregate)
+        try:
+            passed &= summarize(group, aggregate, args.require_target)
+        except ValueError as error:
+            parser.error(f"{name}, frames={count}: {error}")
     if args.require_target and not passed:
         parser.error("display target missed")
 
 
-def summarize(observed, aggregate):
-    passes = [measure(trial, aggregate) for trial in observed]
+def summarize(observed, aggregate, require_target=False):
+    passes = []
+    for trial in observed:
+        try:
+            passed = measure(trial, aggregate)
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"trial {trial['number']}: {error}") from error
+        if require_target and not passed:
+            print(f"Trial {trial['number']} missed the display target")
+        passes.append(passed)
     print(f"{'Section':43} {'Samples':>7} {'Median ms':>10} {'P95 ms':>10}")
     for section, values in aggregate.items():
         p95 = percentile95(values)
@@ -309,9 +333,19 @@ def summarize(observed, aggregate):
             f"{section:43} {len(values):7} {statistics.median(values):10.3f} {p95:10.3f}"
         )
     counts = {t["client"]["submitted"] for t in observed}
-    return all(passes) and (
-        counts == {1800}
-        or (counts == {60} and len({t["number"] for t in observed}) >= 3)
+    starts = {t["first"][0] for t in observed}
+    if require_target and (
+        counts not in ({60}, {1800}) or len(starts) < 3 or len(starts) != len(observed)
+    ):
+        numbers = [t["number"] for t in observed]
+        raise ValueError(
+            f"trials {numbers}: need at least 3 independent trials of 60 or 1800 frames, got {len(starts)}"
+        )
+    return (
+        all(passes)
+        and counts in ({60}, {1800})
+        and len(starts) >= 3
+        and len(starts) == len(observed)
     )
 
 

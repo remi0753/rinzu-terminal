@@ -35,6 +35,7 @@ class Canvas {
     private content: output.Content,
     private runs: List<output.Run>,
     private targets: List<output.Target>,
+    private selected: context.Selection,
     private bytes: Int
 
     fn create(screen: context.Viewport, ctx: context.Context) -> Canvas {
@@ -47,6 +48,7 @@ class Canvas {
             content: output.Content.Cells(),
             runs: [],
             targets: [],
+            selected: context.noSelection,
             bytes: 0
         );
     }
@@ -223,7 +225,24 @@ class Canvas {
         );
     }
 
+    fn selection(self: Canvas, id: String, revision: Int) throws(Error) {
+        if self.selected.id != ""
+            || id == ""
+            || rinzu.string.utf8ByteLength(id) > 128
+            || !rinzu.int.between(revision, 1, 4294967295) {
+            throw error(1, "invalid or duplicate selection");
+        }
+        self.selected = { id = id, revision = revision };
+    }
+
+    fn selectedItem(self: Canvas) -> context.Selection {
+        return self.selected;
+    }
+
     fn finish(self: Canvas) throws(Error) -> output.Frame {
+        if self.selected.id != "" && !context.registered(self.selected, self.targets) {
+            throw error(1, "selection requires a registered target");
+        }
         if self.width > 0 {
             switch self.content {
                 case output.Content.Cells: {
@@ -257,6 +276,12 @@ export context.Context;
 export context.Data;
 export context.Pointer;
 export context.Key;
+export context.Keyboard;
+export context.Selection;
+export context.KeySource;
+export context.registered;
+export context.noSelection;
+export context.unknownKey;
 export context.Viewport;
 export context.Stepper;
 export context.down;

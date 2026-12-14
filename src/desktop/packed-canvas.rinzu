@@ -70,6 +70,7 @@ class PackedCanvas {
     failures: Int,
     paintMillis: Int,
     gpuMillis: Int,
+    completedAt: Int,
     lastTime: Float,
     lastDelta: Float,
     frames: Int,
@@ -131,6 +132,7 @@ class PackedCanvas {
                             failures: 0,
                             paintMillis: 0,
                             gpuMillis: 0,
+                            completedAt: 0,
                             lastTime: 0.0,
                             lastDelta: 0.0,
                             frames: 0,
@@ -430,7 +432,8 @@ class PackedCanvas {
                 }
                 let rendered = await self.batch.render(self.view, clearColor(), tag);
                 self.trace("surface-done");
-                self.gpuMillis = self.gpuMillis + rinzu.io.monotonicMillis() - started;
+                self.completedAt = rinzu.io.monotonicMillis();
+                self.gpuMillis = self.gpuMillis + self.completedAt - started;
                 let presented = self.clock.presented();
                 self.lastTime = info.time;
                 self.lastDelta = info.delta;

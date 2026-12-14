@@ -168,6 +168,16 @@ class TargetHistory {
         self.pressed = "";
     }
 
+    /// Capture the accepted source while the event is still in its viewport.
+    fn lookup(self: TargetHistory, generation: Int, frame: Int) -> Option<TargetSnapshot> {
+        for snapshot in self.frames {
+            if snapshot.frame == frame && snapshot.screen.generation == generation {
+                return Option<TargetSnapshot>.Some(value: snapshot);
+            }
+        }
+        return Option<TargetSnapshot>.None();
+    }
+
     fn offer(self: TargetHistory, targets: Targets, screen: ui.Viewport, frame: Int) {
         let snapshot = targets.snapshot(screen, frame);
         // Even a blank accepted frame ages an earlier list of targets.

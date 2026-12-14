@@ -182,7 +182,19 @@ class CellSession {
                 if resized && hidden && self.host.paneSelected() && !self.host.paneSuppressed() {
                     self.host.focusView();
                 }
-                value.settleAttachment();
+                var successor = 0;
+                switch self.candidate {
+                    case Option.Some(offer): {
+                        // A granted body is bounded by the receive deadline.
+                        // Do not suppress recovery while waiting for capacity.
+                        if offer.generation == self.screen.generation
+                            && (self.grantedAt != 0 || value.canAccept(offer.generation)) {
+                            successor = offer.frameId;
+                        }
+                    }
+                    case Option.None: {}
+                }
+                value.settleAttachment(successor);
             }
             case Option.None: {}
         }
@@ -389,7 +401,6 @@ class CellSession {
         message: wire.Record
     ) throws(Error) {
         telemetry.mark(self.recorder, offer.frameId, "received");
-        self.candidate = Option<protocol.Offer>.None();
         let image = message.kind == protocol.pixels && self.reservation != protocol.Placement.Full();
         if (!image && message.kind != protocol.frame) || rinzu.bytes.length(message.body) != offer.size {
             throw error(1, "cell UI record does not match grant");
@@ -419,6 +430,7 @@ class CellSession {
                 case Option.None: {}
             }
         }
+        self.candidate = Option<protocol.Offer>.None();
         telemetry.mark(self.recorder, offer.frameId, "result");
         let replied = self.channel.send(protocol.result, protocol.words([offer.frameId, status]));
     }
@@ -429,12 +441,26 @@ class CellSession {
         }
         let offer = protocol.offered(message.body);
         telemetry.mark(self.recorder, offer.frameId, "offer");
+        self.candidate = Option<protocol.Offer>.Some(value: offer);
+        self.grantedAt = 0;
         let delay = (self.nextGrantNs - pty.uptimeNanoseconds()) / 1000000;
         if delay > 0 {
             await rinzu.timer.sleep(delay);
         }
-        self.candidate = Option<protocol.Offer>.Some(value: offer);
-        self.grantedAt = 0;
+        // With three outstanding presentations, acquiring another drawable
+        // can block the UI thread. Yield once before Grant so input and
+        // presentation callbacks can run. Keep the absolute grant clock.
+        switch self.layer {
+            case Option.Some(value): {
+                if self.reservation != protocol.Placement.Full()
+                    && !self.collapsed
+                    && value.backlogged(offer.generation) {
+                    telemetry.mark(self.recorder, offer.frameId, "backlog");
+                    await rinzu.timer.sleep(5);
+                }
+            }
+            case Option.None: {}
+        }
     }
 
     /// False leaves this single offer pending until display progress frees
@@ -504,7 +530,15 @@ class CellSession {
                             await self.receiveOffer(message);
                         }
                         case Option.None: {
+                            let next = self.lastOffer + 1;
+                            let detail = next <= 40 && telemetry.detailed(self.recorder);
+                            if detail {
+                                telemetry.mark(self.recorder, next, "wait");
+                            }
                             await self.channel.waitForRead();
+                            if detail {
+                                telemetry.mark(self.recorder, next, "wake");
+                            }
                         }
                     }
                 }
@@ -611,6 +645,9 @@ class CellSession {
                                     else {
                                         if event.kind == macos.eventMouseDown {
                                             self.pressedFrame = target.frame;
+                                            if telemetry.detailed(self.recorder) {
+                                                telemetry.mark(self.recorder, target.frame, "press");
+                                            }
                                         }
                                         if event.kind == macos.eventMouseUp {
                                             self.pressedFrame = 0;

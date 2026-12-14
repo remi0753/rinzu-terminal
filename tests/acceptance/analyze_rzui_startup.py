@@ -69,8 +69,9 @@ def launches(text):
         if name == "checked":
             row["check-shown"] = duration(marks["RZUI-CHECK"], marks["shown"])
         if index == 0:
-            duration(ready, key)
             row["session-ready"] = duration(start, ready)
+            row["ready-key"] = duration(ready, key)
+            row["key-request"] = duration(key, marks["request"])
             row["session-key"] = duration(start, key)
             row["session-shown"] = duration(start, marks["shown"])
         previous = marks["shown"]
@@ -79,23 +80,34 @@ def launches(text):
 
 
 def compiler(text):
-    # Nested frontend spans overlap. Sum only top-level package checks.
+    # Only count direct children of the driver, except for native_dlopen.
+    # Its containing native_startup and jit.execute both include the load.
     spans = [
         json.loads(line.split("=", 1)[1])
         for line in text.splitlines()
         if line.startswith("RINZU_COMPILE_TIMING=")
     ]
     (root,) = [s for s in spans if s["phase"] == "driver.command"]
+    execute = {
+        s["id"]
+        for s in spans
+        if s["parent"] == root["id"] and s["phase"] == "jit.execute"
+    }
     row = defaultdict(float)
     for s in spans:
-        if s["parent"] == root["id"]:
+        if s["parent"] == root["id"] or (
+            s["parent"] in execute and s["phase"] == "jit.execute.native_dlopen"
+        ):
             row[s["phase"]] += s["elapsed_ns"] / 1e6
     return {
         key: row[key]
         for key in (
             "frontend.package",
+            "jit.managed.precompiled",
             "jit.managed.analysis",
             "jit.managed.lower",
+            "jit.runtime.dlopen",
+            "jit.execute.native_dlopen",
             "jit.managed.publish",
         )
     }
@@ -119,12 +131,14 @@ def main():
         else:
             for name, repeated, row in launches(text):
                 for phase, value in row.items():
-                    group = (
-                        "session"
-                        if phase.startswith("session-")
-                        else f"{name} {'repeat' if repeated else 'first'}"
-                    )
-                    groups[group][phase].append(value)
+                    if "session-shown" in row:
+                        groups["session"][phase].append(value)
+                    if not phase.startswith("session-") and phase not in (
+                        "ready-key",
+                        "key-request",
+                    ):
+                        label = f"{name} {'repeat' if repeated else 'first'}"
+                        groups[label][phase].append(value)
     for label, phases in groups.items():
         print(label, "ms (n, first, median, p95)")
         for phase, values in phases.items():

@@ -395,6 +395,11 @@ async fn installTerminfo(root: String, home: String) throws(Error) -> Option<Str
     }
 }
 
+type Integration = {
+    verified: Bool,
+    database: Option<String>
+};
+
 class LaunchDefaults {
     const environment: Environment,
     const home: String,
@@ -408,7 +413,7 @@ class LaunchDefaults {
         if offset < 0 || rinzu.string.find(tool, suffix, offset) != Option<Int>.Some(value: offset) {
             return self;
         }
-        let installed = await command("/bin/sh", [tool, "install-rzui", socket], self.home);
+        let installed = await command("/bin/sh", [tool, "install-rzui", socket, "--reuse"], self.home);
         if installed.status != 0 {
             throw error(1, "could not verify the bundled rzui command");
         }
@@ -429,6 +434,22 @@ class LaunchDefaults {
             home: self.home,
             resources: self.resources,
             verified: self.verified
+        );
+    }
+
+    fn withIntegration(self: LaunchDefaults, integration: Integration) -> LaunchDefaults {
+        var entries = self.environment;
+        switch integration.database {
+            case Option.Some(database): {
+                entries = put(entries, "TERMINFO", database);
+            }
+            case Option.None: {}
+        }
+        return LaunchDefaults(
+            environment: entries,
+            home: self.home,
+            resources: self.resources,
+            verified: integration.verified
         );
     }
 
@@ -473,28 +494,39 @@ async fn cellUiEnvironment(resourceRoot: String, environment: Environment) -> En
     return put(entries, "RINZU_CELL_UI_INCLUDE", f"{sdk}/include");
 }
 
-async fn prepareFor(resourceRoot: String, environment: Environment) throws(Error) -> LaunchDefaults {
-    var entries = terminalDefaults(environment);
-    let home = value(entries, "HOME", "/");
+async fn baseFor(resourceRoot: String, environment: Environment) -> LaunchDefaults {
+    let entries = await cellUiEnvironment(resourceRoot, terminalDefaults(environment));
+    return LaunchDefaults(
+        environment: entries,
+        home: value(entries, "HOME", "/"),
+        resources: f"{resourceRoot}/assets/shell-integration",
+        verified: false
+    );
+}
+
+async fn integrationFor(resourceRoot: String, home: String) -> Integration {
     let root = f"{resourceRoot}/assets";
-    entries = await cellUiEnvironment(resourceRoot, entries);
     var verified = false;
+    var database = Option<String>.None();
     try {
         verified = await verifiedResources(root, home);
     }
     catch [rest: Error, ...others] {}
     if verified {
         try {
-            switch await installTerminfo(root, home) {
-                case Option.Some(database): {
-                    entries = put(entries, "TERMINFO", database);
-                }
-                case Option.None: {}
-            }
+            database = await installTerminfo(root, home);
         }
         catch [rest: Error, ...others] {}
     }
-    return LaunchDefaults(environment: entries, home: home, resources: f"{root}/shell-integration", verified: verified);
+    return {
+        verified = verified,
+        database = database
+    };
+}
+
+async fn prepareFor(resourceRoot: String, environment: Environment) throws(Error) -> LaunchDefaults {
+    let base = await baseFor(resourceRoot, environment);
+    return base.withIntegration(await integrationFor(resourceRoot, base.home));
 }
 
 async fn prepare(resourceRoot: String) throws(Error) -> LaunchDefaults {
@@ -508,6 +540,9 @@ async fn launch(resourceRoot: String, inherited: Option<ByteArray>, rows: Int, c
 }
 
 export LaunchDefaults;
+export baseFor;
+export integrationFor;
+export Integration;
 export prepare;
 export prepareFor;
 export Environment;

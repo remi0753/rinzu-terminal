@@ -9,9 +9,6 @@ import "job.rinzu" as job;
 
 let sourceLimit = 262144;
 
-let imports =
-    "import \"drawing.rinzu\" as rzui; import \"worker.rinzu\" as rzuiRunner; import rinzu.list; import rinzu.int; import rinzu.number; import rinzu.option;\n";
-
 async fn read(path: String, check: Bool) throws(Error) -> String {
     if path != "-" {
         try {
@@ -147,14 +144,9 @@ fn hooks(path: String, declarations: String) throws(Error) -> List<String> {
 
 // Names below come exclusively from this closed hook table. Never insert
 // source fragments selected using a character or line pattern.
-fn entry(found: List<String>) -> String {
+fn statefulEntry(found: List<String>) -> String {
     var body = "\nfn rzuiCreate(rzuiCtx: rzui.Context) -> rzuiRunner.Hooks {\n";
-    let state = member(found, "setup");
-    var drawCall = "draw(canvas);";
-    if state {
-        body = f"{body}let rzuiState = setup(rzuiCtx);\n";
-        drawCall = "draw(rzuiState,canvas);";
-    }
+    body = f"{body}let rzuiState = setup(rzuiCtx);\n";
     body = f"{body}return rzuiRunner.hooks(\n";
     for item in [
         "onData:rzui.Data",
@@ -177,7 +169,7 @@ fn entry(found: List<String>) -> String {
         finish = "dispose(rzuiState);";
     }
     return
-        f"{body}fn (canvas: rzui.Canvas) \{ {drawCall} \}, fn () \{ {finish} \});\n\}\nasync fn main() \{ await rzuiRunner.serve(rzuiCreate); \}\n";
+        f"{body}fn (canvas: rzui.Canvas) \{ draw(rzuiState,canvas); \}, fn () \{ {finish} \});\n\}\nasync fn main() \{ await rzuiRunner.serve(rzuiCreate); \}\n";
 }
 
 async fn generate(work: String, path: String, text: String, parser: String) throws(Error) -> String {
@@ -196,7 +188,15 @@ async fn generate(work: String, path: String, text: String, parser: String) thro
         throw error(1, f"{path}:{message}");
     }
     let table = await rinzu.io.readText(f"{work}/declarations", 524288);
-    let generated = entry(hooks(path, table));
+    let found = hooks(path, table);
+    var runner = "paint";
+    var generated = "\nasync fn main() { await rzuiRunner.serve(draw); }\n";
+    if member(found, "setup") {
+        runner = "worker";
+        generated = statefulEntry(found);
+    }
+    let imports =
+        f"import \"drawing.rinzu\" as rzui; import \"{runner}.rinzu\" as rzuiRunner; import rinzu.list; import rinzu.int; import rinzu.number; import rinzu.option;\n";
     return f"{imports}{text}\n{generated}";
 }
 

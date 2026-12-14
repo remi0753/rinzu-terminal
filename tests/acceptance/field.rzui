@@ -1,11 +1,12 @@
 // The same 180 distinct RGBA images as examples/ui-support image_frame.
-// Pause after eight warm-up frames until the display probe presses the panel.
+// Pause after eight warm-up frames until the display probe signals the panel.
 let samples = 60;
 
 class State {
     ctx: rzui.Context,
     images: List<ByteArray>,
     index: Int,
+    offset: Int,
     mark: Bool
 }
 
@@ -26,11 +27,11 @@ fn setup(ctx: rzui.Context) -> State {
         images = rinzu.list.append(images, buffer.snapshot());
         i = i + 1;
     }
-    return State(ctx: ctx, images: images, index: 0, mark: false);
+    return State(ctx: ctx, images: images, index: 0, offset: 0, mark: false);
 }
 
 fn onPointer(s: State, event: rzui.Pointer) {
-    if event.kind == rzui.down && s.index == 8 {
+    if (event.kind == rzui.move || event.kind == rzui.down) && s.index == 8 {
         s.ctx.fps(60);
     }
     else if event.kind == rzui.down && s.index > 8 && s.index < samples + 8 {
@@ -39,13 +40,14 @@ fn onPointer(s: State, event: rzui.Pointer) {
 }
 
 fn draw(s: State, canvas: rzui.Canvas) {
-    var image = s.index % 180;
     if s.mark {
-        // Change the image visibly and tag only the first affected reply.
-        image = (image + 90) % 180;
+        // Keep the new phase. Reverting after just one frame causes a flash.
+        // Only the first affected response carries the latency marker.
+        s.offset = (s.offset + 90) % 180;
         canvas.target("press", 0, 0, 1, 1);
         s.mark = false;
     }
+    let image = (s.index + s.offset) % 180;
     let frame = rinzu.option.require(rinzu.list.get(s.images, image), "missing field");
     canvas.rgba(180, 180, frame);
     s.index = s.index + 1;

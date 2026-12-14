@@ -338,6 +338,100 @@ fn draw(s:State,c:rzui.Canvas) { c.text(0,0,f"{s.log}{s.count}",0xffffff); }
                 peer.key(53)
                 peer.finish()
 
+    def test_selection_in_flight(self):
+        # Even an unverified Enter is delivered once to free drawing (raw).
+        source = """class State { id:String, rev:Int, mode:Int, raw:Int, log:String }
+fn setup(ctx:rzui.Context) -> State {
+    return State(id:"A",rev:7,mode:0,raw:0,log:"-");
+}
+fn onResize(s:State, v:rzui.Viewport) {
+    if v.columns<=32 { s.id="B"; }
+}
+fn onPointer(s:State,e:rzui.Pointer) {}
+fn update(s:State,dt:Float) {}
+fn onKey(s:State, e:rzui.Key) {
+    if e.key==36 || e.key==76 {
+        s.raw=s.raw+1;
+        if e.confirm(s.id,s.rev) { s.log=f"{s.log}{s.id}"; }
+        else { s.log=f"{s.log}?"; }
+        if e.confirm(s.id,s.rev) { s.log="duplicate"; }
+    }
+    if e.key==125 {
+        e.selectByKey(s.id,"B",s.rev);
+        s.id="B";
+    }
+    if e.key==13 { s.mode=1; s.rev=8; }
+    if e.key==14 { s.mode=2; s.id="B"; }
+    if e.key==15 { s.mode=1; }
+}
+fn draw(s:State,c:rzui.Canvas) {
+    if s.mode==1 { c.target("B",0,0,1,1); c.target("A",1,0,1,1); }
+    else {
+        if s.mode==0 { c.target("A",0,0,1,1); }
+        c.target("B",1,0,1,1);
+    }
+    c.selection(s.id,s.rev);
+    c.text(0,0,f"{s.id}:{s.log}:{s.raw}",0xffffff);
+}
+"""
+        for local in (False, True):
+            binary = self.directory / "local-selection"
+            if local:
+                build_local(source, binary)
+            for mode, key, change, expected in (
+                ("resize", 36, 12, "B:-?"),
+                ("twice", 76, 12, "B:-?"),
+                ("unchanged", 36, 12, "A:-A"),
+                ("reorder", 76, 15, "A:-A"),
+                ("revision", 36, 13, "A:-?"),
+                ("removed", 36, 14, "B:-?"),
+                ("arrow", 36, 125, "B:-B"),
+                ("unknown", 76, 12, "A:-?"),
+                ("batch", 36, 12, "B:-B"),
+            ):
+                launch = (
+                    command(
+                        self,
+                        [binary],
+                        directory=self.broker,
+                        env=self.env,
+                        cwd=self.directory,
+                    )
+                    if local
+                    else self.script(source)
+                )
+                with self.subTest(local=local, mode=mode), launch as peer:
+                    peer.open(panel=True)
+                    self.assertEqual(peer.text_frame(), "A:-:0")
+                    peer.result()
+                    peer.key(change)
+                    self.assertEqual(
+                        peer.text_frame(),
+                        expected[0] + ":-:0" if change in (14, 125) else "A:-:0",
+                    )
+                    if mode == "batch":
+                        peer.key(125, frame=1)
+                    peer.key(key, frame=2 if mode == "unknown" else 1)
+                    resize = mode in ("resize", "twice")
+                    if resize:
+                        peer.resize(32, 12)
+                        if mode == "twice":
+                            peer.resize(31, 10)
+                    peer.result(rejected=resize)
+                    self.assertEqual(peer.text_frame(), expected + ":1")
+                    peer.result()
+                    peer.key(key, frame=1)
+                    self.assertEqual(peer.text_frame(), expected + "?:2")
+                    peer.result()
+                    if expected.endswith("?"):
+                        peer.key(key)
+                        self.assertEqual(
+                            peer.text_frame(), expected + "?" + expected[0] + ":3"
+                        )
+                        peer.result()
+                    peer.key(53)
+                    peer.finish()
+
     def test_frame_limits(self):
         template = """class State { value:Int }
 fn setup(ctx:rzui.Context) -> State { MODE return State(value:1); }
@@ -444,6 +538,23 @@ fn draw(s:State,c:rzui.Canvas) { PAINT }
             peer.key(53)
             peer.finish()
 
+    def test_press_sequence(self):
+        image = runpy.run_path(str(ROOT / "examples/ui-support"))["image_frame"]
+        source = (Path(__file__).parent / "field.rzui").read_text()
+        with self.script(source) as peer:
+            peer.open(panel=True)
+            for i in range(1, 26):
+                if i == 9:
+                    peer.send(7, 8, 10, 0, 0, 0, 0)
+                # A press advances the phase for every subsequent frame.
+                expected = i + 90 if 19 <= i <= 22 else i
+                self.assertEqual(peer.frame(), image([1], expected)[16:])
+                if i in (18, 22):
+                    peer.send(7, i - 1, 8, 0, 0, 0, 0)
+                peer.result()
+            peer.key(53)
+            peer.finish()
+
     def test_cadence(self):
         text = """class State { n:Int }
 fn setup(ctx:rzui.Context) -> State { ctx.fps(60); return State(n:0); }
@@ -482,7 +593,8 @@ fn draw(s:State,c:rzui.Canvas) {
 
     def test_static_and_targets(self):
         path = self.directory / "静止 例.rzui"
-        path.write_text("""class State { value:String }
+        path.write_text(
+            """class State { value:String }
 fn setup(ctx:rzui.Context) -> State {return State(value:"idle");}
 fn onPointer(s:State, event:rzui.Pointer) {
     if event.kind==rzui.down {s.value=event.target;}
@@ -492,7 +604,8 @@ fn draw(s:State,canvas:rzui.Canvas) {
     canvas.target("A",0,0,4,2);
     canvas.target("B",1,0,3,2);
 }
-""")
+"""
+        )
         with command(
             self,
             [CLI, "run", path],

@@ -163,6 +163,7 @@ class Workspace {
         app: macos.UiApplication,
         launch: settings.Launch,
         shellDefaults: shell.LaunchDefaults,
+        integration: Future<shell.Integration>,
         title: String,
         identity: Option<String>,
         config: settings.Settings,
@@ -188,7 +189,7 @@ class Workspace {
         return Workspace(
             application: app,
             launch: launch,
-            shellDefaults: defaults,
+            shellDefaults: defaults.withIntegration(await integration),
             device: device,
             scheduler: admission.Scheduler.create(app.primary.windowId),
             identity: identity,
@@ -1926,7 +1927,10 @@ class Workspace {
                 return entry.name != "RINZU_UI_SOCKET";
             }
         );
-        let shellDefaults = await shell.prepareFor(root, shellEnvironment);
+        let shellDefaults = await shell.baseFor(root, shellEnvironment);
+        // The shell hooks and terminfo do not depend on the listener or CLI.
+        // Join both preparations before creating the first shell.
+        let integration = shell.integrationFor(root, shellDefaults.home);
         let observed = app.session.observeEnvironment(true);
         let device = app.session.device();
         try {
@@ -1945,6 +1949,7 @@ class Workspace {
                 app,
                 options,
                 shellDefaults,
+                integration,
                 heading,
                 identity,
                 config,

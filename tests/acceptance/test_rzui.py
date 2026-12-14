@@ -73,15 +73,27 @@ class Packaged(ScriptInput, unittest.TestCase):
             RINZU_CELL_UI_TOOL=str(tool),
             RINZU_RZUI_TRACE=str(self.trace),
         )
-        address = self.broker / "attach"
+        self.install(self.broker)
+
+    def install(self, broker, *options):
+        address = broker / "attach"
         start = time.monotonic()
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(address))
             subprocess.run(
-                ["/bin/sh", tool, "install-rzui", address], check=True, env=self.env
+                [
+                    "/bin/sh",
+                    self.env["RINZU_CELL_UI_TOOL"],
+                    "install-rzui",
+                    address,
+                    *options,
+                ],
+                check=True,
+                env=self.env,
             )
         address.unlink()
-        self.cli = self.broker / "bin/rzui"
+        self.broker = broker
+        self.cli = broker / "bin/rzui"
         self.env["RINZU_RZUI_TOOL"] = str(self.cli)
         self.assertTrue(os.access(self.cli, os.X_OK))
         self.assertFalse((self.broker / "toolchain").exists())
@@ -111,6 +123,25 @@ class Packaged(ScriptInput, unittest.TestCase):
             **options,
             timeout=120,
         )
+
+    def test_reopen_with_fixed_tools(self):
+        self.env["RINZU_RZUI_DEVELOPMENT"] = "1"
+        path = self.root / "example.rzui"
+        fixed = []
+        for label in ("X", "Y"):
+            self.install(broker_directory(self), "--reuse")
+            self.assertTrue(self.cli.is_symlink())
+            fixed.append(self.cli.resolve())
+            path.write_text(f'fn draw(c: rzui.Canvas) {{ c.text(0,0,"{label}",0); }}')
+            with self.launch("run", path) as peer:
+                peer.open(panel=True)
+                self.assertEqual(peer.text_frame(), label)
+                peer.result()
+                peer.key(53)
+                peer.finish()
+            self.assertFalse(list(self.root.glob("rzui-*")))
+        self.assertEqual(fixed[0], fixed[1])
+        self.assertFalse(list(fixed[0].parent.rglob("entry")))
 
     def test_trusted(self):
         inputs = self.root / "入力 files"
@@ -275,6 +306,9 @@ class Packaged(ScriptInput, unittest.TestCase):
             shutil.copyfile(ASSETS / "cell-ui" / filename, tool.parent / filename)
         self.env["RINZU_CELL_UI_TOOL"] = str(tool)
         path = self.root / "fresh.rzui"
+        pack = self.cli.parent / "rinzu-script.resources/jit-functions.bin"
+        original = pack.read_bytes()
+        self.assertTrue(original)
         for letter in ("X", "Y", "Z"):
             path.write_text(
                 f'fn draw(canvas:rzui.Canvas){{canvas.text(0,0,"{letter}",0xffffff);}}'
@@ -292,6 +326,7 @@ class Packaged(ScriptInput, unittest.TestCase):
                 (marks["toolchain"], marks["compiler"]), ("embedded", "jit")
             )
             self.assertFalse((self.broker / "toolchain").exists())
+            self.assertEqual(pack.read_bytes(), original)
             print("edit", letter, "first_frame_ms", round(elapsed, 1), flush=True)
         path.write_text("fn draw(canvas:rzui.Canvas){\n    missing();\n}")
         result = self.invoke("run", path)
@@ -312,6 +347,17 @@ class Packaged(ScriptInput, unittest.TestCase):
                 self.assertTrue(result.stderr)
                 self.assertFalse((self.broker / "toolchain").exists())
             target.write_bytes(original)
+
+        # Checking source is independent of the optional machine code.
+        pack = root / "jit-functions.bin"
+        code = bytearray(pack.read_bytes())
+        code[0] ^= 1
+        pack.write_bytes(code)
+        script = ASSETS / "rzui/hello.rzui"
+        self.assertEqual(self.invoke("check", script).returncode, 0)
+        rejected = self.invoke("run", script)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(b"invalid prepared script functions", rejected.stderr)
 
     def test_simulations(self):
         self.env["RINZU_RZUI_DEVELOPMENT"] = "1"
@@ -450,7 +496,7 @@ class Packaged(ScriptInput, unittest.TestCase):
             fd = fcntl.fcntl(secret, fcntl.F_DUPFD, 100)
             self.addCleanup(os.close, fd)
             self.assertEqual(fd, 100)
-            for case in "PTGVLBESHMI":
+            for case in "PTGVLBESHMIKD":
                 with self.subTest(case=case):
                     (self.cli.parent / "rinzu-script.resources/case").write_text(case)
                     with self.launch("run", path, pass_fds=(fd,)) as peer:

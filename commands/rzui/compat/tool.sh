@@ -122,15 +122,76 @@ verified_tree() (
 	fi
 )
 
+verified_rzui() {
+	for name in rzui rinzu-script rinzu-declarations; do
+		[ -f "$1/$name" ] && [ -x "$1/$name" ] || return 1
+	done
+	verified_tree "$1" "$tool_dir/rzui.sha256"
+}
+
+# Keep only the fixed distribution in the user's cache. Replacing even a
+# byte-identical dylib makes the next process pay the first-load cost again.
+# The broker, script inputs, generated code and trusted builds stay private.
+cached_rzui() (
+	umask 077
+	case ${HOME-} in
+	/ | '') exit 1 ;;
+	/*) ;;
+	*) exit 1 ;;
+	esac
+	[ -x /usr/bin/openssl ] && [ ! -L "$HOME" ] || exit 1
+	cd -P "$HOME" || exit 1
+	[ "$PWD" != / ] && [ -O . ] || exit 1
+	for part in Library Caches dev.rinzu.terminal.rzui-v1; do
+		if [ ! -d "$part" ]; then /bin/mkdir -p -m 700 "$part" || exit 1; fi
+		[ ! -L "$part" ] && [ -O "$part" ] || exit 1
+		cd -P "$part" || exit 1
+	done
+	# A writable parent would let another account substitute our cache.
+	unsafe=$(/usr/bin/find .. ../.. ../../.. -maxdepth 0 \( -perm -020 -o -perm -002 \) -print -quit) || exit 1
+	[ -z "$unsafe" ] || exit 1
+	[ "$(/usr/bin/stat -f %Lp .)" = 700 ] || exit 1
+	sum=$(/usr/bin/openssl dgst -sha256 -r <"$tool_dir/rzui.sha256") || exit 1
+	key=${sum%% *}
+	case $key in *[!a-f0-9]* | '') exit 1 ;; esac
+	[ "${#key}" = 64 ] || exit 1
+	if [ ! -d "$key" ]; then
+		# Do not evict a version still in use by another terminal.
+		set -- *
+		[ "$#" -lt 4 ] || exit 1
+		/bin/mkdir -m 700 "$key" || exit 1
+		work="$PWD/$key"
+		trap cleanup EXIT
+		/bin/mkdir -m 700 "$key/staging" || exit 1
+		/usr/bin/tar -xf "$tool_dir/rzui.tar" -C "$key/staging" || exit 1
+		verified_rzui "$PWD/$key/staging" || exit 1
+		/bin/mv "$key/staging" "$key/tools" || exit 1
+		work=
+	else
+		# Never use an in-progress or damaged tree, or repair it in place.
+		[ ! -L "$key" ] && [ -O "$key" ] && [ "$(/usr/bin/stat -f %Lp "$key")" = 700 ] || exit 1
+		[ -d "$key/tools" ] && [ ! -L "$key/tools" ] || exit 1
+		unsafe=$(/usr/bin/find "$key/tools" \( ! -user "$(/usr/bin/id -u)" -o -perm -020 -o -perm -002 \
+			-o \( -type f -links +1 \) \) -print -quit) || exit 1
+		[ -z "$unsafe" ] && verified_rzui "$PWD/$key/tools" || exit 1
+	fi
+	printf '%s' "$PWD/$key/tools"
+)
+
 # Called once by the workspace, before publishing the command on PATH.
 install_rzui() {
 	RINZU_UI_SOCKET=$1
 	session_directory || fail "Invalid RZUI session directory"
 	slot="$broker/bin"
 	/bin/mkdir -m 700 "$slot"
+	if [ "${2-}" = --reuse ] && fixed=$(cached_rzui 2>/dev/null); then
+		# Only these names are visible on PATH. The manager resolves each
+		# helper before launching it under the existing sandbox profile.
+		/bin/ln -s "$fixed/rzui" "$fixed/rinzu-script" "$fixed/rinzu-declarations" "$slot/"
+		return
+	fi
 	/usr/bin/tar -xf "$tool_dir/rzui.tar" -C "$slot"
-	[ -x "$slot/rzui" ] && [ -x "$slot/rinzu-script" ] && [ -x "$slot/rinzu-declarations" ] &&
-		verified_tree "$slot" "$tool_dir/rzui.sha256" || fail "Invalid bundled rzui"
+	verified_rzui "$slot" || fail "Invalid bundled rzui"
 }
 
 # Each invocation gets a fresh project. Verify the toolchain independently
@@ -272,8 +333,8 @@ cache-rzui)
 	cache_rzui "$2" "$3"
 	;;
 install-rzui)
-	[ "$#" -eq 2 ] || exit 1
-	install_rzui "$2"
+	[ "$#" -eq 2 ] || { [ "$#" -eq 3 ] && [ "$3" = --reuse ]; } || exit 1
+	install_rzui "$2" "${3-}"
 	;;
 stage-rzui)
 	[ "$#" -eq 3 ] && [ "$3" = trusted ] || exit 1

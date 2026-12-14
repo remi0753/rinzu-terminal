@@ -19,22 +19,49 @@ enum Renderer {
     Child
 }
 
-fn input(value: ui.Input, history: ui.TargetHistory, generation: Int) throws(Error) -> runtime.Input {
+fn input(value: ui.Input, history: ui.TargetHistory, generation: Int, revision: Int, submitted: Int) throws(Error)
+    -> runtime.Input {
     var target = "";
     var kind = value.kind;
-    switch history.resolve(value, generation, 1, "") {
-        case ui.Action.None: {}
-        case ui.Action.Cancel: {
-            kind = draw.cancel;
+    var source = draw.unknownKey;
+    if kind == ui.keyDown {
+        switch history.lookup(generation, value.frameId) {
+            case Option.Some(snapshot): {
+                source = {
+                    generation = snapshot.screen.generation,
+                    frame = snapshot.frame,
+                    selection = {
+                        id = snapshot.selection,
+                        revision = snapshot.revision
+                    }
+                };
+            }
+            case Option.None: {
+                // No proof of an accepted selection. Require a new frame
+                // even if a pending Result arrives before delivery.
+                source = {
+                    generation = generation,
+                    frame = submitted,
+                    selection = draw.noSelection
+                };
+            }
         }
-        case ui.Action.Press(id): {
-            target = id;
-        }
-        case ui.Action.Drag(id): {
-            target = id;
-        }
-        case ui.Action.Confirm(id): {
-            target = id;
+    }
+    else {
+        switch history.resolve(value, generation, revision, "") {
+            case ui.Action.None: {}
+            case ui.Action.Cancel: {
+                kind = draw.cancel;
+            }
+            case ui.Action.Press(id): {
+                target = id;
+            }
+            case ui.Action.Drag(id): {
+                target = id;
+            }
+            case ui.Action.Confirm(id): {
+                target = id;
+            }
         }
     }
     return {
@@ -44,6 +71,7 @@ fn input(value: ui.Input, history: ui.TargetHistory, generation: Int) throws(Err
         column = value.column,
         row = value.row,
         text = value.text,
+        source = source,
         target = target
     };
 }
@@ -60,23 +88,39 @@ fn result(renderer: Renderer, ticket: Int, status: Int) throws(Error) {
     }
 }
 
+type Submission = {
+    id: Int,
+    before: Int,
+    returned: Int
+};
+
 fn offer(
     client: ui.Client,
     history: ui.TargetHistory,
     permits: queue.Permits,
     permit: runtime.Permit,
     reply: runtime.Reply
-) throws(Error) -> Int {
+) throws(Error) -> Submission {
     permits.validate(reply, permit);
     let targets = ui.Targets.create();
     targets.revision = permit.revision;
+    if reply.selection.id != "" {
+        targets.selection = reply.selection.id;
+        targets.revision = reply.selection.revision;
+    }
     for item in reply.frame.targets {
         targets.add(item.id, item.x, item.y, item.width, item.height);
     }
+    let before = job.now();
     let id = rinzu.option.require(ui.submit(client, reply.frame), "drawing slot unavailable");
+    let returned = job.now();
     permits.submit(id, reply.fps);
     history.offer(targets, client.screen, id);
-    return id;
+    return {
+        id = id,
+        before = before,
+        returned = returned
+    };
 }
 
 // A cancelled ticket need never acquire an ABI frame ID. Keep both
@@ -84,20 +128,21 @@ fn offer(
 async fn recordFrame(
     metrics: Option<rinzu.io.File>,
     permit: runtime.Permit,
-    id: Int,
+    submission: Submission,
+    cadence: Bool,
     done: Int,
     arrived: Int,
     bytes: Int
 ) throws(Error) {
     switch metrics {
         case Option.Some(file): {
-            let submitted = job.now();
-            let written = await rinzu.io.writeAll(
-                file,
-                rinzu.string.encodeUtf8(
-                    f"F {permit.ticket} {id} {permit.screen.generation} {done} {arrived} {submitted} {bytes}\n"
-                )
-            );
+            let row =
+                f"F {permit.ticket} {submission.id} {permit.screen.generation} {done} {arrived} {submission.returned} {bytes}\n";
+            var detail = "";
+            if cadence && permit.ticket <= 40 {
+                detail = f"S {submission.id} {submission.before}\n";
+            }
+            let written = await rinzu.io.writeAll(file, rinzu.string.encodeUtf8(f"{row}{detail}"));
         }
         case Option.None: {}
     }
@@ -106,6 +151,8 @@ async fn recordFrame(
 async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
     let history = ui.TargetHistory.create();
     let permits = queue.Permits.create();
+    var revision = 1;
+    var submitted = 0;
     var dirty = true;
     var events: List<runtime.Input> = [];
     var waiting = Option<runtime.Permit>.None();
@@ -176,7 +223,10 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                         if rinzu.list.length(events) >= 256 {
                             throw error(1, "excessive pending script input");
                         }
-                        events = rinzu.list.append(events, input(value, history, client.screen.generation));
+                        events = rinzu.list.append(
+                            events,
+                            input(value, history, client.screen.generation, revision, submitted)
+                        );
                         dirty = true;
                     }
                 }
@@ -194,6 +244,12 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                     }
                     history.result(event.frameId, accepted);
                     if accepted {
+                        switch history.lookup(client.screen.generation, event.frameId) {
+                            case Option.Some(snapshot): {
+                                revision = snapshot.revision;
+                            }
+                            case Option.None: {}
+                        }
                         result(renderer, ticket, queue.accepted);
                     }
                     else if ticket != 0 {
@@ -231,11 +287,13 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                             stale = false;
                         }
                         else {
-                            let frameID = offer(client, history, permits, permit, received.result);
+                            let frame = offer(client, history, permits, permit, received.result);
+                            submitted = frame.id;
                             await recordFrame(
                                 metrics,
                                 permit,
-                                frameID,
+                                frame,
+                                cadence,
                                 received.completed,
                                 arrived,
                                 rinzu.bytes.length(data) + 4
@@ -271,13 +329,14 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                 let issued = job.now() / 1000;
                 let request = permits.issue(
                     client.screen,
-                    1,
+                    revision,
                     client.supportsPixels(),
                     client.maxFrameBytes(),
                     issued,
                     batch
                 );
-                if cadence {
+                // Bound optional diagnostics even during a 1,800-frame run.
+                if cadence && request.permit.ticket <= 200 {
                     switch metrics {
                         case Option.Some(file): {
                             let written = await rinzu.io.writeAll(
@@ -297,8 +356,9 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                     case Renderer.Local(model): {
                         let reply = model.render(request);
                         let done = job.now();
-                        let localID = offer(client, history, permits, request.permit, reply);
-                        await recordFrame(metrics, request.permit, localID, done, done, 0);
+                        let local = offer(client, history, permits, request.permit, reply);
+                        submitted = local.id;
+                        await recordFrame(metrics, request.permit, local, cadence, done, done, 0);
                     }
                     case Renderer.Child: {
                         job.send(runtime.request(request));

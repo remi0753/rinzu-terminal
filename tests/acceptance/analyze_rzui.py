@@ -2,7 +2,7 @@
 
 import argparse
 from bisect import bisect_right
-from collections import Counter, defaultdict
+from collections import defaultdict
 import csv
 from pathlib import Path
 from statistics import median
@@ -47,30 +47,45 @@ def queue_depth(draws, hz):
     return depth
 
 
-def input_latencies(lines, frames, first):
-    presses = [int(line.split()[1]) for line in lines if line.startswith("RZUI-PRESS ")]
+def input_latencies(lines, frames, first, planned, start, end):
+    presses = []
     keys = []
     for line in lines:
         if line.startswith("RZUI-KEY "):
             _, sent, received = line.split()
-            keys.append(duration(int(sent), int(received)))
-    # The marker is one target (five words and the five bytes of "press").
-    marked = [i for i, data in frames.items() if data[-1] == 129648 + 25]
-    if not (len(keys) == len(presses) == len(marked)):
-        raise ValueError("incomplete input trace")
+            keys.append((int(sent), int(received)))
+        if line.startswith("RZUI-PRESS "):
+            _, press = line.split()
+            presses.append(int(press))
+    # The first affected response carries only the "press" target. The
+    # selection extension added two words to the fixed image envelope.
+    base = 129656 if planned is not None else 129648
+    marked = [i for i, data in frames.items() if data[-1] == base + 25]
+    if planned is not None and any(
+        data[-1] not in (base, base + 25) for data in frames.values()
+    ):
+        raise ValueError("unexpected fixed image or press target size")
+    if not (len(keys) == len(presses) == len(marked)) or (
+        planned is not None and len(keys) != planned
+    ):
+        raise ValueError(
+            f"planned {planned} input pairs, got {len(presses)} presses, {len(marked)} marked responses, {len(keys)} PTY keys"
+        )
     panel = []
-    for n, (press, i) in enumerate(zip(presses, marked)):
+    previous = start
+    for (sent, received), press, i in zip(keys, presses, marked):
         if (
-            i not in first
-            or frames[i][2] < press
-            or (n + 1 < len(presses) and first[i] >= presses[n + 1])
+            not (previous <= sent <= received < press <= frames[i][2])
+            or i not in first
+            or not press <= first[i] < end
         ):
-            raise ValueError("missing or out-of-order input presentation")
+            raise ValueError(f"missing, duplicate or out-of-order input at frame {i}")
         panel.append(duration(press, first[i]))
-    return panel, keys
+        previous = first[i]
+    return panel, [duration(sent, received) for sent, received in keys]
 
 
-def series(section):
+def series(section, require_target=False):
     # One RZUI-SCENE is one connection. IDs restart between connections,
     # but increase even on a viewport change within the same connection.
     name = section.splitlines()[0]
@@ -83,6 +98,11 @@ def series(section):
         return rows[0]
 
     start, end, count = map(int, fields("RZUI-WINDOW"))
+    planned = None
+    if require_target or any(line.startswith("RZUI-INPUTS ") for line in lines):
+        (planned,) = map(int, fields("RZUI-INPUTS"))
+        if planned not in (0, 10) or (planned and count != 1800) or not count:
+            raise ValueError(f"invalid planned inputs {planned} for {count} frames")
     presented, total, drops, pending, hz, width, height = map(
         int, fields("RZUI-DISPLAY")
     )
@@ -96,6 +116,7 @@ def series(section):
     startup = float(fields("CELL-EXAMPLE")[-1].split("=")[-1])
     frames = {}
     acks = {}
+    before = {}
     gaps = last_ticket = last_id = generation = last_sent = 0
     if name.startswith(("script-", "local-")):
         if "RZUI-FRAMES\n" not in section or "\nRZUI-END" not in section:
@@ -121,6 +142,15 @@ def series(section):
                 gaps += frame - last_id - 1 + ticket - last_ticket - 1
                 frames[frame] = (ticket, gen, done, arrived, sent, size)
                 last_ticket, last_id, generation, last_sent = ticket, frame, gen, sent
+            elif tag == "S":
+                frame, at = map(int, row)
+                if (
+                    frame in before
+                    or frame not in frames
+                    or not frames[frame][3] <= at <= frames[frame][4]
+                ):
+                    raise ValueError(f"bad submit start for frame {frame}")
+                before[frame] = at
             elif tag == "A":
                 frame, at = map(int, row[:2])
                 if (
@@ -162,6 +192,13 @@ def series(section):
                         # F records the return from ui.submit. The host can
                         # see the offer before the client returns from it.
                         if frame in frames and "offer" in points:
+                            if frame in before:
+                                phases["receive_to_submit"].append(
+                                    (before[frame] - frames[frame][3]) / 1e6
+                                )
+                                phases["submit_call"].append(
+                                    (frames[frame][4] - before[frame]) / 1e6
+                                )
                             phases["submit_return_to_offer"].append(
                                 (points["offer"] - frames[frame][4]) / 1e6
                             )
@@ -193,6 +230,10 @@ def series(section):
     if not positives or not presented <= len(positives) <= presented + pending:
         raise ValueError("missing or inconsistent positive presentation timestamps")
     inside = {frame: data for frame, data in frames.items() if start <= data[4] < end}
+    if count:
+        for frame in inside:
+            if frame not in records or len(records[frame][1]) != 1:
+                unmatched += 1
     accepted = {
         frame
         for frame in inside
@@ -208,7 +249,7 @@ def series(section):
         if frames and frame not in frames:
             unmatched += 1
             continue
-        if frames and valid[0] < frames[frame][4]:
+        if frames and valid[0] < before.get(frame, frames[frame][4]):
             raise ValueError("display precedes ABI submission")
         late += sum(t >= end for t in valid)
         if valid[0] < start or (frames and frame not in inside):
@@ -224,7 +265,11 @@ def series(section):
     timestamps = [first[i] for i in ids]
     played, intervals, full_fps = playback(timestamps, count)
     host = [work[i, first[i]] for i in ids] if count else []
-    panel, keys = input_latencies(lines, inside, first) if count else ([], [])
+    panel, keys = (
+        input_latencies(lines, inside, first, planned, start, end)
+        if count
+        else ([], [])
+    )
     latencies = [(first[i] - inside[i][2]) / 1e6 for i in ids[:played] if i in inside]
     missing = len(accepted - set(first))
     fps = len(intervals) * 1000 / sum(intervals) if intervals else 0
@@ -259,6 +304,7 @@ def series(section):
         name=name,
         startup=startup,
         count=count,
+        planned=planned,
         submitted=len(inside),
         accepted=len(accepted),
         displayed=played,
@@ -314,7 +360,7 @@ def report(result):
     )
     if r["count"]:
         print(
-            f"host_ms={stats(r['host'])} panel_ms={stats(r['panel'])} pty_ms={stats(r['keys'])} "
+            f"inputs={len(r['panel'])}/{r['planned']} host_ms={stats(r['host'])} panel_ms={stats(r['panel'])} pty_ms={stats(r['keys'])} "
             f"waiting={stats([n for _, n in r['depth']])} "
             + " ".join(
                 f"{key}_ms={stats(values)}" for key, values in r["phases"].items()
@@ -331,7 +377,7 @@ def main():
     parser.add_argument(
         "--require-target",
         action="store_true",
-        help="require three complete trials per fixed duration",
+        help="require at least three distinct RZUI-WINDOW starts per fixed duration and RZUI-INPUTS plan (0, or 10 pairs over 30 seconds)",
     )
     parser.add_argument(
         "--queue-csv",
@@ -354,15 +400,27 @@ def main():
     elif args.fixed or args.require_target:
         expected = ["script-field"]
     results = []
+    groups = defaultdict(list)
+    starts = set()
     for path in args.logs:
         sections = path.read_text().split("RZUI-SCENE ")[1:]
         names = [s.splitlines()[0] for s in sections]
         if not names or names != expected * (len(names) // len(expected)):
             parser.error(f"expected these scenes in each trial: {expected}")
-        for section in sections:
-            result = series(section)
+        for index, section in enumerate(sections, 1):
+            trial = f"{path} trial {index}"
+            try:
+                result = series(section, args.require_target)
+            except (ValueError, IndexError, KeyError) as error:
+                parser.error(f"{trial}: {error}")
             results.append(result)
             report(result)
+            if args.require_target:
+                start = result["window"][0]
+                if start in starts:
+                    parser.error(f"{trial}: duplicate RZUI-WINDOW start {start}")
+                starts.add(start)
+                groups[result["name"], result["count"], result["planned"]].append(trial)
     if args.queue_csv:
         with args.queue_csv.open("x", newline="") as file:
             writer = csv.writer(file)
@@ -373,15 +431,16 @@ def main():
                     for tick, count in result["depth"]
                 )
     if args.require_target:
-        # A second copy of a log is not another trial.
-        counts = Counter(r["count"] for r in results)
-        starts = {r["window"][0] for r in results}
-        if (
-            min(counts.values()) < 3
-            or len(starts) != len(results)
-            or not all(r["passed"] for r in results)
-        ):
-            parser.error("incomplete fixed trace or display target missed")
+        for (name, count, planned), trials_seen in groups.items():
+            if len(trials_seen) < 3:
+                parser.error(
+                    f"{name}, frames={count}, inputs={planned}: need at least 3 independent trials, got {trials_seen}"
+                )
+        failed = [r["window"][0] for r in results if not r["passed"]]
+        if failed:
+            parser.error(
+                f"incomplete trace or display target missed for trial starts {failed}"
+            )
 
 
 if __name__ == "__main__":

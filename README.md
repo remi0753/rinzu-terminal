@@ -69,9 +69,11 @@ The same commands work with [Flock](examples/rzui/flock.rzui) and
 [Fluid](examples/rzui/fluid.rzui). Click and drag to steer the flock or stir
 the ink. Space pauses or resumes these two simulations.
 
-Build the CLI with a matching Rinzu checkout that includes the prepared JIT
-host. The build uses Cargo's local dependency cache and Apple's Command Line
-Tools. After packaging, scripts use the bundled host and require no build tools.
+Build the CLI with a matching Rinzu checkout whose `__script-host prepare`
+produces `jit-functions.bin`. The build uses Cargo's local dependency cache
+and Apple's Command Line Tools. It precompiles the event loop and common
+drawing functions with the bundled host. Each run checks the current script
+and compiles any remaining functions without external build tools.
 
 ```sh
 export RINZU_SOURCE="$(cd "${RINZU_SOURCE:-../../rinzu}" && pwd)"

@@ -2,6 +2,11 @@
 
 import contextlib
 import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 from collections import defaultdict
 
@@ -123,7 +128,7 @@ class ScriptTrace(unittest.TestCase):
         for frame, when, _, _, sent, _, ack in data["client"]["timings"]:
             lines.extend(
                 [
-                    f"F {frame} {frame} 1 {when} {when+1} {sent} 129648",
+                    f"F {frame} {frame} 1 {when} {when+1} {sent} 129656",
                     f"A {frame} {ack} true",
                 ]
             )
@@ -141,6 +146,17 @@ class ScriptTrace(unittest.TestCase):
         self.assertFalse(late["passed"])
         self.assertFalse(series(trace.replace(" 60 900", " 30 900"))["passed"])
 
+    def test_submit_start_and_host_offer_can_precede_return(self):
+        trace, _ = self.fixed_trace(60, 1500000000)
+        trace = trace.replace("\nA 9 ", "\nS 9 350500000\nA 9 ")
+        result = series(trace)
+        self.assertTrue(result["passed"])
+        self.assertEqual(len(result["phases"]["submit_call"]), 1)
+        self.assertLess(result["phases"]["submit_return_to_offer"][0], 0)
+        for stamp in ("0", "355000000", "350500000\nS 9 350500000"):
+            with self.assertRaisesRegex(ValueError, "submit start"):
+                series(trace.replace("S 9 350500000", "S 9 " + stamp))
+
     def test_queue_counts_missed_cycles_and_late_gpu_callbacks(self):
         draws = [
             {"surface-done": 1, "shown": 100000000},
@@ -152,9 +168,9 @@ class ScriptTrace(unittest.TestCase):
 
     def test_input_must_reach_the_marked_image_and_pty(self):
         trace, _ = self.fixed_trace(60, 1500000000)
-        trace = trace.replace(
+        trace = trace.replace("129656", "129648").replace(
             "RZUI-FRAMES",
-            "RZUI-PRESS 350000000\nRZUI-KEY 360000000 361000000\nRZUI-FRAMES",
+            "RZUI-PRESS 350000000\nRZUI-KEY 346000000 347000000\nRZUI-FRAMES",
         )
         with self.assertRaises(ValueError):
             series(trace)
@@ -176,6 +192,114 @@ class ScriptTrace(unittest.TestCase):
         lost = series(trace.replace("30745000000", str(shown)))
         self.assertFalse(lost["passed"])
         self.assertEqual((lost["missing"], lost["late"]), (1, 1))
+
+
+class TargetCLI(unittest.TestCase):
+    @staticmethod
+    def abi(count, trial):
+        data = sample(count)
+        client = data["client"]
+        client.update(workload="abi", abi=True)
+        client["timings"] = [
+            [frame, ready, begin, end, ack]
+            for frame, ready, begin, _, _, end, ack in client["timings"]
+        ]
+        lines = [
+            f"CELL-TRIAL {trial}",
+            f"CELL-FIRST {trial} 100000001",
+            "CELL-CLIENT " + json.dumps(client),
+        ]
+        for frame, marks in data["host"].items():
+            lines.extend(f"CELL-HOST {frame} {name} {t}" for name, t in marks)
+        lines.extend(f"CELL-DRAWABLE {a} {b} {c}" for a, b, c in data["drawables"])
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def script(count, trial, planned=0, actual=0):
+        trace, _ = ScriptTrace().fixed_trace(count, 31_000_000_000)
+        trace = trace.replace("RZUI-WINDOW 345000000", f"RZUI-WINDOW {345000000+trial}")
+        records = [f"RZUI-INPUTS {planned}"]
+        for i in range(actual):
+            frame = 19 + i * 120
+            t = 200000000 + frame * 16666667
+            records += [f"RZUI-KEY {t-5} {t-4}", f"RZUI-PRESS {t-3}"]
+            trace = trace.replace(f"129656\nA {frame} ", f"129681\nA {frame} ")
+        return (
+            "RZUI-SCENE "
+            + trace.replace("RZUI-FRAMES", "\n".join(records + ["RZUI-FRAMES"]))
+            + "\n"
+        )
+
+    def cli(self, script, logs, ok):
+        tool = "analyze_rzui.py" if script else "analyze_cell_fps.py"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "trial.log"
+            path.write_text("".join(logs))
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    Path(__file__).with_name(tool),
+                    "--require-target",
+                    path,
+                ],
+                capture_output=True,
+                text=True,
+            )
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("trial", result.stderr.lower())
+        return result.stderr
+
+    def test_trials_per_duration_and_workload(self):
+        for script, emit in ((False, self.abi), (True, self.script)):
+            for count in (60, 1800):
+                logs = [emit(count, i) for i in (1, 2, 3)]
+                for n in (1, 2, 3):
+                    with self.subTest(script=script, count=count, n=n):
+                        self.cli(script, logs[:n], n == 3)
+                duplicate = logs[0].replace("CELL-TRIAL 1", "CELL-TRIAL 3")
+                self.assertIn(
+                    "duplicate", self.cli(script, logs[:2] + [duplicate], False)
+                )
+            mixed = [emit(60, 1), emit(60, 2), emit(1800, 3)]
+            self.cli(script, mixed, False)
+        self.cli(
+            False,
+            [
+                self.abi(60, 1),
+                self.abi(60, 2),
+                self.abi(60, 3).replace('"workload": "abi"', '"workload": "flock"'),
+            ],
+            False,
+        )
+
+    def test_input_plan(self):
+        good = [self.script(1800, i, 10, 10) for i in (1, 2, 3)]
+        self.cli(True, good, True)
+        for n in (0, 1, 9, 11):
+            with self.subTest(actual=n):
+                bad = [self.script(1800, i, 10, n) for i in (1, 2, 3)]
+                self.assertIn("planned 10", self.cli(True, bad, False))
+                self.cli(True, good[:2] + bad[-1:], False)
+        self.cli(True, good[:2] + [self.script(1800, 3)], False)
+        self.cli(True, [self.script(60, 1, 10)], False)
+        self.cli(True, [self.script(1800, 1, 0, 10)], False)
+        base = good[2]
+        for label in ("RZUI-INPUTS", "RZUI-PRESS", "RZUI-KEY"):
+            line = next(s for s in base.splitlines() if s.startswith(label))
+            for replacement in ("", line + "\n" + line):
+                self.cli(True, [base.replace(line, replacement), *good[:2]], False)
+        for bad in (
+            base.replace("129681", "129656", 1),
+            base.replace("129656\nA 20 ", "129681\nA 20 "),
+            base.replace("129681\nA 139 ", "129656\nA 139 ").replace(
+                "129656\nA 20 ", "129681\nA 20 "
+            ),
+            base.replace("RZUI-INPUTS 10", "RZUI-INPUTS 1"),
+        ):
+            self.cli(True, [bad, *good[:2]], False)
 
 
 class StartupTrace(unittest.TestCase):
@@ -205,11 +329,14 @@ RZUI-STARTUP F 1 1 1 185 190 195 301
         (first,) = launches(start + record)
         self.assertFalse(first[1])
         self.assertEqual(first[2]["session-shown"], 99 / 1e6)
+        self.assertEqual(first[2]["ready-key"], 2 / 1e6)
+        self.assertEqual(first[2]["key-request"], 2 / 1e6)
         self.assertEqual(first[2]["check-shown"], 80 / 1e6)
         self.assertEqual(first[2]["exec-shown"], 50 / 1e6)
         _, second = launches(start + record + repeat)
         self.assertTrue(second[1])
         self.assertNotIn("session-shown", second[2])
+        self.assertNotIn("key-request", second[2])
         self.assertEqual(second[2]["built-done"], 5 / 1e6)
         for bad in (
             record.replace("built 80", ""),
@@ -222,8 +349,18 @@ RZUI-STARTUP F 1 1 1 185 190 195 301
     def test_compiler_does_not_double_count_nested_spans(self):
         timings = """RINZU_COMPILE_TIMING={"id":1,"phase":"driver.command","parent":null}
 RINZU_COMPILE_TIMING={"id":2,"phase":"frontend.package","parent":1,"elapsed_ns":9000000}
-RINZU_COMPILE_TIMING={"id":3,"phase":"frontend.package","parent":2,"elapsed_ns":4000000}"""
-        self.assertEqual(compiler(timings)["frontend.package"], 9)
+RINZU_COMPILE_TIMING={"id":3,"phase":"frontend.package","parent":2,"elapsed_ns":4000000}
+RINZU_COMPILE_TIMING={"id":4,"phase":"jit.runtime.dlopen","parent":1,"elapsed_ns":1000000}
+RINZU_COMPILE_TIMING={"id":5,"phase":"jit.execute.native_dlopen","parent":7,"elapsed_ns":2000000}
+RINZU_COMPILE_TIMING={"id":6,"phase":"jit.execute.native_startup","parent":7,"elapsed_ns":3000000}
+RINZU_COMPILE_TIMING={"id":8,"phase":"jit.managed.precompiled","parent":1,"elapsed_ns":5000000}
+RINZU_COMPILE_TIMING={"id":7,"phase":"jit.execute","parent":1,"elapsed_ns":4000000}"""
+        row = compiler(timings)
+        self.assertEqual(row["frontend.package"], 9)
+        self.assertEqual(row["jit.managed.precompiled"], 5)
+        self.assertEqual(row["jit.runtime.dlopen"], 1)
+        self.assertEqual(row["jit.execute.native_dlopen"], 2)
+        self.assertEqual(sum(row.values()), 17)
 
 
 class Trace(unittest.TestCase):

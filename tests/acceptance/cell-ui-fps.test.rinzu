@@ -740,12 +740,22 @@ async fn fixedMeasure(
     expect(fixture.resetCellPresentation() == 0, "reset fixed measurements");
     recorder.start();
     let begin = pty.uptimeNanoseconds();
-    expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "start fixed input");
-    // Hold the final image until the presentation callbacks settle.
+    var operations = 0;
+    // A click changes the first responder and activates the input method.
+    // Keep focus on the PTY for the input-free ABI and Script workloads.
     if rinzu.process.setting("RINZU_RZUI_TEST_INPUT", "") == "1" {
+        operations = 10;
+        expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "start fixed input");
+    }
+    else {
+        expect(fixture.panelPointer(10, 20.0, 20.0) == 0, "start fixed playback");
+    }
+    output.line(f"RZUI-INPUTS {operations}");
+    // Hold the final image until the presentation callbacks settle.
+    if operations != 0 {
         expect(frames == 1800, "input sampling requires a 30-second playback");
         var i = 1;
-        while i <= 10 {
+        while i <= operations {
             await rinzu.timer.sleep(1343);
             expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release before returning to the PTY");
             pane.focusView();
@@ -790,6 +800,9 @@ async fn fixedMeasure(
     printTrace(output, rinzu.bytes.from(b"{}"), marks, sample);
     output.line(f"RZUI-FRAMES\n{rows}RZUI-END");
     await output.finish();
+    if operations == 0 {
+        expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "focus finished playback");
+    }
     expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release fixed input");
     exampleKey(53, rinzu.bytes.from(b"\x1b"));
 }
@@ -823,6 +836,7 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
     let original = pane.size;
     let pid = shellPid(pane);
     let recorder = telemetry.Recorder.create();
+    recorder.detail = rinzu.process.setting("RINZU_TERMINAL_CELL_DETAIL", "") == "1";
     let transitions = workload == "transition" || workload == "identical";
     if tracing || example == "tracked" || example == "table" || transitions {
         app.observeCellFrames(pane.viewId, recorder);
@@ -1421,11 +1435,18 @@ async fn displayFps() throws(Error) {
                 "field workloads require a panel without an example"
             );
         }
+        // An isolated HOME can span startup sessions. Capture files, user
+        // input and the workspace state still get a new directory each time.
+        var shellHome = home;
+        if startupMode != "" {
+            shellHome = rinzu.process.setting("RINZU_RZUI_TEST_STARTUP_HOME", home);
+        }
         let environment = [
-            pty.EnvEntry(name: "HOME", value: home),
+            pty.EnvEntry(name: "HOME", value: shellHome),
             pty.EnvEntry(name: "SHELL", value: "/bin/zsh"),
             pty.EnvEntry(name: "PATH", value: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
             pty.EnvEntry(name: "RINZU_TERMINAL_CELL_TRACE", value: traceSetting),
+            pty.EnvEntry(name: "RINZU_RZUI_CADENCE", value: rinzu.process.setting("RINZU_TERMINAL_CELL_DETAIL", "")),
             pty.EnvEntry(name: "RINZU_RZUI_BENCH", value: rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "")),
             pty.EnvEntry(name: "RINZU_RZUI_TEST_INPUT", value: rinzu.process.setting("RINZU_RZUI_TEST_INPUT", "")),
             pty.EnvEntry(

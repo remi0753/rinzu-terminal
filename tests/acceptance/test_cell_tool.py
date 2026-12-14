@@ -122,6 +122,93 @@ class PackagedCommand(unittest.TestCase):
                     self.assertNotEqual(install(), 0)
                 shutil.rmtree(self.broker / "bin", ignore_errors=False)
 
+    def test_fixed_tools_across_sessions(self):
+        home = self.root / "一時 home"
+        home.mkdir(mode=0o700)
+        sdk = self.tool.parent
+        commands = ("rzui", "rinzu-script", "rinzu-declarations")
+        library = "rinzu-script.resources/runtime"
+
+        def package(content):
+            sample = self.root / "sample"
+            sample.write_bytes(content)
+            sample.chmod(0o700)
+            digest = hashlib.sha256(content).hexdigest()
+            names = (*commands, library)
+            with tarfile.open(sdk / "rzui.tar", "w") as tar:
+                for name in names:
+                    tar.add(sample, name)
+            (sdk / "rzui.sha256").write_text(
+                "".join(f"{digest}  {name}\n" for name in names)
+            )
+
+        def install(broker):
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(broker / "attach"))
+                subprocess.run(
+                    [
+                        "/bin/sh",
+                        self.tool,
+                        "install-rzui",
+                        broker / "attach",
+                        "--reuse",
+                    ],
+                    check=True,
+                    env=dict(HOME=str(home), PATH="/usr/bin:/bin"),
+                    timeout=5,
+                )
+            return broker / "bin/rzui"
+
+        package(b"first")
+        brokers = [broker_directory(self) for _ in range(2)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = list(pool.map(install, brokers))
+        self.assertEqual([p.read_bytes() for p in first], [b"first", b"first"])
+        shared = next(p.resolve() for p in first if p.is_symlink())
+        again = install(broker_directory(self))
+        self.assertTrue(again.samefile(shared))
+        self.assertEqual({p.name for p in again.parent.iterdir()}, set(commands))
+        self.assertTrue(shared.is_relative_to(home.resolve()))
+        self.assertEqual(shared.parent.stat().st_mode & 0o777, 0o700)
+
+        def private():
+            path = install(broker_directory(self))
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(path.read_bytes(), b"first")
+
+        image = shared.parent / library
+        image.write_bytes(b"damaged")
+        private()
+        self.assertEqual(image.read_bytes(), b"damaged")
+        image.write_bytes(b"first")
+        image.chmod(0o666)
+        private()
+        image.chmod(0o600)
+        extra = shared.parent / "unexpected"
+        extra.symlink_to(self.root / "hello")
+        private()
+        extra.unlink()
+        alias = self.root / "other"
+        os.link(image, alias)
+        private()
+        alias.unlink()
+        home.chmod(0o770)
+        private()
+        home.chmod(0o700)
+        self.assertTrue(install(broker_directory(self)).samefile(shared))
+        package(b"updated")
+        updated = install(broker_directory(self))
+        self.assertFalse(updated.samefile(shared))
+        self.assertEqual(updated.read_bytes(), b"updated")
+        for version in (b"third", b"fourth"):
+            package(version)
+            self.assertTrue(install(broker_directory(self)).is_symlink())
+        package(b"fifth")
+        last = install(broker_directory(self))
+        self.assertFalse(last.is_symlink())
+        self.assertEqual(last.read_bytes(), b"fifth")
+        self.assertEqual(again.read_bytes(), b"first")
+
 
 class RealCommands(unittest.TestCase):
     def setUp(self):

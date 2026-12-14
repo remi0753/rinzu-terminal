@@ -1,5 +1,161 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import rinzu_terminal.rzui_drawing as draw;
 import "scene.rinzu" as scene;
 import "protocol.rinzu" as wire;
+
+// Only the manager encodes requests and validates replies. Keep this code
+// outside the fixed project checked on each script launch.
+fn request(value: scene.Request) -> ByteArray {
+    let permit = value.permit;
+    let view = permit.screen;
+    var pixels = 0;
+    if permit.pixels {
+        pixels = 1;
+    }
+    var parts = [
+        wire.words(
+            [
+                1,
+                permit.ticket,
+                view.generation,
+                permit.revision,
+                view.columns,
+                view.rows,
+                pixels,
+                permit.maxFrameBytes,
+                value.elapsed,
+                rinzu.list.length(value.events)
+            ]
+        )
+    ];
+    for event in value.events {
+        let text = rinzu.string.encodeUtf8(event.text);
+        let target = rinzu.string.encodeUtf8(event.target);
+        parts = rinzu.list.append(
+            parts,
+            wire.words([event.kind, event.key, event.modifiers, event.column, event.row, rinzu.bytes.length(text)])
+        );
+        parts = rinzu.list.append(parts, text);
+        parts = rinzu.list.append(parts, wire.words([rinzu.bytes.length(target)]));
+        parts = rinzu.list.append(parts, target);
+        let source = event.source;
+        let id = rinzu.string.encodeUtf8(source.selection.id);
+        parts = rinzu.list.append(
+            parts,
+            wire.words([source.generation, source.frame, source.selection.revision, rinzu.bytes.length(id)])
+        );
+        parts = rinzu.list.append(parts, id);
+    }
+    return wire.packet(parts, wire.maxRequest);
+}
+
+type Received = { result: scene.Reply, completed: Int };
+
+fn receive(data: ByteArray) throws(Error) -> Received {
+    if rinzu.bytes.length(data) > wire.maxBytes {
+        throw error(1, "excessive script reply");
+    }
+    let reader = wire.Reader(data: data, offset: 0);
+    let ticket = reader.word();
+    let generation = reader.word();
+    let revision = reader.word();
+    let fps = reader.word();
+    let seconds = reader.word();
+    let nanos = reader.word();
+    let count = reader.word();
+    if count > 256 || fps > 60 || nanos >= 1000000000 {
+        throw error(1, "invalid script reply");
+    }
+    let version = reader.word();
+    let selected = rinzu.string.decodeUtf8(reader.field(128));
+    var targets: List<draw.Target> = [];
+    var i = 0;
+    while i < count {
+        let x = reader.word();
+        let y = reader.word();
+        let width = reader.word();
+        let height = reader.word();
+        let id = rinzu.string.decodeUtf8(reader.field(128));
+        if id == "" {
+            throw error(1, "empty target");
+        }
+        for item in targets {
+            if item.id == id {
+                throw error(1, "duplicate target");
+            }
+        }
+        targets = rinzu.list.append(
+            targets,
+            {
+                id = id,
+                x = x,
+                y = y,
+                width = width,
+                height = height
+            }
+        );
+        i = i + 1;
+    }
+    let mode = reader.word();
+    var content = draw.Content.Cells();
+    var runs: List<draw.Run> = [];
+    var bytes = 0;
+    if mode == 1 {
+        let w = reader.word();
+        let h = reader.word();
+        draw.imageSize(w, h);
+        content = draw.Content.Image(width: w, height: h, data: reader.field(w * h * 4));
+    }
+    else if mode == 0 {
+        let n = reader.word();
+        if n > 8192 {
+            throw error(1, "excessive cell count");
+        }
+        var j = 0;
+        while j < n {
+            let row = reader.word();
+            let col = reader.word();
+            let columns = reader.word();
+            let fg = reader.word();
+            let bg = reader.word();
+            let flags = reader.word();
+            let text = reader.field(64);
+            let valid = rinzu.string.decodeUtf8(text);
+            bytes = bytes + rinzu.bytes.length(text);
+            runs = rinzu.list.append(
+                runs,
+                {
+                    row = row,
+                    column = col,
+                    columns = columns,
+                    foreground = fg,
+                    background = bg,
+                    attributes = flags,
+                    text = text
+                }
+            );
+            j = j + 1;
+        }
+    }
+    else {
+        throw error(1, "unknown drawing mode");
+    }
+    reader.end();
+    let frame = draw.frame(content, runs, bytes, targets);
+    return {
+        completed = seconds * 1000000000 + nanos,
+        result = {
+            ticket = ticket,
+            generation = generation,
+            revision = revision,
+            fps = fps,
+            selection = { revision = version, id = selected },
+            frame = frame
+        }
+    };
+}
 
 export scene.Hooks;
 export scene.hooks;
@@ -9,10 +165,10 @@ export scene.Permit;
 export scene.requireBody;
 export scene.Request;
 export scene.Reply;
-export wire.request;
+export request;
 export wire.words;
-export wire.receive;
+export receive;
 export wire.reply;
-export wire.Received;
+export Received;
 export wire.maxBytes;
 export wire.Reader;

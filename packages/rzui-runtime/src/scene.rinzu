@@ -39,6 +39,7 @@ type Input = {
     column: Int,
     row: Int,
     text: String,
+    source: draw.KeySource,
     target: String
 };
 
@@ -69,10 +70,12 @@ type Reply = {
     generation: Int,
     revision: Int,
     fps: Int,
+    selection: draw.Selection,
     frame: draw.Frame
 };
 
 class Scene {
+    private const keyboard: draw.Keyboard,
     private const ctx: draw.Context,
     private const actions: Hooks,
     private generation: Int,
@@ -83,19 +86,25 @@ class Scene {
         let ctx = draw.Context.create();
         let actions = build(ctx);
         actions.data(ctx.defaults());
-        return Scene(ctx: ctx, actions: actions, generation: 0, pressed: false, closed: false);
+        return Scene(
+            keyboard: draw.Keyboard.create(),
+            ctx: ctx,
+            actions: actions,
+            generation: 0,
+            pressed: false,
+            closed: false
+        );
     }
 
     private fn input(self: Scene, event: Input, screen: draw.Viewport) throws(Error) {
         if event.kind == 6 {
-            self.actions.key(
-                {
-                    key = event.key,
-                    modifiers = event.modifiers,
-                    text = event.text
-                }
-            );
+            let value = draw.Key.create(event.key, event.modifiers, event.text, event.source, self.keyboard);
+            self.actions.key(value);
+            value.finish();
             return;
+        }
+        if event.kind == draw.cancel || event.kind == draw.down {
+            self.keyboard.cancel();
         }
         let inside = event.kind != draw.cancel
             && rinzu.int.between(event.column, 0, screen.columns - 1)
@@ -148,11 +157,13 @@ class Scene {
                         column = 0,
                         row = 0,
                         text = "",
+                        source = draw.unknownKey,
                         target = ""
                     },
                     view
                 );
             }
+            self.keyboard.reset(view.generation);
             self.actions.resize(view);
             self.generation = view.generation;
             elapsed = 0;
@@ -166,12 +177,16 @@ class Scene {
         self.actions.update(Float(elapsed) / 1000000.0);
         let canvas = draw.Canvas.create(view, self.ctx);
         self.actions.paint(canvas);
+        let frame = canvas.finish();
+        let selection = canvas.selectedItem();
+        self.keyboard.publish(selection, frame.targets);
         return {
             ticket = permit.ticket,
             generation = view.generation,
             revision = permit.revision,
             fps = self.ctx.frequency(),
-            frame = canvas.finish()
+            selection = selection,
+            frame = frame
         };
     }
 
