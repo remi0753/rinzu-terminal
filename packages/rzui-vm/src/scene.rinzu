@@ -15,6 +15,7 @@ class Host {
     const fields: grid.Bank,
     const ctx: draw.Context,
     data: Option<draw.Data>,
+    key: Option<draw.Key>,
     scratch: Option<draw.PixelBuffer>,
     canvas: Option<draw.Canvas>
 
@@ -35,6 +36,17 @@ class Host {
         else if name == "image" {
             let height = bc.at(args, 1);
             self.ctx.image(a.n, height.n);
+        }
+        else if name == "confirm" {
+            let key = rinzu.option.require(self.key, "missing key");
+            let revision = bc.at(args, 1);
+            return m.boolean(key.confirm(a.text, revision.n));
+        }
+        else if name == "selectByKey" {
+            let arrow = rinzu.option.require(self.key, "missing key");
+            let next = bc.at(args, 1);
+            let moveRevision = bc.at(args, 2);
+            arrow.selectByKey(a.text, next.text, moveRevision.n);
         }
         else if name == "value" {
             let data = rinzu.option.require(self.data, "missing data");
@@ -60,6 +72,10 @@ class Host {
                 let text = bc.at(args, 2);
                 let color = bc.at(args, 3);
                 c.text(a.n, row.n, text.text, color.n);
+            }
+            else if name == "selection" {
+                let visibleRevision = bc.at(args, 1);
+                c.selection(a.text, visibleRevision.n);
             }
             else if name == "target" {
                 let x = bc.at(args, 1);
@@ -97,6 +113,7 @@ fn open(machine: exec.Machine) throws(Error) -> runtime.Scene {
                     fields: fields,
                     ctx: ctx,
                     data: Option<draw.Data>.None(),
+                    key: Option<draw.Key>.None(),
                     scratch: Option<draw.PixelBuffer>.None(),
                     canvas: Option<draw.Canvas>.None()
                 );
@@ -121,7 +138,13 @@ fn open(machine: exec.Machine) throws(Error) -> runtime.Scene {
                         );
                     },
                     fn (k: draw.Key) {
-                        host.invoke("key", [m.integer(k.key), m.integer(k.modifiers), string(k.text)]);
+                        host.key = Option<draw.Key>.Some(value: k);
+                        try {
+                            host.invoke("key", [m.integer(k.key), m.integer(k.modifiers), string(k.text)]);
+                        }
+                        finally {
+                            host.key = Option<draw.Key>.None();
+                        }
                     },
                     fn (dt: Float) {
                         host.invoke("update", [m.real(dt)]);

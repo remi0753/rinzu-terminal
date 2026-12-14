@@ -12,13 +12,7 @@ import rinzu.process;
 import "job.rinzu" as job;
 import "permits.rinzu" as queue;
 
-// Only the manager owns a Client. The local renderer is for compiled fixtures,
-// never a fallback when the restricted worker cannot start.
-enum Renderer {
-    Local(model: runtime.Scene),
-    Child
-}
-
+// The manager alone owns the terminal connection.
 fn input(value: ui.Input, history: ui.TargetHistory, generation: Int, revision: Int, submitted: Int) throws(Error)
     -> runtime.Input {
     var target = "";
@@ -76,16 +70,11 @@ fn input(value: ui.Input, history: ui.TargetHistory, generation: Int, revision: 
     };
 }
 
-fn result(renderer: Renderer, ticket: Int, status: Int) throws(Error) {
+fn result(ticket: Int, status: Int) throws(Error) {
     if ticket == 0 {
         return;
     }
-    switch renderer {
-        case Renderer.Local(model): {}
-        case Renderer.Child: {
-            job.send(runtime.words([12, 2, ticket, status]));
-        }
-    }
+    job.send(runtime.words([12, 2, ticket, status]));
 }
 
 type Submission = {
@@ -149,7 +138,7 @@ async fn recordFrame(
     }
 }
 
-async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
+async fn play(client: ui.Client, metrics: Option<rinzu.io.File>) throws(Error) {
     let history = ui.TargetHistory.create();
     let permits = queue.Permits.create();
     var revision = 1;
@@ -167,13 +156,7 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
     var wake = 0;
     var requested = 0;
     var deadline = job.now() + 4000000000;
-    var extra = -1;
-    switch renderer {
-        case Renderer.Child: {
-            extra = Int(job.descriptor());
-        }
-        case Renderer.Local(model): {}
-    }
+    let extra = Int(job.descriptor());
     while true {
         var count = 0;
         let stop = job.now() + 2000000;
@@ -198,7 +181,7 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                         stale = true;
                     }
                     else {
-                        result(renderer, ticket, queue.cancelled);
+                        result(ticket, queue.cancelled);
                     }
                     // Delivered batches already belong to Scene. Its next
                     // render cancels capture and resizes before these keys.
@@ -255,10 +238,10 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                             }
                             case Option.None: {}
                         }
-                        result(renderer, ticket, queue.accepted);
+                        result(ticket, queue.accepted);
                     }
                     else if ticket != 0 {
-                        result(renderer, ticket, queue.rejected);
+                        result(ticket, queue.rejected);
                         throw error(1, "terminal rejected the script frame");
                     }
                 }
@@ -288,7 +271,7 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                         let received = runtime.receive(data);
                         waiting = Option<runtime.Permit>.None();
                         if stale {
-                            result(renderer, permit.ticket, queue.cancelled);
+                            result(permit.ticket, queue.cancelled);
                             stale = false;
                         }
                         else {
@@ -374,21 +357,10 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                     wake = 0;
                     requested = 0;
                 }
-                switch renderer {
-                    case Renderer.Local(model): {
-                        let reply = model.render(request);
-                        let done = job.now();
-                        let local = offer(client, history, permits, request.permit, reply);
-                        submitted = local.id;
-                        await recordFrame(metrics, request.permit, local, cadence, done, done, 0, "");
-                    }
-                    case Renderer.Child: {
-                        delta = request.elapsed;
-                        job.send(runtime.request(request));
-                        deadline = now + 2000000000;
-                        waiting = Option<runtime.Permit>.Some(value: request.permit);
-                    }
-                }
+                delta = request.elapsed;
+                job.send(runtime.request(request));
+                deadline = now + 2000000000;
+                waiting = Option<runtime.Permit>.Some(value: request.permit);
                 continue;
             }
         }
@@ -417,19 +389,19 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
     }
 }
 
-async fn serve(renderer: Renderer) throws(Error) {
+async fn worker() throws(Error) {
     let path = rinzu.process.setting("RINZU_RZUI_METRICS", "");
     let client = ui.Client.connectPanel(ui.right, 56);
     try {
         if path == "" {
-            await play(renderer, client, Option<rinzu.io.File>.None());
+            await play(client, Option<rinzu.io.File>.None());
         }
         else {
             let connected = job.now();
             let metrics = await rinzu.io.openWrite(path);
             try {
                 let written = await rinzu.io.writeAll(metrics, rinzu.string.encodeUtf8(f"B {connected}\n"));
-                await play(renderer, client, Option<rinzu.io.File>.Some(value: metrics));
+                await play(client, Option<rinzu.io.File>.Some(value: metrics));
             }
             finally {
                 let closed = await rinzu.io.close(metrics);
@@ -439,21 +411,7 @@ async fn serve(renderer: Renderer) throws(Error) {
     finally {
         client.close();
     }
-}
-
-async fn local(model: runtime.Scene) throws(Error) {
-    try {
-        await serve(Renderer.Local(model: model));
-    }
-    finally {
-        model.close();
-    }
-}
-
-async fn worker() throws(Error) {
-    await serve(Renderer.Child());
     job.send(runtime.words([4, 0]));
 }
 
 export worker;
-export local;

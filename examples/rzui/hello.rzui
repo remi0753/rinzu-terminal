@@ -1,3 +1,0 @@
-fn draw(canvas: rzui.Canvas) {
-    canvas.text(1, 1, "Hello, 世界", 0x75dbce);
-}

@@ -2,7 +2,7 @@
 set -eu
 
 root=$(CDPATH= cd -P "$(dirname -- "$0")/.." && pwd)
-out=${1:-"$root/build/vm"}
+out=${1:-"$root/build/commands"}
 mkdir -p "$out"
 out=$(CDPATH= cd -P "$out" && pwd)
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/rzui-vm.XXXXXXXX")

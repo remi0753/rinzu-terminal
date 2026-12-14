@@ -10,8 +10,7 @@ native {
 
     fn initialize() -> CInt symbol "rz_job_init";
 
-    fn spawnJob(arguments: ByteArray, size: CSize, directory: String, log: String, timeout: Int, channel: CInt)
-        -> CInt symbol "rz_job_run";
+    fn spawnJob(arguments: ByteArray, size: CSize, directory: String, log: String) -> CInt symbol "rz_job_run";
 
     fn descriptor() -> CInt symbol "rz_channel_fd";
 
@@ -124,7 +123,7 @@ async fn cleanup(path: String) throws(Error) {
     }
 }
 
-fn startJob(args: List<String>, directory: String, log: String, timeout: Int, channel: Int) throws(Error) -> CInt {
+fn startJob(args: List<String>, directory: String, log: String) throws(Error) -> CInt {
     var chunks: List<ByteArray> = [];
     for arg in args {
         if rinzu.string.find(arg, "\u{0}", 0) != Option<Int>.None() {
@@ -133,22 +132,13 @@ fn startJob(args: List<String>, directory: String, log: String, timeout: Int, ch
         chunks = rinzu.list.append(chunks, rinzu.string.encodeUtf8(f"{arg}\u{0}"));
     }
     let data = rinzu.bytes.concatAll(chunks);
-    return spawnJob(data, rinzu.bytes.byteLength(data), directory, log, timeout, CInt(channel));
+    return spawnJob(data, rinzu.bytes.byteLength(data), directory, log);
 }
 
 fn send(message: ByteArray) throws(Error) {
     if sendPacket(message, rinzu.bytes.byteLength(message)) != 0 {
         throw error(1, "drawing channel write failed");
     }
-}
-
-async fn run(args: List<String>, directory: String, log: String, timeout: Int) throws(Error) -> Int {
-    let code = await finish(startJob(args, directory, log, timeout, 0), timeout);
-    checkInterrupted();
-    if code == 124 && timeout > 0 {
-        throw error(1, "RZUI build deadline exceeded");
-    }
-    return code;
 }
 
 async fn finish(pid: CInt, timeout: Int) throws(Error) -> Int {
@@ -169,7 +159,6 @@ export inputReady;
 export temporary;
 export cleanup;
 export now;
-export run;
 export startJob;
 export finish;
 export send;

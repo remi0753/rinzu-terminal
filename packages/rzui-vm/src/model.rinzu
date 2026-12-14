@@ -392,6 +392,24 @@ let builtins: List<Signature> = [
         args = ["Grid", "Grid", "Grid", "Grid", "Color"],
         result = "Unit",
         context = "draw"
+    },
+    {
+        name = "selection",
+        args = ["String", "Int"],
+        result = "Unit",
+        context = "draw"
+    },
+    {
+        name = "confirm",
+        args = ["String", "Int"],
+        result = "Bool",
+        context = "key"
+    },
+    {
+        name = "selectByKey",
+        args = ["String", "String", "Int"],
+        result = "Unit",
+        context = "key"
     }
 ];
 

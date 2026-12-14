@@ -1,3 +1,0 @@
-let vm = true;
-
-export vm;

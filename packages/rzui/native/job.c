@@ -1,5 +1,4 @@
 #include "job.h"
-#include <crt_externs.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,8 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-// The CLI supervises one child at a time. A trusted program stays in the
-// foreground group. Build tools get a separate group for bounded teardown.
+// The VM always has its own process group and private pipes.
 static volatile sig_atomic_t interrupted;
 static int wake[2];
 static volatile sig_atomic_t renderer;
@@ -57,7 +55,7 @@ int32_t rz_job_remove(const char *directory) {
 }
 
 int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
-                   const char *diagnostics, int64_t timeout_ms, int32_t channel) {
+                   const char *diagnostics) {
   if (!length || arguments[length - 1] || length > 65536 || interrupted)
     return -1;
   char *argv[48];
@@ -76,55 +74,47 @@ int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
     posix_spawn_file_actions_destroy(&actions);
     return -1;
   }
-  int error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT |
-                                                  (timeout_ms ? POSIX_SPAWN_SETPGROUP : 0));
-  if (!error && *cwd)
+  int error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP);
+  if (!error)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     error = posix_spawn_file_actions_addchdir_np(&actions, cwd);
 #pragma clang diagnostic pop
   int input[2] = {-1, -1}, output[2] = {-1, -1};
-  if (channel && !error) {
+  if (!error) {
     if (pipe(input) || pipe(output) || fcntl(input[1], F_SETNOSIGPIPE, 1) < 0 ||
         fcntl(input[1], F_SETFL, O_NONBLOCK) < 0 || fcntl(output[0], F_SETFL, O_NONBLOCK) < 0)
       error = errno;
   }
-  for (int fd = 0; !error && fd < 3; fd++) {
-    if (channel && fd < 2) {
-      error = posix_spawn_file_actions_adddup2(&actions, fd == 0 ? input[0] : output[1], fd);
-      continue;
-    }
-    if (fd == 2 && *diagnostics)
-      error = posix_spawn_file_actions_addopen(&actions, fd, diagnostics,
-                                               O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    else if (timeout_ms && fd != 2)
-      error = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
-    else
-      error = posix_spawn_file_actions_addinherit_np(&actions, fd);
-  }
-  pid_t child;
   if (!error)
-    error = posix_spawn(&child, argv[0], &actions, &attr, argv, *_NSGetEnviron());
+    error = posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
+  if (!error)
+    error = posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO);
+  if (!error)
+    error = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, diagnostics,
+                                             O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  pid_t child;
+  char *const environment[] = {NULL};
+  if (!error)
+    error = posix_spawn(&child, argv[0], &actions, &attr, argv, environment);
   posix_spawnattr_destroy(&attr);
   posix_spawn_file_actions_destroy(&actions);
-  if (channel) {
-    if (input[0] >= 0)
-      close(input[0]);
-    if (output[1] >= 0)
-      close(output[1]);
-    if (!error) {
-      sender = input[1];
-      receiver = output[0];
-      received = 0;
-      renderer = child;
-      if (interrupted)
-        kill(-child, SIGKILL);
-    } else {
-      if (input[1] >= 0)
-        close(input[1]);
-      if (output[0] >= 0)
-        close(output[0]);
-    }
+  if (input[0] >= 0)
+    close(input[0]);
+  if (output[1] >= 0)
+    close(output[1]);
+  if (!error) {
+    sender = input[1];
+    receiver = output[0];
+    received = 0;
+    renderer = child;
+    if (interrupted)
+      kill(-child, SIGKILL);
+  } else {
+    if (input[1] >= 0)
+      close(input[1]);
+    if (output[0] >= 0)
+      close(output[0]);
   }
   if (error)
     return -1;
@@ -132,7 +122,7 @@ int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
 }
 
 // The command serializes launches. Wait outside the Rinzu owner and wake it
-// once on exit, a signal or a build deadline.
+// once on exit, a signal or a worker deadline.
 static struct {
   rinzu_native_completion_v2_t completion;
   pid_t pid;

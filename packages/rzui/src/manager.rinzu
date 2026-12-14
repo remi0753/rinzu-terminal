@@ -30,13 +30,13 @@ async fn report(work: String, path: String) throws(Error) {
     }
 }
 
-async fn trace(start: Int, input: Int, prepared: Int, mode: String, action: String) throws(Error) {
+async fn trace(start: Int, input: Int, prepared: Int) throws(Error) {
     let built = job.now();
     let path = rinzu.process.setting("RINZU_RZUI_TRACE", "");
     if path != "" {
         let stamp = await rinzu.io.replaceText(
             path,
-            f"start {start}\ninput {input}\nprepared {prepared}\nbuilt {built}\ntoolchain {mode}\ncompiler {action}\n"
+            f"start {start}\ninput {input}\nprepared {prepared}\nbuilt {built}\nworker vm\n"
         );
     }
 }
@@ -84,7 +84,7 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
     let raw = await rinzu.io.replaceBytes(f"{work}/entry", original);
     let args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check);
     let prepared = job.now();
-    let child = job.startJob(args, work, log, 1, 1);
+    let child = job.startJob(args, work, log);
     if child <= 0 {
         throw error(1, "cannot start restricted script process");
     }
@@ -94,7 +94,7 @@ async fn scriptEntry(work: String, path: String, check: Bool) throws(Error) -> I
     try {
         try {
             await ready(prepared + 5000000000);
-            await trace(started, input, prepared, "embedded", "vm");
+            await trace(started, input, prepared);
             if !check {
                 await session.worker();
             }
@@ -137,4 +137,3 @@ export job.remaining;
 export job.overMemory;
 export launch;
 export permits.Permits;
-export session.local;

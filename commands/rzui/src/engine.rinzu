@@ -1,4 +1,0 @@
-// The development VM build selects its engine at build time.
-let vm = false;
-
-export vm;
