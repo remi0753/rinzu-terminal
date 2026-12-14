@@ -1,3 +1,6 @@
+import "mcp.rinzu" as mcp;
+import rinzu.string;
+import rinzu.json as json;
 import rinzu.stdio;
 import rinzu.list;
 import rinzu.option;
@@ -8,12 +11,43 @@ fn argument(args: List<String>, index: Int) -> String {
     return rinzu.option.require(rinzu.list.get(args, index), "missing argument");
 }
 
+fn output(result: json.Value) throws(Error) -> Int {
+    let printed = rinzu.stdio.writeLine(json.stringify(result));
+    switch json.field(result, "status") {
+        case Option.Some(state): {
+            return manager.code(result);
+        }
+        case Option.None: {
+            return 0;
+        }
+    }
+}
+
 async fn command(args: List<String>) throws(Error) -> Int {
     if rinzu.list.length(args) > 0 {
         let action = argument(args, 0);
+        let size = rinzu.list.length(args);
+        if action == "mcp" && size == 1 {
+            return await mcp.serve();
+        }
+        if action == "describe" && size == 3 && argument(args, 2) == "--json" {
+            try {
+                let topic = await manager.describe(argument(args, 1));
+                return output(topic);
+            }
+            catch errors {
+                return output(manager.invalid("unknown or unavailable topic"));
+            }
+        }
+        if action == "check"
+            && (size == 3 || (size == 4 && argument(args, 1) == "--ui"))
+            && argument(args, size - 1) == "--json" {
+            let validation = await manager.inspectPath(argument(args, size - 2), size == 4);
+            return output(validation);
+        }
         if action == "agent" && rinzu.list.length(args) >= 3 && argument(args, 1) == "--" {
             let rest = rinzu.option.require(rinzu.list.remove(args, 0), "expected agent");
-            return await manager.agent(rinzu.option.require(rinzu.list.remove(rest, 0), "expected --"), "");
+            return await manager.agent(rinzu.option.require(rinzu.list.remove(rest, 0), "expected --"), "", [], 0);
         }
         if action == "agent"
             && rinzu.list.length(args) >= 5
@@ -23,7 +57,23 @@ async fn command(args: List<String>) throws(Error) -> Int {
             for i in [0, 1, 2, 3] {
                 program = rinzu.option.require(rinzu.list.remove(program, 0), "missing program");
             }
-            return await manager.agent(program, argument(args, 2));
+            return await manager.agent(program, argument(args, 2), [], 0);
+        }
+        if action == "delegate"
+            && rinzu.list.length(args) >= 7
+            && argument(args, 1) == "--allow"
+            && argument(args, 3) == "--ttl-ms"
+            && argument(args, 5) == "--" {
+            let scope = rinzu.string.split(argument(args, 2), ",");
+            let ttl = json.asInt(json.parseString(argument(args, 4)));
+            if ttl < 1 || rinzu.list.length(scope) == 0 {
+                throw error(1, "expected a positive lifetime and at least one operation");
+            }
+            var child = args;
+            for k in [0, 1, 2, 3, 4, 5] {
+                child = rinzu.option.require(rinzu.list.remove(child, 0), "missing delegated command");
+            }
+            return await manager.agent(child, "", scope, ttl);
         }
         if action == "show"
             || action == "status"
@@ -54,7 +104,10 @@ async fn command(args: List<String>) throws(Error) -> Int {
             return await manager.launch(argument(args, 1), verb == "check", false);
         }
     }
-    throw error(1, "Usage: rzui {check|run} {file.rzui|-|--ui file.json|--ui -} or rzui capabilities --json");
+    throw error(
+        1,
+        "Usage: rzui {check|run} {file.rzui|-|--ui file.json|--ui -}, capabilities --json, describe TOPIC --json, agent, delegate, mcp, show, status, update, ask, events, close"
+    );
 }
 
 async fn main() nothrow {

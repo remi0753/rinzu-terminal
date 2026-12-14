@@ -1,0 +1,140 @@
+import rinzu.io;
+import rinzu.json as json;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.process;
+import rinzu.string;
+import "job.rinzu" as job;
+import "messages.rinzu" as api;
+import "source.rinzu" as source;
+
+fn topics() -> List<String> {
+    return ["script", "canvas", "components", "events", "examples", "control", "diagnostics"];
+}
+
+// Accept an exact topic name. Never interpret a client string as a path.
+async fn describe(topic: String) throws(Error) -> json.Value {
+    for name in topics() {
+        if topic == name {
+            let cli = job.canonical(rinzu.process.setting("RINZU_RZUI_TOOL", ""));
+            let last = rinzu.string.length(cli);
+            if last <= 5 || source.part(cli, last - 5, last) != "/rzui" {
+                throw error(1, "missing installed CLI");
+            }
+            let root = source.part(cli, 0, last - 5);
+            var file = name;
+            if name == "control" {
+                file = "control.schema";
+            }
+            let data = await rinzu.io.readBytes(f"{root}/spec/{file}.json", 65536);
+            return json.parseWithLimits(
+                data,
+                {
+                    maxInputBytes = 65536,
+                    maxDepth = 32,
+                    maxNodes = 8192
+                }
+            );
+        }
+    }
+    throw error(1, "unknown topic");
+}
+
+fn invalid(reason: String) -> json.Value {
+    return json.object(
+        {
+            "version": json.intValue(1), "status": json.text("invalid"), "reason": json.text(reason)
+        }
+    );
+}
+
+fn result(issues: List<json.Value>) -> json.Value {
+    var status = "ok";
+    if rinzu.list.length(issues) > 0 {
+        status = "invalid";
+    }
+    return json.object(
+        {
+            "version": json.intValue(1), "status": json.text(status), "diagnostics": json.array(issues)
+        }
+    );
+}
+
+// Match one missing suffix against the installed API. Ambiguous names
+// never become suggestions.
+async fn hint(message: String, fields: api.Object) throws(Error) -> api.Object {
+    let prefix = "unknown function ";
+    if rinzu.string.find(message, prefix, 0) != Option<Int>.Some(value: 0) {
+        return fields;
+    }
+    let name = source.part(message, rinzu.string.length(prefix), rinzu.string.length(message));
+    var proposal = "";
+    var topic = "";
+    for group in ["canvas", "components", "events"] {
+        let info = await describe(group);
+        let functions = api.field(info, "functions");
+        var i = 0;
+        while i < json.arrayLength(functions) {
+            let fnInfo = rinzu.option.require(json.at(functions, i), "invalid signature");
+            let actual = api.identifier(fnInfo, "name");
+            if rinzu.string.length(actual) == rinzu.string.length(name) + 1
+                && rinzu.string.find(actual, name, 0) == Option<Int>.Some(value: 0) {
+                if proposal != "" {
+                    return fields;
+                }
+                topic = group;
+                proposal = actual;
+            }
+            i = i + 1;
+        }
+    }
+    if proposal == "" {
+        return fields;
+    }
+    return rinzu.map.insert(rinzu.map.insert(fields, "topic", json.text(topic)), "suggestion", json.text(proposal));
+}
+
+fn separator(text: String, start: Int) throws(Error) -> Int {
+    return rinzu.option.require(rinzu.string.find(text, ":", start), "no diagnostic location");
+}
+
+// Only expose location-prefixed VM diagnostics. System errors may contain
+// paths, so use a fixed message if verification did not produce a location.
+async fn failure(detail: String, ui: Bool) -> json.Value {
+    var topic = "script";
+    if ui {
+        topic = "components";
+    }
+    var issue: api.Object = {
+        "code": json.text("unavailable"), "message": json.text("restricted check unavailable"), "topic": json.text(
+            topic
+        )
+    };
+    try {
+        let a = separator(detail, 0);
+        let b = separator(detail, a + 1);
+        let c = separator(detail, b + 1);
+        let line = json.asInt(json.parseString(source.part(detail, 0, a)));
+        let column = json.asInt(json.parseString(source.part(detail, a + 1, b)));
+        let code = source.part(detail, b + 2, c);
+        let message = source.part(detail, c + 2, rinzu.string.length(detail));
+        if line > 0 && column > 0 && rinzu.string.find(code, "RZ", 0) == Option<Int>.Some(value: 0) {
+            issue = {
+                "code": json.text(code), "line": json.intValue(line), "column": json.intValue(column), "message":
+                    json.text(message), "topic": json.text(topic)
+            };
+            if code == "RZV05" {
+                issue = await hint(message, issue);
+            }
+        }
+    }
+    catch errors {}
+    return result([json.object(issue)]);
+}
+
+export describe;
+export topics;
+export failure;
+export result;
+export invalid;

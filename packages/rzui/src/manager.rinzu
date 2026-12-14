@@ -1,3 +1,5 @@
+import rinzu.map;
+import "reference.rinzu" as spec;
 import "operations.rinzu" as ops;
 import rinzu.list;
 import rinzu.option;
@@ -170,12 +172,63 @@ async fn execute(
                 throw error(1, detail);
             }
             case Option.None: {
+                if path == "" {
+                    let reason = await diagnostic(work, problem.message);
+                    throw error(1, reason);
+                }
                 await report(work, path);
             }
         }
         throw problem;
     }
     return 0;
+}
+
+// Inspection takes only bytes. Both protocol adapters use this path,
+// including the normal sandbox, watchdog, and private-file cleanup.
+async fn inspect(original: ByteArray, ui: Bool) throws(Error) -> json.Value {
+    if rinzu.bytes.length(original) > runtime.limits.sourceBytes {
+        return await spec.failure("1:1: RZV10: source exceeds 256 KiB", ui);
+    }
+    try {
+        let work = job.temporary();
+        try {
+            let begin = job.now();
+            let status = await execute(
+                job.canonical(work),
+                "",
+                true,
+                ui,
+                original,
+                begin,
+                begin,
+                Option<control.Owner>.None()
+            );
+            return spec.result([]);
+        }
+        finally {
+            await job.cleanup(work);
+        }
+    }
+    catch [problem: Error, ...rest] {
+        return await spec.failure(problem.message, ui);
+    }
+}
+
+async fn inspectPath(path: String, ui: Bool) throws(Error) -> json.Value {
+    if path != "-" && ((ui && !ends(path, ".json")) || (!ui && !ends(path, ".rzui"))) {
+        return spec.invalid("expected a .json or .rzui file");
+    }
+    try {
+        let data = await sourceApi.read(path, true, ui, job.now() + runtime.limits.inputMs * 1000000);
+        return await inspect(data, ui);
+    }
+    catch [problem: Error, ...rest] {
+        if ends(problem.message, "RZV10: source exceeds 256 KiB") {
+            return await spec.failure("1:1: RZV10: source exceeds 256 KiB", ui);
+        }
+        return spec.invalid("cannot read input");
+    }
 }
 
 async fn launch(path: String, check: Bool, ui: Bool) throws(Error) -> Int {
@@ -225,7 +278,20 @@ async fn owned(owner: control.Owner) throws(Error) {
 // Only an explicit development invocation can pin one local sample before
 // the agent starts. Its bytes must match on every show. This never grants
 // permission for generated scripts.
-async fn agent(args: List<String>, samplePath: String) throws(Error) -> Int {
+async fn agent(args: List<String>, samplePath: String, scope: List<String>, ttl: Int) throws(Error) -> Int {
+    if ttl < 0 || ttl > policy.maxDelegation() || (ttl == 0) != (rinzu.list.length(scope) == 0) {
+        throw error(1, "delegate requires a scope and a lifetime of 1..3600000 ms");
+    }
+    for name in scope {
+        if name != "show"
+            && name != "status"
+            && name != "events"
+            && name != "update"
+            && name != "ask"
+            && name != "close" {
+            throw error(1, "unknown delegated operation");
+        }
+    }
     var sample = rinzu.bytes.from(b"");
     if samplePath != "" {
         if rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" || !ends(samplePath, ".rzui") {
@@ -233,7 +299,7 @@ async fn agent(args: List<String>, samplePath: String) throws(Error) -> Int {
         }
         sample = await sourceApi.read(samplePath, false, false, job.now() + runtime.limits.inputMs * 1000000);
     }
-    let owner = control.Owner.create(portal.Portal.start(args), sample);
+    let owner = control.Owner.create(portal.Portal.start(args, scope, ttl), sample);
     var exit = 1;
     try {
         while owner.endpoint.valid() {
@@ -245,7 +311,7 @@ async fn agent(args: List<String>, samplePath: String) throws(Error) -> Int {
         }
     }
     finally {
-        owner.endpoint.close();
+        owner.close();
         exit = await job.finish(owner.endpoint.agent, 0);
     }
     return exit;
@@ -263,10 +329,63 @@ async fn controlRequest(data: ByteArray) throws(Error) -> ByteArray {
             return single.answer;
         }
         finally {
-            single.endpoint.close();
+            single.close();
         }
     }
     return await ops.remote(data);
+}
+
+// Translate only protocol fields. No file, executable, flags, or shell
+// invocation can be supplied by a protocol client.
+fn prepare(op: String, args: json.Value) throws(Error) -> ByteArray {
+    var requestId = portal.nonce();
+    var count = 0;
+    switch json.field(args, "requestId") {
+        case Option.Some(token): {
+            requestId = api.identifier(args, "requestId");
+            count = 1;
+        }
+        case Option.None: {}
+    }
+    var fields = ops.header(op, requestId);
+    // Match the CLI field order even when the client supplies named
+    // arguments in a different order. Payload bytes still bind retries.
+    for key in ["id", "timeoutMs", "ui", "script", "ifRevision", "data", "after"] {
+        switch json.field(args, key) {
+            case Option.Some(value): {
+                fields = rinzu.map.insert(fields, key, value);
+                count = count + 1;
+            }
+            case Option.None: {}
+        }
+    }
+    if json.objectLength(args) != count {
+        throw error(1, "unexpected control field");
+    }
+    let data = json.encode(json.object(fields));
+    let decoded = api.decode(api.envelope(data));
+    return data;
+}
+
+async fn cancelAsk(req: String) {
+    try {
+        let message = api.encode(
+            req,
+            {
+                "op": json.text("cancelAsk")
+            }
+        );
+        let ignored = await portal.call(message, 1000);
+    }
+    catch errors {}
+}
+
+fn refusal(req: String, malformed: Bool) throws(Error) -> json.Value {
+    var reason = api.status("", "unavailable", "no authorized foreground owner");
+    if malformed {
+        reason = api.status("", "invalid", "invalid control request");
+    }
+    return api.envelope(api.encode(req, reason));
 }
 
 async fn request(args: List<String>) throws(Error) -> Int {
@@ -309,3 +428,27 @@ export portal.Message;
 export live.State;
 export api.Object;
 export api.Command;
+export policy.Inquiry;
+export policy.Access;
+export inspectPath;
+export inspect;
+export prepare;
+export refusal;
+export cancelAsk;
+export ops.remote;
+export api.decode;
+export api.envelope;
+export portal.nonce;
+export portal.open;
+export job.pollInput;
+export spec.describe;
+export spec.invalid;
+export spec.topics;
+export api.field;
+export api.identifier;
+export api.code;
+export policy.toolCapabilities;
+export job.now;
+export job.isTerminal;
+export policy.rpcBounds;
+export policy.inputMs;

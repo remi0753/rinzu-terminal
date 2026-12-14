@@ -93,7 +93,7 @@ verified_rzui() (
 	for name in * .[!.]* ..?*; do
 		[ -e "$name" ] || continue
 		case "$name" in
-		rzui | rzui-vm | vm.sb | spec | rzui.resources | rzui-vm.resources | rzui.source-packages | rzui-vm.source-packages) ;;
+		rzui | rzui-vm | vm.sb | spec | skills | rzui.resources | rzui-vm.resources | rzui.source-packages | rzui-vm.source-packages) ;;
 		*) exit 1 ;;
 		esac
 	done

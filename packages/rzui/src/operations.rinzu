@@ -19,12 +19,16 @@ async fn input(path: String, ui: Bool) throws(Error) -> ByteArray {
     return await source.read(path, false, ui, job.now() + runtime.limits.inputMs * 1000000);
 }
 
+fn header(op: String, request: String) -> api.Object {
+    return {
+        "op": json.text(op), "version": json.intValue(1), "requestId": json.text(request)
+    };
+}
+
 async fn parse(args: List<String>, req: String) throws(Error) -> ByteArray {
     let op = arg(args, 0);
     let n = rinzu.list.length(args);
-    var fields: api.Object = {
-        "op": json.text(op), "version": json.intValue(1), "requestId": json.text(req)
-    };
+    var fields = header(op, req);
     if op == "show" || op == "ask" {
         let flag = arg(args, 1);
         if op == "ask" && n == 5 && arg(args, 3) == "--timeout-ms" {
@@ -90,3 +94,4 @@ async fn remote(data: ByteArray) throws(Error) -> ByteArray {
 export arg;
 export parse;
 export remote;
+export header;

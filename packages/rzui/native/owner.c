@@ -57,6 +57,14 @@ static bool endpoint(struct sockaddr_un *un, const char *path) {
   return true;
 }
 
+// A delegated job is the unreaped session leader we started ourselves.
+// A normal agent and all its clients must still be in our foreground group.
+static bool detached_member(pid_t pid, pid_t leader, struct proc_bsdinfo *p) {
+  return leader > 1 && info(pid, p) && p->e_tdev == (uint32_t)-1 &&
+         p->pbi_pgid == (uint32_t)leader && getsid(pid) == leader;
+}
+
+static pid_t delegated;
 static struct stat pane;
 
 int32_t rz_owner_bind(const char *address) {
@@ -78,12 +86,13 @@ int32_t rz_owner_bind(const char *address) {
   return -1;
 }
 
-// Start the conversation in the foreground process group. Unlike the
-// isolated renderer, it inherits the agent environment and only fd 0..2.
+// Inherit only stdio. A delegated program gets its own session and
+// no controlling terminal. The owner always stays in the foreground.
 int32_t rz_owner_spawn(const uint8_t *arguments, size_t bytes,
-                       const char *address) {
+                       const char *address, int32_t detached) {
   if (!bytes || bytes > 65536 || arguments[bytes - 1] || !*arguments ||
-      setenv("RINZU_RZUI_OWNER", address, 1))
+      setenv("RINZU_RZUI_OWNER", address, 1) ||
+      setenv("RINZU_RZUI_DELEGATED", detached ? "1" : "0", 1))
     return -1;
   char *argv[257];
   size_t n = 0;
@@ -103,13 +112,16 @@ int32_t rz_owner_spawn(const uint8_t *arguments, size_t bytes,
     return -1;
   }
   pid_t child;
-  int e = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  int e = posix_spawnattr_setflags(
+      &attr, POSIX_SPAWN_CLOEXEC_DEFAULT | (detached ? POSIX_SPAWN_SETSID : 0));
   for (int fd = 0; !e && fd <= 2; ++fd)
     e = posix_spawn_file_actions_addinherit_np(&actions, fd);
   if (!e)
     e = posix_spawnp(&child, argv[0], &actions, &attr, argv, *_NSGetEnviron());
   posix_spawnattr_destroy(&attr);
   posix_spawn_file_actions_destroy(&actions);
+  if (!e && detached)
+    delegated = child;
   return e ? -1 : child;
 }
 
@@ -120,7 +132,10 @@ int32_t rz_owner_live(int32_t agent) {
   // This direct child is not reaped until authority has been revoked.
   return !rz_job_interrupted() && path && !lstat(path, &st) &&
          st.st_dev == pane.st_dev && st.st_ino == pane.st_ino &&
-         foreground(&self) && member(agent, &self, &child) &&
+         foreground(&self) &&
+         (delegated
+              ? delegated == agent && detached_member(agent, agent, &child)
+              : member(agent, &self, &child)) &&
          child.pbi_ppid == (uint32_t)getpid();
 }
 
@@ -137,10 +152,16 @@ static bool peer_pid(int fd, pid_t *pid) {
          bytes == sizeof(*pid) && *pid > 1;
 }
 
-static bool descendant(pid_t pid, pid_t root, const struct proc_bsdinfo *self) {
+int32_t rz_owner_same(int32_t first, int32_t second) {
+  pid_t a, b;
+  return peer_pid(first, &a) && peer_pid(second, &b) && a == b;
+}
+
+static bool descendant(pid_t pid, pid_t root, const struct proc_bsdinfo *self,
+                       pid_t session) {
   struct proc_bsdinfo p;
   for (int i = 0; i < 64 && pid > 1; ++i) {
-    if (!member(pid, self, &p))
+    if (!(session ? detached_member(pid, session, &p) : member(pid, self, &p)))
       return false;
     if (pid == root)
       return true;
@@ -154,8 +175,10 @@ static bool descendant(pid_t pid, pid_t root, const struct proc_bsdinfo *self) {
 int64_t rz_owner_peer(int32_t fd, int32_t agent) {
   struct proc_bsdinfo self, p;
   pid_t pid;
-  if (!peer_pid(fd, &pid) || !foreground(&self) || !member(pid, &self, &p) ||
-      !descendant(pid, agent, &self))
+  if (!peer_pid(fd, &pid) || !foreground(&self) ||
+      !(delegated ? detached_member(pid, delegated, &p)
+                  : member(pid, &self, &p)) ||
+      !descendant(pid, agent, &self, delegated))
     return 0;
   return (int64_t)p.pbi_start_tvsec * 1000000 + p.pbi_start_tvusec;
 }
@@ -182,14 +205,20 @@ int32_t rz_query_connect(const char *address) {
 int32_t rz_owner_connect(const char *address) {
   struct sockaddr_un un = {0};
   struct proc_bsdinfo self;
-  if (!foreground(&self) || !endpoint(&un, address))
+  pid_t session = getsid(0);
+  bool normal = foreground(&self);
+  if ((!normal && !detached_member(getpid(), session, &self)) ||
+      !endpoint(&un, address))
     return -1;
   int fd = local_fd(socket(AF_UNIX, SOCK_STREAM, 0));
   if (fd < 0)
     return -1;
   pid_t pid;
   if (connect(fd, (struct sockaddr *)&un, un.sun_len) || !peer_pid(fd, &pid) ||
-      !descendant(getppid(), pid, &self)) {
+      (normal ? !descendant(getppid(), pid, &self, 0)
+              : !descendant(getpid(), session, &self, session) ||
+                    !detached_member(session, session, &self) ||
+                    self.pbi_ppid != (uint32_t)pid)) {
     close(fd);
     return -1;
   }

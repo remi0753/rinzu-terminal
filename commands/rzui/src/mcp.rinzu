@@ -1,0 +1,451 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.json as json;
+import rinzu.list;
+import rinzu.option;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu_terminal.rzui as manager;
+import "tools.rinzu" as tools;
+
+fn send(value: json.Value) throws(Error) {
+    // rinzu.json retains whitespace inside parsed values. Raw CR/LF can
+    // only be whitespace in valid JSON. Escaped newlines in strings survive.
+    var line = json.stringify(value);
+    for newline in ["\r", "\n"] {
+        if rinzu.string.find(line, newline, 0) != Option<Int>.None() {
+            var pieces: List<ByteArray> = [];
+            for part in rinzu.string.split(line, newline) {
+                pieces = rinzu.list.append(pieces, rinzu.string.encodeUtf8(part));
+            }
+            line = rinzu.string.decodeUtf8(rinzu.bytes.concatAll(pieces));
+        }
+    }
+    let written = rinzu.stdio.writeLine(line);
+}
+
+fn result(id: json.Value, body: json.Value) throws(Error) {
+    send(
+        json.object(
+            {
+                "jsonrpc": json.text("2.0"), "id": id, "result": body
+            }
+        )
+    );
+}
+
+fn reject(id: json.Value, code: Int, message: String) throws(Error) {
+    send(
+        json.object(
+            {
+                "jsonrpc": json.text("2.0"), "id": id, "error": json.object(
+                    {
+                        "code": json.intValue(code), "message": json.text(message)
+                    }
+                )
+            }
+        )
+    );
+}
+
+fn answer(id: json.Value, value: json.Value) throws(Error) {
+    var failed = false;
+    switch json.field(value, "status") {
+        case Option.Some(state): {
+            failed = manager.code(value) != 0;
+        }
+        case Option.None: {}
+    }
+    let text = json.object(
+        {
+            "type": json.text("text"), "text": json.text(json.stringify(value))
+        }
+    );
+    result(
+        id,
+        json.object(
+            {
+                "isError": json.boolean(failed), "content": json.array([text]), "structuredContent": value
+            }
+        )
+    );
+}
+
+fn fieldOrEmpty(data: json.Value, name: String) throws(Error) -> json.Value {
+    switch json.field(data, name) {
+        case Option.Some(value): {
+            let count = json.objectLength(value);
+            return value;
+        }
+        case Option.None: {
+            return json.object({});
+        }
+    }
+}
+
+async fn check(args: json.Value) throws(Error) -> json.Value {
+    if json.objectLength(args) != 1 {
+        return manager.invalid("expected ui or script");
+    }
+    switch json.field(args, "ui") {
+        case Option.Some(view): {
+            return await manager.inspect(json.encode(view), true);
+        }
+        case Option.None: {
+            switch json.field(args, "script") {
+                case Option.Some(code): {
+                    return await manager.inspect(rinzu.string.encodeUtf8(json.asString(code)), false);
+                }
+                case Option.None: {
+                    return manager.invalid("expected ui or script");
+                }
+            }
+        }
+    }
+}
+
+type Question = {
+    id: json.Value,
+    request: String,
+    peer: manager.Peer
+};
+
+// A pending user question never blocks notifications, pings or shutdown.
+// The owner independently binds cancellation to this socket's OS peer.
+class Server {
+    private phase: Int,
+    private waiting: Option<Question>
+
+    fn create() -> Server {
+        return Server(phase: 0, waiting: Option<Question>.None());
+    }
+
+    fn pending(self: Server) -> Bool {
+        switch self.waiting {
+            case Option.Some(question): {
+                return true;
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    async fn stop(self: Server) {
+        switch self.waiting {
+            case Option.Some(question): {
+                self.waiting = Option<Question>.None();
+                question.peer.close();
+                await manager.cancelAsk(question.request);
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn poll(self: Server) throws(Error) {
+        switch self.waiting {
+            case Option.Some(question): {
+                var value = manager.refusal(question.request, false);
+                try {
+                    switch question.peer.receive() {
+                        case Option.Some(data): {
+                            let reply = manager.envelope(data);
+                            if manager.identifier(reply, "requestId") == question.request {
+                                value = reply;
+                            }
+                        }
+                        case Option.None: {
+                            return;
+                        }
+                    }
+                }
+                catch errors {}
+                self.waiting = Option<Question>.None();
+                question.peer.close();
+                answer(question.id, value);
+            }
+            case Option.None: {}
+        }
+    }
+
+    private async fn control(self: Server, id: json.Value, op: String, args: json.Value) throws(Error) {
+        var data = rinzu.bytes.from(b"");
+        var request = manager.nonce();
+        try {
+            switch json.field(args, "requestId") {
+                case Option.Some(token): {
+                    request = manager.identifier(args, "requestId");
+                }
+                case Option.None: {}
+            }
+            data = manager.prepare(op, args);
+        }
+        catch errors {
+            answer(id, manager.refusal(request, true));
+            return;
+        }
+        let cmd = manager.decode(manager.envelope(data));
+        if op == "ask" {
+            if self.pending() {
+                reject(id, -32602, "A question is already pending");
+                return;
+            }
+            try {
+                let peer = manager.open(data, cmd.timeout + 11000);
+                self.waiting = Option<Question>.Some(
+                    value: {
+                        id = id,
+                        request = cmd.request,
+                        peer = peer
+                    }
+                );
+            }
+            catch errors {
+                answer(id, manager.refusal(cmd.request, false));
+            }
+        }
+        else {
+            let reply = await manager.remote(data);
+            answer(id, manager.envelope(reply));
+        }
+    }
+
+    private async fn call(self: Server, id: json.Value, params: json.Value) throws(Error) {
+        let name = manager.identifier(params, "name");
+        let args = fieldOrEmpty(params, "arguments");
+        let count = json.objectLength(args);
+        if name == "ui_capabilities" {
+            if count != 0 {
+                throw error(1, "expected no arguments");
+            }
+            let policy = await manager.toolCapabilities();
+            answer(id, json.parseString(policy));
+        }
+        else if name == "ui_describe" {
+            if count != 1 {
+                throw error(1, "expected a topic");
+            }
+            try {
+                let reference = await manager.describe(manager.identifier(args, "topic"));
+                answer(id, reference);
+            }
+            catch errors {
+                answer(id, manager.invalid("unknown or unavailable topic"));
+            }
+        }
+        else if name == "ui_check" {
+            let validation = await check(args);
+            answer(id, validation);
+        }
+        else {
+            let op = tools.operation(name);
+            if op == "" {
+                reject(id, -32602, "Unknown tool");
+                return;
+            }
+            await self.control(id, op, args);
+        }
+    }
+
+    private async fn notify(self: Server, method: String, params: json.Value) throws(Error) {
+        if method == "notifications/initialized" && self.phase == 1 {
+            self.phase = 2;
+        }
+        else if method == "notifications/cancelled" {
+            switch self.waiting {
+                case Option.Some(question): {
+                    if json.stringify(manager.field(params, "requestId")) == json.stringify(question.id) {
+                        await self.stop();
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+    }
+
+    private fn initialize(self: Server, id: json.Value, params: json.Value) throws(Error) {
+        let version = manager.identifier(params, "protocolVersion");
+        let count = json.objectLength(manager.field(params, "capabilities"));
+        let client = manager.field(params, "clientInfo");
+        let name = json.asString(manager.field(client, "name"));
+        let release = json.asString(manager.field(client, "version"));
+        var chosen = "2025-11-25";
+        if version == "2025-06-18" {
+            chosen = version;
+        }
+        result(
+            id,
+            json.object(
+                {
+                    "protocolVersion": json.text(chosen), "capabilities": json.object(
+                        {
+                            "tools": json.object(
+                                {
+                                    "listChanged": json.boolean(false)
+                                }
+                            )
+                        }
+                    ), "serverInfo": json.object(
+                        {
+                            "name": json.text("rzui"), "version": json.text("2")
+                        }
+                    ), "instructions": json.text(
+                        "Use ui_capabilities first. Prefer ui_ask for one selection. Use ui_describe for examples. Respect delegation and script.run. Continue in text if unavailable."
+                    )
+                }
+            )
+        );
+        self.phase = 1;
+    }
+
+    async fn message(self: Server, data: ByteArray) throws(Error) {
+        var item = json.nullValue();
+        try {
+            item = json.parseWithLimits(data, manager.rpcBounds());
+        }
+        catch errors {
+            reject(json.nullValue(), -32700, "Parse error");
+            return;
+        }
+        var id = json.nullValue();
+        var method = "";
+        try {
+            if manager.identifier(item, "jsonrpc") != "2.0" {
+                throw error(1, "version");
+            }
+            method = manager.identifier(item, "method");
+            switch json.field(item, "id") {
+                case Option.Some(value): {
+                    if json.kind(value) == json.Kind.Number() {
+                        let integer = json.asInt(value);
+                    }
+                    else if json.kind(value) != json.Kind.Text()
+                        || rinzu.string.utf8ByteLength(json.asString(value)) > 1024 {
+                        throw error(1, "id");
+                    }
+                    id = value;
+                }
+                case Option.None: {
+                    try {
+                        await self.notify(method, fieldOrEmpty(item, "params"));
+                    }
+                    catch errors {}
+                    return;
+                }
+            }
+        }
+        catch errors {
+            reject(json.nullValue(), -32600, "Invalid request");
+            return;
+        }
+        try {
+            let params = fieldOrEmpty(item, "params");
+            if method == "initialize" && self.phase == 0 {
+                self.initialize(id, params);
+            }
+            else if method == "ping" {
+                result(id, json.object({}));
+            }
+            else if self.phase != 2 || method == "initialize" {
+                reject(id, -32600, "Invalid initialization state");
+            }
+            else if method == "tools/list" {
+                result(id, tools.catalog());
+            }
+            else if method == "tools/call" {
+                await self.call(id, params);
+            }
+            else {
+                reject(id, -32601, "Method not found");
+            }
+        }
+        catch errors {
+            reject(id, -32602, "Invalid parameters");
+        }
+    }
+}
+
+// Frame on bytes so a split UTF-8 scalar can span any number of reads.
+// A partial record gets the same finite input deadline as the CLI.
+async fn serve() throws(Error) -> Int {
+    if manager.isTerminal(CInt(0)) != 0 {
+        throw error(1, "MCP requires piped standard input");
+    }
+    let budget = manager.rpcBounds();
+    let maximum = budget.maxInputBytes;
+    let server = Server.create();
+    let input = await rinzu.io.standardInput();
+    var fragments: List<ByteArray> = [];
+    var size = 0;
+    var deadline = 0;
+    try {
+        while true {
+            server.poll();
+            var wait = -1;
+            if server.pending() {
+                wait = 8;
+            }
+            if deadline != 0 {
+                let remaining = manager.remaining(manager.now(), deadline);
+                if remaining == 0 {
+                    throw error(1, "MCP input deadline exceeded");
+                }
+                if wait < 0 || wait > remaining {
+                    wait = remaining;
+                }
+            }
+            let ready = await manager.pollInput(wait);
+            if !ready {
+                continue;
+            }
+            let chunk = await rinzu.io.read(input, 32768);
+            if chunk.eof {
+                break;
+            }
+            let n = rinzu.bytes.length(chunk.data);
+            var start = 0;
+            var pos = 0;
+            while pos < n {
+                let end = rinzu.bytes.get(chunk.data, pos) == Option<CUInt8>.Some(value: CUInt8(10));
+                pos = pos + 1;
+                if end || pos == n {
+                    var stop = pos;
+                    if end {
+                        stop = pos - 1;
+                    }
+                    size = size + stop - start;
+                    if size > maximum {
+                        throw error(1, "MCP input exceeds budget");
+                    }
+                    let piece = rinzu.option.require(rinzu.bytes.slice(chunk.data, start, stop), "invalid fragment");
+                    fragments = rinzu.list.append(fragments, piece);
+                    start = pos;
+                    if end {
+                        await server.message(rinzu.bytes.concatAll(fragments));
+                        fragments = [];
+                        size = 0;
+                        deadline = 0;
+                    }
+                    else {
+                        if deadline == 0 {
+                            deadline = manager.now() + manager.inputMs() * 1000000;
+                        }
+                        if rinzu.list.length(fragments) >= 256 {
+                            fragments = [rinzu.bytes.concatAll(fragments)];
+                        }
+                    }
+                }
+            }
+        }
+        if size != 0 {
+            reject(json.nullValue(), -32700, "Unterminated message");
+        }
+    }
+    finally {
+        let closed = await rinzu.io.close(input);
+        await server.stop();
+    }
+    return 0;
+}
+
+export serve;

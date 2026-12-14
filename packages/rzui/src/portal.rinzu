@@ -9,11 +9,13 @@ import "job.rinzu" as job;
 native {
     fn bind(path: String) -> CInt symbol "rz_owner_bind";
 
-    fn startProcess(arguments: ByteArray, size: CSize, path: String) -> CInt symbol "rz_owner_spawn";
+    fn startProcess(arguments: ByteArray, size: CSize, path: String, detached: CInt) -> CInt symbol "rz_owner_spawn";
 
     fn alive(agent: CInt) -> CInt symbol "rz_owner_live";
 
     fn accept(listener: CInt) -> CInt symbol "rz_owner_accept";
+
+    fn same(first: CInt, second: CInt) -> CInt symbol "rz_owner_same";
 
     fn credentials(fd: CInt, agent: CInt) -> Int symbol "rz_owner_peer";
 
@@ -54,6 +56,10 @@ class Peer {
 
     fn matches(self: Peer, agent: CInt) -> Bool {
         return !self.closed && self.birth > 0 && credentials(self.fd, agent) == self.birth;
+    }
+
+    fn sameCaller(self: Peer, other: Peer) -> Bool {
+        return !self.closed && !other.closed && self.birth == other.birth && same(self.fd, other.fd) != 0;
     }
 
     fn close(self: Peer) {
@@ -102,19 +108,36 @@ class Portal {
     private const path: String,
     private const listener: CInt,
     const agent: CInt,
+    const scope: List<String>,
+    const expires: Int,
     private pending: List<Peer>,
     private revoked: Bool,
     private closed: Bool
 
     fn single() -> Portal {
-        return Portal(path: "", listener: CInt(-1), agent: CInt(0), pending: [], revoked: false, closed: false);
+        return Portal(
+            path: "",
+            listener: CInt(-1),
+            agent: CInt(0),
+            scope: [],
+            expires: 0,
+            pending: [],
+            revoked: false,
+            closed: false
+        );
     }
 
     fn local(self: Portal) -> Bool {
         return self.listener < 0;
     }
 
-    fn start(args: List<String>) throws(Error) -> Portal {
+    fn start(args: List<String>, scope: List<String>, ttl: Int) throws(Error) -> Portal {
+        var detached = CInt(0);
+        var deadline = 0;
+        if ttl > 0 {
+            detached = CInt(1);
+            deadline = job.now() + ttl * 1000000;
+        }
         let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
         let path = f"{pane}.agent-{rinzu.process.identifier()}";
         let data = job.arguments(args);
@@ -122,20 +145,46 @@ class Portal {
         if listener < 0 {
             throw error(1, "agent requires a foreground Rinzu Terminal job");
         }
-        let agent = startProcess(data, rinzu.bytes.byteLength(data), path);
+        let agent = startProcess(data, rinzu.bytes.byteLength(data), path, detached);
         if agent <= 1 {
             let stopped = release(listener);
             let removed = unlink(path);
             throw error(1, "could not start the agent");
         }
-        return Portal(path: path, listener: listener, agent: agent, pending: [], revoked: false, closed: false);
+        return Portal(
+            path: path,
+            listener: listener,
+            agent: agent,
+            scope: scope,
+            expires: deadline,
+            pending: [],
+            revoked: false,
+            closed: false
+        );
+    }
+
+    fn permits(self: Portal, op: String) -> Bool {
+        if self.expires == 0 {
+            return true;
+        }
+        for name in self.scope {
+            if name == op {
+                return job.now() < self.expires;
+            }
+        }
+        return false;
     }
 
     fn valid(self: Portal) -> Bool {
         // Observing an ownership change is final, even if the job
         // returns to the foreground later.
-        if !self.local() && !self.closed && !self.revoked && alive(self.agent) == 0 {
+        if !self.local()
+            && !self.closed
+            && !self.revoked
+            && (alive(self.agent) == 0 || (self.expires > 0 && job.now() >= self.expires)) {
             self.revoked = true;
+            // Withdraw the endpoint before releasing the panel and worker.
+            self.close();
         }
         return !self.closed && !self.revoked;
     }
@@ -211,7 +260,7 @@ class Portal {
     }
 }
 
-async fn call(data: ByteArray, timeout: Int) throws(Error) -> ByteArray {
+fn open(data: ByteArray, timeout: Int) throws(Error) -> Peer {
     let path = rinzu.process.setting("RINZU_RZUI_OWNER", "");
     let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
     if pane == "" || rinzu.string.find(path, f"{pane}.agent-", 0) != Option<Int>.Some(value: 0) {
@@ -222,10 +271,16 @@ async fn call(data: ByteArray, timeout: Int) throws(Error) -> ByteArray {
         throw error(1, "no authorized foreground owner");
     }
     let peer = Peer.create(fd, 0, timeout);
+    if !peer.write(data, 2000) {
+        peer.close();
+        throw error(1, "control request refused");
+    }
+    return peer;
+}
+
+async fn call(data: ByteArray, timeout: Int) throws(Error) -> ByteArray {
+    let peer = open(data, timeout);
     try {
-        if !peer.write(data, 2000) {
-            throw error(1, "control request refused");
-        }
         while true {
             job.checkInterrupted();
             switch peer.receive() {
@@ -253,3 +308,4 @@ export Peer;
 export Message;
 export Portal;
 export call;
+export open;

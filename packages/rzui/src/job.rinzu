@@ -85,14 +85,23 @@ async fn inputReady(deadline: Int) throws(Error) {
             throw error(1, "script input deadline exceeded");
         }
     }
+    let ready = await pollInput(timeout);
+    if !ready {
+        throw error(1, "script input deadline exceeded");
+    }
+}
+
+async fn pollInput(timeout: Int) throws(Error) -> Bool {
+    checkInterrupted();
     await bridge.completed(waitInput(timeout));
     checkInterrupted();
     if jobStatus() == 124 {
-        throw error(1, "script input deadline exceeded");
+        return false;
     }
     if jobStatus() != 0 {
         throw error(1, "could not wait for script input");
     }
+    return true;
 }
 
 fn canonical(path: String) throws(Error) -> String {
@@ -173,3 +182,4 @@ export packet;
 export disconnect;
 export descriptor;
 export canonical;
+export pollInput;

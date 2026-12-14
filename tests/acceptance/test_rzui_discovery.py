@@ -124,6 +124,20 @@ class Discovery(unittest.TestCase):
                     if busy is None:
                         self.assertNotIn("session", result)
 
+    def test_describe(self):
+        for name in TOPICS:
+            response = invoke("describe", name, "--json", env=self.env)
+            self.assertEqual((response.returncode, response.stderr), (0, b""))
+            self.assertEqual(
+                json.loads(response.stdout),
+                topic("control.schema" if name == "control" else name),
+            )
+        for name in ("", "../vm.sb", "/dev/zero", "canvas.json", "control.schema"):
+            response = invoke("describe", name, "--json", env=self.env)
+            self.assertEqual(response.returncode, 2)
+            self.assertEqual(json.loads(response.stdout)["status"], "invalid")
+            self.assertEqual(response.stderr, b"")
+
     def test_reference(self):
         self.assertEqual(
             {p.name for p in (TOOLS / "spec").iterdir()},
@@ -209,6 +223,13 @@ class Discovery(unittest.TestCase):
         self.assertEqual(invalid.returncode, 1)
         location = f"{example['line']}:{example['column']}: {example['code']}"
         self.assertIn(location, invalid.stderr.decode())
+        structured = invoke(
+            "check", "-", "--json", env=self.env, data=example["invalid"].encode()
+        )
+        self.assertEqual((structured.returncode, structured.stderr), (2, b""))
+        issue = json.loads(structured.stdout)["diagnostics"][0]
+        for key in ("code", "line", "column", "topic", "suggestion"):
+            self.assertEqual(issue[key], example[key])
         fixed = invoke("check", "-", env=self.env, data=example["fixed"].encode())
         self.assertEqual(fixed.returncode, 0, fixed.stderr)
         self.assertIn(

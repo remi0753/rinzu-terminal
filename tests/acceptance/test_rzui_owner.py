@@ -49,8 +49,49 @@ def driver():
     owner = os.environ["RINZU_RZUI_OWNER"]
     cli = os.environ["RINZU_RZUI_TOOL"]
     print(json.dumps([owner, os.getpid(), os.getpgrp(), sys.argv[2]]), flush=True)
+    server = None
     for line in sys.stdin:
         item = json.loads(line)
+        if isinstance(item, dict) and "rpc" in item:
+            if server is None:
+                server = subprocess.Popen(
+                    [cli, "mcp"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            messages = item["rpc"]
+            if messages is None:
+                server.stdin.close()
+                result = server.wait(timeout=6)
+                print(
+                    json.dumps(
+                        [
+                            result,
+                            server.stdout.read().decode(),
+                            server.stderr.read().decode(),
+                        ]
+                    ),
+                    flush=True,
+                )
+                server = None
+                continue
+            for message in messages:
+                server.stdin.write(
+                    json.dumps(
+                        message, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+                    + b"\n"
+                )
+            server.stdin.flush()
+            replies = []
+            for _ in range(item.get("read", 1)):
+                packet = server.stdout.readline()
+                if not packet:
+                    raise RuntimeError(("MCP closed", server.stderr.read()[:180]))
+                replies.append(json.loads(packet))
+            print(json.dumps({"replies": replies}), flush=True)
+            continue
         if item == "exit":
             print('"bye"', flush=True)
             return 37
@@ -114,7 +155,7 @@ def command(*args, view=None, **opts):
     return dict(args=args, input="" if view is None else json.dumps(view), **opts)
 
 
-class Owner(unittest.TestCase):
+class PanelCase(unittest.TestCase):
     def setUp(self):
         self.schema = validator()
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -135,7 +176,7 @@ class Owner(unittest.TestCase):
         )
         self.start()
 
-    def start(self, sample=None):
+    def start(self, sample=None, *, allow=None, ttl=30000):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.master = master
@@ -145,7 +186,11 @@ class Owner(unittest.TestCase):
                 subprocess.Popen(
                     [
                         CLI,
-                        "agent",
+                        *(
+                            ["delegate", "--allow", allow, "--ttl-ms", str(ttl)]
+                            if allow
+                            else ["agent"]
+                        ),
                         *(["--sample", sample] if sample else []),
                         "--",
                         sys.executable,
@@ -176,7 +221,9 @@ class Owner(unittest.TestCase):
             os.close(slave)
         self.buffer = bytearray()
         self.address, self.agent, group, argv = self.line()
-        self.assertEqual(group, self.owner.pid)
+        self.assertEqual(group, self.agent if allow else self.owner.pid)
+        if allow:
+            self.assertEqual(os.getsid(self.agent), self.agent)
         self.assertEqual(argv, "保った引数")
         self.assertTrue(Path(self.address).is_socket())
 
@@ -191,7 +238,11 @@ class Owner(unittest.TestCase):
             data = json.loads(line)
             if self.schema and isinstance(data, list):
                 for row in data:
-                    if isinstance(row, list) and row[1] is not None:
+                    if (
+                        isinstance(row, list)
+                        and isinstance(row[1], dict)
+                        and "requestId" in row[1]
+                    ):
                         self.schema.validate(row[1])
             return data
         except ValueError:
@@ -269,6 +320,93 @@ class Owner(unittest.TestCase):
         self.assertFalse(Path(self.address).exists())
         self.assertFalse(list(self.root.glob("rzui-*")))
 
+
+class Delegation(PanelCase):
+    def grant(self, allowed="show,status,close", ttl=30000):
+        self.finish()
+        self.query = self.enterContext(socket.socket(socket.AF_UNIX))
+        self.query.settimeout(3)
+        target = str(self.broker / "query")
+        self.query.bind(target)
+        self.query.listen()
+        self.env["RINZU_CELL_UI_QUERY"] = target
+        self.start(allow=allowed, ttl=ttl)
+
+    def test_scope(self):
+        self.grant()
+        self.write(command("capabilities", "--json"))
+        with self.query.accept()[0] as query:
+            query.settimeout(3)
+            self.assertEqual(query.makefile("rb").read(), b"RZUQ\x01")
+            query.sendall(b"RZUQ\x01\x00\x05")
+        code, info, err = self.line()[0]
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(info["available"], info)
+        self.assertFalse(info["session"]["busy"])
+        self.assertEqual(info["delegation"]["operations"], ["show", "status", "close"])
+        self.assertTrue(0 < info["delegation"]["remainingMs"] <= 30000)
+        self.assertFalse(info["script"]["run"])
+        self.assertFalse(select.select([self.listener], [], [], 0.04)[0])
+        current = self.show()
+        with self.panel() as peer:
+            for request in [
+                command(
+                    "update", current, "--if-revision", "1", "--data", '{"rows":[]}'
+                ),
+                command("events", current, "--after", "0"),
+                command("ask", "--ui", "-", view=VIEW),
+                command("close", current, detached=True),
+                command(
+                    "events",
+                    current,
+                    "--after",
+                    "0",
+                    environment={"RINZU_RZUI_DELEGATED": "0"},
+                ),
+            ]:
+                self.assertEqual(self.reply(request)["status"], "unavailable", request)
+            self.assertEqual(self.reply(command("status", current))["revision"], 1)
+            self.assertEqual(self.reply(command("close", current))["status"], "closed")
+            self.closed(peer)
+        self.finish()
+
+    def test_grant_expiry(self):
+        self.grant(ttl=1800)
+        current = self.show()
+        with self.panel() as peer:
+            self.assertEqual(self.reply(command("status", current))["status"], "active")
+            self.closed(peer)
+            self.assertFalse(Path(self.address).exists())
+            self.assertEqual(self.send("talk"), "conversation")
+            self.assertEqual(
+                self.reply(command("status", current))["status"], "unavailable"
+            )
+            info = self.send(command("capabilities", "--json"))[0][1]
+            self.assertFalse(info["available"])
+            self.assertNotIn("delegation", info)
+            self.assertNotIn("session", info)
+        self.finish()
+
+    def test_reject_unscoped(self):
+        for scope, ttl in [("run", 400), ("status", 0), ("", 1000), ("close", 3600001)]:
+            code, data, err = self.send(
+                command(
+                    "delegate",
+                    "--allow",
+                    scope,
+                    "--ttl-ms",
+                    str(ttl),
+                    "--",
+                    "/usr/bin/false",
+                )
+            )[0]
+            self.assertNotEqual(code, 0)
+            self.assertTrue(err)
+            self.assertIsNone(data)
+        self.finish()
+
+
+class Owner(PanelCase):
     def test_persistent(self):
         self.assertFalse(select.select([self.listener], [], [], 0.1)[0])
         first = self.show()

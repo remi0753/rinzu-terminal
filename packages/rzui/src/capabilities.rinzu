@@ -1,3 +1,6 @@
+import "reference.rinzu" as spec;
+import "job.rinzu" as job;
+import rinzu.list;
 import "portal.rinzu" as portal;
 import rinzu.bytes;
 import rinzu.json as json;
@@ -26,49 +29,127 @@ fn unavailable(reason: String) -> Access {
     };
 }
 
-// Only this dedicated endpoint accepts queries. An old host must never
-// see a speculative request on the descriptor handoff socket.
-async fn discover() -> Access {
-    let address = rinzu.process.setting("RINZU_CELL_UI_QUERY", "");
-    let suffix = rinzu.string.length(address) - 6;
-    if address == "" {
-        return unavailable("no-query");
+fn maxDelegation() -> Int {
+    return 3600000;
+}
+
+fn rpcBounds() -> json.ParseLimits {
+    return {
+        maxInputBytes = 524288,
+        maxDepth = 24,
+        maxNodes = 12288
+    };
+}
+
+fn inputMs() -> Int {
+    return runtime.limits.inputMs;
+}
+
+fn probe() -> ByteArray {
+    return rinzu.bytes.from(b"RZUQ\x01");
+}
+
+// Progress both the foreground and delegated probes without blocking a frame.
+class Inquiry {
+    private const host: Option<portal.Peer>,
+    private const failure: String
+
+    private fn missing(reason: String) -> Inquiry {
+        return Inquiry(host: Option<portal.Peer>.None(), failure: reason);
     }
-    if address == rinzu.process.setting("RINZU_UI_SOCKET", "")
-        || suffix < 1
-        || rinzu.string.find(address, "/query", suffix) != Option<Int>.Some(value: suffix) {
-        return unavailable("invalid-query");
-    }
-    let fd = connectQuery(address);
-    if fd < 0 {
-        return unavailable("unreachable");
-    }
-    let peer = portal.Peer.create(fd, 0, 600);
-    try {
-        if !peer.write(rinzu.bytes.from(b"RZUQ\x01"), 5) {
-            return unavailable("unreachable");
+
+    fn start() -> Inquiry {
+        let address = rinzu.process.setting("RINZU_CELL_UI_QUERY", "");
+        let suffix = rinzu.string.length(address) - 6;
+        if address == "" {
+            return Inquiry.missing("no-query");
         }
+        if address == rinzu.process.setting("RINZU_UI_SOCKET", "")
+            || suffix < 1
+            || rinzu.string.find(address, "/query", suffix) != Option<Int>.Some(value: suffix) {
+            return Inquiry.missing("invalid-query");
+        }
+        let fd = connectQuery(address);
+        if fd < 0 {
+            return Inquiry.missing("unreachable");
+        }
+        let peer = portal.Peer.create(fd, 0, 600);
+        if !peer.write(probe(), 5) {
+            peer.close();
+            return Inquiry.missing("unreachable");
+        }
+        return Inquiry(host: Option<portal.Peer>.Some(value: peer), failure: "");
+    }
+
+    fn close(self: Inquiry) {
+        switch self.host {
+            case Option.Some(conn): {
+                conn.close();
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn poll(self: Inquiry) -> Option<Access> {
+        var result = unavailable(self.failure);
+        switch self.host {
+            case Option.Some(peer): {
+                result = unavailable("query-failed");
+                try {
+                    switch peer.receive() {
+                        case Option.Some(response): {
+                            let busy = response == rinzu.bytes.from(b"RZUQ\x01\x01\x05");
+                            if busy || response == rinzu.bytes.from(b"RZUQ\x01\x00\x05") {
+                                result = {
+                                    available = true,
+                                    busy = busy,
+                                    reason = ""
+                                };
+                            }
+                            else if response == rinzu.bytes.from(b"RZUQ\x01\x02\x00") {
+                                result = unavailable("denied");
+                            }
+                            else {
+                                result = unavailable("incompatible");
+                            }
+                        }
+                        case Option.None: {
+                            return Option<Access>.None();
+                        }
+                    }
+                }
+                catch errors {}
+            }
+            case Option.None: {}
+        }
+        return Option<Access>.Some(value: result);
+    }
+}
+
+async fn capabilities() throws(Error) -> String {
+    if rinzu.process.setting("RINZU_RZUI_DELEGATED", "") == "1" {
+        try {
+            let body = await portal.call(probe(), 1200);
+            let reply = json.parseWithLimits(
+                body,
+                {
+                    maxInputBytes = 16384,
+                    maxDepth = 8,
+                    maxNodes = 512
+                }
+            );
+            return json.stringify(reply);
+        }
+        catch errors {
+            return describe(unavailable("no-delegation"), [], 0);
+        }
+    }
+    let inquiry = Inquiry.start();
+    try {
         while true {
-            switch peer.receive() {
-                case Option.Some(response): {
-                    if response == rinzu.bytes.from(b"RZUQ\x01\x00\x05") {
-                        return {
-                            available = true,
-                            busy = false,
-                            reason = ""
-                        };
-                    }
-                    if response == rinzu.bytes.from(b"RZUQ\x01\x01\x05") {
-                        return {
-                            available = true,
-                            busy = true,
-                            reason = ""
-                        };
-                    }
-                    if response == rinzu.bytes.from(b"RZUQ\x01\x02\x00") {
-                        return unavailable("denied");
-                    }
-                    return unavailable("incompatible");
+            switch inquiry.poll() {
+                case Option.Some(access): {
+                    return describe(access, [], 0);
                 }
                 case Option.None: {
                     await rinzu.timer.sleep(4);
@@ -76,17 +157,13 @@ async fn discover() -> Access {
             }
         }
     }
-    catch errors {
-        return unavailable("query-failed");
-    }
     finally {
-        peer.close();
+        inquiry.close();
     }
-    return unavailable("query-failed");
+    return describe(unavailable("query-failed"), [], 0);
 }
 
-async fn capabilities() throws(Error) -> String {
-    let access = await discover();
+fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> String {
     let limits = json.object(
         {
             "sourceBytes": json.intValue(runtime.limits.sourceBytes), "tokens": json.intValue(
@@ -135,20 +212,14 @@ async fn capabilities() throws(Error) -> String {
                 ), "replyBytes": json.intValue(runtime.maxBytes)
         }
     );
+    var topics: List<json.Value> = [];
+    for name in spec.topics() {
+        topics = rinzu.list.append(topics, json.text(name));
+    }
     var result: Map<String, json.Value> = {
         "version": json.intValue(1), "available": json.boolean(access.available), "reason": json.text(
             access.reason
-        ), "topics": json.array(
-            [
-                json.text("script"),
-                json.text("canvas"),
-                json.text("components"),
-                json.text("events"),
-                json.text("examples"),
-                json.text("control"),
-                json.text("diagnostics")
-            ]
-        ), "control": json.object(
+        ), "topics": json.array(topics), "control": json.object(
             {
                 "maxRequestBytes": json.intValue(portal.maximum), "pending": json.intValue(8), "requestMs":
                     json.intValue(2000), "events": json.intValue(64), "page": json.intValue(16), "replay":
@@ -165,6 +236,33 @@ async fn capabilities() throws(Error) -> String {
             }
         )
     };
+    let rpc = rpcBounds();
+    result = rinzu.map.insert(
+        result,
+        "mcp",
+        json.object(
+            {
+                "maxInputBytes": json.intValue(rpc.maxInputBytes), "maxDepth": json.intValue(rpc.maxDepth), "maxNodes":
+                    json.intValue(rpc.maxNodes), "partialInputMs": json.intValue(inputMs()), "maxDelegationMs":
+                    json.intValue(maxDelegation())
+            }
+        )
+    );
+    if expires > 0 && access.available {
+        var allowed: List<json.Value> = [];
+        for op in scope {
+            allowed = rinzu.list.append(allowed, json.text(op));
+        }
+        result = rinzu.map.insert(
+            result,
+            "delegation",
+            json.object(
+                {
+                    "operations": json.array(allowed), "remainingMs": json.intValue(job.remaining(job.now(), expires))
+                }
+            )
+        );
+    }
     if access.available {
         result = rinzu.map.insert(
             result,
@@ -199,4 +297,19 @@ async fn capabilities() throws(Error) -> String {
     return json.stringify(json.object(result));
 }
 
+async fn toolCapabilities() throws(Error) -> String {
+    if rinzu.process.setting("RINZU_RZUI_OWNER", "") == "" {
+        return describe(unavailable("no-owner"), [], 0);
+    }
+    return await capabilities();
+}
+
+export toolCapabilities;
 export capabilities;
+export describe;
+export Inquiry;
+export Access;
+export probe;
+export rpcBounds;
+export maxDelegation;
+export inputMs;

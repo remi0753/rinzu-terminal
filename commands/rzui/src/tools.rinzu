@@ -1,0 +1,163 @@
+import rinzu.json as json;
+import rinzu.map;
+import rinzu.list;
+import rinzu_terminal.rzui as manager;
+
+type Fields = Map<String, json.Value>;
+
+fn names(items: List<String>) -> json.Value {
+    var values: List<json.Value> = [];
+    for name in items {
+        values = rinzu.list.append(values, json.text(name));
+    }
+    return json.array(values);
+}
+
+fn integer(low: Int, high: Int) -> json.Value {
+    return json.object(
+        {
+            "type": json.text("integer"), "minimum": json.intValue(low), "maximum": json.intValue(high)
+        }
+    );
+}
+
+fn descriptor(name: String, detail: String, fields: Fields, required: List<String>) -> json.Value {
+    var schema: Fields = {
+        "type": json.text("object"), "properties": json.object(fields), "additionalProperties": json.boolean(false)
+    };
+    if name == "ui_show" || name == "ui_check" {
+        schema = rinzu.map.insert(
+            schema,
+            "oneOf",
+            json.array(
+                [
+                    json.object(
+                        {
+                            "required": names(["ui"])
+                        }
+                    ),
+                    json.object(
+                        {
+                            "required": names(["script"])
+                        }
+                    )
+                ]
+            )
+        );
+    }
+    if rinzu.list.length(required) > 0 {
+        schema = rinzu.map.insert(schema, "required", names(required));
+    }
+    return json.object(
+        {
+            "name": json.text(name), "description": json.text(detail), "inputSchema": json.object(schema)
+        }
+    );
+}
+
+fn catalog() -> json.Value {
+    let token = json.object(
+        {
+            "type": json.text("string"), "minLength": json.intValue(1), "maxLength": json.intValue(128), "description":
+                json.text("1 to 128 UTF-8 bytes")
+        }
+    );
+    let view = json.object(
+        {
+            "type": json.text("object"), "description": json.text(
+                "Declarative v1 UI. See ui_describe components for the input schema."
+            )
+        }
+    );
+    let script = json.object(
+        {
+            "type": json.text("string"), "maxLength": json.intValue(262144), "description": json.text(
+                "RZUI 2 source text, at most 256 KiB. No path."
+            )
+        }
+    );
+    let subject: Fields = {
+        "id": token, "requestId": token
+    };
+    let values: List<json.Value> = [
+        descriptor(
+            "ui_capabilities",
+            "Discover interactive panels, foreground access, limits and topics before opening a view.",
+            {},
+            []
+        ),
+        descriptor(
+            "ui_describe",
+            "Read installed types, examples, diagnostics or control schema.",
+            {
+                "topic": json.object(
+                    {
+                        "type": json.text("string"), "enum": names(manager.topics())
+                    }
+                )
+            },
+            ["topic"]
+        ),
+        descriptor(
+            "ui_check",
+            "Validate a view or script without opening it. Diagnostic positions are one-based Unicode scalars.",
+            {
+                "ui": view, "script": script
+            },
+            []
+        ),
+        descriptor(
+            "ui_show",
+            "Start one persistent panel. Prefer a declarative view. Only submit executable source if script.run is enabled.",
+            {
+                "ui": view, "script": script, "requestId": token
+            },
+            []
+        ),
+        descriptor("ui_status", "Read state, accepted frames and revision for your scene.", subject, ["id"]),
+        descriptor(
+            "ui_update",
+            "Apply data to the same scene if the revision still matches.",
+            {
+                "id": token, "requestId": token, "ifRevision": integer(1, 2147483646), "data": json.object(
+                    {
+                        "type": json.text("object"), "minProperties": json.intValue(1)
+                    }
+                )
+            },
+            ["id", "ifRevision", "data"]
+        ),
+        descriptor(
+            "ui_ask",
+            "Open a one-time choice and wait for the user, cancellation or timeout.",
+            {
+                "ui": view, "requestId": token, "timeoutMs": integer(1, 120000)
+            },
+            ["ui"]
+        ),
+        descriptor(
+            "ui_events",
+            "Read events after a cursor, starting at zero. Only user events can confirm choices.",
+            rinzu.map.insert(subject, "after", integer(0, 9223372036854775807)),
+            ["id", "after"]
+        ),
+        descriptor("ui_close", "End your scene and return to the conversation.", subject, ["id"])
+    ];
+    return json.object(
+        {
+            "tools": json.array(values)
+        }
+    );
+}
+
+fn operation(name: String) -> String {
+    for op in ["show", "status", "update", "ask", "events", "close"] {
+        if name == f"ui_{op}" {
+            return op;
+        }
+    }
+    return "";
+}
+
+export catalog;
+export operation;

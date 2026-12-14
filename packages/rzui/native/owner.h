@@ -7,10 +7,11 @@
 
 int32_t rz_owner_bind(const char *address);
 int32_t rz_owner_spawn(const uint8_t *arguments, size_t bytes,
-                       const char *address);
+                       const char *address, int32_t detached);
 int32_t rz_owner_live(int32_t agent);
 int32_t rz_owner_accept(int32_t listener);
 int64_t rz_owner_peer(int32_t fd, int32_t agent);
+int32_t rz_owner_same(int32_t first, int32_t second);
 int32_t rz_query_connect(const char *address);
 int32_t rz_owner_connect(const char *address);
 int32_t rz_owner_read(int32_t fd);

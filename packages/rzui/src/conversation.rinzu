@@ -1,3 +1,6 @@
+import rinzu.json as json;
+import "capabilities.rinzu" as policy;
+import rinzu.string;
 import "portal.rinzu" as portal;
 import "job.rinzu" as job;
 import "messages.rinzu" as api;
@@ -21,6 +24,11 @@ type Saved = {
     expires: Int
 };
 
+type Query = {
+    peer: portal.Peer,
+    inquiry: policy.Inquiry
+};
+
 type Edit = {
     call: Pending,
     patch: ByteArray,
@@ -35,6 +43,7 @@ class Owner {
     state: live.State,
     private previous: Option<live.State>,
     private expires: Int,
+    private queries: List<Query>,
     private stop: Option<Pending>,
     private ask: Option<Pending>,
     private deadline: Int,
@@ -50,6 +59,7 @@ class Owner {
             state: live.State.create("", false, rinzu.bytes.from(b"")),
             previous: Option<live.State>.None(),
             expires: 0,
+            queries: [],
             stop: Option<Pending>.None(),
             ask: Option<Pending>.None(),
             deadline: 0,
@@ -154,6 +164,10 @@ class Owner {
     }
 
     private fn dispatch(self: Owner, cmd: api.Command, call: Pending) throws(Error) {
+        if !self.endpoint.permits(cmd.op) {
+            self.respond(call, api.status("", "unavailable", "operation outside delegation"), false);
+            return;
+        }
         if self.replay(call) {
             return;
         }
@@ -236,12 +250,38 @@ class Owner {
         }
     }
 
+    // A protocol cancellation is internal to the waiting process. The
+    // operation ID by itself cannot cancel another caller's question.
+    private fn cancel(self: Owner, call: Pending) {
+        var result = api.status("", "unknown", "no matching question");
+        switch self.ask {
+            case Option.Some(waiting): {
+                switch call.peer {
+                    case Option.Some(peer): {
+                        switch waiting.peer {
+                            case Option.Some(original): {
+                                if waiting.request == call.request && peer.sameCaller(original) && self.valid(waiting) {
+                                    self.state.complete = "cancelled";
+                                    self.closing = true;
+                                    result = api.status("", "cancelled", "");
+                                }
+                            }
+                            case Option.None: {}
+                        }
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        self.respond(call, result, false);
+    }
+
     fn submit(self: Owner, peer: Option<portal.Peer>, raw: ByteArray) {
         var request = "";
         try {
             let message = api.envelope(raw);
             request = api.identifier(message, "requestId");
-            let cmd = api.decode(message);
             let call: Pending = {
                 peer = peer,
                 request = request,
@@ -250,7 +290,11 @@ class Owner {
             if !self.valid(call) {
                 throw error(1, "owner unavailable");
             }
-            self.dispatch(cmd, call);
+            if json.objectLength(message) == 3 && api.identifier(message, "op") == "cancelAsk" {
+                self.cancel(call);
+                return;
+            }
+            self.dispatch(api.decode(message), call);
         }
         catch errors {
             self.respond(
@@ -263,6 +307,41 @@ class Owner {
                 false
             );
         }
+    }
+
+    fn close(self: Owner) {
+        for pending in self.queries {
+            pending.peer.close();
+            pending.inquiry.close();
+        }
+        self.queries = [];
+        self.endpoint.close();
+    }
+
+    private fn pollQueries(self: Owner) {
+        var pending: List<Query> = [];
+        for item in self.queries {
+            if self.endpoint.valid() && item.peer.matches(self.endpoint.agent) {
+                switch item.inquiry.poll() {
+                    case Option.Some(access): {
+                        try {
+                            let data = policy.describe(access, self.endpoint.scope, self.endpoint.expires);
+                            if self.endpoint.valid() && item.peer.matches(self.endpoint.agent) {
+                                let delivered = item.peer.write(rinzu.string.encodeUtf8(data), 5);
+                            }
+                        }
+                        catch errors {}
+                    }
+                    case Option.None: {
+                        pending = rinzu.list.append(pending, item);
+                        continue;
+                    }
+                }
+            }
+            item.peer.close();
+            item.inquiry.close();
+        }
+        self.queries = pending;
     }
 
     fn pump(self: Owner) throws(Error) {
@@ -294,9 +373,28 @@ class Owner {
         if self.endpoint.local() {
             return;
         }
+        if rinzu.list.length(self.queries) > 0 {
+            self.pollQueries();
+        }
         switch self.endpoint.poll() {
             case Option.Some(item): {
-                self.submit(Option<portal.Peer>.Some(value: item.peer), item.body);
+                if item.body == policy.probe() && self.endpoint.expires > 0 {
+                    if rinzu.list.length(self.queries) < 4 {
+                        self.queries = rinzu.list.append(
+                            self.queries,
+                            {
+                                peer = item.peer,
+                                inquiry = policy.Inquiry.start()
+                            }
+                        );
+                    }
+                    else {
+                        item.peer.close();
+                    }
+                }
+                else {
+                    self.submit(Option<portal.Peer>.Some(value: item.peer), item.body);
+                }
             }
             case Option.None: {}
         }
@@ -384,4 +482,5 @@ class Owner {
     }
 }
 
+export Query;
 export Owner;
