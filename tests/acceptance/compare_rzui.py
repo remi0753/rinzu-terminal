@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 
 from analyze_rzui_startup import compare, comparison_session, summarize
 from rzui_trials import ROOT, ENGINES, SAMPLES, identity, sha
@@ -24,8 +25,17 @@ def inventory(app):
     )
 
 
-def run_session(app, home, plan, path):
-    expected = dict(plan, **inventory(app), home=identity(home))
+def run_session(app, home, plan, path, *, embedded=False):
+    harness = os.environ.get("RINZU_RZUI_DISPLAY_RUNNER")
+    if embedded:
+        marker = app / "Contents/Resources/app/assets/rzui-display-test.txt"
+        if marker.read_text() != "displayFps 1\n":
+            raise ValueError("expected a signed display test bundle")
+        harness = str(app / "Contents/MacOS/rinzu_terminal")
+        host = "embedded"
+    else:
+        host = "external" if harness else "test"
+    expected = dict(plan, **inventory(app), home=identity(home), host=host)
     env = dict(
         os.environ,
         RINZU_RZUI_TEST_ROOT=str(ROOT),
@@ -48,7 +58,12 @@ def run_session(app, home, plan, path):
             file=output,
             flush=True,
         )
-        harness = env.get("RINZU_RZUI_DISPLAY_RUNNER")
+        print(
+            "RZUI-PROCESS",
+            time.clock_gettime_ns(time.CLOCK_UPTIME_RAW),
+            file=output,
+            flush=True,
+        )
         subprocess.run(
             [harness]
             if harness
@@ -110,9 +125,10 @@ def run(args, work):
                             home,
                             dict(plan, condition="same"),
                             args.logs / (label + ".setup"),
+                            embedded=args.embedded,
                         )
                     path = args.logs / (tag + ".log")
-                    run_session(app, home, plan, path)
+                    run_session(app, home, plan, path, embedded=args.embedded)
                     logs.append(path)
                 order = order[::-1]
     if args.trials >= 3:
@@ -133,6 +149,11 @@ def main():
     parser.add_argument("--a", type=Path, required=True)
     parser.add_argument("--b", type=Path, required=True)
     parser.add_argument("--logs", type=Path, required=True)
+    parser.add_argument(
+        "--embedded",
+        action="store_true",
+        help="start the display test inside each signed display fixture bundle",
+    )
     parser.add_argument("--samples", choices=SAMPLES, nargs="+", default=SAMPLES)
     parser.add_argument(
         "--conditions", choices=CONDITIONS, nargs="+", default=CONDITIONS

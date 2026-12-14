@@ -196,3 +196,29 @@ python3 tests/acceptance/test_rzui_pair.py -v
 ```
 
 プロファイルの試験は、隔離外で対照操作が成功してから拒否を数える。読み取りには配布物の実ファイルも含め、書き込み先は試験用ディレクトリに限定する。プロファイル欠損や異常な子の模擬は一時コピーに限定し、配布物を変更しない。test_vm_only は CLI、VM とそれぞれのランタイムだけを新しい場所に配置して、従来例への移行診断と新しい両例の描画を確認する。
+
+### 表示試験の起動場所を比較する
+
+アプリ内で最初に起動する実行ファイルの影響は、配布物と別に署名した試験アプリで調べる。引数 2 個の build-rzui-display.sh は、元の配布物の実行資材に触れず、同じ CLI、子、実行時資材を持つ新しいアプリを作る。その入口は表示試験なので配布には使わない。
+
+```sh
+a="$PWD/build/display-jit/Rinzu Terminal.app"
+b="$PWD/build/display-vm/Rinzu Terminal.app"
+scripts/build-rzui-display.sh "$a" "$RZUI_APP_JIT"
+scripts/build-rzui-display.sh "$b" "$RZUI_APP_VM"
+for app in "$a" "$b"; do
+  (cd "$app/Contents/Resources/app/assets/cell-ui/rzui-tools" && shasum -a 256 -c ../rzui.sha256)
+done
+scripts/build-rzui-display.sh
+export RINZU_RZUI_DISPLAY_RUNNER="$PWD/build/rzui-display"
+python3 tests/acceptance/compare_rzui.py --a "$a" --b "$b" --trials 5 --conditions initial --logs build/separate
+python3 tests/acceptance/compare_rzui.py --a "$a" --b "$b" --trials 5 --conditions initial --logs build/inside --embedded
+for mode in separate inside; do
+  python3 tests/acceptance/analyze_rzui_startup.py --compare --trials 5 --conditions initial \
+    --csv "build/$mode.csv" "build/$mode/"*.log
+done
+```
+
+1 組目はアプリ外の単体の AOT 計測器から新しいアプリ内の CLI を起動する。2 組目は --embedded により新しいアプリ自身を起動する。外部計測器に別の .app の実行ファイルを指定すると、そのアプリの資材が優先されるので使用しない。両方とも同じアプリの複製を試行ごとに用意し、最初の CLI は対象例の run とする。process は親からのプロセス生成直前、session はワークスペース開始。process → shown にはシェルの準備や試験用ランチャーも含まれる。主指標は両方とも exec → shown。異なる計測器の結果は混ぜず、計測器変更前のログは従来分だけで集計する。
+
+再試行の観測は --embedded で環境変数 `RINZU_TERMINAL_CELL_DETAIL=1` を設定し、別ディレクトリに出力する。集計も別に行う。CSV の detail は詳細記録の有無、frame1Surfaces は提出 ID 1 の surface-done の件数、frame1FirstRetryMs は最初の再試行要求とその直前の surface-done の時刻差。OS の GPU 完了通知と同時刻とは限らない。初表示 ID が 2 以上でもこれらの列は ID 1 に関する記録。表示時刻は実際に表示された ID のものを使う。

@@ -3,6 +3,23 @@
 set -eu
 root=$(CDPATH= cd -P "$(dirname -- "$0")/.." && pwd)
 output=${1:-"$root/build/rzui-display"}
+if [ "$#" -gt 2 ]; then
+	printf 'Usage: build-rzui-display.sh [output [source.app]]\n' >&2
+	exit 1
+fi
+if [ "$#" -eq 2 ]; then
+	case $output in
+	*.app) ;;
+	*)
+		printf 'Use a new .app for the display fixture\n' >&2; exit 1
+		;;
+	esac
+	if [ -e "$output" ] || [ -L "$output" ]; then
+		printf 'Output must not exist\n' >&2
+		exit 1
+	fi
+	rinzu bundle-verify "$2"
+fi
 mkdir -p "$(dirname -- "$output")"
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/rzui-display.XXXXXXXX")
 trap '/bin/rm -rf -- "$work"' EXIT
@@ -34,4 +51,15 @@ async fn main() nothrow {
 RINZU
 	/usr/bin/sed 's|"../src/|"|g' tests/support.rinzu >"$work/src/support.rinzu"
 )
-rinzu build "$work" --output "$output"
+if [ "$#" -eq 2 ]; then
+	# Build the same display fixture as the main executable. Reuse all
+	# previously signed assets so neither CLI nor worker has to be rebuilt.
+	source_app="$2/Contents/Resources/app"
+	/usr/bin/rsync -a "$source_app/" "$work/"
+	printf 'displayFps 1\n' >"$work/assets/rzui-display-test.txt"
+	rinzu bundle "$work" --output "$output"
+	rinzu bundle-verify "$output"
+	/usr/bin/cmp "$source_app/assets/cell-ui/rzui.sha256" "$output/Contents/Resources/app/assets/cell-ui/rzui.sha256"
+else
+	rinzu build "$work" --output "$output"
+fi

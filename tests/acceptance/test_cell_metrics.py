@@ -352,6 +352,37 @@ F 1 1 1 85 90 95 301
 
         result = collect(logs)
         self.assertEqual(len(result["vm", "hello", "checked"]), 3)
+        embedded = [
+            text.replace("RZUI-PLAN {", 'RZUI-PLAN {"host":"embedded",').replace(
+                "RZUI-SESSION 1 6 8", "RZUI-PROCESS 1\nRZUI-SESSION 3 6 8"
+            )
+            for text in logs
+        ]
+        first = collect(embedded)["jit", "hello", "checked"][0]
+        self.assertEqual(first["ms"]["process-session"], 2 / 1e6)
+        self.assertEqual(first["ms"]["process-shown"], 999 / 1e6)
+        trace = (
+            "CELL-LAUNCH new-g1-tag0 0.00004\n"
+            "CELL-LAUNCH surface-done 0.0001\n"
+            "CELL-LAUNCH retry-g1-tag0 0.0003\n"
+            "CELL-LAUNCH surface-done 0.0004\n"
+        )
+        detailed = [text + trace for text in embedded]
+        first = collect(detailed)["jit", "hello", "checked"][0]
+        self.assertEqual(first["frame1Surfaces"], 2)
+        self.assertEqual(first["frame1FirstRetryMs"], 0.0002)
+        for bad in (
+            detailed[0],
+            detailed[0].replace("retry-g1-tag0", "retry-g1-tag1"),
+            detailed[0].replace("0.0003", "0.00001"),
+            detailed[0].replace("0.0003", "nan"),
+            logs[0],
+            embedded[0].replace("embedded", "external"),
+            embedded[0].replace("RZUI-PROCESS 1", ""),
+            embedded[0].replace("RZUI-PROCESS 1", "RZUI-PROCESS 9"),
+        ):
+            with self.assertRaises(ValueError):
+                collect([bad, *embedded[1:]])
         table = io.StringIO()
         report_csv(result, table)
         self.assertEqual(len(table.getvalue().splitlines()), 7)

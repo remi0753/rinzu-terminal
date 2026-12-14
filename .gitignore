@@ -14,6 +14,7 @@ __pycache__/
 !/docs/rzui-script.md
 !/docs/rzui-todo.md
 !/docs/rzui-vm2-startup.csv
+!/docs/rzui-vm2-hosts.csv
 !/docs/user-guide.md
 /tests/acceptance/cell-profile.rinzu
 /tests/acceptance/manual-input.rinzu

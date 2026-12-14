@@ -4,6 +4,7 @@ import argparse
 import csv
 from collections import defaultdict
 import json
+import math
 from pathlib import Path
 from statistics import median
 
@@ -126,11 +127,50 @@ def unique(text, prefix):
     return values[0]
 
 
+def first_frame_attempts(section):
+    # The launch telemetry follows submission ID 1 even if a later Orbit
+    # frame reaches the display first. Never charge its retries to a newer ID.
+    surfaces = []
+    retries = []
+    detail = False
+    for line in section.splitlines():
+        if not line.startswith("CELL-LAUNCH "):
+            continue
+        _, phase, at = line.split()
+        if phase.startswith("new-g"):
+            detail = True
+        if phase == "surface-done" or phase.startswith("retry-g"):
+            stamp = float(at)
+            if not math.isfinite(stamp) or stamp < 0:
+                raise ValueError("invalid first frame mark")
+            if phase == "surface-done":
+                surfaces.append(stamp)
+            else:
+                if not surfaces or stamp < surfaces[-1] or not phase.endswith("-tag0"):
+                    raise ValueError("invalid first frame retry")
+                retries.append(stamp - surfaces[-1])
+    if retries and not detail:
+        raise ValueError("missing detailed first frame trace")
+    return dict(
+        detail=detail,
+        frame1Surfaces=len(surfaces),
+        frame1FirstRetryMs=round(retries[0], 6) if retries else None,
+    )
+
+
 def comparison_session(text):
     """Validate the experimenter's plan against the launcher, manager and drawable."""
     from rzui_trials import sample_bytes, sha
 
     plan = json.loads(unique(text, "RZUI-PLAN "))
+    host = plan.get("host", "legacy")
+    if host not in ("legacy", "external", "test", "embedded"):
+        raise ValueError("invalid display host")
+    if host != "legacy":
+        launch = int(unique(text, "RZUI-PROCESS "))
+        session = int(unique(text, "RZUI-SESSION ").split()[0])
+        if not 0 < launch <= session:
+            raise ValueError("inconsistent process and workspace clocks")
     sections = text.split("RZUI-SCENE ")[1:]
     names = (
         ["initial", "again", "modified"]
@@ -193,8 +233,19 @@ def comparison_session(text):
         if name == "checked":
             unique(section, "RZUI-CHECK ")
         times["request-shown"] = duration(requested, shown)
+        if not rows and host != "legacy":
+            times["process-session"] = duration(launch, session)
+            times["process-shown"] = duration(launch, shown)
         rows.append(
-            dict(info, shown=shown, frame=frame, superseded=frame - 1, ms=times)
+            dict(
+                info,
+                host=host,
+                shown=shown,
+                frame=frame,
+                superseded=frame - 1,
+                ms=times,
+                **first_frame_attempts(section),
+            )
         )
     return rows
 
@@ -217,9 +268,13 @@ def compare(logs, *, conditions, samples, trials):
     fresh_apps = set()
     fresh_homes = set()
     stable = {}
+    hosts = set()
     for text in logs:
         rows = comparison_session(text)
         first = rows[0]
+        hosts.update((row["host"], row["detail"]) for row in rows)
+        if len(hosts) > 1:
+            raise ValueError("mixed display hosts or trace settings")
         engine, sample, condition, i = (
             first[x] for x in ("engine", "sample", "condition", "trial")
         )
