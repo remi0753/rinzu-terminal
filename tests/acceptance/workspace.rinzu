@@ -17,6 +17,7 @@ import "../../src/workspace/workspace.rinzu" as workspace;
 
 fn expect(ok: Bool, message: String) {
     if !ok {
+        let failure = rinzu.stdio.writeLine(f"phase6:failed:{message}");
         throw error(1, message);
     }
 }
@@ -84,14 +85,32 @@ async fn settle(app: workspace.Workspace, name: String, tab: Int) {
 }
 
 async fn active(pane: desktop.Pane) {
-    let shown = pane.scope.window.selectTab();
-    let focused = pane.output.view.focus();
-    await waitUntil(
-        fn () -> Bool {
-            return pane.inputEligible() && pane.output.frames != 0;
-        },
-        "pane focus or drawing not ready"
-    );
+    let deadline = rinzu.io.monotonicMillis() + 25000;
+    var nextShow = 0;
+    while true {
+        let now = rinzu.io.monotonicMillis();
+        expect(!pane.ended && now < deadline, "pane focus or drawing not ready");
+        if now >= nextShow {
+            // A pending AppKit tab change can overtake the first focus request.
+            // Reassert the same target, just as the desktop input fixture does.
+            let retry = nextShow != 0;
+            if retry {
+                let trace = rinzu.stdio.writeLine(
+                    f"phase6:focus-retry:ready={pane.ready}:input={pane.inputEligible()}:frames={pane.output.frames}"
+                );
+            }
+            let shown = pane.scope.window.selectTab();
+            let focused = pane.output.view.focus();
+            if retry && pane.output.frames == 0 {
+                pane.redraw();
+            }
+            nextShow = now + 500;
+        }
+        if pane.inputEligible() && pane.output.frames != 0 {
+            return;
+        }
+        await rinzu.timer.sleep(4);
+    }
 }
 
 async fn cwd(pane: desktop.Pane, path: String) {
