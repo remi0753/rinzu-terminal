@@ -307,7 +307,7 @@ class TargetCLI(unittest.TestCase):
 class StartupTrace(unittest.TestCase):
     def test_two_engine_comparison(self):
         from rzui_trials import sample_bytes, sha
-        from analyze_rzui_startup import compare
+        from analyze_rzui_startup import compare, report_csv
 
         def log(engine, i):
             key = f"{engine}-{i}"
@@ -352,6 +352,10 @@ F 1 1 1 85 90 95 301
 
         result = collect(logs)
         self.assertEqual(len(result["vm", "hello", "checked"]), 3)
+        table = io.StringIO()
+        report_csv(result, table)
+        self.assertEqual(len(table.getvalue().splitlines()), 7)
+        self.assertIn("exec-shown_ms", table.getvalue().splitlines()[0])
         later = (
             logs[0].replace("RZUI-DISPLAY 1", "RZUI-DISPLAY 2")
             + "F 2 2 1 96 97 98 301\n"

@@ -1,6 +1,7 @@
 """Summarize physical-display RZUI startup sessions or child compiler traces."""
 
 import argparse
+import csv
 from collections import defaultdict
 import json
 from pathlib import Path
@@ -281,6 +282,41 @@ def summarize(groups):
             )
 
 
+def report_csv(groups, stream):
+    """One row per physical launch. Leave inapplicable intervals empty."""
+    records = []
+    columns = {}
+    for label, rows in sorted(groups.items()):
+        for row in rows:
+            record = {k: v for k, v in row.items() if k != "ms"}
+            times = row["ms"]
+            covered = sum(
+                times[k]
+                for k in (
+                    "exec-start",
+                    "start-input",
+                    "input-prepared",
+                    "prepared-built",
+                    "built-B",
+                    "B-first-done",
+                    "first-done-displayed-done",
+                    "done-arrived",
+                    "arrived-submit",
+                    "submit-shown",
+                )
+            )
+            if abs(covered - times["exec-shown"]) > 0.000001:
+                raise ValueError(f"incomplete phase accounting for {label}")
+            record.update(
+                {f"{k}_ms": f"{v:.6f}" for k, v in times.items() if k != "B-done"}
+            )
+            records.append(record)
+            columns.update(dict.fromkeys(record))
+    writer = csv.DictWriter(stream, fieldnames=list(columns), lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(sorted(records, key=lambda r: r["shown"]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs="+")
@@ -290,6 +326,9 @@ def main():
         help="read RINZU_COMPILE_TIMINGS=1 stderr from one script host per file",
     )
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument(
+        "--csv", type=Path, help="save validated per-trial comparison data"
+    )
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--samples", default="hello,orbit")
     parser.add_argument("--conditions", default="initial,shared,same,reopen,checked")
@@ -301,6 +340,9 @@ def main():
             samples=args.samples.split(","),
             trials=args.trials,
         )
+        if args.csv:
+            with args.csv.open("x", newline="") as stream:
+                report_csv(groups, stream)
         summarize(groups)
         return
     groups = defaultdict(lambda: defaultdict(list))

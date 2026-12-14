@@ -152,3 +152,7 @@ python3 tests/acceptance/analyze_rzui_startup.py --compare build/paired/*.log
 ```
 
 `--samples hello orbit --conditions initial shared same reopen checked` が既定。initial は同じペインでの再実行と編集後も測る。shared は専用の一時ディレクトリ内で、アプリの親だけにグループ書込権限を付ける。same はアプリのみ、reopen はアプリと HOME を維持する。reopen の準備セッションは .setup に分離する。checked は空の HOME で先に同一入力を検査する。各条件の両版を続けて実行して順を交替し、各試行に別の番号を付ける。動作確認だけなら `--trials 1` で起動できる。3 試行未満の結果は比較の集計に使えない。記録を転記したらログ、複製、バイナリ、キャッシュを含む作業用コピーを削除する。
+
+集計時に `--csv build/measurements.csv` を追加すると、実表示の早い順に 1 起動 1 行を出力する。各行で exec から実表示までの区間の和が総時間と 1 ns 以内で一致することを確認する。アニメーションで初表示より前に提出された枚数は superseded に記録し、初表示の ID と一致する時刻を使う。
+
+子の処理内訳は上記の比較終了後、同じ環境変数のまま `python3 tests/acceptance/profile_rzui_startup.py` で別に測る。A は一時コピーしたエントリに時計を追加し、Rinzu のコンパイラ計測も有効にする。B は検査・命令生成・検証・初期化に時計を追加した試験専用の実行器を一時ビルドする。どちらも各 3 回、隔離下で同一の初回要求を与え、出力を照合する。補足試験の時間は実表示試験の区間に加算しない。
