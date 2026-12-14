@@ -42,6 +42,27 @@ fn presentationRetry() {
     rinzu.testing.assertTrue(!check.retry(1050, 1001, false, false, true) && !check.due(2000), "visible again");
 }
 
+fn firstPresentation() {
+    let check = protocol.PresentationRetry.create();
+    for hz in [0, 30, 50] {
+        check.attach(100, hz);
+        rinzu.testing.assertTrue(!check.due(149) && check.due(150), "unknown or slow display");
+    }
+    check.attach(100, 60);
+    rinzu.testing.assertTrue(check.readTimeout(100, 0) == 20, "do not extend the channel wait");
+    rinzu.testing.assertTrue(check.readTimeout(120, 105) == 19, "wake at the GPU grace deadline");
+    rinzu.testing.assertTrue(!check.retry(138, 105, false, false, false), "late completion");
+    rinzu.testing.assertTrue(!check.retry(139, 105, true, false, false), "draw in progress");
+    rinzu.testing.assertTrue(!check.retry(140, 105, false, true, false), "successor in flight");
+    rinzu.testing.assertTrue(!check.retry(141, 105, false, false, true), "first tag arrived");
+    rinzu.testing.assertTrue(check.readTimeout(142, 105) == 20 && !check.due(999), "stop after presentation");
+    check.attach(200, 120);
+    rinzu.testing.assertTrue(check.retry(239, 205, false, false, false), "lost first drawable");
+    rinzu.testing.assertTrue(!check.due(338) && check.due(339), "normal backoff after recovery");
+    check.arm(300);
+    rinzu.testing.assertTrue(!check.due(349) && check.due(350), "later submissions keep the full grace");
+}
+
 fn outstandingDrawables() {
     let pending = protocol.Submissions.create();
     rinzu.testing.assertTrue(!pending.backlogged(1, 0), "no active frame");
@@ -222,6 +243,7 @@ fn verifyImages() {
 
 fn main() {
     rinzu.testing.runCase("defer panel replay until display settles", presentationRetry);
+    rinzu.testing.runCase("bound first presentation recovery", firstPresentation);
     rinzu.testing.runCase("pace grants without catch-up bursts", pacing);
     rinzu.testing.runCase("count outstanding panel drawables", outstandingDrawables);
     rinzu.testing.runCase("retain displayed targets while presentation stalls", historyLimit);

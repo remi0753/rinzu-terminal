@@ -39,14 +39,14 @@ class Channel {
         );
     }
 
-    async fn waitForRead(self: Channel) throws(Error) {
+    async fn waitForRead(self: Channel, timeout: Int) throws(Error) {
         if !self.ended {
             switch self.readWatch {
                 case Option.Some(watch): {
-                    await watch.readable(20);
+                    await watch.readable(timeout);
                 }
                 case Option.None: {
-                    await rinzu.timer.sleep(3);
+                    await rinzu.timer.sleep(util.minimum(3, timeout));
                 }
             }
         }

@@ -18,6 +18,10 @@ fn nextGrant(deadline: Int, issued: Int) -> Int {
     return deadline + grantPeriod;
 }
 
+let initialGrace = 34;
+
+let presentationGrace = 50;
+
 /// A GPU completion is not proof of presentation. Give the callback
 /// its own grace period, and let a newer granted frame supersede a retry.
 class PresentationRetry {
@@ -29,8 +33,30 @@ class PresentationRetry {
     }
 
     fn arm(self: PresentationRetry, now: Int) {
-        self.delay = 50;
+        self.delay = presentationGrace;
         self.deadline = now + self.delay;
+    }
+
+    /// Only a newly attached panel has no earlier image to keep on screen.
+    /// Allow two refresh periods on a confirmed 60 Hz or faster display.
+    fn attach(self: PresentationRetry, now: Int, displayHz: Int) {
+        self.arm(now);
+        if displayHz >= 60 {
+            self.delay = initialGrace;
+            self.deadline = now + self.delay;
+        }
+    }
+
+    /// The channel normally wakes at least every 20 ms. A static panel has
+    /// no incoming frames to wake it at an earlier presentation deadline.
+    fn readTimeout(self: PresentationRetry, now: Int, complete: Int) -> Int {
+        if self.delay == initialGrace && self.deadline != 0 {
+            let remaining = util.maximum(self.deadline, complete + self.delay) - now;
+            if remaining > 0 && remaining < 20 {
+                return remaining;
+            }
+        }
+        return 20;
     }
 
     fn due(self: PresentationRetry, now: Int) -> Bool {
@@ -45,12 +71,12 @@ class PresentationRetry {
             self.deadline = 0;
             return false;
         }
-        if pending || newer || now - complete < 50 {
+        if pending || newer || now - complete < util.minimum(self.delay, presentationGrace) {
             return false;
         }
         self.deadline = 0;
         if self.delay < 200 {
-            self.delay = self.delay * 2;
+            self.delay = util.maximum(self.delay, presentationGrace) * 2;
             self.deadline = now + self.delay;
         }
         return true;

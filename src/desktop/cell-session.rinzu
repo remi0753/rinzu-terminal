@@ -312,6 +312,9 @@ class CellSession {
             case Option.Some(value): {
                 value.update(data, self.screen, frame.frameId, colors.foreground, colors.background);
                 value.hide(self.host.paneSuppressed());
+                if initializing && self.reservation != protocol.Placement.Full() {
+                    value.attached(self.host.output.clock.timing());
+                }
                 focus = Option<macos.View>.Some(value: value.output.view);
             }
             case Option.None: {}
@@ -375,7 +378,7 @@ class CellSession {
                     return;
                 }
                 case Option.None: {
-                    await self.channel.waitForRead();
+                    await self.channel.waitForRead(20);
                 }
             }
         }
@@ -508,7 +511,7 @@ class CellSession {
                             if self.channel.poll(0) != Option<wire.Record>.None() {
                                 throw error(1, "unexpected cell UI record before grant");
                             }
-                            await self.channel.waitForRead();
+                            await self.channel.waitForRead(20);
                         }
                         continue;
                     }
@@ -520,7 +523,7 @@ class CellSession {
                             await self.receiveFrame(job, request, offer, message);
                         }
                         case Option.None: {
-                            await self.channel.waitForRead();
+                            await self.channel.waitForRead(20);
                         }
                     }
                 }
@@ -535,7 +538,14 @@ class CellSession {
                             if detail {
                                 telemetry.mark(self.recorder, next, "wait");
                             }
-                            await self.channel.waitForRead();
+                            var timeout = 20;
+                            switch self.layer {
+                                case Option.Some(value): {
+                                    timeout = value.readTimeout();
+                                }
+                                case Option.None: {}
+                            }
+                            await self.channel.waitForRead(timeout);
                             if detail {
                                 telemetry.mark(self.recorder, next, "wake");
                             }

@@ -264,6 +264,17 @@ class Panel {
         }
     }
 
+    fn attached(self: Panel, timing: macos.FrameTiming) {
+        if timing.source == 1 && timing.period > 0.0 && timing.period <= 0.017 && !self.output.view.isHidden() {
+            self.retries.attach(rinzu.io.monotonicMillis(), timing.maximumFPS);
+            self.traceRequest("attached", 0);
+        }
+    }
+
+    fn readTimeout(self: Panel) -> Int {
+        return self.retries.readTimeout(rinzu.io.monotonicMillis(), self.output.completedAt);
+    }
+
     /// A window transition can retire multiple successive drawables. Each
     /// submission postpones retries so only the last static frame is replayed.
     fn settleAttachment(self: Panel, successor: Int) throws(Error) {
