@@ -9,7 +9,8 @@ import unittest
 from cell_broker import ROOT
 from rzui_language import cases, EXAMPLES
 from test_rzui_replay import replay
-from rzui_replay import words
+from rzui_replay import words, event
+from rzui_simulation import instrument
 
 WORKER = Path(os.environ.get("RZUI_VM", ROOT / "build/commands/rzui-vm"))
 
@@ -65,6 +66,74 @@ class Scenes(unittest.TestCase):
                         dict(RINZU_EVIDENCE_OUTPUT="/dev/null"),
                         name,
                     )
+
+    def test_fixed_images(self):
+        # The oracle follows image_frame, including the one-based frame ID.
+        # Exercise every wrap position and two changes of phase.
+        source = (Path(__file__).parent / "rzui-input/field-vm.rzui").read_text()
+        source = source.replace("samples = 60;", "samples = 200;")
+        packets = []
+        presses = {190, 201}
+        for i in range(1, 209):
+            events = [event(10, 3, 4)] if i == 9 else []
+            if i in presses:
+                events = [event(8, 3, 4), event(9, 3, 4)]
+            body = words(1, i, 1, 1, 36, 36, 1, 1048576, 16667, len(events)) + b"".join(
+                events
+            )
+            packets.extend([words(len(body)), body, words(12, 2, i, 1)])
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "fixed.rzui"
+            path.write_text(source)
+            result = subprocess.run(
+                [WORKER, "run", path],
+                cwd=home,
+                input=b"".join(packets) + words(4, 0),
+                capture_output=True,
+                timeout=10,
+                env={"RINZU_EVIDENCE_OUTPUT": "/dev/null"},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = [
+                bytes(
+                    c
+                    for x in range(180)
+                    for c in ((x + y) % 256, (x + y) * 3 % 256, 192, 255)
+                )
+                for y in range(180)
+            ]
+            self.assertEqual(result.stdout[:8], words(4, 0))
+            pos = 8
+            phase = 0
+            seen = set()
+            for i in range(1, 209):
+                length = int.from_bytes(result.stdout[pos : pos + 4], "little")
+                frame = result.stdout[pos + 4 : pos + 4 + length]
+                self.assertEqual(frame[:16], words(i, 1, 1, 0 if i in (8, 208) else 60))
+                self.assertEqual(length, 129652 + (25 if i in presses else 0))
+                if i in presses:
+                    self.assertIn(b"press", frame[:-129600])
+                    phase = (phase + 90) % 180
+                k = (i + phase) % 180
+                seen.add(k)
+                self.assertTrue(
+                    frame[-129600:] == b"".join(rows[k:] + rows[:k]),
+                    f"wrong fixed frame {i}",
+                )
+                pos += 4 + length
+            self.assertEqual(pos, len(result.stdout))
+            self.assertEqual(len(seen), 180)
+
+    def test_instrumented_scenes(self):
+        for name in ("flock", "fluid"):
+            result = subprocess.run(
+                [WORKER, "check", "-"],
+                input=instrument(name).encode(),
+                capture_output=True,
+                timeout=5,
+                env={"RINZU_EVIDENCE_OUTPUT": "/dev/null"},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_partial_frame_is_never_published(self):
         packet = words(40, 1, 1, 1, 1, 80, 24, 1, 1048576, 0, 0)

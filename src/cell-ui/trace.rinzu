@@ -15,10 +15,24 @@ class Recorder {
     detail: Bool,
     private samples: List<Stamp>,
     sampleFrame: Int,
-    pixel: ByteArray
+    pixel: ByteArray,
+    captureRgba: Bool,
+    imageId: Int,
+    generation: Int,
+    rgba: ByteArray
 
     fn create() -> Recorder {
-        return Recorder(active: false, detail: false, samples: [], sampleFrame: 0, pixel: rinzu.bytes.from(b""));
+        return Recorder(
+            active: false,
+            detail: false,
+            samples: [],
+            sampleFrame: 0,
+            pixel: rinzu.bytes.from(b""),
+            captureRgba: false,
+            imageId: 0,
+            generation: 0,
+            rgba: rinzu.bytes.from(b"")
+        );
     }
 
     fn start(self: Recorder) {

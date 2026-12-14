@@ -68,7 +68,7 @@ async fn waitForFile(path: String) throws(Error) -> ByteArray {
     let deadline = rinzu.io.monotonicMillis() + timeout;
     while rinzu.io.monotonicMillis() < deadline {
         try {
-            return await rinzu.io.readBytes(path, 262144);
+            return await rinzu.io.readBytes(path, 524288);
         }
         catch errors {
             await rinzu.timer.sleep(12);
@@ -720,7 +720,131 @@ async fn trackedGestures(pane: desktop.Pane, directory: String, mode: String, re
     }
 }
 
-async fn fixedMeasure(
+fn liveScene() -> String {
+    return rinzu.process.setting("RINZU_RZUI_TEST_REALTIME", "");
+}
+
+fn cycleRequested() -> Bool {
+    return liveScene() != "" && rinzu.process.setting("RINZU_RZUI_TEST_CYCLE", "") == "1";
+}
+
+async fn heldImage(recorder: telemetry.Recorder, previous: Int, expected: ByteArray) throws(Error) -> Int {
+    await waitUntil(
+        fn () -> Bool {
+            return recorder.imageId > previous;
+        },
+        "missing image after viewport change"
+    );
+    await rinzu.timer.sleep(140);
+    let id = recorder.imageId;
+    await waitForDisplay(recorder, id);
+    expect(recorder.rgba == expected, "changed pixels while paused");
+    let generation = recorder.generation;
+    let message = rinzu.stdio.writeLine(f"RZUI-HELD id={id} generation={generation}");
+    return id;
+}
+
+async fn simulationCycle(app: workspace.Workspace, pane: desktop.Pane, recorder: telemetry.Recorder) throws(Error) {
+    let tab = app.active;
+    let outer = pane.paneBounds();
+    await waitUntil(
+        fn () -> Bool {
+            return recorder.imageId >= 12;
+        },
+        "missing live frames"
+    );
+    expect(fixture.resetCellPresentation() == 0, "arm cycle");
+    recorder.start();
+    expect(fixture.panelPointer(8, 80.0, 80.0) == 0, "focus simulation");
+    expect(fixture.panelPointer(9, 80.0, 80.0) == 0, "end focus gesture");
+    await rinzu.timer.sleep(135);
+    exampleKey(49, rinzu.bytes.from(b" "));
+    await rinzu.timer.sleep(270);
+    let paused = recorder.imageId;
+    let pixels = recorder.rgba;
+    expect(rinzu.bytes.length(pixels) == 129600, "missing complete simulation image");
+    await waitForDisplay(recorder, paused);
+    var nonuniform = false;
+    var i = 4;
+    while i < 129600 && !nonuniform {
+        nonuniform = util.byte(pixels, i) != util.byte(pixels, 0)
+            || util.byte(pixels, i + 1) != util.byte(pixels, 1)
+            || util.byte(pixels, i + 2) != util.byte(pixels, 2);
+        i = i + 4;
+    }
+    expect(nonuniform, "blank panel while paused");
+    await rinzu.timer.sleep(250);
+    expect(recorder.imageId == paused, "space did not pause the scene");
+    let originalGeneration = recorder.generation;
+    try {
+        pane.place(macos.Rect(x: outer.x, y: outer.y, width: outer.width - 95.0, height: outer.height - 82.0));
+        let smaller = await heldImage(recorder, paused, pixels);
+        expect(recorder.generation > originalGeneration, "resize kept old generation");
+        let smallerGeneration = recorder.generation;
+        pane.place(outer);
+        let restored = await heldImage(recorder, smaller, pixels);
+        expect(recorder.generation > smallerGeneration, "restore kept old generation");
+        let restoredGeneration = recorder.generation;
+        await action(app, "new-tab");
+        await waitUntil(
+            fn () -> Bool {
+                return app.active != tab && pane.paneSuppressed();
+            },
+            "panel not hidden"
+        );
+        await rinzu.timer.sleep(500);
+        expect(recorder.imageId == restored, "hidden scene received new data");
+        await action(app, "close-tab");
+        await waitUntil(
+            fn () -> Bool {
+                return app.active == tab && !pane.paneSuppressed();
+            },
+            "panel not restored"
+        );
+        let visible = await heldImage(recorder, restored, pixels);
+        expect(recorder.generation > restoredGeneration, "reopen kept old generation");
+        let marks = recorder.snapshot();
+        let samples = fixture.cellPresentation();
+        var last = 0;
+        var index = 0;
+        while index < samples.drawables {
+            let drawable = fixture.cellDrawable(index);
+            if drawable.shown > 0 {
+                let id = drawnId(marks, drawable);
+                expect(id >= last, "older image replaced a newer image");
+                last = id;
+            }
+            index = index + 1;
+        }
+        expect(
+            last == visible && samples.pending == 0 && samples.drawables <= drawableLimit,
+            "missing final presentation"
+        );
+        expect(fixture.panelPointer(8, 80.0, 80.0) == 0, "refocus simulation");
+        expect(fixture.panelPointer(9, 80.0, 80.0) == 0, "end refocus gesture");
+        await rinzu.timer.sleep(90);
+        let beforeResume = recorder.imageId;
+        let beforePixels = recorder.rgba;
+        exampleKey(49, rinzu.bytes.from(b" "));
+        await waitUntil(
+            fn () -> Bool {
+                return recorder.imageId > beforeResume + 3 && recorder.rgba != beforePixels;
+            },
+            "simulation did not advance after resume"
+        );
+        let resumed = recorder.imageId;
+        await waitForDisplay(recorder, resumed);
+        let line = rinzu.stdio.writeLine(
+            f"RZUI-CYCLE paused={paused} smaller={smaller} restored={restored} visible={visible} resumed={resumed}"
+        );
+        exampleKey(53, rinzu.bytes.from(b"\x1b"));
+    }
+    finally {
+        pane.place(outer);
+    }
+}
+
+async fn playbackMeasure(
     pane: desktop.Pane,
     output: TraceOutput,
     recorder: telemetry.Recorder,
@@ -740,11 +864,14 @@ async fn fixedMeasure(
     expect(fixture.resetCellPresentation() == 0, "reset fixed measurements");
     recorder.start();
     let begin = pty.uptimeNanoseconds();
+    let live = liveScene() != "";
     var operations = 0;
     // A click changes the first responder and activates the input method.
     // Keep focus on the PTY for the input-free ABI and Script workloads.
     if rinzu.process.setting("RINZU_RZUI_TEST_INPUT", "") == "1" {
         operations = 10;
+    }
+    if operations != 0 && !live {
         expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "start fixed input");
     }
     else {
@@ -756,8 +883,16 @@ async fn fixedMeasure(
         expect(frames == 1800, "input sampling requires a 30-second playback");
         var i = 1;
         while i <= operations {
-            await rinzu.timer.sleep(1343);
-            expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release before returning to the PTY");
+            if live {
+                let delay = i * 2000 - 400 - (pty.uptimeNanoseconds() - begin) / 1000000;
+                if delay > 0 {
+                    await rinzu.timer.sleep(delay);
+                }
+            }
+            else {
+                await rinzu.timer.sleep(1343);
+                expect(fixture.panelPointer(9, 20.0, 20.0) == 0, "release before returning to the PTY");
+            }
             pane.focusView();
             await waitUntil(
                 fn () -> Bool {
@@ -770,10 +905,32 @@ async fn fixedMeasure(
             exampleKey(36, rinzu.bytes.from(b"\r"));
             let received = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/key{i}"));
             output.line(f"RZUI-KEY {key} {received}");
-            await rinzu.timer.sleep(1391);
-            let press = pty.uptimeNanoseconds();
-            expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "press during playback");
-            output.line(f"RZUI-PRESS {press}");
+            if live {
+                let pressDelay = i * 2000 - (pty.uptimeNanoseconds() - begin) / 1000000;
+                if pressDelay > 0 {
+                    await rinzu.timer.sleep(pressDelay);
+                }
+                var x = 65.0;
+                if i % 2 == 0 {
+                    x = 350.0;
+                }
+                let press = pty.uptimeNanoseconds();
+                expect(fixture.panelPointer(8, x, 130.0) == 0, "press simulation");
+                output.line(f"RZUI-PRESS {press}");
+                await rinzu.timer.sleep(75);
+                let drag = pty.uptimeNanoseconds();
+                expect(fixture.panelPointer(10, 415.0 - x, 240.0) == 0, "drag simulation");
+                await rinzu.timer.sleep(75);
+                let up = pty.uptimeNanoseconds();
+                expect(fixture.panelPointer(9, 415.0 - x, 240.0) == 0, "release simulation");
+                output.line(f"RZUI-STROKE {drag} {up}");
+            }
+            else {
+                await rinzu.timer.sleep(1391);
+                let fixedPress = pty.uptimeNanoseconds();
+                expect(fixture.panelPointer(8, 20.0, 20.0) == 0, "press during playback");
+                output.line(f"RZUI-PRESS {fixedPress}");
+            }
             i = i + 1;
         }
         // Let delayed results settle after focus switches. The analyzer
@@ -782,6 +939,9 @@ async fn fixedMeasure(
         if remaining > 0 {
             await rinzu.timer.sleep(remaining);
         }
+    }
+    else if live {
+        await rinzu.timer.sleep(32000);
     }
     else if frames == 60 {
         await rinzu.timer.sleep(1650);
@@ -837,6 +997,7 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
     let pid = shellPid(pane);
     let recorder = telemetry.Recorder.create();
     recorder.detail = rinzu.process.setting("RINZU_TERMINAL_CELL_DETAIL", "") == "1";
+    recorder.captureRgba = cycleRequested();
     let transitions = workload == "transition" || workload == "identical";
     if tracing || example == "tracked" || example == "table" || transitions {
         app.observeCellFrames(pane.viewId, recorder);
@@ -890,8 +1051,17 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
                 if workload == "script-fluid" {
                     name = "fluid";
                 }
-                let benchSource = shellPath(f"{support.resourceRoot()}/assets/rzui/{name}.rzui");
-                command = f"--rzui \"$RINZU_RZUI_TOOL\" run {benchSource}";
+                if cycleRequested() {
+                    let realSource = shellPath(f"{checkout}/examples/rzui-vm/{name}.rzui");
+                    command = f"--rzui \"$RINZU_RZUI_TOOL\" run {realSource}";
+                }
+                else if liveScene() != "" {
+                    command = f"--rzui \"$RINZU_RZUI_TOOL\" run --realtime {name}";
+                }
+                else {
+                    let benchSource = shellPath(f"{support.resourceRoot()}/assets/rzui/{name}.rzui");
+                    command = f"--rzui \"$RINZU_RZUI_TOOL\" run {benchSource}";
+                }
             }
             else {
                 let benchBinary = shellPath(f"{checkout}/build/examples/{workload}");
@@ -1061,8 +1231,12 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
                 await trackedGestures(pane, directory, mode, recorder);
                 return;
             }
-            if workload == "script-field" {
-                await fixedMeasure(pane, sceneTrace, recorder, directory, frames);
+            if cycleRequested() {
+                await simulationCycle(app, pane, recorder);
+                return;
+            }
+            if workload == "script-field" || liveScene() != "" {
+                await playbackMeasure(pane, sceneTrace, recorder, directory, frames);
                 return;
             }
             if example == "trusted"
@@ -1317,6 +1491,13 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
             },
             "the command did not return to the original shell"
         );
+        if workload == "script-field" || liveScene() != "" {
+            pane.focusView();
+            let returnPath = shellPath(f"{directory}/returned");
+            pane.submit(rinzu.string.encodeUtf8(f"echo ok >{returnPath}\r"));
+            let ack = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/returned"));
+            expect(ack == "ok\n", "original PTY lost input");
+        }
         if example == "tracked" {
             checkShell(pane, mode, false);
         }
@@ -1344,6 +1525,10 @@ async fn trialsOf(
                 workloads = ["flock", "local-flock", "script-flock", "fluid", "local-fluid", "script-fluid"];
                 if rinzu.process.setting("RINZU_RZUI_TEST_SCRIPTS_ONLY", "") == "1" {
                     workloads = ["script-flock", "script-fluid"];
+                }
+                if liveScene() != "" {
+                    let name = liveScene();
+                    workloads = [f"script-{name}"];
                 }
                 let fixed = rinzu.process.setting("RINZU_RZUI_TEST_FIXED", "");
                 if fixed == "compare" {
@@ -1451,6 +1636,19 @@ async fn displayFps() throws(Error) {
         }
         let fixed = rinzu.process.setting("RINZU_RZUI_TEST_FIXED", "");
         let startupMode = rinzu.process.setting("RINZU_RZUI_TEST_STARTUP", "");
+        if liveScene() != "" {
+            expect(
+                (liveScene() == "flock" || liveScene() == "fluid")
+                    && sampleCount() == 1800
+                    && tracing
+                    && fixed == ""
+                    && startupMode == ""
+                    && fieldMode == ""
+                    && rinzu.process.setting("RINZU_TERMINAL_CELL_EXAMPLE", "") == "rzui"
+                    && rinzu.process.setting("RINZU_TERMINAL_CELL_PANEL", "") == "right",
+                "invalid live scene"
+            );
+        }
         if startupMode != "" {
             expect(
                 (
@@ -1466,7 +1664,7 @@ async fn displayFps() throws(Error) {
             );
         }
         if rinzu.process.setting("RINZU_RZUI_TEST_INPUT", "") == "1" {
-            expect(fixed == "1" && sampleCount() == 1800, "input requires a 30-second fixed script");
+            expect((fixed == "1" || liveScene() != "") && sampleCount() == 1800, "input requires a 30-second script");
         }
         if fixed != "" {
             expect(
@@ -1481,7 +1679,7 @@ async fn displayFps() throws(Error) {
         }
         if sampleCount() > 60 {
             expect(
-                fieldMode == "abi" || fieldMode == "flock" || fieldMode == "fluid" || fixed != "",
+                fieldMode == "abi" || fieldMode == "flock" || fieldMode == "fluid" || fixed != "" || liveScene() != "",
                 "30-second playback requires an ABI or fixed script workload"
             );
         }

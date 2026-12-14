@@ -1,0 +1,39 @@
+rzui 2;
+
+// The 180 images differ only in row order. Freeze all rows before the
+// warm-up. Playback needs only two spans of the immutable pixel data.
+state samples = 60;
+state field = grid(180, 180);
+state colors = grid(360, 1);
+state index = 0;
+state offset = 0;
+state mark = false;
+
+on setup() {
+    image(180, 180);
+    fps(60);
+    ramp(field, 1, 1, 0, 1);
+    repeat 360 as i {
+        put(colors, i, mod(i, 256) * 65536 + mod(i * 3, 256) * 256 + 192);
+    }
+    freeze(field, colors);
+}
+
+on pointer(kind, x, y, inside, id) {
+    if (kind == move || kind == down) && index == 8 {
+        fps(60);
+    } else {
+        if kind == down && 8 < index && index < samples + 8 { mark = true; }
+    }
+}
+
+on draw() {
+    if mark {
+        offset = mod(offset + 90, 180);
+        target("press", 0, 0, 1, 1);
+        mark = false;
+    }
+    roll(field, mod(index + offset + 1, 180));
+    index = index + 1;
+    if index == 8 || index == samples + 8 { fps(0); }
+}

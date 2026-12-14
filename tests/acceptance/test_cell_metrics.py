@@ -12,7 +12,7 @@ from collections import defaultdict
 from unittest.mock import patch
 
 from analyze_cell_fps import measure, trials
-from analyze_rzui import queue_depth, series
+from analyze_rzui import queue_depth, series, step_budget
 from analyze_rzui_startup import launches, compiler
 
 
@@ -183,6 +183,40 @@ class ScriptTrace(unittest.TestCase):
         self.assertEqual(r["phases"]["submit_return_to_offer"], [-2] * 60)
         with self.assertRaises(ValueError):
             series(trace.replace("RZUI-PRESS 350000000", "RZUI-PRESS 360000000"))
+
+    def test_simulation_excludes_unchanged_images_and_bad_markers(self):
+        trace, _ = self.fixed_trace(1800, 30_745_000_000)
+        trace = (
+            trace.replace("script-field", "script-fluid")
+            .replace("RZUI-FRAMES", "RZUI-INPUTS 0\nRZUI-FRAMES")
+            .replace("129656\n", "129656 16667 1\n")
+        )
+        self.assertTrue(series(trace, realtime=True)["passed"])
+        with self.assertRaises(ValueError):
+            series(trace, True)
+        stalled = trace.replace("16667 1\n", "16667 0\n", 50)
+        result = series(stalled, realtime=True)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["displayed"], 1758)
+        self.assertEqual(result["simulation"]["unchanged"], 42)
+        with self.assertRaises(ValueError):
+            series(trace.replace("129656", "129680"), realtime=True)
+        with self.assertRaises(ValueError):
+            series(trace.replace("129656", "129681"), realtime=True)
+        flock = trace.replace("script-fluid", "script-flock")
+        self.assertTrue(series(flock, realtime=True)["passed"])
+        with self.assertRaisesRegex(ValueError, "step count"):
+            series(flock.replace("129656 16667", "129677 16667"), realtime=True)
+
+    def test_bounded_steps_keep_the_fraction_across_small_timing_errors(self):
+        count, residual, lost = step_budget("script-flock", 0, 16000)
+        self.assertEqual((count, lost), (1, 0))
+        self.assertAlmostEqual(residual, -0.04)
+        self.assertEqual(step_budget("script-flock", residual, 0), (0, residual, 0))
+        self.assertEqual(step_budget("script-flock", 0, 100000), (3, 0, 0))
+        self.assertEqual(step_budget("script-fluid", 0, 100000), (1, 0, 2))
+        self.assertEqual(step_budget("script-flock", -0.6, 10000), (0, 0, 0))
+        self.assertEqual(step_budget("script-flock", 0.5, 25000), (2, 0, 0))
 
     def test_drain_does_not_extend_the_30_second_window(self):
         trace, shown = self.fixed_trace(1800, 30_745_000_000, 16_700_000)

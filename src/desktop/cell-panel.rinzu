@@ -105,6 +105,18 @@ class Panel {
         switch data.image {
             case protocol.Image.Rgba(width, height, pixels): {
                 self.output.directImage = true;
+                // A lifecycle test compares the immutable source bound to
+                // the presented ID, independently of the input history.
+                switch self.output.recorder {
+                    case Option.Some(probe): {
+                        if probe.captureRgba {
+                            probe.imageId = frameId;
+                            probe.generation = screen.generation;
+                            probe.rgba = pixels;
+                        }
+                    }
+                    case Option.None: {}
+                }
                 // Hit-test rows describe geometry only. They cannot be a base
                 // for a subsequent (possibly entirely empty) cell frame.
                 self.previous = [];

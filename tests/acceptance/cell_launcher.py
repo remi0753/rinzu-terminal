@@ -1,5 +1,6 @@
 """Start a timed UI command in the foreground group of a simulated agent."""
 
+import json
 import os
 import select
 import signal
@@ -55,6 +56,13 @@ if sys.argv[1] in ("--example", "--rzui"):
                 started = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
                 subprocess.run([sys.argv[2], "check", path], check=True)
                 (directory / "check").write_text(str(started))
+        if bench and sys.argv[-2] == "--realtime":
+            from rzui_simulation import instrument
+
+            os.environ["RINZU_RZUI_FRAME_DETAIL"] = "1"
+            probe = directory / "simulation.rzui"
+            probe.write_text(instrument(sys.argv[-1]))
+            sys.argv[-2:] = [str(probe)]
         if bench and sys.argv[-2] == "--field-samples":
             count = int(sys.argv[-1])
             if count not in (60, 1800):
@@ -67,11 +75,16 @@ if sys.argv[1] in ("--example", "--rzui"):
                     Path(__file__).with_name("rzui-input") / f"orbit-{orbit}.rzui"
                 ).read_text()
             else:
-                source = Path(__file__).with_name("field.rzui").read_text()
+                capabilities = json.loads(
+                    subprocess.check_output(
+                        [sys.argv[2], "capabilities", "--json"], timeout=5
+                    )
+                )
+                version = capabilities["script"]["version"]
+                field = {1: "field.rzui", 2: "rzui-input/field-vm.rzui"}[version]
+                source = (Path(__file__).parent / field).read_text()
             path = directory / "field.rzui"
-            path.write_text(
-                source.replace("let samples = 60;", f"let samples = {count};")
-            )
+            path.write_text(source.replace("samples = 60;", f"samples = {count};"))
             sys.argv[-2:] = [str(path)]
     # Pass the timestamp to the parent via a pipe, keeping disk I/O off the
     # executable's startup path. Include the cost of the small pipe write.

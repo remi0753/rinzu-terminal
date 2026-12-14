@@ -85,7 +85,102 @@ def input_latencies(lines, frames, first, planned, start, end):
     return panel, [duration(sent, received) for sent, received in keys]
 
 
-def series(section, require_target=False):
+def step_budget(name, fraction, elapsed):
+    """Reconstruct the example's accumulator independently of the draw markers."""
+    fraction += min(50000, elapsed) / 1000000 * 60
+    due = 0
+    if elapsed:
+        due = 1 if 0.25 <= fraction < 1.75 else min(3, max(0, int(fraction + 0.5)))
+    applied = min(1, due) if name == "script-fluid" else due
+    return applied, fraction - due, due - applied
+
+
+def simulation(name, lines, frames, timing, first, planned, start, end):
+    # A 20-byte target envelope plus the ASCII id. The distinct lengths
+    # let the step marker and the gesture marker coexist unambiguously.
+    markers = {
+        129656 + step + gesture: (n, gesture)
+        for step, n in ((0, 1), (21, 0), (22, 2), (23, 3))
+        for gesture in (0, 25, 30, 35)
+    }
+    if len(markers) != 16 or planned not in (0, 10):
+        raise ValueError("ambiguous simulation markers or missing input plan")
+    strokes = [
+        tuple(map(int, line.split()[1:]))
+        for line in lines
+        if line.startswith("RZUI-STROKE ")
+    ]
+    presses = [int(line.split()[1]) for line in lines if line.startswith("RZUI-PRESS ")]
+    events = []
+    normalized = {}
+    steps = skipped = 0
+    discarded = 0.0
+    changed = []
+    # The pause at frame eight preserves the simulation's fractional tick.
+    # Include that remainder, but never count warm-up work or lost time.
+    fraction = 0.0
+    for index, (warm, _) in timing.items():
+        if index in frames:
+            break
+        _, fraction, _ = step_budget(name, fraction, warm)
+    for frame, row in frames.items():
+        elapsed, distinct = timing[frame]
+        if (
+            not 0 <= elapsed <= 4294967295
+            or distinct not in (0, 1)
+            or row[-1] not in markers
+        ):
+            raise ValueError(f"invalid simulation response at {frame}")
+        n, gesture = markers[row[-1]]
+        if gesture:
+            events.append((gesture, frame))
+        normalized[frame] = (*row[:-1], 129656 + (25 if gesture == 25 else 0))
+        if distinct and frame in first:
+            changed.append(frame)
+        steps += n
+        discarded += max(0, elapsed - 50000)
+        due, fraction, lost = step_budget(name, fraction, elapsed)
+        if n != due:
+            raise ValueError(f"wrong {name} step count at {frame}")
+        discarded += lost * 1000000 / 60
+        skipped += max(0, round(elapsed * 60 / 1000000) - 1)
+    if len(strokes) != planned or len(presses) != planned or len(events) != 3 * planned:
+        raise ValueError("missing or extra simulation input")
+    for index, (press, (drag, release)) in enumerate(
+        zip(presses, strokes, strict=True), 1
+    ):
+        if (
+            not start < press < drag < release < end
+            or abs(press - start - 2_000_000_000 * index) > 250_000_000
+        ):
+            raise ValueError("invalid stroke schedule")
+        for (actual, frame), (expected, sent) in zip(
+            events[3 * index - 3 : 3 * index],
+            ((25, press), (30, drag), (35, release)),
+            strict=True,
+        ):
+            if (
+                actual != expected
+                or not sent <= frames[frame][2]
+                or frame not in first
+                or first[frame] < sent
+            ):
+                raise ValueError(f"missing or misdirected gesture at {frame}")
+    panel, keys = input_latencies(lines, normalized, first, planned, start, end)
+    return (
+        dict(
+            steps=steps,
+            missed=skipped,
+            discarded_ms=discarded / 1000,
+            unchanged=len(frames) - len(changed),
+        ),
+        changed,
+        panel,
+        keys,
+    )
+
+
+def series(section, require_target=False, *, realtime=False):
     # One RZUI-SCENE is one connection. IDs restart between connections,
     # but increase even on a viewport change within the same connection.
     name = section.splitlines()[0]
@@ -98,6 +193,9 @@ def series(section, require_target=False):
         return rows[0]
 
     start, end, count = map(int, fields("RZUI-WINDOW"))
+    if realtime and (count != 1800 or name not in ("script-flock", "script-fluid")):
+        raise ValueError("unexpected real-time workload")
+    timing = {}
     planned = None
     if require_target or any(line.startswith("RZUI-INPUTS ") for line in lines):
         (planned,) = map(int, fields("RZUI-INPUTS"))
@@ -127,7 +225,12 @@ def series(section, require_target=False):
                 continue
             tag, *row = line.split()
             if tag == "F":
-                ticket, frame, gen, done, arrived, sent, size = map(int, row)
+                ticket, frame, gen, done, arrived, sent, size = map(
+                    int, row[:7] if realtime else row
+                )
+                if realtime:
+                    elapsed, distinct = map(int, row[7:])
+                    timing[frame] = (elapsed, distinct)
                 if (
                     ticket <= last_ticket
                     or frame <= last_id
@@ -171,7 +274,7 @@ def series(section, require_target=False):
     phases = defaultdict(list)
     depth = []
     if count:
-        if count not in (60, 1800) or name != "script-field":
+        if count not in (60, 1800) or (not realtime and name != "script-field"):
             raise ValueError("unexpected fixed workload")
         (trace,) = trials(["CELL-TRIAL 1", *lines])
         records = {
@@ -265,12 +368,25 @@ def series(section, require_target=False):
     timestamps = [first[i] for i in ids]
     played, intervals, full_fps = playback(timestamps, count)
     host = [work[i, first[i]] for i in ids] if count else []
-    panel, keys = (
-        input_latencies(lines, inside, first, planned, start, end)
-        if count
-        else ([], [])
-    )
-    latencies = [(first[i] - inside[i][2]) / 1e6 for i in ids[:played] if i in inside]
+    details = {}
+    measured = ids
+    if realtime:
+        details, changed, panel, keys = simulation(
+            name, lines, inside, timing, first, planned, start, end
+        )
+        # Anchor the window at the first actual presentation, even if
+        # resuming the scene produced the same pixels as the last warm-up.
+        measured = [i for i in changed if first[i] < timestamps[0] + 30_000_000_000]
+        played = len(measured)
+        _, intervals, _ = playback([first[i] for i in measured], 0)
+        _, _, full_fps = playback([first[i] for i in changed], 0)
+    elif count:
+        panel, keys = input_latencies(lines, inside, first, planned, start, end)
+    else:
+        panel, keys = [], []
+    latencies = [
+        (first[i] - inside[i][2]) / 1e6 for i in measured[:played] if i in inside
+    ]
     missing = len(accepted - set(first))
     fps = len(intervals) * 1000 / sum(intervals) if intervals else 0
     host95 = percentile95(host) if host else None
@@ -290,13 +406,13 @@ def series(section, require_target=False):
         and hz == 60
         and fps >= 59
         and host95 is not None
-        and host95 <= 12
+        and (realtime or host95 <= 12)
         and (
             count != 1800
             or (
                 end - timestamps[0] >= 30_000_000_000
                 and played >= 59 * 30
-                and full_fps >= 59
+                and (realtime or full_fps >= 59)
             )
         )
     )
@@ -308,7 +424,10 @@ def series(section, require_target=False):
         submitted=len(inside),
         accepted=len(accepted),
         displayed=played,
-        drained=len(ids) - played,
+        drained=sum(t >= timestamps[0] + 30_000_000_000 for t in timestamps)
+        if realtime
+        else len(ids) - played,
+        simulation=details,
         full_fps=full_fps,
         missing=missing,
         repeated=repeats,
@@ -358,6 +477,8 @@ def report(result):
         f"view_ms={stats(r['latencies'])} pipe_ms={stats(r['pipe'])} submit_ms={stats(r['submit'])} "
         f"bytes={median(r['sizes']) if r['sizes'] else '-'}"
     )
+    if r["simulation"]:
+        print(" ".join(f"{k}={v}" for k, v in r["simulation"].items()))
     if r["count"]:
         print(
             f"inputs={len(r['panel'])}/{r['planned']} host_ms={stats(r['host'])} panel_ms={stats(r['panel'])} pty_ms={stats(r['keys'])} "
@@ -374,6 +495,11 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--scripts-only", action="store_true")
     group.add_argument("--fixed", action="store_true")
+    group.add_argument(
+        "--realtime",
+        choices=("flock", "fluid"),
+        help="check three real-time trials, excluding unchanged images",
+    )
     parser.add_argument(
         "--require-target",
         action="store_true",
@@ -385,6 +511,9 @@ def main():
         help="save the GPU-complete count at each refresh of fixed playback",
     )
     args = parser.parse_args()
+    if args.realtime and args.require_target:
+        parser.error("--require-target is only for fixed images")
+    enforce = args.require_target or bool(args.realtime)
     if args.queue_csv and not (args.fixed or args.require_target):
         parser.error("--queue-csv needs fixed playback")
     expected = [
@@ -397,6 +526,8 @@ def main():
     ]
     if args.scripts_only:
         expected = ["script-flock", "script-fluid"]
+    elif args.realtime:
+        expected = ["script-" + args.realtime]
     elif args.fixed or args.require_target:
         expected = ["script-field"]
     results = []
@@ -410,12 +541,12 @@ def main():
         for index, section in enumerate(sections, 1):
             trial = f"{path} trial {index}"
             try:
-                result = series(section, args.require_target)
+                result = series(section, enforce, realtime=bool(args.realtime))
             except (ValueError, IndexError, KeyError) as error:
                 parser.error(f"{trial}: {error}")
             results.append(result)
             report(result)
-            if args.require_target:
+            if enforce:
                 start = result["window"][0]
                 if start in starts:
                     parser.error(f"{trial}: duplicate RZUI-WINDOW start {start}")
@@ -430,7 +561,9 @@ def main():
                     (result["window"][0], tick, count)
                     for tick, count in result["depth"]
                 )
-    if args.require_target:
+    if enforce:
+        if args.realtime and {r["planned"] for r in results} != {0, 10}:
+            parser.error("real-time verification requires both input plans (0 and 10)")
         for (name, count, planned), trials_seen in groups.items():
             if len(trials_seen) < 3:
                 parser.error(

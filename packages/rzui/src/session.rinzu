@@ -132,12 +132,13 @@ async fn recordFrame(
     cadence: Bool,
     done: Int,
     arrived: Int,
-    bytes: Int
+    bytes: Int,
+    timing: String
 ) throws(Error) {
     switch metrics {
         case Option.Some(file): {
             let row =
-                f"F {permit.ticket} {submission.id} {permit.screen.generation} {done} {arrived} {submission.returned} {bytes}\n";
+                f"F {permit.ticket} {submission.id} {permit.screen.generation} {done} {arrived} {submission.returned} {bytes}{timing}\n";
             var detail = "";
             if cadence && permit.ticket <= 40 {
                 detail = f"S {submission.id} {submission.before}\n";
@@ -158,6 +159,10 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
     var waiting = Option<runtime.Permit>.None();
     var stale = false;
     let cadence = rinzu.process.setting("RINZU_RZUI_CADENCE", "") == "1";
+    // Optional diagnostics after submission, never on the input channel.
+    let frameDetail = rinzu.process.setting("RINZU_RZUI_FRAME_DETAIL", "") == "1";
+    var lastPixels = rinzu.bytes.from(b"");
+    var delta = 0;
     var waitStart = 0;
     var wake = 0;
     var requested = 0;
@@ -289,6 +294,22 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                         else {
                             let frame = offer(client, history, permits, permit, received.result);
                             submitted = frame.id;
+                            var timing = "";
+                            if frameDetail {
+                                switch received.result.frame.content {
+                                    case draw.Content.Image(w, h, rgba): {
+                                        var changed = 1;
+                                        if rgba == lastPixels {
+                                            changed = 0;
+                                        }
+                                        lastPixels = rgba;
+                                        timing = f" {delta} {changed}";
+                                    }
+                                    case draw.Content.Cells: {
+                                        lastPixels = rinzu.bytes.from(b"");
+                                    }
+                                }
+                            }
                             await recordFrame(
                                 metrics,
                                 permit,
@@ -296,7 +317,8 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                                 cadence,
                                 received.completed,
                                 arrived,
-                                rinzu.bytes.length(data) + 4
+                                rinzu.bytes.length(data) + 4,
+                                timing
                             );
                         }
                         continue;
@@ -358,9 +380,10 @@ async fn play(renderer: Renderer, client: ui.Client, metrics: Option<rinzu.io.Fi
                         let done = job.now();
                         let local = offer(client, history, permits, request.permit, reply);
                         submitted = local.id;
-                        await recordFrame(metrics, request.permit, local, cadence, done, done, 0);
+                        await recordFrame(metrics, request.permit, local, cadence, done, done, 0, "");
                     }
                     case Renderer.Child: {
+                        delta = request.elapsed;
                         job.send(runtime.request(request));
                         deadline = now + 2000000000;
                         waiting = Option<runtime.Permit>.Some(value: request.permit);
