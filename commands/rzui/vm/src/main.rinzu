@@ -1,0 +1,59 @@
+import rinzu_terminal.rzui_vm as vm;
+import rinzu.io;
+import rinzu.process;
+import rinzu.bytes;
+import rinzu.option;
+import rinzu.list;
+
+async fn source(path: String) throws(Error) -> ByteArray {
+    if path != "-" {
+        try {
+            return await rinzu.io.readBytes(path, 262144);
+        }
+        catch [limit: rinzu.io.ReadLimitExceeded, ...rest] {
+            throw error(1, "1:1: RZV10: source exceeds 256 KiB");
+        }
+        catch errors {
+            rethrow errors;
+        }
+    }
+    let input = await rinzu.io.standardInput();
+    var parts: List<ByteArray> = [];
+    var size = 0;
+    while true {
+        let part = await rinzu.io.read(input, 65536);
+        if part.eof {
+            break;
+        }
+        size = size + rinzu.bytes.length(part.data);
+        if size > 262144 {
+            throw error(1, "1:1: RZV10: source exceeds 256 KiB");
+        }
+        parts = rinzu.list.append(parts, part.data);
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
+async fn main() nothrow {
+    var path = "-";
+    try {
+        let args = rinzu.process.arguments();
+        let mode = rinzu.option.require(rinzu.list.get(args, 0), "missing mode");
+        path = rinzu.option.require(rinzu.list.get(args, 1), "missing script");
+        if rinzu.list.length(args) != 2 || (mode != "check" && mode != "run") {
+            throw error(1, "invalid worker arguments");
+        }
+        let input = await source(path);
+        let program = vm.check(input);
+        if mode == "run" {
+            throw error(1, "drawing worker unavailable");
+        }
+    }
+    catch [problem: Error, ...rest] {
+        let status = rinzu.process.setExitStatus(1);
+        try {
+            let printed = rinzu.process.writeErrorLine(f"{path}:{problem.message}");
+        }
+        catch errors {}
+    }
+}

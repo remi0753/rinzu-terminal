@@ -1,0 +1,515 @@
+import "model.rinzu" as m;
+import "lexer.rinzu" as lexer;
+import rinzu.list;
+import rinzu.option;
+
+let types: List<String> = ["Int", "Float", "Bool", "String", "Color", "Point"];
+
+let reserved: List<String> = ["rzui", "state", "on", "fn", "let", "if", "else", "repeat", "true", "false"];
+
+let unsupported: List<String> = [
+    "import",
+    "native",
+    "file",
+    "socket",
+    "process",
+    "thread",
+    "async",
+    "await",
+    "while",
+    "for",
+    "class",
+    "return"
+];
+
+let pointers: List<String> = ["down", "up", "move", "cancel"];
+
+fn precedence(name: String) -> Int {
+    if name == "||" {
+        return 1;
+    }
+    if name == "&&" {
+        return 2;
+    }
+    if name == "==" {
+        return 3;
+    }
+    if name == "<" {
+        return 4;
+    }
+    if name == "+" || name == "-" {
+        return 5;
+    }
+    if name == "*" || name == "/" {
+        return 6;
+    }
+    return 0;
+}
+
+type Binding = {
+    name: String,
+    kind: String,
+    index: Int
+};
+
+fn find(items: List<Binding>, name: String) -> Binding {
+    for item in items {
+        if item.name == name {
+            return item;
+        }
+    }
+    return {
+        name = "",
+        kind = "",
+        index = -1
+    };
+}
+
+class Parser {
+    const tokens: List<m.Token>,
+    pos: Int,
+    expressions: Int,
+    instructions: Int,
+    states: List<Binding>,
+    initial: List<m.Value>,
+    functions: List<m.Signature>,
+    routines: List<m.Routine>,
+    hooks: List<String>,
+    context: String,
+    function: String,
+    locals: List<Binding>,
+    slots: List<String>,
+    ops: List<m.Op>
+
+    fn peek(self: Parser) throws(Error) -> m.Token {
+        let t = rinzu.option.require(rinzu.list.get(self.tokens, self.pos), "unexpected end of input");
+        if t.kind == "name" && m.contains(unsupported, t.text) {
+            m.fail(t, "09", "external access and unbounded control flow are not supported");
+        }
+        return t;
+    }
+
+    fn accept(self: Parser, text: String) throws(Error) -> Bool {
+        let next = self.peek();
+        if next.text == text {
+            self.pos = self.pos + 1;
+            return true;
+        }
+        return false;
+    }
+
+    fn need(self: Parser, text: String) throws(Error) {
+        if !self.accept(text) {
+            m.fail(self.peek(), "04", f"expected {text}");
+        }
+    }
+
+    fn name(self: Parser) throws(Error) -> m.Token {
+        let t = self.peek();
+        let name = t.text;
+        if t.kind != "name" && name != "true" && name != "false" {
+            m.fail(t, "04", "expected name");
+        }
+        let builtin = m.lookup(m.builtins, name);
+        let declared = m.lookup(self.functions, name);
+        let state = find(self.states, name);
+        let local = find(self.locals, name);
+        if m.contains(reserved, name)
+            || m.contains(types, name)
+            || m.contains(pointers, name)
+            || builtin.name != ""
+            || declared.name != ""
+            || state.index >= 0
+            || local.index >= 0
+            || self.function == name {
+            m.fail(t, "06", f"duplicate or reserved name {name}");
+        }
+        self.pos = self.pos + 1;
+        return t;
+    }
+
+    fn typeName(self: Parser) throws(Error) -> String {
+        let t = self.peek();
+        if !m.contains(types, t.text) {
+            m.fail(t, "07", "unknown type");
+        }
+        self.pos = self.pos + 1;
+        return t.text;
+    }
+
+    fn emit(self: Parser, token: m.Token, op: String, kind: String, index: Int) throws(Error) -> m.Op {
+        if self.instructions >= 8192 {
+            m.fail(token, "10", "too many instructions");
+        }
+        self.instructions = self.instructions + 1;
+        let item = m.Op(token: token, name: op, kind: kind, index: index);
+        self.ops = rinzu.list.append(self.ops, item);
+        return item;
+    }
+
+    fn bind(self: Parser, token: m.Token, kind: String) throws(Error) -> Int {
+        let id = rinzu.list.length(self.slots);
+        if id >= 128 {
+            m.fail(token, "10", "too many locals");
+        }
+        self.slots = rinzu.list.append(self.slots, kind);
+        self.locals = rinzu.list.append(
+            self.locals,
+            {
+                name = token.text,
+                kind = kind,
+                index = id
+            }
+        );
+        return id;
+    }
+
+    fn call(self: Parser, token: m.Token, statement: Bool, depth: Int) throws(Error) -> String {
+        let name = token.text;
+        if self.function == name {
+            m.fail(token, "09", "recursion is not allowed");
+        }
+        var sig = m.lookup(m.builtins, name);
+        var op = "builtin";
+        if sig.name == "" {
+            sig = m.lookup(self.functions, name);
+            if sig.name == "" {
+                m.fail(token, "05", f"unknown function {name}");
+            }
+            op = "call";
+        }
+        if sig.context != "pure" && (self.function != "" || (sig.context != "any" && self.context != sig.context)) {
+            m.fail(token, "08", f"{name} is not available here");
+        }
+        var args: List<String> = [];
+        if !self.accept(")") {
+            while true {
+                if rinzu.list.length(args) >= 8 {
+                    m.fail(token, "10", "too many arguments");
+                }
+                let arg = self.expression(1, depth + 1);
+                args = rinzu.list.append(args, arg);
+                if !self.accept(",") {
+                    break;
+                }
+            }
+            self.need(")");
+        }
+        if args != sig.args || (sig.result == "Unit") != statement {
+            m.fail(token, "07", f"invalid call to {name}");
+        }
+        let action = self.emit(token, op, sig.result, rinzu.list.length(args));
+        return sig.result;
+    }
+
+    fn primary(self: Parser, depth: Int) throws(Error) -> String {
+        let t = self.peek();
+        let name = t.text;
+        if t.kind == "literal" {
+            self.pos = self.pos + 1;
+            let lit = self.emit(t, "const", t.data.kind, 0);
+            return t.data.kind;
+        }
+        if self.accept("(") {
+            let inner = self.expression(1, depth + 1);
+            self.need(")");
+            return inner;
+        }
+        if self.accept("-") || self.accept("!") {
+            let kind = self.expression(7, depth + 1);
+            if (name == "-" && !m.numeric(kind)) || (name == "!" && kind != "Bool") {
+                m.fail(t, "07", "invalid unary operand");
+            }
+            let unary = self.emit(t, "unary", kind, 0);
+            return kind;
+        }
+        if t.kind != "name" {
+            m.fail(t, "04", "expected expression");
+        }
+        self.pos = self.pos + 1;
+        if self.accept("(") {
+            return self.call(t, false, depth);
+        }
+        var id = 8;
+        for item in pointers {
+            if name == item {
+                let ptr = self.emit({ ...t, data = m.integer(id) }, "const", "Int", 0);
+                return "Int";
+            }
+            id = id + 1;
+        }
+        let local = find(self.locals, name);
+        if local.index >= 0 {
+            let load = self.emit(t, "local", local.kind, local.index);
+            return local.kind;
+        }
+        let state = find(self.states, name);
+        if self.function == "" && state.index >= 0 {
+            let readState = self.emit(t, "state", state.kind, state.index);
+            return state.kind;
+        }
+        m.fail(t, "05", f"unknown name {name}");
+        return "";
+    }
+
+    // Precedence climbing emits typed postfix operations. Logical operators
+    // branch around their right operand, preserving one Bool at the join.
+    fn expression(self: Parser, minimum: Int, depth: Int) throws(Error) -> String {
+        self.expressions = self.expressions + 1;
+        if depth > 32 || self.expressions > 4096 {
+            m.fail(self.peek(), "10", "expression limit");
+        }
+        var left = self.primary(depth);
+        while true {
+            let token = self.peek();
+            if self.accept("[") {
+                let sub = self.expression(1, depth + 1);
+                self.need("]");
+                if m.binary("index", left, sub) == "" {
+                    m.fail(token, "07", "expected Point[Int]");
+                }
+                let indexed = self.emit(token, "index", "Float", 0);
+                left = "Float";
+                continue;
+            }
+            let op = token.text;
+            let rank = precedence(op);
+            if rank < minimum {
+                break;
+            }
+            self.pos = self.pos + 1;
+            if op == "&&" || op == "||" {
+                let gate = self.emit(token, op, "Bool", 0);
+                let right = self.expression(rank + 1, depth + 1);
+                if m.binary(op, left, right) == "" {
+                    m.fail(token, "07", "expected Bool operands");
+                }
+                gate.index = rinzu.list.length(self.ops);
+            }
+            else {
+                let rhs = self.expression(rank + 1, depth + 1);
+                left = m.binary(op, left, rhs);
+                if left == "" {
+                    m.fail(token, "07", f"invalid operands for {op}");
+                }
+                let binary = self.emit(token, "binary", left, 0);
+            }
+        }
+        return left;
+    }
+
+    fn block(self: Parser, level: Int) throws(Error) {
+        if level > 32 {
+            m.fail(self.peek(), "10", "block depth");
+        }
+        self.need("{");
+        let outside = self.locals;
+        while !self.accept("}") {
+            let t = self.peek();
+            if self.accept("let") {
+                let name = self.name();
+                self.need("=");
+                let kind = self.expression(1, 1);
+                let index = self.bind(name, kind);
+                let save = self.emit(name, "let", kind, index);
+                self.need(";");
+            }
+            else if self.accept("if") {
+                if self.expression(1, 1) != "Bool" {
+                    m.fail(t, "07", "expected Bool condition");
+                }
+                let gate = self.emit(t, "if", "Unit", 0);
+                self.block(level + 1);
+                if self.accept("else") {
+                    let jump = self.emit(t, "jump", "Unit", 0);
+                    gate.index = rinzu.list.length(self.ops);
+                    self.block(level + 1);
+                    jump.index = rinzu.list.length(self.ops);
+                }
+                else {
+                    gate.index = rinzu.list.length(self.ops);
+                }
+            }
+            else if self.accept("repeat") {
+                let count = self.peek();
+                if count.data.kind != "Int" {
+                    m.fail(count, "09", "repeat requires a literal count");
+                }
+                if count.data.n > 1024 {
+                    m.fail(count, "10", "repeat limit");
+                }
+                self.pos = self.pos + 1;
+                let start = rinzu.list.length(self.ops);
+                let loop = self.emit(count, "repeat", "Unit", 0);
+                self.block(level + 1);
+                let end = self.emit(t, "next", "Unit", start);
+                loop.index = rinzu.list.length(self.ops);
+            }
+            else if t.kind == "name" {
+                self.pos = self.pos + 1;
+                if self.accept("(") {
+                    let result = self.call(t, true, 0);
+                }
+                else {
+                    self.need("=");
+                    let state = find(self.states, t.text);
+                    if state.index < 0 {
+                        m.fail(t, "05", "assignment requires state");
+                    }
+                    if self.expression(1, 1) != state.kind {
+                        m.fail(t, "07", "wrong state type");
+                    }
+                    let store = self.emit(t, "set", state.kind, state.index);
+                }
+                self.need(";");
+            }
+            else {
+                m.fail(t, "04", "expected statement");
+            }
+        }
+        self.locals = outside;
+    }
+
+    fn finish(self: Parser, sig: m.Signature, t: m.Token) throws(Error) {
+        let end = self.emit(t, "end", sig.result, 0);
+        self.routines = rinzu.list.append(
+            self.routines,
+            {
+                sig = sig,
+                slots = self.slots,
+                ops = self.ops
+            }
+        );
+        self.context = "";
+        self.function = "";
+        self.locals = [];
+        self.slots = [];
+        self.ops = [];
+    }
+
+    fn parse(self: Parser) throws(Error) -> m.Program {
+        self.need("rzui");
+        self.need("2");
+        self.need(";");
+        while self.accept("state") {
+            let name = self.name();
+            let index = rinzu.list.length(self.initial);
+            if index >= 128 {
+                m.fail(name, "10", "state limit");
+            }
+            self.need("=");
+            let literal = self.peek();
+            if literal.kind != "literal" {
+                m.fail(literal, "04", "expected literal");
+            }
+            self.initial = rinzu.list.append(self.initial, literal.data);
+            self.states = rinzu.list.append(
+                self.states,
+                {
+                    name = name.text,
+                    kind = literal.data.kind,
+                    index = index
+                }
+            );
+            self.pos = self.pos + 1;
+            self.need(";");
+        }
+        while self.accept("fn") {
+            let helper = self.name();
+            if rinzu.list.length(self.functions) >= 64 {
+                m.fail(helper, "10", "function limit");
+            }
+            self.function = helper.text;
+            self.need("(");
+            let param = self.name();
+            self.need(":");
+            let kind = self.typeName();
+            let bound = self.bind(param, kind);
+            self.need(")");
+            self.need("->");
+            let result = self.typeName();
+            self.need("=");
+            let first = self.peek();
+            if self.expression(1, 1) != result {
+                m.fail(first, "07", "wrong return type");
+            }
+            self.need(";");
+            let sig = m.signature(helper.text, [kind], result, "pure");
+            self.functions = rinzu.list.append(self.functions, sig);
+            self.finish(sig, helper);
+        }
+        while self.accept("on") {
+            let hook = self.peek();
+            let spec = m.lookup(m.hooks, hook.text);
+            if spec.name == "" || m.contains(self.hooks, hook.text) {
+                m.fail(hook, "08", "unknown or duplicate hook");
+            }
+            self.context = hook.text;
+            self.hooks = rinzu.list.append(self.hooks, hook.text);
+            self.pos = self.pos + 1;
+            self.need("(");
+            var count = 0;
+            if !self.accept(")") {
+                while true {
+                    let arg = self.name();
+                    if count >= rinzu.list.length(spec.args) {
+                        m.fail(hook, "08", "unexpected hook argument");
+                    }
+                    let slot = self.bind(
+                        arg,
+                        rinzu.option.require(rinzu.list.get(spec.args, count), "missing parameter")
+                    );
+                    count = count + 1;
+                    if !self.accept(",") {
+                        break;
+                    }
+                }
+                self.need(")");
+            }
+            if count != rinzu.list.length(spec.args) {
+                m.fail(hook, "08", "missing hook argument");
+            }
+            self.block(1);
+            self.finish(spec, hook);
+        }
+        let last = self.peek();
+        if last.kind != "eof" {
+            m.fail(self.peek(), "04", "expected hook or end of input");
+        }
+        if !m.contains(self.hooks, "draw") {
+            m.fail(self.peek(), "08", "draw is required");
+        }
+        return {
+            initial = self.initial,
+            routines = self.routines
+        };
+    }
+}
+
+fn check(source: ByteArray) throws(Error) -> m.Program {
+    let p = Parser(
+        tokens: lexer.tokens(source),
+        pos: 0,
+        expressions: 0,
+        instructions: 0,
+        states: [],
+        initial: [],
+        functions: [],
+        routines: [],
+        hooks: [],
+        context: "",
+        function: "",
+        locals: [],
+        slots: [],
+        ops: []
+    );
+    return p.parse();
+}
+
+export check;
+export m.Program;
+export m.Routine;
+export m.Op;
+export m.Token;
+export m.Signature;
+export m.Value;

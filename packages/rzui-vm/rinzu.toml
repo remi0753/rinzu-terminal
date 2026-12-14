@@ -1,0 +1,5 @@
+[package]
+name = "rinzu_terminal.rzui_vm"
+language = "0.5"
+kind = "sdk"
+entry = "src/vm.rinzu"

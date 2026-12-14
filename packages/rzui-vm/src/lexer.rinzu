@@ -1,0 +1,312 @@
+import "model.rinzu" as m;
+import rinzu.bytes;
+import rinzu.string;
+import rinzu.list;
+import rinzu.option;
+
+fn digit(c: Int) -> Bool {
+    return c >= 48 && c <= 57;
+}
+
+fn letter(c: Int) -> Bool {
+    return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn hex(c: Int) -> Int {
+    if digit(c) {
+        return c - 48;
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    return -1;
+}
+
+class Scanner {
+    const bytes: ByteArray,
+    const size: Int,
+    at: Int,
+    line: Int,
+    col: Int
+
+    fn peek(self: Scanner, ahead: Int) -> Int {
+        switch rinzu.bytes.get(self.bytes, self.at + ahead) {
+            case Option.Some(byte): {
+                return Int(byte);
+            }
+            case Option.None: {
+                return -1;
+            }
+        }
+    }
+
+    fn mark(self: Scanner) -> m.Token {
+        return {
+            line = self.line,
+            col = self.col,
+            kind = "symbol",
+            text = "",
+            data = m.value("")
+        };
+    }
+
+    fn range(self: Scanner, start: Int, end: Int) throws(Error) -> String {
+        let bytes = rinzu.option.require(rinzu.bytes.slice(self.bytes, start, end), "invalid byte span");
+        return rinzu.string.decodeUtf8(bytes);
+    }
+
+    // Walk bytes once, counting scalar columns even in comments.
+    fn step(self: Scanner) throws(Error) {
+        let byte = self.peek(0);
+        if byte == 10 || (byte == 13 && self.peek(1) == 10) {
+            if byte == 13 {
+                self.at = self.at + 1;
+            }
+            self.line = self.line + 1;
+            self.col = 1;
+        }
+        else {
+            if byte >= 128 {
+                var count = 2;
+                if byte >= 240 {
+                    count = 4;
+                }
+                else if byte >= 224 {
+                    count = 3;
+                }
+                try {
+                    let scalar = self.range(self.at, self.at + count);
+                }
+                catch errors {
+                    m.fail(self.mark(), "03", "invalid UTF-8");
+                }
+                self.at = self.at + count - 1;
+            }
+            self.col = self.col + 1;
+        }
+        self.at = self.at + 1;
+    }
+
+    fn skip(self: Scanner) throws(Error) {
+        while self.at < self.size {
+            let c = self.peek(0);
+            if c == 47 && self.peek(1) == 47 {
+                let start = self.at;
+                while self.at < self.size && self.peek(0) != 10 && self.peek(0) != 13 {
+                    self.step();
+                }
+                if start == 0 && self.at >= 8 && self.range(0, 8) == "// rzui:" {
+                    var code = "02";
+                    if self.range(0, self.at) == "// rzui: 1" {
+                        code = "01";
+                    }
+                    throw error(1, f"1:1: RZV{code}: migrate to rzui 2;");
+                }
+            }
+            else if c == 32 || c == 9 || c == 10 || (c == 13 && self.peek(1) == 10) {
+                self.step();
+            }
+            else {
+                break;
+            }
+        }
+    }
+
+    fn quoted(self: Scanner, t: m.Token) throws(Error) -> m.Token {
+        self.step();
+        var chunks: List<ByteArray> = [];
+        var length = 0;
+        var start = self.at;
+        while true {
+            let c = self.peek(0);
+            if c < 32 {
+                m.fail(t, "03", "unfinished string or control character");
+            }
+            if c == 34 || c == 92 {
+                chunks = rinzu.list.append(
+                    chunks,
+                    rinzu.option.require(rinzu.bytes.slice(self.bytes, start, self.at), "invalid string")
+                );
+                self.step();
+                if c == 34 {
+                    break;
+                }
+                let code = self.peek(0);
+                var next = "";
+                if code == 110 {
+                    next = "\n";
+                }
+                else if code == 116 {
+                    next = "\t";
+                }
+                else if code == 34 || code == 92 {
+                    next = self.range(self.at, self.at + 1);
+                }
+                else {
+                    m.fail(t, "03", "unknown escape");
+                }
+                chunks = rinzu.list.append(chunks, rinzu.string.encodeUtf8(next));
+                length = length + 1;
+                self.step();
+                start = self.at;
+            }
+            else {
+                let previous = self.at;
+                self.step();
+                length = length + self.at - previous;
+            }
+            if length > 4096 {
+                m.fail(t, "10", "string exceeds 4096 bytes");
+            }
+        }
+        let text = rinzu.string.decodeUtf8(rinzu.bytes.concatAll(chunks));
+        return {
+            ...t,
+            kind = "literal",
+            data = { ...m.value("String"), text = text }
+        };
+    }
+
+    fn number(self: Scanner, t: m.Token) throws(Error) -> m.Token {
+        let start = self.at;
+        var n = 0;
+        var divisor = 1;
+        var fraction = false;
+        var digits = 0;
+        while digit(self.peek(0)) {
+            digits = digits + 1;
+            if digits > 15 {
+                m.fail(t, "03", "number exceeds 15 digits");
+            }
+            n = n * 10 + self.peek(0) - 48;
+            if fraction {
+                divisor = divisor * 10;
+            }
+            self.step();
+            if self.peek(0) == 46 && !fraction {
+                if !digit(self.peek(1)) {
+                    m.fail(t, "03", "missing fraction");
+                }
+                fraction = true;
+                self.step();
+            }
+        }
+        var v = m.integer(n);
+        if fraction {
+            v = m.real(Float(n) / Float(divisor));
+        }
+        else if n > 2147483647 {
+            m.fail(t, "03", "integer out of range");
+        }
+        return {
+            ...t,
+            kind = "literal",
+            text = self.range(start, self.at),
+            data = v
+        };
+    }
+
+    fn scan(self: Scanner) throws(Error) -> m.Token {
+        let t = self.mark();
+        let start = self.at;
+        let c = self.peek(0);
+        if c == 34 {
+            return self.quoted(t);
+        }
+        if digit(c) {
+            return self.number(t);
+        }
+        if c == 35 {
+            self.step();
+            var rgb = 0;
+            while self.at - start <= 6 {
+                let h = hex(self.peek(0));
+                if h < 0 {
+                    m.fail(t, "03", "expected #RRGGBB");
+                }
+                rgb = rgb * 16 + h;
+                self.step();
+            }
+            if hex(self.peek(0)) >= 0 {
+                m.fail(t, "03", "expected #RRGGBB");
+            }
+            return {
+                ...t,
+                kind = "literal",
+                data = { ...m.value("Color"), n = rgb }
+            };
+        }
+        if letter(c) {
+            while letter(self.peek(0)) || digit(self.peek(0)) {
+                if self.at - start >= 128 {
+                    m.fail(t, "10", "identifier exceeds 128 bytes");
+                }
+                self.step();
+            }
+            let name = self.range(start, self.at);
+            if name == "true" || name == "false" {
+                return {
+                    ...t,
+                    kind = "literal",
+                    text = name,
+                    data = m.boolean(name == "true")
+                };
+            }
+            return {
+                ...t,
+                kind = "name",
+                text = name
+            };
+        }
+        self.step();
+        if self.at < self.size && self.at == start + 1 && self.peek(0) < 128 {
+            let pair = self.range(start, self.at + 1);
+            if m.contains(["&&", "||", "==", "->"], pair) {
+                self.step();
+                return { ...t, text = pair };
+            }
+        }
+        let op = self.range(start, self.at);
+        if !m.contains(["(", ")", "{", "}", "[", "]", ";", ",", ":", "+", "-", "*", "/", "=", "<", "!"], op) {
+            m.fail(t, "03", "invalid character");
+        }
+        return { ...t, text = op };
+    }
+}
+
+fn tokens(source: ByteArray) throws(Error) -> List<m.Token> {
+    let scanner = Scanner(bytes: source, size: rinzu.bytes.length(source), at: 0, line: 1, col: 1);
+    if scanner.size > 262144 {
+        m.fail(scanner.mark(), "10", "source exceeds 256 KiB");
+    }
+    var result: List<m.Token> = [];
+    while true {
+        scanner.skip();
+        let count = rinzu.list.length(result);
+        if scanner.at == scanner.size {
+            if count == 0 {
+                m.fail(scanner.mark(), "01", "expected rzui 2;");
+            }
+            return rinzu.list.append(result, { ...scanner.mark(), kind = "eof" });
+        }
+        if count >= 8192 {
+            m.fail(scanner.mark(), "10", "too many tokens");
+        }
+        let token = scanner.scan();
+        if count == 0 && token.text != "rzui" {
+            m.fail(token, "01", "migrate to rzui 2;");
+        }
+        if count == 1 && token.text != "2" {
+            m.fail(token, "02", "unsupported version");
+        }
+        result = rinzu.list.append(result, token);
+    }
+    throw error(1, "unexpected scanner exit");
+}
+
+export tokens;
+export m.Token;
+export m.Value;
