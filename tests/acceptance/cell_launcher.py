@@ -32,6 +32,10 @@ if sys.argv[1] in ("--example", "--rzui"):
             from rzui_trials import prepare
 
             root, sample, condition, number = sys.argv[5:]
+            if sample in ("control-cli", "control-mcp"):
+                from profile_rzui_control import launch_owner
+
+                launch_owner(Path(sys.argv[2]), Path(root), sample, condition, number)
             sys.argv[4:] = [
                 prepare(
                     directory,

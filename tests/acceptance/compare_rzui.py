@@ -35,7 +35,7 @@ def display_runner(app, *, embedded):
     return harness, "external" if harness else "test"
 
 
-def run_session(app, home, plan, path, *, embedded=False):
+def capture_session(app, home, plan, path, *, embedded=False):
     harness, host = display_runner(app, embedded=embedded)
     expected = dict(plan, **inventory(app), home=identity(home), host=host)
     env = dict(
@@ -82,7 +82,11 @@ def run_session(app, home, plan, path, *, embedded=False):
             timeout=620,
             check=True,
         )
-    rows = comparison_session(path.read_text())
+    return path.read_text()
+
+
+def run_session(app, home, plan, path, *, embedded=False):
+    rows = comparison_session(capture_session(app, home, plan, path, embedded=embedded))
     for row in rows:
         print(path.name, row["condition"], row["ms"]["exec-shown"], "ms", flush=True)
 
