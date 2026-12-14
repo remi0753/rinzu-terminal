@@ -989,6 +989,13 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
                     var observationIndex = 0;
                     while observationIndex < initial.drawables && observationIndex < drawableLimit {
                         let displayed = fixture.cellDrawable(observationIndex);
+                        if recorder.detail {
+                            // A pending callback (-1 s) and a retired drawable (0)
+                            // are distinct, even when neither updates the tag.
+                            let sampleLine = rinzu.stdio.writeLine(
+                                f"CELL-DRAWABLE {observationIndex} {displayed.begin} {displayed.acquired} {displayed.shown}"
+                            );
+                        }
                         if displayed.shown == first {
                             let id = drawnId(observations, displayed);
                             let traced = rinzu.stdio.writeLine(f"RZUI-DISPLAY {id} {first}");
@@ -999,6 +1006,9 @@ async fn measure(trial: Int, app: workspace.Workspace, directory: String, tracin
                     expect(matched == 1, "missing or ambiguous first displayed frame");
                 }
                 for mark in observations {
+                    if recorder.detail {
+                        let detailLine = rinzu.stdio.writeLine(f"CELL-HOST {mark.frame} {mark.phase} {mark.time}");
+                    }
                     if mark.frame == 1 {
                         let milestone = Float(mark.time - stamp) / 1000000.0;
                         let entry = rinzu.stdio.writeLine(f"CELL-LAUNCH {mark.phase} {milestone}");

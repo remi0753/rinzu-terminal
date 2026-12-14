@@ -158,6 +158,33 @@ def first_frame_attempts(section):
     )
 
 
+def first_drawable(section, requested, shown):
+    """Only classify drawables acquired before the first one actually shown."""
+    samples = []
+    for line in section.splitlines():
+        if not line.startswith("CELL-DRAWABLE "):
+            continue
+        index, begin, acquired, stamp = map(int, line.split()[1:])
+        previous = samples[-1][0] if samples else requested
+        if index != len(samples) or not previous <= begin <= acquired:
+            raise ValueError("missing or out-of-order Metal drawable")
+        if stamp not in (-1_000_000_000, 0) and not max(acquired, shown) <= stamp:
+            raise ValueError("invalid Metal presentation time")
+        samples.append((acquired, stamp))
+    if not samples:
+        return {}  # Normal runs and traces made before drawable instrumentation.
+    displayed = [i for i, (_, stamp) in enumerate(samples) if stamp == shown]
+    if len(displayed) != 1:
+        raise ValueError("missing or ambiguous first Metal presentation")
+    index = displayed[0]
+    return dict(
+        firstShownIndex=index,
+        priorDropped=sum(t == 0 for _, t in samples[:index]),
+        priorPending=sum(t < 0 for _, t in samples[:index]),
+        acquireToShownMs=duration(samples[index][0], shown),
+    )
+
+
 def comparison_session(text):
     """Validate the experimenter's plan against the launcher, manager and drawable."""
     from rzui_trials import sample_bytes, sha
@@ -245,6 +272,7 @@ def comparison_session(text):
                 superseded=frame - 1,
                 ms=times,
                 **first_frame_attempts(section),
+                **first_drawable(section, requested, shown),
             )
         )
     return rows

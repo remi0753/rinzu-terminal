@@ -1,7 +1,7 @@
 # RZUI 2 の言語仕様（VM1）
 
 [Hello](../../examples/rzui-vm/hello.rzui) はセル、[Orbit](../../examples/rzui-vm/orbit.rzui) は RGBA の完全なプログラム。
-旧版と比較するため、試作版でのみ読む。ファイルと標準入力の規則は同じ。
+移行中は試作版で読む。VM4-04 で旧実装をすべて削除した後は、開発、配布、試験のすべてでこの VM を使う。ファイルと標準入力の規則は同じ。
 [試験入力](../../tests/acceptance/rzui_language.py) は正常例、拒否例、診断を出す位置を含む。
 
 ## 版と字句
@@ -120,6 +120,8 @@ export RINZU_RZUI_TEST_ROOT="$PWD"
 
 ## 直接配置版との比較
 
+以下の 2 方式の手順は VM4-03 までの測定用。VM4-04 以降は固定した A の数値・入力列・基準ハッシュを比較に使う。A の実装、起動分岐や試験用の実行入口は残さない。配布を保留した場合も新 VM で修正・検証する。
+
 A は Terminal `be04c10`、B はこの比較試験を含む版。両方で Rinzu `ca4e2ee7` のリリースビルド、同じロック済み SDK を使う。各版を別の作業コピーに展開し、ビルド出力、`RINZU_CACHE_DIR` と一時領域を分ける。[配布準備](../../docs/rzui-plan.md#5a-移行前の配布確認) に従い、各コピーで `rinzu modules sync` まで済ませる。配布先は新規パスを使う。
 
 ```sh
@@ -222,3 +224,5 @@ done
 1 組目はアプリ外の単体の AOT 計測器から新しいアプリ内の CLI を起動する。2 組目は --embedded により新しいアプリ自身を起動する。外部計測器に別の .app の実行ファイルを指定すると、そのアプリの資材が優先されるので使用しない。両方とも同じアプリの複製を試行ごとに用意し、最初の CLI は対象例の run とする。process は親からのプロセス生成直前、session はワークスペース開始。process → shown にはシェルの準備や試験用ランチャーも含まれる。主指標は両方とも exec → shown。異なる計測器の結果は混ぜず、計測器変更前のログは従来分だけで集計する。
 
 再試行の観測は --embedded で環境変数 `RINZU_TERMINAL_CELL_DETAIL=1` を設定し、別ディレクトリに出力する。集計も別に行う。CSV の detail は詳細記録の有無、frame1Surfaces は提出 ID 1 の surface-done の件数、frame1FirstRetryMs は最初の再試行要求とその直前の surface-done の時刻差。OS の GPU 完了通知と同時刻とは限らない。初表示 ID が 2 以上でもこれらの列は ID 1 に関する記録。表示時刻は実際に表示された ID のものを使う。
+
+詳細記録の `CELL-HOST` は ID ごとの端末内の時刻、`CELL-DRAWABLE` は Metal の取得順（0 始まり）、取得開始、取得完了、実表示の時刻を ns で示す。CSV の firstShownIndex は最初に実表示された drawable の取得順。これより前に取得した分のうち、表示通知の時刻が 0 だった件数を priorDropped、観測時点で通知がまだない件数を priorPending とする。未通知の最終状態は推定しない。acquireToShownMs は最初に表示された drawable 自身の取得完了から実表示までの ms。

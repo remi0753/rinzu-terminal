@@ -56,6 +56,12 @@ directory for `init` and `example`. Keep the local Rinzu compiler on `PATH`.
 
 ## Run a single file in a pane
 
+The [RZUI VM](packages/rzui-vm/README.md) runs version 2 scripts in an isolated worker.
+The commands below describe the current v1 comparison build. At VM4-04 we will
+remove the old script engine, its build tools and launch options, including
+`--trusted`. All subsequent RZUI development, tests and distribution will use
+the VM. The public Cell UI C ABI remains available.
+
 The packaged terminal puts `rzui` on the shell's `PATH`. Run a reviewed
 Rinzu application with `rzui run --trusted main.rinzu`. This grants the
 program your usual shell privileges. The command prepares a temporary

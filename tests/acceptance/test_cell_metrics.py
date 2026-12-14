@@ -371,6 +371,29 @@ F 1 1 1 85 90 95 301
         first = collect(detailed)["jit", "hello", "checked"][0]
         self.assertEqual(first["frame1Surfaces"], 2)
         self.assertEqual(first["frame1FirstRetryMs"], 0.0002)
+        draws = (
+            "CELL-DRAWABLE 0 100 125 0\n"
+            "CELL-DRAWABLE 1 150 175 -1000000000\n"
+            "CELL-DRAWABLE 2 200 225 1000\n"
+            "CELL-DRAWABLE 3 250 275 -1000000000\n"
+        )
+        observed = collect([detailed[0] + draws, *detailed[1:]])[
+            "jit", "hello", "checked"
+        ][0]
+        self.assertEqual(observed["firstShownIndex"], 2)
+        self.assertEqual(observed["priorDropped"], 1)
+        self.assertEqual(observed["priorPending"], 1)
+        self.assertEqual(observed["acquireToShownMs"], 775 / 1e6)
+        for bad in (
+            draws.replace("1 150", "0 150"),
+            draws.replace("1 150", "1 124"),
+            draws.replace("-1000000000", "-2"),
+            draws.replace("225 1000", "225 0"),
+            draws.replace("125 0", "125 999"),
+            draws.replace("125 0", "125 1000"),
+        ):
+            with self.assertRaises(ValueError):
+                collect([detailed[0] + bad, *detailed[1:]])
         for bad in (
             detailed[0],
             detailed[0].replace("retry-g1-tag0", "retry-g1-tag1"),
