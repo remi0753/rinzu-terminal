@@ -12,9 +12,27 @@ across windows.
 
 ## Run
 
-Run these commands from this repository. The first sync downloads
+Run `make` from the repository root to start the terminal in JIT mode with
+the RZUI tools ready. Make looks for `rinzu` on `PATH`, then in the sibling
+checkout's `../../rinzu/target/release` and `../../rinzu/target/debug`.
+
+```sh
+make
+```
+
+`make` and `make run` build the Cell UI library, CLI and VM, sync the SDK
+and run `rinzu run .`. Subsequent launches reuse up-to-date tools. The first sync downloads
 [rinzu.macos v0.5.4](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.4)
 and checks it against `rinzu.modules.lock`. The packaged app includes the runtime.
+
+- `make tools` builds `packages/cell-ui/librzui.1.dylib`, `build/commands/rzui`,
+  `build/commands/rzui-vm` and their support files without opening a window.
+- `make clean` removes that library, `build/commands/` and the temporary
+  build files in `build/rzui-tmp/`. It preserves app bundles and examples.
+  Make keeps the compiler cache in `build/rzui-tmp/cache/` unless you set
+  `RINZU_CACHE_DIR` yourself.
+
+To start the terminal directly with any tools already built, use the Rinzu CLI.
 
 ```sh
 rinzu modules sync
@@ -89,13 +107,8 @@ the ink. Space pauses or resumes these two simulations. In
 [Layers](examples/rzui-vm/layers.rzui), select an orbit and adjust its speed
 using the slider. This example requires a panel with layer support.
 
-To build the CLI and VM for a source checkout, put the local Rinzu compiler
-on `PATH` and run these commands from the repository root.
-
-```sh
-./scripts/build-rzui-vm.sh "$PWD/build/commands"
-rinzu run .
-```
+For a source checkout, [start the terminal with Make](#run). The shell in
+each pane picks up `rzui` from `build/commands/` at startup.
 
 ## Keep a panel open while using the original shell
 
@@ -172,8 +185,8 @@ frame builder in the client library. Call `rzui_frame_begin`, add runs with
 is also available to clients.
 [C header](packages/cell-ui/include/rzui.h) · [C example](examples/cell-ui/hello.c) · [Python example](examples/cell-ui/hello.py)
 
-For a terminal started with `rinzu run .`, run `./scripts/build-cell-ui.sh` once
-from the repository root before using the C API directly. The source examples
+`make` builds the library for direct C API access. To build only the library,
+run `./scripts/build-cell-ui.sh` from the repository root. The source examples
 are `examples/cell-ui/hello.c` and `examples/cell-ui/hello.py`.
 
 From the checkout, run the Python `ctypes` example in a foreground pane.

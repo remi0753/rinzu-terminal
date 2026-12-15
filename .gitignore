@@ -1,6 +1,8 @@
-modules/
+# Local CLI, VM, build scratch space and the Cell UI SDK client.
 /build/
 /packages/cell-ui/librzui.1.dylib
+
+modules/
 .rinzu/
 rinzu.lock
 __pycache__/

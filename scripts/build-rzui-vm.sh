@@ -16,6 +16,12 @@ cp "$work/commands/rzui/skills/rzui-panel/SKILL.md" "$out/skills/rzui-panel/"
 for topic in script canvas components events control.schema examples diagnostics; do
 	cp "$work/commands/rzui/spec/$topic.json" "$out/spec/"
 done
-"$root/scripts/build-cell-ui.sh" "$work/packages/cell-ui"
+# Make builds the public client first. Standalone and bundle builds still
+# compile their own copy in the staged SDK.
+if [ "$#" -ge 2 ]; then
+	cp "$2" "$work/packages/cell-ui/librzui.1.dylib"
+else
+	"$root/scripts/build-cell-ui.sh" "$work/packages/cell-ui"
+fi
 rinzu build "$work/commands/rzui/vm" --output "$out/rzui-vm"
 rinzu build "$work/commands/rzui" --output "$out/rzui"
