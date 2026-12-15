@@ -47,7 +47,7 @@ def call(*args, env=None, status=0, data=None, detach=False):
 def capabilities(busy):
     info = call("capabilities", "--json")
     assert info["available"] and info["session"]["busy"] is busy, info
-    assert info["session"]["slots"] == 1
+    assert info["session"]["slots"] == 1 and info["session"]["keep"] is True
     assert info["script"] == {"version": 2, "run": False}
     assert info["panel"]["modes"] == ["cells", "rgba", "layers"]
     assert not ({"id", "pid", "cwd", "fd", "peer", "path"} & info.keys())
@@ -58,7 +58,7 @@ def probes():
     query = os.environ["RINZU_CELL_UI_QUERY"]
     assert query != os.environ["RINZU_UI_SOCKET"]
     for message, expected in [
-        (b"RZUQ\x01", b"RZUQ\x01\x00\x05"),
+        (b"RZUQ\x01", b"RZUQ\x01\x00\x0d"),
         (b"RZUQ\x02", b""),
         (b"RZUI\x01", b""),
         (b"RZUQ\x01" * 2, b""),
@@ -148,6 +148,7 @@ def mcp(busy, session=None, delegate=False):
     assert info["available"] and info["session"]["busy"] is busy, info
     if delegate:
         assert info["delegation"]["operations"] == ["status"], info
+        assert not info["session"]["keep"], info
     if session:
         state = replies[2]["result"]["structuredContent"]
         assert state["status"] == ("unknown" if delegate else "active"), state

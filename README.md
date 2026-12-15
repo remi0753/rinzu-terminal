@@ -97,6 +97,32 @@ on `PATH` and run these commands from the repository root.
 rinzu run .
 ```
 
+## Keep a panel open while using the original shell
+
+When `rzui capabilities --json` reports `session.keep` and the slot is free,
+run `rzui show --keep --ui view.json`. The command prints a provisional
+`starting` response with an ID and returns control to the same shell. Use
+that ID for subsequent commands from a foreground job in the same pane.
+
+On the first valid frame the window grows to the right, keeping the shell
+grid and existing splits in place. Leave room for 56 columns plus padding.
+In full screen or without enough space, the command returns `unavailable`.
+A competing reservation in the same tab returns `busy`. Closing an
+automatically expanded panel restores the original frame unless you moved
+or resized the window.
+
+```sh
+rzui status --keep ID
+rzui update --keep ID --if-revision 1 --data - < changes.json
+rzui close --keep ID
+```
+
+Wait for `active` and use the current revision for changes. Check the reason
+on `failed`. A second panel returns `busy`. Click the panel to give it focus
+and press Esc to dismiss it, or click the shell to resume typing there.
+The terminal accepts component data in this mode. MCP and delegated
+operations keep their existing lifetime and scope.
+
 ## Keep a panel open during a conversation
 
 Start the foreground program with `rzui agent -- PROGRAM ARGS...` in a pane.

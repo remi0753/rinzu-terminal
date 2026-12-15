@@ -151,7 +151,14 @@ class Channel {
     }
 }
 
-async fn readAttach(socket: transport.Endpoint) -> Bool {
+enum Attach {
+    Panel,
+    Keep,
+    Control,
+    Invalid
+}
+
+async fn readAttach(socket: transport.Endpoint) -> Attach {
     let started = rinzu.io.monotonicMillis();
     var data = rinzu.bytes.from(b"");
     while rinzu.bytes.length(data) < 5 && rinzu.io.monotonicMillis() - started < 500 {
@@ -160,14 +167,23 @@ async fn readAttach(socket: transport.Endpoint) -> Bool {
                 data = rinzu.bytes.concat(data, part);
             }
             case transport.Read.End: {
-                return false;
+                return Attach.Invalid();
             }
             case transport.Read.Pending: {
                 await rinzu.timer.sleep(4);
             }
         }
     }
-    return data == rinzu.bytes.from(b"RZUI\x01");
+    if data == rinzu.bytes.from(b"RZUI\x01") {
+        return Attach.Panel();
+    }
+    if data == rinzu.bytes.from(b"RZUK\x01") {
+        return Attach.Keep();
+    }
+    if data == rinzu.bytes.from(b"RZUC\x01") {
+        return Attach.Control();
+    }
+    return Attach.Invalid();
 }
 
 // The query lane never accepts an attach handshake. Require exactly
@@ -194,4 +210,5 @@ async fn readQuery(socket: transport.Endpoint) -> Bool {
 export readQuery;
 export Channel;
 export Record;
+export Attach;
 export readAttach;

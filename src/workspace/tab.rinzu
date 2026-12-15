@@ -6,6 +6,7 @@ import rinzu.process;
 import rinzu.string;
 import "../vt/vt.rinzu" as vt;
 import "../desktop/desktop.rinzu" as terminal;
+import "../desktop/dock.rinzu" as dock;
 import "layout.rinzu" as layout;
 import "settings.rinzu" as settings;
 import "state.rinzu" as state;
@@ -20,6 +21,7 @@ fn minimumCells(grid: terminal.Grid) -> layout.Extent {
 class Tab {
     const owner: macos.OwnedWindow,
     const id: Int,
+    const windowPanel: dock.WindowPanel,
     const window: macos.Window,
     const content: macos.View,
     const contentId: Int,
@@ -42,6 +44,7 @@ class Tab {
         return Tab(
             owner: owner,
             id: scope.windowId,
+            windowPanel: dock.WindowPanel.create(scope.window),
             window: scope.window,
             content: content,
             contentId: content.identity(),
@@ -81,6 +84,7 @@ class Tab {
 
     fn adopt(self: Tab, pane: terminal.Pane) {
         let id = pane.viewId;
+        pane.windowPanel = self.windowPanel;
         self.panes = rinzu.map.insert(self.panes, id, pane);
         self.tree.leaf(id, minimumCells(pane.grid()));
     }
@@ -164,7 +168,8 @@ class Tab {
         if self.closing || self.tree.root == 0 {
             return;
         }
-        self.positions = self.tree.project(self.tree.root, bounds);
+        let host = state.box(self.windowPanel.content(state.nativeRect(bounds)));
+        self.positions = self.tree.project(self.tree.root, host);
         for item in self.positions {
             if item.leaf {
                 let pane = self.terminal(item.id);
@@ -175,7 +180,7 @@ class Tab {
                 if !hidden && self.selected {
                     var rect = item.bounds;
                     if self.zoomed {
-                        rect = bounds;
+                        rect = host;
                     }
                     pane.place(state.nativeRect(rect));
                 }

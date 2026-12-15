@@ -23,6 +23,7 @@ let noShell: protocol.Rect = {
 class CellSession {
     const host: desktop.Pane,
     const peer: pty.Peer,
+    private const manager: pty.PanelOwner,
     private const channel: wire.Channel,
     private const device: macos.Device,
     private const scheduler: admission.Scheduler,
@@ -46,6 +47,7 @@ class CellSession {
     fn create(
         host: desktop.Pane,
         peer: pty.Peer,
+        manager: pty.PanelOwner,
         pipe: pty.Pipes,
         device: macos.Device,
         scheduler: admission.Scheduler,
@@ -56,6 +58,7 @@ class CellSession {
         return CellSession(
             host: host,
             peer: peer,
+            manager: manager,
             channel: wire.Channel.create(pipe),
             device: device,
             scheduler: scheduler,
@@ -292,6 +295,9 @@ class CellSession {
         switch self.layer {
             case Option.Some(existing): {}
             case Option.None: {
+                // Only a verified initial frame reaches apply. Make the
+                // destination visible to AppKit before creating its canvas.
+                self.host.windowPanel.commit(self.host.viewId);
                 self.layer = Option<panel.Panel>.Some(value: await self.makePanel());
                 initializing = true;
             }
@@ -347,13 +353,20 @@ class CellSession {
     }
 
     private fn eligible(self: CellSession) -> Bool {
-        if !pty.peerLive(self.peer) {
-            return false;
-        }
         switch self.host.processSnapshot() {
             case Option.Some(snapshot): {
-                return snapshot.childPid == self.peer.session
-                    && snapshot.foregroundGroup == Option<Int>.Some(value: self.peer.group);
+                if snapshot.childPid != self.peer.session {
+                    return false;
+                }
+                switch self.manager {
+                    case pty.PanelOwner.Retained(owner): {
+                        return owner.active();
+                    }
+                    case pty.PanelOwner.Foreground: {
+                        return pty.peerLive(self.peer)
+                            && snapshot.foregroundGroup == Option<Int>.Some(value: self.peer.group);
+                    }
+                }
             }
             case Option.None: {
                 return false;
@@ -368,11 +381,25 @@ class CellSession {
                 case Option.Some(message): {
                     if self.eligible() {
                         if message.kind == protocol.openPanel {
-                            self.reservation = protocol.Placement.Panel(value: protocol.panelRequest(message.body));
+                            let spec = protocol.panelRequest(message.body);
+                            switch self.manager {
+                                case pty.PanelOwner.Retained(owner): {
+                                    if !self.host.windowPanel.accepts(self.host.viewId, spec) {
+                                        return;
+                                    }
+                                }
+                                case pty.PanelOwner.Foreground: {}
+                            }
+                            self.reservation = protocol.Placement.Panel(value: spec);
                             await self.frames(job, { executable = "", arguments = [] });
                         }
                         else if message.kind == protocol.open {
-                            await self.frames(job, protocol.launch(message.body));
+                            switch self.manager {
+                                case pty.PanelOwner.Retained(owner): {}
+                                case pty.PanelOwner.Foreground: {
+                                    await self.frames(job, protocol.launch(message.body));
+                                }
+                            }
                         }
                     }
                     return;
@@ -581,6 +608,10 @@ class CellSession {
             return;
         }
         let sent = self.channel.send(protocol.input, message);
+        if sent && telemetry.detailed(self.recorder) {
+            let kind = util.byte(message, 4);
+            telemetry.mark(self.recorder, self.lastOffer, f"panel-input-{kind}");
+        }
     }
 
     private fn cancelPointer(self: CellSession) {

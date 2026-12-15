@@ -15,6 +15,7 @@ import "../desktop/font.rinzu" as fonts;
 import "../desktop/desktop.rinzu" as terminal;
 import "../desktop/cell-session.rinzu" as cells;
 import "../cell-ui/channel.rinzu" as cellWire;
+import "../cell-ui/wire.rinzu" as wire;
 import "../cell-ui/trace.rinzu" as telemetry;
 import "layout.rinzu" as layout;
 import "settings.rinzu" as settings;
@@ -147,6 +148,7 @@ class Workspace {
     private const queryListener: Option<pty.Listener>,
     private const cellListener: Option<pty.Listener>,
     private cellSessions: Map<Int, cells.CellSession>,
+    private pinnedSample: String,
     private cellObservation: Option<CellObservation>,
     private listenerWakes: Int,
     private listenerWatched: Bool,
@@ -211,6 +213,7 @@ class Workspace {
             queryListener: query,
             cellListener: listener,
             cellSessions: {},
+            pinnedSample: "",
             cellObservation: Option<CellObservation>.None(),
             listenerWakes: 0,
             listenerWatched: false,
@@ -449,6 +452,29 @@ class Workspace {
         return Option<telemetry.Recorder>.None();
     }
 
+    // Only the host can pin bytes before a development trial. There is
+    // no shell variable, filename or wire operation to set this value.
+    fn pinCellSample(self: Workspace, sample: String) {
+        self.pinnedSample = sample;
+    }
+
+    private fn occupied(self: Workspace, pane: terminal.Pane) -> Bool {
+        switch rinzu.map.get(self.cellSessions, pane.viewId) {
+            case Option.Some(active): {
+                return true;
+            }
+            case Option.None: {}
+        }
+        switch pane.panelManager {
+            case pty.PanelOwner.Retained(owner): {
+                return owner.reserved();
+            }
+            case pty.PanelOwner.Foreground: {
+                return false;
+            }
+        }
+    }
+
     // Derive the target solely from the kernel credentials of the caller.
     // No session creation, input registration or transfer of descriptors.
     private fn queryCells(self: Workspace, socket: pty.Endpoint) {
@@ -458,12 +484,17 @@ class Workspace {
                 switch self.cellOwner(peer) {
                     case Option.Some(pane): {
                         if !pane.scope.isStopping() && socket.canQuery(peer) {
-                            switch rinzu.map.get(self.cellSessions, pane.viewId) {
-                                case Option.Some(active): {
-                                    reply = rinzu.bytes.from(b"RZUQ\x01\x01\x05");
+                            let keep = self.shellDefaults.managerTool() != "";
+                            if self.occupied(pane) || (pane.windowPanel.busy() && !pane.windowPanel.owns(pane.viewId)) {
+                                reply = rinzu.bytes.from(b"RZUQ\x01\x01\x05");
+                                if keep {
+                                    reply = rinzu.bytes.from(b"RZUQ\x01\x01\x0d");
                                 }
-                                case Option.None: {
-                                    reply = rinzu.bytes.from(b"RZUQ\x01\x00\x05");
+                            }
+                            else {
+                                reply = rinzu.bytes.from(b"RZUQ\x01\x00\x05");
+                                if keep {
+                                    reply = rinzu.bytes.from(b"RZUQ\x01\x00\x0d");
                                 }
                             }
                         }
@@ -476,80 +507,175 @@ class Workspace {
         let sent = socket.write(reply, 0);
     }
 
-    private fn attachCells(self: Workspace, socket: pty.Endpoint) throws(Error) {
+    private fn prepareWindow(self: Workspace, pane: terminal.Pane) -> Bool {
+        switch self.tab(pane.scope.windowId) {
+            case Option.Some(tab): {
+                if tab.closing || !tab.selected || flags(tab.window.state(), macos.windowFullScreen) {
+                    return false;
+                }
+                let group = self.group(tab.group);
+                let display = self.currentScreen(tab, group.placement.screen);
+                try {
+                    // The bundled manager always requests a 56-column right
+                    // panel. Verify that request again on the drawing channel.
+                    tab.windowPanel.prepare(
+                        pane.viewId,
+                        state.nativeRect(display.visible),
+                        pane.backingScale(),
+                        pane.grid(),
+                        { edge = wire.right, cells = 56 }
+                    );
+                    return true;
+                }
+                catch errors {}
+            }
+            case Option.None: {}
+        }
+        return false;
+    }
+
+    private fn releaseWindow(self: Workspace, pane: terminal.Pane) {
+        if pane.windowPanel.owns(pane.viewId) {
+            try {
+                pane.reservePanel(wire.Placement.Full());
+            }
+            catch errors {}
+            pane.windowPanel.dismiss(pane.viewId);
+            switch self.tab(pane.scope.windowId) {
+                case Option.Some(tab): {
+                    try {
+                        tab.fit();
+                    }
+                    catch errors {}
+                }
+                case Option.None: {}
+            }
+        }
+    }
+
+    private fn reserve(self: Workspace, pane: terminal.Pane, peer: pty.Peer, path: String) throws(Error)
+        -> pty.Manager {
+        let owner = pty.Manager.start(self.shellDefaults.managerTool(), path, peer, self.pinnedSample);
+        let generation = pane.panelGeneration + 1;
+        pane.panelGeneration = generation;
+        pane.panelManager = pty.PanelOwner.Retained(manager: owner);
+        try {
+            let watching = pane.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        while !job.isStopping() && owner.active() {
+                            if !owner.reserved() && pane.panelGeneration == generation && !self.occupied(pane) {
+                                self.releaseWindow(pane);
+                            }
+                            switch pane.processSnapshot() {
+                                case Option.Some(snapshot): {
+                                    if snapshot.childPid != peer.session {
+                                        break;
+                                    }
+                                }
+                                case Option.None: {
+                                    break;
+                                }
+                            }
+                            await rinzu.timer.sleep(50);
+                        }
+                    }
+                    finally {
+                        owner.close();
+                        if pane.panelGeneration == generation {
+                            pane.panelManager = pty.PanelOwner.Foreground();
+                            self.releaseWindow(pane);
+                        }
+                    }
+                }
+            );
+        }
+        catch [problem: Error, ...rest] {
+            owner.close();
+            pane.panelManager = pty.PanelOwner.Foreground();
+            throw problem;
+        }
+        return owner;
+    }
+
+    private fn attachCells(self: Workspace, socket: pty.Endpoint, mode: cellWire.Attach, path: String) throws(Error) {
+        if mode == cellWire.Attach.Panel() {
+            for tab in rinzu.map.entries(self.tabs) {
+                for entry in rinzu.map.entries(tab.value.panes) {
+                    switch entry.value.panelManager {
+                        case pty.PanelOwner.Retained(owner): {
+                            if owner.owns(socket) {
+                                self.startCells(socket, entry.value, owner.origin, entry.value.panelManager);
+                                return;
+                            }
+                        }
+                        case pty.PanelOwner.Foreground: {}
+                    }
+                }
+            }
+        }
         switch socket.identity() {
             case Option.Some(peer): {
                 switch self.cellOwner(peer) {
                     case Option.Some(pane): {
-                        switch rinzu.map.get(self.cellSessions, pane.viewId) {
-                            case Option.Some(active): {
+                        if !pane.scope.isStopping() && socket.canQuery(peer) {
+                            if mode != cellWire.Attach.Control() && self.occupied(pane) {
                                 let replied = socket.write(rinzu.bytes.from(b"\x02"), 0);
                                 return;
                             }
-                            case Option.None: {}
-                        }
-                        if !pty.peerLive(peer) || pane.scope.isStopping() {
-                            return;
-                        }
-                        var cwd = pane.launchCwd;
-                        switch pane.processSnapshot() {
-                            case Option.Some(snapshot): {
-                                if snapshot.childPid != peer.session
-                                    || snapshot.foregroundGroup != Option<Int>.Some(value: peer.group) {
-                                    let replied = socket.write(rinzu.bytes.from(b"\x01"), 0);
-                                    return;
-                                }
-                                switch snapshot.cwd {
-                                    case Option.Some(path): {
-                                        cwd = self.validatedCwd(rinzu.string.decodeUtf8(path));
+                            if mode != cellWire.Attach.Control() {
+                                // A previous failure may still answer status, but cannot
+                                // outlive the next reservation in the same pane.
+                                switch pane.panelManager {
+                                    case pty.PanelOwner.Retained(old): {
+                                        old.close();
+                                        self.releaseWindow(pane);
                                     }
-                                    case Option.None: {}
+                                    case pty.PanelOwner.Foreground: {}
                                 }
                             }
-                            case Option.None: {
+                            if mode == cellWire.Attach.Panel() {
+                                self.startCells(socket, pane, peer, pty.PanelOwner.Foreground());
                                 return;
                             }
-                        }
-                        let planned = self.shellDefaults.plan(
-                            cwd,
-                            self.config.shell,
-                            pane.size.rows,
-                            pane.size.columns
-                        );
-                        let pipes = socket.handoff();
-                        let session = cells.CellSession.create(
-                            pane,
-                            peer,
-                            pipes,
-                            self.device,
-                            self.scheduler,
-                            planned.spec,
-                            self.cellRecorder(pane.viewId)
-                        );
-                        self.cellSessions = rinzu.map.insert(self.cellSessions, pane.viewId, session);
-                        try {
-                            let started = pane.scope.start(
-                                async fn (job: macos.UiJob) {
-                                    try {
-                                        await session.run(job);
+                            if self.shellDefaults.managerTool() != "" {
+                                if mode == cellWire.Attach.Keep() {
+                                    if pane.windowPanel.busy() {
+                                        if !pane.windowPanel.owns(pane.viewId) {
+                                            let conflict = socket.write(rinzu.bytes.from(b"\x02"), 0);
+                                            return;
+                                        }
+                                        self.releaseWindow(pane);
                                     }
-                                    catch errors {}
-                                    finally {
-                                        try {
-                                            await session.close();
+                                    if !self.prepareWindow(pane) {
+                                        let unavailable = socket.write(rinzu.bytes.from(b"\x03"), 0);
+                                        return;
+                                    }
+                                    try {
+                                        let owner = self.reserve(pane, peer, path);
+                                        if owner.submit(socket, peer) {
+                                            return;
                                         }
-                                        finally {
-                                            self.cellSessions = rinzu.map.remove(self.cellSessions, pane.viewId);
+                                        owner.close();
+                                    }
+                                    catch [failure: Error, ...others] {
+                                        self.releaseWindow(pane);
+                                        throw failure;
+                                    }
+                                    self.releaseWindow(pane);
+                                }
+                                else {
+                                    switch pane.panelManager {
+                                        case pty.PanelOwner.Retained(current): {
+                                            if current.submit(socket, peer) {
+                                                return;
+                                            }
                                         }
+                                        case pty.PanelOwner.Foreground: {}
                                     }
                                 }
-                            );
+                            }
                         }
-                        catch errors {
-                            session.disconnect();
-                            self.cellSessions = rinzu.map.remove(self.cellSessions, pane.viewId);
-                        }
-                        return;
                     }
                     case Option.None: {}
                 }
@@ -557,6 +683,97 @@ class Workspace {
             case Option.None: {}
         }
         let replied = socket.write(rinzu.bytes.from(b"\x01"), 0);
+    }
+
+    private fn startCells(
+        self: Workspace,
+        socket: pty.Endpoint,
+        pane: terminal.Pane,
+        peer: pty.Peer,
+        manager: pty.PanelOwner
+    ) throws(Error) {
+        switch rinzu.map.get(self.cellSessions, pane.viewId) {
+            case Option.Some(active): {
+                let replied = socket.write(rinzu.bytes.from(b"\x02"), 0);
+                return;
+            }
+            case Option.None: {}
+        }
+        if pane.scope.isStopping() {
+            return;
+        }
+        var cwd = pane.launchCwd;
+        switch pane.processSnapshot() {
+            case Option.Some(snapshot): {
+                if snapshot.childPid != peer.session {
+                    return;
+                }
+                switch manager {
+                    case pty.PanelOwner.Retained(owner): {
+                        if !owner.owns(socket) {
+                            return;
+                        }
+                    }
+                    case pty.PanelOwner.Foreground: {
+                        if snapshot.foregroundGroup != Option<Int>.Some(value: peer.group) || !socket.canQuery(peer) {
+                            return;
+                        }
+                    }
+                }
+                switch snapshot.cwd {
+                    case Option.Some(path): {
+                        cwd = self.validatedCwd(rinzu.string.decodeUtf8(path));
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {
+                return;
+            }
+        }
+        let planned = self.shellDefaults.plan(cwd, self.config.shell, pane.size.rows, pane.size.columns);
+        let pipes = socket.handoff();
+        let session = cells.CellSession.create(
+            pane,
+            peer,
+            manager,
+            pipes,
+            self.device,
+            self.scheduler,
+            planned.spec,
+            self.cellRecorder(pane.viewId)
+        );
+        self.cellSessions = rinzu.map.insert(self.cellSessions, pane.viewId, session);
+        try {
+            let started = pane.scope.start(
+                async fn (job: macos.UiJob) {
+                    try {
+                        await session.run(job);
+                    }
+                    catch [problem: Error, ...rest] {
+                        switch self.cellRecorder(pane.viewId) {
+                            case Option.Some(tracing): {
+                                note(problem.message);
+                            }
+                            case Option.None: {}
+                        }
+                    }
+                    finally {
+                        try {
+                            await session.close();
+                        }
+                        finally {
+                            self.cellSessions = rinzu.map.remove(self.cellSessions, pane.viewId);
+                            self.releaseWindow(pane);
+                        }
+                    }
+                }
+            );
+        }
+        catch errors {
+            session.disconnect();
+            self.cellSessions = rinzu.map.remove(self.cellSessions, pane.viewId);
+        }
     }
 
     private async fn acceptCells(
@@ -584,8 +801,11 @@ class Workspace {
                                     self.queryCells(socket);
                                 }
                             }
-                            else if await cellWire.readAttach(socket) && !job.isStopping() {
-                                self.attachCells(socket);
+                            else {
+                                let mode = await cellWire.readAttach(socket);
+                                if mode != cellWire.Attach.Invalid() && !job.isStopping() {
+                                    self.attachCells(socket, mode, listener.path);
+                                }
                             }
                         }
                         catch errors {}
@@ -1072,7 +1292,7 @@ class Workspace {
         if full {
             return { ...previous, fullscreen = true };
         }
-        let frame = state.box(window.frame());
+        let frame = state.box(tab.windowPanel.saved(window.frame()));
         if state.validRect(frame) {
             return {
                 frame = frame,
@@ -1213,12 +1433,30 @@ class Workspace {
         self.displays = state.screens(self.application.session);
         for entry in rinzu.map.entries(self.groups) {
             let group = entry.value;
-            let plan = state.place(group.placement, self.displays);
             switch self.tab(group.selected) {
                 case Option.Some(tab): {
+                    var plan = state.place(group.placement, self.displays);
+                    if tab.windowPanel.automatic() {
+                        plan = state.placePanel(group.placement, self.displays);
+                    }
                     if plan != group.placement && !group.placement.fullscreen {
                         try {
-                            let moved = tab.window.setFrame(state.nativeRect(plan.frame));
+                            if tab.windowPanel.automatic() {
+                                for pane in rinzu.map.entries(tab.panes) {
+                                    if tab.windowPanel.owns(pane.key) {
+                                        tab.windowPanel.relocate(
+                                            state.nativeRect(plan.frame),
+                                            state.nativeRect(plan.screen.visible),
+                                            pane.value.backingScale(),
+                                            pane.value.grid()
+                                        );
+                                    }
+                                }
+                                tab.fit();
+                            }
+                            else {
+                                let moved = tab.window.setFrame(state.nativeRect(plan.frame));
+                            }
                             group.placement = plan;
                         }
                         catch errors {}
@@ -1249,14 +1487,9 @@ class Workspace {
         }
         let kind = event.kind;
         if kind == macos.eventResized && event.viewId == tab.contentId {
-            tab.fitBounds(
-                {
-                    x = 0.0,
-                    y = 0.0,
-                    width = event.width,
-                    height = event.height
-                }
-            );
+            // AppKit may queue both sides of an automatic resize. Project
+            // only the current content, never an obsolete intermediate size.
+            tab.fit();
         }
         else if kind == macos.eventWindowState || kind == macos.eventWindowTabs {
             let group = self.group(tab.group);
@@ -1301,7 +1534,7 @@ class Workspace {
                     };
                     if state.validRect(frame) {
                         owner.placement = {
-                            frame = frame,
+                            frame = state.box(tab.windowPanel.saved(tab.window.frame())),
                             screen = self.currentScreen(tab, owner.placement.screen),
                             fullscreen = false
                         };

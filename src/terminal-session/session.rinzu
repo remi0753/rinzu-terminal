@@ -14,6 +14,7 @@ class Session {
     private columns: Int,
     private width: Int,
     private height: Int,
+    viewportChanges: Int,
     private ended: Bool,
     private closing: Bool,
     private writing: Bool,
@@ -41,6 +42,7 @@ class Session {
                 columns: spec.columns,
                 width: 0,
                 height: 0,
+                viewportChanges: 0,
                 ended: false,
                 closing: false,
                 writing: true,
@@ -270,6 +272,9 @@ class Session {
         var ptyResized = false;
         if live {
             ptyResized = self.transport.resizeViewport(rows, columns, width, height);
+            if ptyResized {
+                self.viewportChanges = self.viewportChanges + 1;
+            }
         }
         var resized = false;
         try {
