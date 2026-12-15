@@ -126,6 +126,11 @@ int32_t rz_owner_spawn(const uint8_t *arguments, size_t bytes,
 }
 
 int32_t rz_owner_live(int32_t agent) {
+  if (agent < -1) {
+    struct pollfd channel = {3, POLLIN, 0};
+    return !rz_job_interrupted() && poll(&channel, 1, 0) >= 0 &&
+           !(channel.revents & (POLLHUP | POLLERR | POLLNVAL));
+  }
   struct proc_bsdinfo self, child;
   struct stat st;
   const char *path = getenv("RINZU_UI_SOCKET");
@@ -175,10 +180,19 @@ static bool descendant(pid_t pid, pid_t root, const struct proc_bsdinfo *self,
 int64_t rz_owner_peer(int32_t fd, int32_t agent) {
   struct proc_bsdinfo self, p;
   pid_t pid;
-  if (!peer_pid(fd, &pid) || !foreground(&self) ||
-      !(delegated ? detached_member(pid, delegated, &p)
-                  : member(pid, &self, &p)) ||
-      !descendant(pid, agent, &self, delegated))
+  if (!peer_pid(fd, &pid))
+    return 0;
+  // The terminal sent the already authenticated stream over a private
+  // socketpair. Check the process incarnation, tty and foreground again
+  // when a fragmented request completes and before applying an edit.
+  if (agent < -1) {
+    if (!info(pid, &p) || getsid(pid) != -agent || !info(-agent, &self) ||
+        getsid(-agent) != -agent || p.e_tdev == (uint32_t)-1 || p.e_tdev != self.e_tdev ||
+        p.pbi_pgid <= 1 || p.pbi_pgid != self.e_tpgid || p.pbi_pgid != p.e_tpgid)
+      return 0;
+  } else if (!foreground(&self) ||
+             !(delegated ? detached_member(pid, delegated, &p) : member(pid, &self, &p)) ||
+             !descendant(pid, agent, &self, delegated))
     return 0;
   return (int64_t)p.pbi_start_tvsec * 1000000 + p.pbi_start_tvusec;
 }
@@ -194,10 +208,71 @@ int32_t rz_query_connect(const char *address) {
   gid_t group;
   if (fd < 0)
     return -1;
-  if (connect(fd, (struct sockaddr *)&un, un.sun_len) ||
-      getpeereid(fd, &user, &group) || user != geteuid()) {
+  if (connect(fd, (struct sockaddr *)&un, un.sun_len) || getpeereid(fd, &user, &group) ||
+      user != geteuid()) {
     close(fd);
     return -1;
+  }
+  return fd;
+}
+
+int32_t rz_keep_connect(const char *address, int32_t show) {
+  struct proc_bsdinfo self;
+  if (!foreground(&self))
+    return -1;
+  int fd = rz_query_connect(address);
+  if (fd < 0)
+    return -1;
+  struct pollfd wait = {fd, POLLIN, 0};
+  unsigned char reply = 1;
+  if (write(fd, show ? "RZUK\x01" : "RZUC\x01", 5) == 5 && poll(&wait, 1, 1500) > 0 &&
+      read(fd, &reply, 1) == 1 && reply == 0)
+    return fd;
+  close(fd);
+  if (reply == 3)
+    return -3;
+  return reply == 2 ? -2 : -1;
+}
+
+// The inherited endpoint is never a pathname or a listening socket.
+int32_t rz_keep_inherited(void) {
+  struct proc_bsdinfo self;
+  int type;
+  socklen_t size = sizeof(type);
+  return info(getpid(), &self) && getsid(0) == getpid() && self.e_tdev == (uint32_t)-1 &&
+         getsockopt(3, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type == SOCK_STREAM &&
+         local_fd(3) == 3;
+}
+
+int32_t rz_keep_accept(void) {
+  unsigned char tag;
+  struct iovec iov = {&tag, 1};
+  union {
+    struct cmsghdr align;
+    unsigned char bytes[CMSG_SPACE(sizeof(int))];
+  } control = {0};
+  struct msghdr message = {.msg_iov = &iov,
+                           .msg_iovlen = 1,
+                           .msg_control = control.bytes,
+                           .msg_controllen = sizeof(control.bytes)};
+  ssize_t n = recvmsg(3, &message, MSG_DONTWAIT);
+  if (n < 0 && (errno == EAGAIN || errno == EINTR))
+    return -1;
+  // -2 is terminal for the initial stream. In particular an early
+  // disconnect must not promote the next control call into a show.
+  struct cmsghdr *c = CMSG_FIRSTHDR(&message);
+  if (n != 1 || !c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
+      c->cmsg_len != CMSG_LEN(sizeof(int)))
+    return -2;
+  int fd;
+  memcpy(&fd, CMSG_DATA(c), sizeof(fd));
+  // Release the terminal's duplicate once the descriptor is installed.
+  // Only the receiving process can signal readiness to the caller.
+  fd = local_fd(fd);
+  if (write(3, "A", 1) != 1 || fd < 0 || write(fd, &tag, 1) != 1) {
+    if (fd >= 0)
+      close(fd);
+    return -2;
   }
   return fd;
 }
@@ -238,8 +313,7 @@ int32_t rz_owner_read(int32_t fd) {
 
 const rinzu_native_byte_array_t *rz_owner_chunk(void) { return &span; }
 
-int32_t rz_owner_send(int32_t fd, const uint8_t *data, size_t length,
-                      int32_t timeout) {
+int32_t rz_owner_write(int32_t fd, const uint8_t *data, size_t length, int32_t timeout) {
   int64_t until = rz_job_time() + (int64_t)timeout * 1000000;
   while (length) {
     ssize_t n = write(fd, data, length);
@@ -257,5 +331,11 @@ int32_t rz_owner_send(int32_t fd, const uint8_t *data, size_t length,
     if (remaining <= 0 || poll(&waiting, 1, remaining) <= 0)
       return -1;
   }
+  return 0;
+}
+
+int32_t rz_owner_send(int32_t fd, const uint8_t *data, size_t length, int32_t timeout) {
+  if (rz_owner_write(fd, data, length, timeout))
+    return -1;
   return shutdown(fd, SHUT_WR);
 }

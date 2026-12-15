@@ -1,4 +1,5 @@
 import rinzu.bytes;
+import rinzu.bytes.endian as endian;
 import rinzu.list;
 import rinzu.option;
 import rinzu.string;
@@ -21,9 +22,17 @@ native {
 
     fn connect(path: String) -> CInt symbol "rz_owner_connect";
 
+    fn keepConnect(path: String, show: CInt) -> CInt symbol "rz_keep_connect";
+
+    fn inherited() -> CInt symbol "rz_keep_inherited";
+
+    fn forwarded() -> CInt symbol "rz_keep_accept";
+
     fn read(fd: CInt) -> CInt symbol "rz_owner_read";
 
     fn chunk() -> ByteArray symbol "rz_owner_chunk";
+
+    fn writeAll(fd: CInt, data: ByteArray, size: CSize, wait: CInt) -> CInt symbol "rz_owner_write";
 
     fn send(fd: CInt, data: ByteArray, size: CSize, wait: CInt) -> CInt symbol "rz_owner_send";
 
@@ -48,10 +57,27 @@ class Peer {
     private const expires: Int,
     private pieces: List<ByteArray>,
     private size: Int,
+    private expected: Int,
     private closed: Bool
 
     fn create(fd: CInt, birth: Int, timeout: Int) -> Peer {
-        return Peer(fd: fd, birth: birth, expires: job.now() + timeout * 1000000, pieces: [], size: 0, closed: false);
+        return Peer(
+            fd: fd,
+            birth: birth,
+            expires: job.now() + timeout * 1000000,
+            pieces: [],
+            size: 0,
+            expected: -1,
+            closed: false
+        );
+    }
+
+    fn accepted(fd: CInt, birth: Int, kept: Bool) -> Peer {
+        let peer = Peer.create(fd, birth, 2000);
+        if kept {
+            peer.expected = 0;
+        }
+        return peer;
     }
 
     fn matches(self: Peer, agent: CInt) -> Bool {
@@ -75,6 +101,18 @@ class Peer {
             && send(self.fd, data, rinzu.bytes.byteLength(data), CInt(timeout)) == 0;
     }
 
+    // Retained calls keep both directions open until the reply. Explicit
+    // framing distinguishes a complete request from a withdrawn stream.
+    fn request(self: Peer, body: ByteArray) throws(Error) -> Bool {
+        let size = rinzu.bytes.length(body);
+        if self.closed || size < 1 || size > maximum {
+            return false;
+        }
+        let prefix = rinzu.option.require(endian.packUIntLE(size, 4), "invalid request size");
+        let data = rinzu.bytes.concat(prefix, body);
+        return writeAll(self.fd, data, rinzu.bytes.byteLength(data), CInt(2000)) == 0;
+    }
+
     fn receive(self: Peer) throws(Error) -> Option<ByteArray> {
         var i = 0;
         while i < 16 && !self.closed {
@@ -85,7 +123,10 @@ class Peer {
             if n == -2 {
                 break;
             }
-            if n < 0 || self.size + n > maximum {
+            if self.expected >= 0 && n == 0 {
+                throw error(1, "withdrawn display request");
+            }
+            if n < 0 || self.size + n > maximum + 4 || (self.expected < 0 && self.size + n > maximum) {
                 throw error(1, "control transfer failed");
             }
             if n == 0 {
@@ -93,6 +134,19 @@ class Peer {
             }
             self.size = self.size + n;
             self.pieces = rinzu.list.append(self.pieces, chunk());
+            if self.expected == 0 && self.size >= 4 {
+                let prefix = rinzu.bytes.concatAll(self.pieces);
+                self.expected = rinzu.option.require(endian.readUIntLE(prefix, 0, 4), "missing length");
+                if self.expected < 1 || self.expected > maximum {
+                    throw error(1, "invalid display request size");
+                }
+            }
+            if self.expected > 0 && self.size >= self.expected + 4 {
+                if self.size != self.expected + 4 {
+                    throw error(1, "unexpected display request suffix");
+                }
+                return rinzu.bytes.slice(rinzu.bytes.concatAll(self.pieces), 4, self.size);
+            }
             if rinzu.list.length(self.pieces) >= 64 {
                 self.pieces = [rinzu.bytes.concatAll(self.pieces)];
             }
@@ -125,6 +179,27 @@ class Portal {
             revoked: false,
             closed: false
         );
+    }
+
+    // Negative identities are terminal-owned sessions, never child PIDs.
+    fn terminal(session: Int) throws(Error) -> Portal {
+        if session <= 1 || session > 2147483647 || inherited() == 0 {
+            throw error(1, "invalid terminal session");
+        }
+        return Portal(
+            path: "",
+            listener: CInt(3),
+            agent: CInt(0 - session),
+            scope: [],
+            expires: 0,
+            pending: [],
+            revoked: false,
+            closed: false
+        );
+    }
+
+    fn kept(self: Portal) -> Bool {
+        return self.agent < 0;
     }
 
     fn local(self: Portal) -> Bool {
@@ -163,7 +238,18 @@ class Portal {
         );
     }
 
+    fn retire(self: Portal) {
+        // Release the reservation while the last failure is still queryable.
+        if self.kept() && self.valid() {
+            let data = rinzu.bytes.from(b"F");
+            let sent = writeAll(self.listener, data, rinzu.bytes.byteLength(data), CInt(5));
+        }
+    }
+
     fn permits(self: Portal, op: String) -> Bool {
+        if self.kept() {
+            return op == "show" || op == "update" || op == "close" || op == "status";
+        }
         if self.expires == 0 {
             return true;
         }
@@ -196,7 +282,9 @@ class Portal {
                 return;
             }
             let stopped = release(self.listener);
-            let removed = unlink(self.path);
+            if !self.kept() {
+                let removed = unlink(self.path);
+            }
             for peer in self.pending {
                 peer.close();
             }
@@ -211,16 +299,54 @@ class Portal {
         return 40;
     }
 
+    // Only the first forwarded stream can initiate a new display. A
+    // disconnect cannot transfer the reservation to a queued caller.
+    async fn first(self: Portal) throws(Error) -> Message {
+        let until = job.now() + 2000000000;
+        while self.valid() && job.now() < until {
+            let fd = forwarded();
+            if fd == -2 {
+                break;
+            }
+            if fd >= 0 {
+                let peer = Peer.accepted(fd, credentials(fd, self.agent), true);
+                try {
+                    while self.valid() && peer.matches(self.agent) && job.now() < until {
+                        switch peer.receive() {
+                            case Option.Some(data): {
+                                return { peer = peer, body = data };
+                            }
+                            case Option.None: {
+                                await rinzu.timer.sleep(4);
+                            }
+                        }
+                    }
+                }
+                catch errors {}
+                peer.close();
+                break;
+            }
+            await rinzu.timer.sleep(4);
+        }
+        throw error(1, "display request withdrawn");
+    }
+
     fn poll(self: Portal) throws(Error) -> Option<Message> {
         var count = 0;
         while count < 4 && rinzu.list.length(self.pending) < 8 {
-            let fd = accept(self.listener);
+            var fd = CInt(-1);
+            if self.kept() {
+                fd = forwarded();
+            }
+            else {
+                fd = accept(self.listener);
+            }
             if fd < 0 {
                 break;
             }
             let stamp = credentials(fd, self.agent);
             if stamp > 0 {
-                self.pending = rinzu.list.append(self.pending, Peer.create(fd, stamp, 2000));
+                self.pending = rinzu.list.append(self.pending, Peer.accepted(fd, stamp, self.kept()));
             }
             else {
                 let rejected = release(fd);
@@ -279,7 +405,18 @@ fn open(data: ByteArray, timeout: Int) throws(Error) -> Peer {
 }
 
 async fn call(data: ByteArray, timeout: Int) throws(Error) -> ByteArray {
-    let peer = open(data, timeout);
+    return await response(open(data, timeout));
+}
+
+fn terminalConnection(show: Bool) -> CInt {
+    let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
+    if show {
+        return keepConnect(pane, CInt(1));
+    }
+    return keepConnect(pane, CInt(0));
+}
+
+async fn response(peer: Peer) throws(Error) -> ByteArray {
     try {
         while true {
             job.checkInterrupted();
@@ -302,6 +439,8 @@ async fn call(data: ByteArray, timeout: Int) throws(Error) -> ByteArray {
     throw error(1, "no control response");
 }
 
+export terminalConnection;
+export response;
 export maximum;
 export nonce;
 export Peer;

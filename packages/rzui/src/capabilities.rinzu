@@ -18,6 +18,7 @@ native {
 type Access = {
     available: Bool,
     busy: Bool,
+    keep: Bool,
     reason: String
 };
 
@@ -25,6 +26,7 @@ fn unavailable(reason: String) -> Access {
     return {
         available = false,
         busy = false,
+        keep = false,
         reason = reason
     };
 }
@@ -98,11 +100,14 @@ class Inquiry {
                 try {
                     switch peer.receive() {
                         case Option.Some(response): {
-                            let busy = response == rinzu.bytes.from(b"RZUQ\x01\x01\x05");
-                            if busy || response == rinzu.bytes.from(b"RZUQ\x01\x00\x05") {
+                            let occupied = response == rinzu.bytes.from(b"RZUQ\x01\x01\x0d");
+                            let keep = occupied || response == rinzu.bytes.from(b"RZUQ\x01\x00\x0d");
+                            let busy = occupied || response == rinzu.bytes.from(b"RZUQ\x01\x01\x05");
+                            if keep || busy || response == rinzu.bytes.from(b"RZUQ\x01\x00\x05") {
                                 result = {
                                     available = true,
                                     busy = busy,
+                                    keep = keep,
                                     reason = ""
                                 };
                             }
@@ -269,7 +274,8 @@ fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> 
             "session",
             json.object(
                 {
-                    "persistent": json.boolean(true), "slots": json.intValue(1), "busy": json.boolean(access.busy)
+                    "persistent": json.boolean(true), "keep": json.boolean(access.keep && expires == 0), "slots":
+                        json.intValue(1), "busy": json.boolean(access.busy)
                 }
             )
         );

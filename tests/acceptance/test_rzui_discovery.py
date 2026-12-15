@@ -97,6 +97,8 @@ class Discovery(unittest.TestCase):
             for reply, busy in [
                 (b"RZUQ\x01\x00\x05", False),
                 (b"RZUQ\x01\x01\x05", True),
+                (b"RZUQ\x01\x00\x0d", False),
+                (b"RZUQ\x01\x01\x0d", True),
                 (b"RZUQ\x02\x00\x05", None),
                 (b"RZUQ\x01\x02\x00", None),
                 (b"RZUQ\x01\x00\x05\x00", None),
@@ -119,6 +121,8 @@ class Discovery(unittest.TestCase):
                     result = json.loads(out)
                     self.assertEqual(result["available"], busy is not None)
                     self.assertEqual(result.get("session", {}).get("busy"), busy)
+                    if busy is not None:
+                        self.assertEqual(result["session"]["keep"], reply[-1] == 13)
                     self.assertNotIn("id", result)
                     self.assertNotIn("fd", result)
                     if busy is None:

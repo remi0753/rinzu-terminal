@@ -317,6 +317,34 @@ async fn agent(args: List<String>, samplePath: String, scope: List<String>, ttl:
     return exit;
 }
 
+// The terminal launches one owner per reservation, with a private control
+// channel on fd 3. Neither the CLI nor MCP can choose the pinned sample.
+async fn terminalOwner(sessionId: Int, sample: String) throws(Error) -> Int {
+    let endpoint = portal.Portal.terminal(sessionId);
+    let owner = control.Owner.create(endpoint, rinzu.string.encodeUtf8(sample));
+    try {
+        let initial = await endpoint.first();
+        owner.submit(Option<portal.Peer>.Some(value: initial.peer), initial.body);
+        if owner.running() {
+            let state = owner.state;
+            await owned(owner);
+            // Keep a startup failure observable to the next foreground job.
+            if state.lifecycle == "failed" {
+                endpoint.retire();
+                let deadline = job.now() + 5000000000;
+                while endpoint.valid() && job.now() < deadline {
+                    owner.pump();
+                    await rinzu.timer.sleep(endpoint.delay());
+                }
+            }
+        }
+    }
+    finally {
+        owner.close();
+    }
+    return 0;
+}
+
 async fn controlRequest(data: ByteArray) throws(Error) -> ByteArray {
     let operation = api.decode(api.envelope(data));
     if operation.op == "ask" && rinzu.process.setting("RINZU_RZUI_OWNER", "") == "" {
@@ -399,8 +427,21 @@ async fn request(args: List<String>) throws(Error) -> Int {
             let short = rinzu.option.require(rinzu.list.remove(args, n - 1), "expected request ID");
             parts = rinzu.option.require(rinzu.list.remove(short, n - 2), "expected request ID");
         }
+        let keep = rinzu.list.length(parts) >= 2 && ops.arg(parts, 1) == "--keep";
+        if keep {
+            let op = ops.arg(parts, 0);
+            if op != "show" && op != "status" && op != "update" && op != "close" {
+                throw error(1, "unsupported terminal operation");
+            }
+            parts = rinzu.option.require(rinzu.list.remove(parts, 1), "expected --keep");
+        }
         let body = await ops.parse(parts, req);
-        reply = await controlRequest(body);
+        if keep {
+            reply = await ops.keep(body);
+        }
+        else {
+            reply = await controlRequest(body);
+        }
     }
     catch errors {
         if rinzu.string.utf8ByteLength(req) > 128 {
@@ -413,6 +454,7 @@ async fn request(args: List<String>) throws(Error) -> Int {
     return api.code(obj);
 }
 
+export terminalOwner;
 export agent;
 export request;
 export job.start;

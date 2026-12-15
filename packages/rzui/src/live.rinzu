@@ -96,19 +96,32 @@ class State {
     complete: String
 
     fn create(id: String, ui: Bool, body: ByteArray) throws(Error) -> State {
-        let controls = runtime.Controls.create();
-        var mirror = Option<runtime.Scene>.None();
-        if ui {
-            controls.replace(rinzu.string.decodeUtf8(body), 1);
-            controls.watch();
-            mirror = Option<runtime.Scene>.Some(value: controls.open());
+        let state = State.pendingScene(id, ui, body);
+        state.prepareControls();
+        return state;
+    }
+
+    fn prepareControls(self: State) throws(Error) {
+        if self.ui {
+            switch self.mirror {
+                case Option.Some(existing): {
+                    return;
+                }
+                case Option.None: {}
+            }
+            self.controls.replace(rinzu.string.decodeUtf8(self.source), 1);
+            self.controls.watch();
+            self.mirror = Option<runtime.Scene>.Some(value: self.controls.open());
         }
+    }
+
+    fn pendingScene(id: String, ui: Bool, body: ByteArray) -> State {
         return State(
             id: id,
             ui: ui,
             source: body,
-            controls: controls,
-            mirror: mirror,
+            controls: runtime.Controls.create(),
+            mirror: Option<runtime.Scene>.None(),
             expected: rinzu.bytes.from(b""),
             pending: Option<runtime.Reply>.None(),
             notices: Option<json.Value>.None(),
@@ -182,6 +195,7 @@ class State {
     }
 
     async fn start(self: State) throws(Error) {
+        self.prepareControls();
         let reply = await exchange(4, 1, rinzu.bytes.from(b""));
         let spec = api.field(reply, "schema");
         let params = json.objectLength(api.field(spec, "parameters"));

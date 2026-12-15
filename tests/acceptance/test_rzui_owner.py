@@ -16,6 +16,7 @@ import tempfile
 import termios
 import time
 import tty
+import traceback
 import unittest
 
 from cell_broker import Broker, ROOT
@@ -145,6 +146,202 @@ def driver():
                 )
         print(json.dumps(result), flush=True)
     return 2
+
+
+def retained_processes(host):
+    """Inspect only the terminal-owned manager and its worker, outside the VM."""
+
+    def child(pid, name):
+        return int(
+            subprocess.check_output(
+                ["/usr/bin/pgrep", "-P", str(pid), "-x", name], timeout=2
+            )
+        )
+
+    manager = child(host, "rzui")
+    worker = child(manager, "rzui-vm")
+    assert os.getsid(manager) == os.getsid(worker) == manager
+    # Only the manager has the terminal control socket. Pipes for the
+    # frame stream are expected, but neither a tty nor any socket is.
+    listing = subprocess.check_output(
+        ["/usr/sbin/lsof", "-nP", "-p", str(worker), "-Fftn"], timeout=3
+    ).splitlines()
+    assert {b"f0", b"f1", b"f2"} <= set(listing)
+    assert not any(
+        s.startswith((b"n/dev/tty", b"tunix", b"tIPv", b"tSOCK")) for s in listing
+    )
+    return manager, worker
+
+
+def reaped(pids):
+    end = time.monotonic() + 2
+    for pid in pids:
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            assert time.monotonic() < end, "display process still alive"
+            time.sleep(0.02)
+
+
+def retained(stage, root):
+    """Run in successive real zsh foreground groups, including another tab."""
+    cli = os.environ["RINZU_RZUI_TOOL"]
+    path = root / "view.json"
+    identity = root / "identity"
+
+    def run(*args, status=0, **options):
+        result = subprocess.run(
+            [cli, *args], capture_output=True, timeout=12, **options
+        )
+        answer = json.loads(result.stdout)
+        expected = 7 if answer.get("status") == "failed" else status
+        assert result.returncode == expected, (args, answer, result.stderr)
+        return answer
+
+    def available(busy):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            info = run("capabilities", "--json")
+            assert info["available"] and info["session"]["keep"], info
+            assert info["script"]["run"] is False
+            if info["session"]["busy"] is busy:
+                return
+            time.sleep(0.03)
+        raise AssertionError(info)
+
+    def state(key, expected):
+        end = time.monotonic() + 7
+        while time.monotonic() < end:
+            reply = run("status", "--keep", key)
+            if reply["status"] == expected:
+                return reply
+            if reply["status"] == "failed":
+                raise AssertionError(reply)
+            time.sleep(0.03)
+        raise AssertionError(reply)
+
+    if stage == "begin":
+        available(False)
+        path.write_text(json.dumps(VIEW))
+        with socket.socket(socket.AF_UNIX) as pending:
+            pending.settimeout(2)
+            pending.connect(os.environ["RINZU_UI_SOCKET"])
+            pending.sendall(b"RZUK\x01")
+            assert pending.recv(1) == b"\x00"
+            pending.sendall((128).to_bytes(4, "little") + b'{"version":')
+            available(True)
+        available(False)
+        # A control queued behind a withdrawn or timed-out show cannot
+        # inherit its reservation or start the VM.
+        with socket.socket(socket.AF_UNIX) as pending:
+            pending.settimeout(3)
+            pending.connect(os.environ["RINZU_UI_SOCKET"])
+            pending.sendall(b"RZUK\x01")
+            assert pending.recv(1) == b"\x00"
+            pending.sendall((4096).to_bytes(4, "little"))
+            available(True)
+            with socket.socket(socket.AF_UNIX) as queued:
+                queued.settimeout(3)
+                queued.connect(os.environ["RINZU_UI_SOCKET"])
+                queued.sendall(b"RZUC\x01")
+                available(False)
+                assert pending.recv(1) == b""
+                try:
+                    assert queued.recv(1) == b""
+                except ConnectionResetError:
+                    pass
+        assert (
+            run(
+                "show",
+                "--keep",
+                "--script",
+                "-",
+                input=b"rzui 2;",
+                status=3,
+                env=dict(os.environ, RINZU_RZUI_DEVELOPMENT="1"),
+            )["status"]
+            == "unavailable"
+        )
+        available(False)
+        with ExitStack() as stack:
+            children = [
+                stack.enter_context(
+                    subprocess.Popen(
+                        [cli, "show", "--keep", "--ui", path],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                )
+                for _ in range(2)
+            ]
+            replies = [
+                json.loads(child.communicate(timeout=8)[0]) for child in children
+            ]
+        assert sorted(x.returncode for x in children) == [0, 4], replies
+        assert sorted(x["status"] for x in replies) == ["busy", "starting"], replies
+        key = next(x["id"] for x in replies if x["status"] == "starting")
+        identity.write_text(key)
+        (root / "group").write_text(str(os.getpgrp()))
+    else:
+        key = identity.read_text()
+        assert str(os.getpgrp()) != (root / "group").read_text()
+        if stage == "edit":
+            assert state(key, "active")["revision"] == 1
+            available(True)
+            host = int(
+                subprocess.check_output(
+                    ["/bin/ps", "-o", "ppid=", "-p", str(os.getsid(0))], timeout=2
+                )
+            )
+            (root / "processes").write_text(json.dumps(retained_processes(host)))
+            assert run("show", "--keep", "--ui", path, status=4)["status"] == "busy"
+            assert (
+                run("status", "--keep", key, preexec_fn=os.setpgrp, status=3)["status"]
+                == "unavailable"
+            )
+            assert (
+                run("close", "--keep", key, start_new_session=True, status=3)["status"]
+                == "unavailable"
+            )
+            assert run("close", "--keep", "stale", status=2)["status"] == "unknown"
+            patch = json.dumps({"rows": VIEW["rows"][::-1]}).encode()
+            reply = run(
+                "update",
+                "--keep",
+                key,
+                "--if-revision",
+                "1",
+                "--data",
+                "-",
+                input=patch,
+            )
+            assert reply["status"] == "applied" and reply["revision"] == 2, reply
+        elif stage == "foreign":
+            available(False)
+            for op in ["status", "close"]:
+                assert run(op, "--keep", key, status=3)["status"] == "unavailable"
+        elif stage == "finish":
+            assert state(key, "active")["revision"] == 2
+            assert run("close", "--keep", key)["status"] == "closed"
+            available(False)
+            reaped(json.loads((root / "processes").read_text()))
+            new = run("show", "--keep", "--ui", path)["id"]
+            assert new != key
+            state(new, "active")
+            assert run("close", "--keep", key, status=2)["status"] == "unknown"
+            assert run("close", "--keep", new)["status"] == "closed"
+            available(False)
+            invalid = run(
+                "show", "--keep", "--ui", "-", input=b'{"version":1,"type":"absent"}'
+            )
+            assert invalid["status"] == "starting"
+            assert state(invalid["id"], "failed")["reason"]
+            available(False)
+        else:
+            raise ValueError(stage)
+    (root / stage).write_text("ok")
 
 
 def controlling():
@@ -547,6 +744,20 @@ class Owner(PanelCase):
             peer.quiet()
             self.finish()
             self.closed(peer)
+
+    def test_keep_unavailable(self):
+        missing = {"RINZU_UI_SOCKET": str(self.root / "absent")}
+        reply = self.reply(
+            command("show", "--keep", "--ui", "-", view=VIEW, environment=missing)
+        )
+        self.assertEqual(reply["status"], "unavailable")
+        self.write(command("show", "--keep", "--ui", "-", view=VIEW))
+        with self.listener.accept()[0] as legacy:
+            self.assertEqual(legacy.recv(5), b"RZUK\x01")
+            legacy.sendall(b"\x01")
+        code, data, err = self.line()[0]
+        self.assertEqual((code, data["status"], err), (3, "unavailable", ""))
+        self.assertFalse(select.select([self.listener], [], [], 0.1)[0])
 
     def test_foreground(self):
         current = self.show()
@@ -1195,4 +1406,21 @@ class Owner(PanelCase):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--agent"]:
         sys.exit(driver())
+    if sys.argv[1:2] == ["--inspect-kept"]:
+        host, manager = map(int, sys.argv[2:4])
+        observed, worker = retained_processes(host)
+        assert observed == manager
+        print(worker, end="")
+        sys.exit(0)
+    if sys.argv[1:2] == ["--reaped"]:
+        reaped([int(x) for x in sys.argv[2:]])
+        sys.exit(0)
+    if sys.argv[1:2] == ["--kept"]:
+        folder = Path(sys.argv[3])
+        try:
+            retained(sys.argv[2], folder)
+        except BaseException:
+            (folder / "failure").write_text(traceback.format_exc())
+            raise
+        sys.exit(0)
     unittest.main()

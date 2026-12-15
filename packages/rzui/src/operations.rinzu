@@ -91,6 +91,34 @@ async fn remote(data: ByteArray) throws(Error) -> ByteArray {
     return reply;
 }
 
+async fn keep(data: ByteArray) throws(Error) -> ByteArray {
+    let cmd = api.decode(api.envelope(data));
+    let fd = portal.terminalConnection(cmd.op == "show");
+    if fd == -2 {
+        return api.encode(cmd.request, api.status("", "busy", "panel in use"));
+    }
+    if fd == -3 {
+        return api.encode(cmd.request, api.status("", "unavailable", "window cannot expand on the current screen"));
+    }
+    if fd >= 0 {
+        let peer = portal.Peer.create(fd, 0, 11000);
+        try {
+            if peer.request(data) {
+                let reply = await portal.response(peer);
+                if api.identifier(api.envelope(reply), "requestId") == cmd.request {
+                    return reply;
+                }
+            }
+        }
+        catch errors {}
+        finally {
+            peer.close();
+        }
+    }
+    return api.encode(cmd.request, api.status("", "unavailable", "no authorized terminal owner"));
+}
+
+export keep;
 export arg;
 export parse;
 export remote;

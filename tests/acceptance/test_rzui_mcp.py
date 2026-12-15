@@ -332,6 +332,19 @@ class ToolCase(PanelCase):
 
 
 class Conversation(ToolCase):
+    def test_foreground_loss(self):
+        self.begin()
+        entry = self.tool("show", ui=VIEW)
+        with self.panel() as peer:
+            self.assertEqual(self.send("background"), "foreground")
+            self.closed(peer)
+            self.assertEqual(
+                self.tool("status", id=entry["id"])["status"], "unavailable"
+            )
+            self.assertEqual(self.tool("show", ui=VIEW, keep=True)["status"], "invalid")
+        self.shutdown()
+        self.finish()
+
     def test_approved_updates(self):
         self.finish()
         scene = Path(__file__).parent / "rzui-input/data.rzui"
@@ -566,9 +579,10 @@ class Conversation(ToolCase):
         with query.accept()[0] as conn:
             conn.settimeout(3)
             self.assertEqual(conn.recv(6), b"RZUQ\x01")
-            conn.sendall(b"RZUQ\x01\x00\x05")
+            conn.sendall(b"RZUQ\x01\x00\x0d")
         details = value(self, self.line()["replies"][0])
         self.assertTrue(details["available"])
+        self.assertFalse(details["session"]["keep"])
         self.assertEqual(
             details["delegation"]["operations"], ["show", "status", "events"]
         )

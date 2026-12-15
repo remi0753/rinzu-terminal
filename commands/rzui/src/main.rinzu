@@ -27,6 +27,9 @@ async fn command(args: List<String>) throws(Error) -> Int {
     if rinzu.list.length(args) > 0 {
         let action = argument(args, 0);
         let size = rinzu.list.length(args);
+        if action == "--terminal-owner" && size == 3 {
+            return await manager.terminalOwner(json.asInt(json.parseString(argument(args, 1))), argument(args, 2));
+        }
         if action == "mcp" && size == 1 {
             return await mcp.serve();
         }
@@ -106,7 +109,7 @@ async fn command(args: List<String>) throws(Error) -> Int {
     }
     throw error(
         1,
-        "Usage: rzui {check|run} {file.rzui|-|--ui file.json|--ui -}, capabilities --json, describe TOPIC --json, agent, delegate, mcp, show, status, update, ask, events, close"
+        "Usage: rzui {check|run} {file.rzui|-|--ui file.json|--ui -}, capabilities --json, describe TOPIC --json, agent, delegate, mcp, {show|status|update|close} [--keep], ask, events"
     );
 }
 

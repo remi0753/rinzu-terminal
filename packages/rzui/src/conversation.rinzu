@@ -89,6 +89,11 @@ class Owner {
     }
 
     private fn respond(self: Owner, call: Pending, result: api.Object, remember: Bool) {
+        let sent = self.deliver(call, result, remember);
+    }
+
+    private fn deliver(self: Owner, call: Pending, result: api.Object, remember: Bool) -> Bool {
+        var delivered = false;
         try {
             if remember && call.request != "" {
                 if rinzu.list.length(self.saved) == 32 {
@@ -108,10 +113,11 @@ class Owner {
             if self.valid(call) {
                 switch call.peer {
                     case Option.Some(peer): {
-                        let delivered = peer.write(encoded, 5);
+                        delivered = peer.write(encoded, 5);
                     }
                     case Option.None: {
                         self.answer = encoded;
+                        delivered = true;
                     }
                 }
             }
@@ -125,6 +131,7 @@ class Owner {
                 case Option.None: {}
             }
         }
+        return delivered;
     }
 
     private fn replay(self: Owner, call: Pending) -> Bool {
@@ -164,6 +171,10 @@ class Owner {
     }
 
     private fn dispatch(self: Owner, cmd: api.Command, call: Pending) throws(Error) {
+        if self.endpoint.kept() && (cmd.op == "show") != (self.state.id == "" && self.expires == 0) {
+            self.respond(call, api.status("", "unavailable", "invalid display generation"), false);
+            return;
+        }
         if !self.endpoint.permits(cmd.op) {
             self.respond(call, api.status("", "unavailable", "operation outside delegation"), false);
             return;
@@ -180,7 +191,12 @@ class Owner {
                 self.respond(call, api.status("", "busy", "panel in use"), true);
                 return;
             }
-            let next = live.State.create(portal.nonce(), cmd.ui, cmd.body);
+            // A retained show acknowledges the bounded body before VM startup.
+            // Keep the synchronous validation contract for existing owners.
+            let next = live.State.pendingScene(portal.nonce(), cmd.ui, cmd.body);
+            if !self.endpoint.kept() {
+                next.prepareControls();
+            }
             if !self.valid(call) {
                 throw error(1, "owner unavailable");
             }
@@ -190,7 +206,10 @@ class Owner {
                 self.deadline = job.now() + cmd.timeout * 1000000;
             }
             else {
-                self.respond(call, self.state.describe("starting"), true);
+                let accepted = self.deliver(call, self.state.describe("starting"), true);
+                if !accepted && self.endpoint.kept() {
+                    self.closing = true;
+                }
             }
             return;
         }
