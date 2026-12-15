@@ -129,6 +129,10 @@ fn requests() {
     }
 }
 
+fn sameFrame(a: macos.Rect, b: macos.Rect) -> Bool {
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
 fn expansionChecks() throws(Error) {
     let content = macos.Rect(x: 0.0, y: 0.0, width: 800.0, height: 400.0);
     let frame = macos.Rect(x: 150.0, y: 45.0, width: 800.0, height: 432.0);
@@ -160,6 +164,19 @@ fn expansionChecks() throws(Error) {
             && belowSize.rows == 4,
         "bottom strip translates the entire original content"
     );
+    let moved = macos.Rect(x: -1200.0, y: 48.0, width: 968.0, height: 432.0);
+    let lower = macos.Rect(x: 70.0, y: 15.0, width: 800.0, height: 508.0);
+    let resized = macos.Rect(x: 70.0, y: 15.0, width: 800.0, height: 520.0);
+    rinzu.testing.assertTrue(
+        sameFrame(dock.unexpanded(side, side.frame), frame) && sameFrame(dock.unexpanded(below, below.frame), frame),
+        "undo the automatic shift at the edge of a screen"
+    );
+    rinzu.testing.assertTrue(
+        sameFrame(dock.unexpanded(side, moved), macos.Rect(x: -1200.0, y: 48.0, width: 800.0, height: 432.0))
+            && sameFrame(dock.unexpanded(below, lower), macos.Rect(x: 70.0, y: 91.0, width: 800.0, height: 432.0)),
+        "remove only the panel at the moved top-left corner"
+    );
+    rinzu.testing.assertTrue(sameFrame(dock.unexpanded(below, resized), resized), "keep a user resize");
     let tree = layout.Tree.create();
     tree.leaf(1, { width = 100.0, height = 75.0 });
     tree.leaf(2, { width = 100.0, height = 75.0 });

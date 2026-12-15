@@ -2045,6 +2045,158 @@ async fn fullScreenRefusal(app: workspace.Workspace, folder: String, view: Strin
     let result = rinzu.stdio.writeLine("KEEP-WINDOW fullscreen=unavailable");
 }
 
+async fn savedWindow(path: String) throws(Error) -> macos.Rect {
+    switch await windowState.read(path) {
+        case Option.Some(snapshot): {
+            expect(rinzu.list.length(snapshot.windows) == 1, "unexpected saved window count");
+            for window in snapshot.windows {
+                return windowState.nativeRect(window.placement.frame);
+            }
+        }
+        case Option.None: {}
+    }
+    throw error(1, "missing workspace");
+}
+
+async fn screenChange(app: workspace.Workspace, pane: desktop.Pane, folder: String, disconnect: Bool) throws(Error) {
+    let window = pane.scope.window;
+    let first = window.display();
+    let scale = pane.backingScale();
+    let initial = window.frame();
+    let before = pane.windowPanel.saved(initial);
+    let original = pane.size;
+    var found = false;
+    for display in pane.scope.session.displays() {
+        if display.identifier != first && display.width >= initial.width && display.height >= initial.height {
+            let x = display.x + 0.5 * (display.width - initial.width);
+            let y = display.y + 0.5 * (display.height - initial.height);
+            let moved = window.setFrame(macos.Rect(x: x, y: y, width: initial.width, height: initial.height));
+            await waitUntil(
+                fn () -> Bool {
+                    return window.display() == display.identifier && pane.backingScale() != scale;
+                },
+                "no display with a different backing scale"
+            );
+            await rinzu.timer.sleep(350);
+            let current = window.frame();
+            let saved = pane.windowPanel.saved(current);
+            let size = pane.size;
+            let line = rinzu.stdio.writeLine(
+                f"KEEP-SCREEN scale={scale}/{pane.backingScale()} base={before.width}/{saved.width} outer={initial.width}/{current.width} grid={size.columns}x{size.rows} pixels={size.width}x{size.height}"
+            );
+            expect(saved.width == before.width && saved.height == before.height, "saved the panel on a second display");
+            expect(saved.x == current.x && saved.y == current.y, "lost the moved window position");
+            await action(app, "save-workspace");
+            let stored = await savedWindow(f"{folder}/../workspace.json");
+            expect(sameFrame(stored, saved), "persisted the wrong frame on the second screen");
+            let grid = await shellResult(pane, folder, "moved", "stty size");
+            expect(grid == f"{original.rows} {original.columns}\n", "moved PTY grid");
+            expect(size.rows == original.rows && size.columns == original.columns, "moved shell grid");
+            expect(size == pane.dimensions(pane.width, pane.height), "wrong backing pixel dimensions");
+            if disconnect {
+                let ready = rinzu.stdio.writeLine("KEEP-SCREEN disconnect-ready");
+                let marker = rinzu.process.setting("RINZU_RZUI_TEST_DETACH", "");
+                if marker != "" {
+                    await signal(marker);
+                }
+                let end = rinzu.io.monotonicMillis() + 15000;
+                while windowState.screen(windowState.screens(pane.scope.session), display.identifier) != Option<
+                    windowState.Screen
+                >.None() {
+                    expect(rinzu.io.monotonicMillis() < end, "second display still connected");
+                    await rinzu.timer.sleep(50);
+                }
+            }
+            else {
+                let back = window.setFrame(initial);
+            }
+            await waitUntil(
+                fn () -> Bool {
+                    return window.display() == first && pane.backingScale() == scale;
+                },
+                "return to original screen"
+            );
+            await rinzu.timer.sleep(500);
+            let returned = window.frame();
+            let base = pane.windowPanel.saved(returned);
+            expect(returned.width == initial.width && base.width == before.width, "double window expansion");
+            expect(pane.size == original, "original viewport not restored");
+            let actual = await shellResult(pane, folder, "returned", "stty size");
+            expect(actual == f"{original.rows} {original.columns}\n", "original PTY grid not restored");
+            let info = rinzu.stdio.writeLine(
+                f"KEEP-SCREEN returned={returned.width} base={base.width} disconnect={disconnect}"
+            );
+            found = true;
+            break;
+        }
+    }
+    expect(found, "no suitable second screen");
+}
+
+// Save an expanded window and exit with its manager still active. A second
+// process restores just the unexpanded workspace with a different default size.
+async fn windowContinuation(app: workspace.Workspace, folder: String, mode: String) throws(Error) {
+    let pane = firstPane(app);
+    let window = pane.scope.window;
+    let stateFile = rinzu.process.setting("RINZU_RZUI_TEST_STATE", "");
+    await waitUntil(
+        fn () -> Bool {
+            return outerShell(pane) && pane.output.frames > 0;
+        },
+        "initial shell"
+    );
+    await rinzu.timer.sleep(250);
+    let before = window.frame();
+    let size = pane.size;
+    let shell = shellPid(pane);
+    expect(sessionCount(app) == 0 && managerGone(pane) && !pane.windowPanel.busy(), "restored a panel");
+    if mode == "restore" {
+        expect(sameFrame(before, await savedWindow(stateFile)) && before.width == 664.0, "wrong restored frame");
+    }
+    let reported = await shellResult(pane, folder, "initial", "stty size");
+    expect(reported == f"{size.rows} {size.columns}\n", "unexpected shell size");
+    let base = rinzu.stdio.writeLine(
+        f"KEEP-BASE {mode} app={rinzu.process.identifier()} shell={shell} frame={before.x}/{before.y}/{before.width}/{before.height} grid={size.columns}x{size.rows} pixels={size.width}x{size.height}"
+    );
+    let file = f"{folder}/view.json";
+    let written = await rinzu.io.replaceText(file, "{\"version\":1,\"type\":\"text\",\"text\":\"Kept\"}");
+    let view = shellPath(file);
+    let shown = await shellResult(pane, folder, "start", f"rzui show --keep --ui {view}");
+    expect(keptString(shown, "status") == "starting", shown);
+    let id = shellPath(keptString(shown, "id"));
+    await waitUntil(
+        fn () -> Bool {
+            let current = window.frame();
+            return sessionCount(app) == 1 && current.width > before.width;
+        },
+        "active panel"
+    );
+    if mode == "move" || mode == "disconnect" {
+        await screenChange(app, pane, folder, mode == "disconnect");
+    }
+    let status = await shellResult(pane, folder, "active", f"rzui status --keep {id}");
+    expect(keptString(status, "status") == "active" && shellPid(pane) == shell, status);
+    let expanded = window.frame();
+    let target = pane.windowPanel.saved(expanded);
+    expect(target.width == before.width && pane.size == size, "kept panel consumed the PTY");
+    if mode == "save" {
+        await action(app, "save-workspace");
+        expect(sameFrame(before, await savedWindow(stateFile)), "saved temporary expansion");
+        let open = rinzu.stdio.writeLine(f"KEEP-SAVE active=1 width={expanded.width}");
+        return;
+    }
+    let close = await shellResult(pane, folder, "close", f"rzui close --keep {id}");
+    expect(keptString(close, "status") == "closed", close);
+    await waitUntil(
+        fn () -> Bool {
+            return sessionCount(app) == 0 && managerGone(pane) && sameFrame(window.frame(), target);
+        },
+        "restore moved window"
+    );
+    expect(pane.size == size && !pane.windowPanel.busy(), "stale reservation or changed viewport");
+    let done = rinzu.stdio.writeLine(f"KEEP-RESTORED {mode} active=0 width={target.width}");
+}
+
 async fn windowTrials(app: workspace.Workspace, folder: String) throws(Error) {
     let pane = firstPane(app);
     let window = pane.scope.window;
@@ -2574,7 +2726,16 @@ async fn trialsOf(
             if rinzu.process.setting("RINZU_RZUI_TEST_KEEP", "") == "1" {
                 workloads = ["owner"];
             }
-            if rinzu.process.setting("RINZU_RZUI_TEST_WINDOW", "") == "1" {
+            let windowTest = rinzu.process.setting("RINZU_RZUI_TEST_WINDOW", "");
+            if windowTest != "" {
+                expect(
+                    windowTest == "1"
+                        || windowTest == "save"
+                        || windowTest == "restore"
+                        || windowTest == "move"
+                        || windowTest == "disconnect",
+                    "unknown window test"
+                );
                 workloads = ["window"];
             }
             let retained = rinzu.process.setting("RINZU_RZUI_TEST_SHELL", "");
@@ -2599,7 +2760,12 @@ async fn trialsOf(
                 let prepared = await support.command("/bin/mkdir", ["-m", "700", folder], home);
                 let label = rinzu.stdio.writeLine(f"CELL-TRIAL {trial}");
                 if workload == "window" {
-                    await windowTrials(controller, folder);
+                    if windowTest == "1" {
+                        await windowTrials(controller, folder);
+                    }
+                    else {
+                        await windowContinuation(controller, folder, windowTest);
+                    }
                 }
                 else if workload == "release" {
                     await retainedInput(controller, folder);
@@ -2643,10 +2809,20 @@ async fn displayFps() throws(Error) {
         let home = scratch.path;
         let config = f"{home}/settings";
         var settings = rinzu.bytes.from(b"window-width = 950\nwindow-height = 540\n");
+        let windowTest = rinzu.process.setting("RINZU_RZUI_TEST_WINDOW", "");
+        var arguments = ["--config", config, "--state", f"{home}/workspace.json", "--no-restore"];
+        if windowTest == "save" || windowTest == "restore" {
+            let path = rinzu.process.setting("RINZU_RZUI_TEST_STATE", "");
+            expect(path != "", "set RINZU_RZUI_TEST_STATE to a dedicated workspace file");
+            arguments = ["--config", config, "--state", path];
+            if windowTest == "save" {
+                arguments = rinzu.list.append(arguments, "--no-restore");
+            }
+        }
         if rinzu.process.setting("RINZU_RZUI_TEST_SHELL", "") != ""
             || rinzu.process.setting("RINZU_RZUI_TEST_KEEP", "") == "1"
             || rinzu.process.setting("RINZU_RZUI_TEST_RELEASE", "") == "1"
-            || rinzu.process.setting("RINZU_RZUI_TEST_WINDOW", "") == "1" {
+            || (windowTest != "" && windowTest != "restore") {
             settings = rinzu.bytes.from(b"window-width = 664\nwindow-height = 540\n");
         }
         let created = await rinzu.io.replaceBytes(config, settings);
@@ -2772,7 +2948,7 @@ async fn displayFps() throws(Error) {
                 let sessionStart = pty.uptimeNanoseconds();
                 await workspace.Workspace.serveWithListener(
                     app,
-                    ["--config", config, "--state", f"{home}/workspace.json", "--no-restore"],
+                    arguments,
                     environment,
                     fn (listener: pty.Listener) -> pty.ReadWatch {
                         if listenerMode == "poll" {

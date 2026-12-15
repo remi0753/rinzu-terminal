@@ -173,6 +173,23 @@ fn same(a: macos.Rect, b: macos.Rect) -> Bool {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
 
+/// Undo the automatic expansion. A move keeps the new top-left corner,
+/// while a resize establishes a new outer frame chosen by the user.
+fn unexpanded(plan: Expansion, actual: macos.Rect) -> macos.Rect {
+    if same(actual, plan.frame) {
+        return plan.original;
+    }
+    if actual.width != plan.frame.width || actual.height != plan.frame.height {
+        return actual;
+    }
+    return macos.Rect(
+        x: actual.x,
+        y: actual.y + (plan.frame.height - plan.original.height),
+        width: plan.original.width,
+        height: plan.original.height
+    );
+}
+
 /// One temporary strip per tab. It belongs to the pane that started it,
 /// but lies entirely outside the rectangle projected into the split tree.
 class WindowPanel {
@@ -275,8 +292,8 @@ class WindowPanel {
     }
 
     fn saved(self: WindowPanel, actual: macos.Rect) -> macos.Rect {
-        if self.applied && !self.manual && !self.parked && same(actual, self.plan.frame) {
-            return self.plan.original;
+        if self.applied && !self.manual && !self.parked {
+            return unexpanded(self.plan, actual);
         }
         return actual;
     }
@@ -365,8 +382,10 @@ class WindowPanel {
             self.applied = false;
             if restore {
                 try {
-                    if same(self.window.frame(), self.plan.frame) {
-                        let restored = self.window.setFrame(self.plan.original);
+                    let actual = self.window.frame();
+                    let target = unexpanded(self.plan, actual);
+                    if !same(target, actual) {
+                        let restored = self.window.setFrame(target);
                     }
                 }
                 catch errors {
@@ -380,6 +399,7 @@ class WindowPanel {
 export WindowPanel;
 export Expansion;
 export expand;
+export unexpanded;
 export windowExpansion;
 export Split;
 export split;
