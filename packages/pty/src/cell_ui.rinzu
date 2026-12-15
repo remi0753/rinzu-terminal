@@ -23,6 +23,24 @@ native {
         writeFd: Int
     }
 
+    opaque ManagerHandle;
+
+    record ManagerProcess {
+        pid: Int,
+        channel: Int
+    }
+
+    fn spawnManager(tool: String, path: String, session: Int, sample: String, result: ManagerProcess)
+        -> ManagerHandle symbol "rinzu_cell_ui_manager";
+
+    fn reservedSlot(manager: ManagerHandle, channel: CInt) -> CBool symbol "rinzu_cell_ui_reserved";
+
+    fn forward(manager: ManagerHandle, channel: CInt, fd: CInt) -> CBool symbol "rinzu_cell_ui_forward";
+
+    fn child(fd: CInt, pid: CInt) -> CBool symbol "rinzu_cell_ui_child";
+
+    fn reap(manager: ManagerHandle, stop: CBool) -> CBool symbol "rinzu_cell_ui_reap";
+
     fn listenQuery() -> ListenerHandle symbol "rinzu_cell_ui_query";
 
     fn listen() -> ListenerHandle symbol "rinzu_cell_ui_listen";
@@ -155,6 +173,70 @@ class Endpoint {
     }
 }
 
+// A reservation is bound to an unreaped process and a private channel.
+// Neither a client-supplied PID nor a display ID can create one.
+class Manager {
+    const pid: Int,
+    const origin: Peer,
+    private const handle: ManagerHandle,
+    private const channel: Endpoint,
+    private retired: Bool,
+    private closed: Bool
+
+    fn start(tool: String, path: String, origin: Peer, sample: String) throws(Error) -> Manager {
+        let result = ManagerProcess(pid: 0, channel: -1);
+        let handle = spawnManager(tool, path, origin.session, sample, result);
+        return Manager(
+            pid: result.pid,
+            origin: origin,
+            handle: handle,
+            channel: Endpoint.owned(result.channel),
+            retired: false,
+            closed: false
+        );
+    }
+
+    fn active(self: Manager) -> Bool {
+        if !self.closed && reap(self.handle, false) {
+            self.closed = true;
+            self.channel.close();
+        }
+        if !self.closed {
+            self.retired = !reservedSlot(self.handle, CInt(self.channel.fd));
+        }
+        return !self.closed;
+    }
+
+    fn reserved(self: Manager) -> Bool {
+        return self.active() && !self.retired;
+    }
+
+    fn owns(self: Manager, socket: Endpoint) -> Bool {
+        return self.reserved() && child(CInt(socket.fd), CInt(self.pid));
+    }
+
+    fn submit(self: Manager, socket: Endpoint, caller: Peer) -> Bool {
+        return self.active()
+            && self.origin.session == caller.session
+            && self.origin.tty == caller.tty
+            && socket.canQuery(caller)
+            && forward(self.handle, CInt(self.channel.fd), CInt(socket.fd));
+    }
+
+    fn close(self: Manager) {
+        if !self.closed {
+            self.closed = true;
+            self.channel.close();
+            let stopped = reap(self.handle, true);
+        }
+    }
+}
+
+enum PanelOwner {
+    Foreground,
+    Retained(manager: Manager)
+}
+
 class Listener {
     private const handle: ListenerHandle,
     const path: String
@@ -237,6 +319,8 @@ fn peerLive(value: Peer) -> Bool {
     return live(value.pid, value.birth, value.micros, value.session, value.group, value.tty);
 }
 
+export PanelOwner;
+export Manager;
 export Endpoint;
 export Listener;
 export Peer;

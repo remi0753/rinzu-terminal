@@ -4,9 +4,15 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <errno.h>
+#include <limits.h>
+#include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <pthread.h>
+#include <spawn.h>
+#include <signal.h>
+#include <stdio.h>
+#include <sys/wait.h>
 #include <removefile.h>
 #include <rinzu/native_completion.h>
 #include <stdbool.h>
@@ -109,16 +115,21 @@ static bool process_info(pid_t pid, struct proc_bsdinfo *out) {
                         sizeof(*out);
 }
 
-bool rinzu_cell_ui_peer(int32_t fd, struct RzCellUiPeer *out) {
+static pid_t peer_process(int fd) {
   uid_t uid;
   gid_t gid;
   pid_t pid;
   socklen_t length = sizeof(pid);
-  struct proc_bsdinfo info;
   if (getpeereid(fd, &uid, &gid) || uid != geteuid() ||
-      getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) ||
-      length != sizeof(pid) || !process_info(pid, &info) ||
-      info.pbi_uid != uid || info.e_tdev == (uint32_t)-1)
+      getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) || length != sizeof(pid))
+    return -1;
+  return pid;
+}
+
+bool rinzu_cell_ui_peer(int32_t fd, struct RzCellUiPeer *out) {
+  pid_t pid = peer_process(fd);
+  struct proc_bsdinfo info;
+  if (!process_info(pid, &info) || info.pbi_uid != geteuid() || info.e_tdev == (uint32_t)-1)
     return false;
   pid_t session = getsid(pid);
   if (session <= 1)
@@ -172,6 +183,26 @@ static void close_channels(const int frames[2], const int events[2]) {
   }
 }
 
+static int send_descriptors(int socket_fd, const int *fds, size_t count) {
+  unsigned char success = 0;
+  struct iovec iov = {&success, sizeof(success)};
+  union {
+    struct cmsghdr align;
+    unsigned char bytes[CMSG_SPACE(2 * sizeof(int))];
+  } control = {0};
+  struct msghdr message = {.msg_iov = &iov,
+                           .msg_iovlen = 1,
+                           .msg_control = control.bytes,
+                           .msg_controllen = CMSG_SPACE(count * sizeof(int))};
+  struct cmsghdr *ancillary = CMSG_FIRSTHDR(&message);
+  ancillary->cmsg_level = SOL_SOCKET;
+  ancillary->cmsg_type = SCM_RIGHTS;
+  ancillary->cmsg_len = CMSG_LEN(count * sizeof(int));
+  memcpy(CMSG_DATA(ancillary), fds, count * sizeof(int));
+  ssize_t sent = sendmsg(socket_fd, &message, 0);
+  return sent == 1 ? 0 : sent < 0 ? -errno : -EIO;
+}
+
 int32_t rinzu_cell_ui_handoff(int32_t socket_fd, struct RzCellUiPipes *out) {
   int frames[2] = {-1, -1};
   int events[2] = {-1, -1};
@@ -182,33 +213,185 @@ int32_t rinzu_cell_ui_handoff(int32_t socket_fd, struct RzCellUiPipes *out) {
   rz_pty_unlock_descriptors();
   if (result < 0)
     return result;
-  unsigned char success = 0;
-  struct iovec iov = {&success, sizeof(success)};
-  union {
-    struct cmsghdr align;
-    unsigned char bytes[CMSG_SPACE(2 * sizeof(int))];
-  } control = {0};
-  struct msghdr message = {.msg_iov = &iov,
-                           .msg_iovlen = 1,
-                           .msg_control = control.bytes,
-                           .msg_controllen = sizeof(control.bytes)};
-  struct cmsghdr *ancillary = CMSG_FIRSTHDR(&message);
-  ancillary->cmsg_level = SOL_SOCKET;
-  ancillary->cmsg_type = SCM_RIGHTS;
-  ancillary->cmsg_len = CMSG_LEN(2 * sizeof(int));
   const int descriptors[] = {events[0], frames[1]};
-  memcpy(CMSG_DATA(ancillary), descriptors, sizeof(descriptors));
-  ssize_t sent = sendmsg(socket_fd, &message, 0);
-  if (sent != 1) {
-    result = sent < 0 ? -errno : -EIO;
-    goto finish;
+  result = send_descriptors(socket_fd, descriptors, 2);
+  if (result == 0) {
+    *out = (struct RzCellUiPipes){frames[0], events[1]};
+    frames[0] = -1;
+    events[1] = -1;
   }
-  *out = (struct RzCellUiPipes){frames[0], events[1]};
-  frames[0] = -1;
-  events[1] = -1;
-finish:
   close_channels(frames, events);
   return result;
+}
+
+// Only the unreaped direct child may attach without a controlling tty.
+bool rinzu_cell_ui_child(int32_t fd, int32_t child) {
+  struct proc_bsdinfo info;
+  return child > 1 && peer_process(fd) == child && process_info(child, &info) &&
+         info.pbi_uid == geteuid() && info.pbi_ppid == (uint32_t)getpid() &&
+         getsid(child) == child && info.e_tdev == (uint32_t)-1;
+}
+
+struct Manager {
+  pid_t pid;
+  char directory[PATH_MAX];
+  int pending[8];
+  size_t count;
+  bool retired;
+};
+
+// Keep a local reference until recvmsg has actually installed each stream
+// in the other process. Dropping the last descriptor while SCM_RIGHTS is
+// queued can cause a premature EOF when another client connects on Darwin.
+bool rinzu_cell_ui_reserved(void *opaque, int32_t channel) {
+  struct Manager *manager = opaque;
+  unsigned char tag;
+  for (;;) {
+    ssize_t n = read(channel, &tag, 1);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR))
+      break;
+    if (n == 1 && tag == 'F') {
+      manager->retired = true;
+      continue;
+    }
+    if (n != 1 || tag != 'A' || !manager->count) {
+      manager->retired = true;
+      break;
+    }
+    close(manager->pending[0]);
+    --manager->count;
+    memmove(manager->pending, manager->pending + 1, manager->count * sizeof(int));
+  }
+  return !manager->retired;
+}
+
+bool rinzu_cell_ui_forward(void *opaque, int32_t channel, int32_t fd) {
+  struct Manager *manager = opaque;
+  if (manager->count == sizeof(manager->pending) / sizeof(int))
+    return false;
+  rz_pty_lock_descriptors();
+  int held = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  rz_pty_unlock_descriptors();
+  if (held < 0)
+    return false;
+  if (send_descriptors(channel, &fd, 1) != 0) {
+    close(held);
+    return false;
+  }
+  manager->pending[manager->count++] = held;
+  return true;
+}
+
+static int start_manager(const char *tool, const char *path, int64_t sid, const char *sample,
+                         const char *dir, struct RzCellUiManager *out) {
+  char binary[PATH_MAX + 32], socket_name[PATH_MAX + 32], session[32], tmp[PATH_MAX + 16];
+  if (tool[0] != '/' || path[0] != '/' || sid <= 1 ||
+      (size_t)snprintf(binary, sizeof(binary), "RINZU_RZUI_TOOL=%s", tool) >= sizeof(binary) ||
+      (size_t)snprintf(socket_name, sizeof(socket_name), "RINZU_UI_SOCKET=%s", path) >=
+          sizeof(socket_name) ||
+      (size_t)snprintf(tmp, sizeof(tmp), "TMPDIR=%s", dir) >= sizeof(tmp))
+    return -EINVAL;
+  snprintf(session, sizeof(session), "%lld", (long long)sid);
+  char *const args[] = {(char *)tool, "--terminal-owner", session, (char *)sample, NULL};
+  char *const env[] = {binary, socket_name, tmp, "RINZU_EVIDENCE_OUTPUT=/dev/null", NULL};
+  posix_spawn_file_actions_t actions;
+  posix_spawnattr_t attr;
+  int e = posix_spawn_file_actions_init(&actions);
+  if (e)
+    return -e;
+  if ((e = posix_spawnattr_init(&attr))) {
+    posix_spawn_file_actions_destroy(&actions);
+    return -e;
+  }
+  int pair[2] = {-1, -1};
+  rz_pty_lock_descriptors();
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
+    e = errno;
+  else if (rzui_prepare_descriptor(pair[0], true) < 0 || rzui_prepare_descriptor(pair[1], true) < 0)
+    e = errno;
+  rz_pty_unlock_descriptors();
+  if (!e)
+    e = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID);
+  if (!e)
+    e = posix_spawn_file_actions_adddup2(&actions, pair[1], 3);
+  for (int fd = 0; !e && fd <= 2; ++fd)
+    e = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
+  pid_t pid;
+  if (!e)
+    e = posix_spawn(&pid, tool, &actions, &attr, args, env);
+  posix_spawnattr_destroy(&attr);
+  posix_spawn_file_actions_destroy(&actions);
+  if (pair[1] >= 0)
+    close(pair[1]);
+  if (e) {
+    if (pair[0] >= 0)
+      close(pair[0]);
+    return -e;
+  }
+  *out = (struct RzCellUiManager){pid, pair[0]};
+  return 0;
+}
+
+// The terminal owns the parent of the VM staging directory so a killed
+// manager cannot strand a script or diagnostics. No caller chooses this path.
+static void release_manager(struct Manager *manager) {
+  while (manager->count)
+    close(manager->pending[--manager->count]);
+  removefile(manager->directory, NULL, REMOVEFILE_RECURSIVE);
+  free(manager);
+}
+
+void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid, const char *sample,
+                            struct RzCellUiManager *out) {
+  const char *tmp = getenv("TMPDIR");
+  struct Manager *manager = calloc(1, sizeof(*manager));
+  if (!manager)
+    return NULL;
+  if ((size_t)snprintf(manager->directory, sizeof(manager->directory), "%s/rinzu-owner.XXXXXX",
+                       tmp ? tmp : "/tmp") >= sizeof(manager->directory) ||
+      !mkdtemp(manager->directory)) {
+    free(manager);
+    return NULL;
+  }
+  if (start_manager(tool, path, sid, sample, manager->directory, out)) {
+    release_manager(manager);
+    return NULL;
+  }
+  manager->pid = (pid_t)out->pid;
+  return manager;
+}
+
+bool rinzu_cell_ui_reap(void *opaque, bool stop) {
+  struct Manager *manager = opaque;
+  pid_t pid = manager->pid;
+  pid_t result;
+  do {
+    result = waitpid(pid, NULL, WNOHANG);
+  } while (result < 0 && errno == EINTR);
+  if (result != 0) {
+    release_manager(manager);
+    return true;
+  }
+  if (!stop)
+    return false;
+  // The manager handles SIGTERM by stopping its isolated worker and
+  // cleaning up. Keep blocking waits off the main application thread.
+  kill(pid, SIGTERM);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    for (int i = 0; i < 200; i++) {
+      pid_t done = waitpid(pid, NULL, WNOHANG);
+      if (done == pid || (done < 0 && errno == ECHILD)) {
+        release_manager(manager);
+        return;
+      }
+      usleep(5000);
+    }
+    kill(pid, SIGKILL);
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+    }
+    release_manager(manager);
+  });
+  return true;
 }
 
 int32_t rinzu_cell_ui_connect(const uint8_t *path, size_t length) {

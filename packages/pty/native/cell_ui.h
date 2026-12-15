@@ -13,6 +13,16 @@ struct RzCellUiPipes {
   int64_t readFd, writeFd;
 };
 
+struct RzCellUiManager {
+  int64_t pid, channel;
+};
+
+bool rinzu_cell_ui_reserved(void *manager, int32_t channel);
+bool rinzu_cell_ui_forward(void *manager, int32_t channel, int32_t fd);
+bool rinzu_cell_ui_child(int32_t fd, int32_t child);
+void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid, const char *sample,
+                            struct RzCellUiManager *out);
+bool rinzu_cell_ui_reap(void *manager, bool stop);
 void *rinzu_cell_ui_listen(void);
 void *rinzu_cell_ui_query(void);
 bool rinzu_cell_ui_query_live(int64_t pid, int64_t birth, int64_t micros,

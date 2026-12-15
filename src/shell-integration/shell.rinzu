@@ -453,6 +453,26 @@ class LaunchDefaults {
         );
     }
 
+    fn managerTool(self: LaunchDefaults) -> String {
+        let installed = value(self.environment, "RINZU_RZUI_TOOL", "");
+        let tool = value(self.environment, "RINZU_CELL_UI_TOOL", "");
+        let suffix = "/assets/cell-ui/tool.sh";
+        let offset = rinzu.string.length(tool) - rinzu.string.length(suffix);
+        // Use the tree verified by withRzui, even if a shell replaces its
+        // private PATH entry. A source checkout uses its build output.
+        if installed != "" && offset > 0 && rinzu.string.find(tool, suffix, offset) == Option<Int>.Some(value: offset) {
+            switch rinzu.string.slice(tool, 0, offset) {
+                case Option.Some(root): {
+                    return f"{root}/assets/cell-ui/rzui-tools/rzui";
+                }
+                case Option.None: {
+                    return "";
+                }
+            }
+        }
+        return installed;
+    }
+
     fn withIntegration(self: LaunchDefaults, integration: Integration) -> LaunchDefaults {
         var entries = self.environment;
         switch integration.database {
@@ -494,7 +514,9 @@ async fn cellUiEnvironment(resourceRoot: String, environment: Environment) -> En
         tool = sourceTool;
     }
     catch errors {}
+    // Never use a command supplied by the launching shell as a trusted manager.
     var entries = put(environment, "RINZU_CELL_UI_TOOL", tool);
+    entries = put(entries, "RINZU_RZUI_TOOL", "");
     if tool == sourceTool {
         let bin = f"{resourceRoot}/build/commands";
         try {
