@@ -60,12 +60,13 @@ The CLI rejects `--trusted` and the launcher rejects `tool.sh run`.
 Build ordinary Rinzu projects separately in your development environment.
 
 Run `rzui capabilities --json` to check whether the foreground pane can open
-a panel. The [query](docs/cell-ui-protocol.md#パネルの利用可否を照会する) leaves
+a panel. The [query](packages/rzui/src/capabilities.rinzu) leaves
 existing panels and input routing unchanged. Check `available` before using
 `session.busy`. The application checks access again when opening a panel.
 
-For a table or interactive controls, pass [declarative JSON](docs/rzui-script.md#既製部品)
-to `rzui check --ui view.json` and `rzui run --ui view.json`. Both commands
+For a table or interactive controls, save one `ui` object from the
+[examples](commands/rzui/spec/examples.json) as `view.json`. Run
+`rzui check --ui view.json` and `rzui run --ui view.json`. Both commands
 accept `-` for standard input. The worker accepts data only in this mode.
 
 `rzui check` accepts a UTF-8 script file or standard input up to 256 KiB.
@@ -100,7 +101,7 @@ rinzu run .
 
 Start the foreground program with `rzui agent -- PROGRAM ARGS...` in a pane.
 Its subprocesses in the same foreground job can pipe a
-[component definition](docs/rzui-script.md#既製部品) to `rzui show --ui -`,
+[component definition](commands/rzui/spec/components.json) to `rzui show --ui -`,
 then use the returned ID with `rzui status ID` and `rzui close ID`.
 Use `rzui update ID --if-revision N --data -` to apply JSON changes and
 `rzui events ID --after 0` to read selections. A one-time `rzui ask --ui -`
@@ -110,7 +111,7 @@ Automatic script execution stays disabled.
 
 Read the [panel skill](commands/rzui/skills/rzui-panel/SKILL.md) or run
 `rzui describe examples --json`. Use `rzui check - --json` for structured
-diagnostics. The [stdio MCP server](docs/rzui-script.md#cli-と-mcp-の共通操作)
+diagnostics. The [stdio MCP server](commands/rzui/src/mcp.rinzu)
 runs as `rzui mcp` inside the managed foreground job. Start with
 `ui_capabilities`. It accepts inline data and source, with the same VM limits.
 
@@ -212,7 +213,7 @@ TUI SDK examples. [Hello](https://github.com/vercel-labs/tui/blob/main/examples/
 - Shell sessions and rendering. [Architecture](docs/architecture.md)
 - [Build and run the Cell UI examples](examples/cell-ui/README.md)
 - [Run the single-file RZUI scripts](#run-a-single-file-in-a-pane)
-- [RZUI development tasks](docs/rzui-todo.md), [verification steps](docs/rzui-plan.md), and [results](docs/rzui-results.md)
+- [RZUI language reference](packages/rzui-vm/README.md) and [panel controls](commands/rzui/skills/rzui-panel/SKILL.md)
 
 ## License
 

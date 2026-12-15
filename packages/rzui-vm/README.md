@@ -1,6 +1,6 @@
 # RZUI 2 の言語仕様
 
-[Hello](../../examples/rzui-vm/hello.rzui) はセル、[Orbit](../../examples/rzui-vm/orbit.rzui) は RGBA の完全なプログラム。格子を使う [群れ](../../examples/rzui-vm/flock.rzui) と [流体](../../examples/rzui-vm/fluid.rzui) は [再生試験](../../docs/rzui-plan.md#vm3-の検証) で比較する。
+[Hello](../../examples/rzui-vm/hello.rzui) はセル、[Orbit](../../examples/rzui-vm/orbit.rzui) は RGBA の完全なプログラム。格子を使う [群れ](../../examples/rzui-vm/flock.rzui) と [流体](../../examples/rzui-vm/fluid.rzui) は [再生試験](../../tests/acceptance/test_rzui.py#L304) で比較する。
 開発、配布、試験のすべてでこの VM を使う。ファイルと標準入力の規則は同じ。
 [試験入力](../../tests/acceptance/rzui_language.py) は正常例、拒否例、診断を出す位置を含む。
 
@@ -42,7 +42,7 @@ literal = integer | decimal | "true" | "false" | string | color
 ## フックと組み込み
 
 引数名は任意。各フックは最大 1 回宣言し、draw は必須。すべて戻り値なし。
-[既存のフック順](../../docs/rzui-script.md#フックと状態) に従い、初回と再表示時の dt は 0 秒。
+初回と再表示時の `update(dt)` には 0 秒を渡す。
 フックの失敗時は当該画面を提出せず、そのシーンを終了する。
 
 | フック                            | 順序と引数                                                                                                                |
@@ -68,7 +68,7 @@ literal = integer | decimal | "true" | "false" | string | color
 | selection(String, Int)              | draw。登録した対象の選択 ID・版を 1 回指定する                                        |
 | selectByKey(String, String, Int)    | key。矢印による移動前に元の ID、次の ID、版を渡す                                     |
 | confirm(String, Int)                | key。Enter の参照元と ID・版が一致し、未消費なら true。結果は Bool                    |
-| components(String)                  | setup。1 回だけ。[部品](../../docs/rzui-script.md#既製部品)の JSON リテラルを指定する |
+| components(String)                  | setup。1 回だけ。[部品の定義](../../commands/rzui/spec/components.json)に沿った JSON リテラルを指定する |
 | isSelected(String)                  | フック内。フォーカスがこの ID にあるかを Bool で返す                                  |
 | activated(String)                   | フック内。部品の直近の確定 ID と一致すれば true。描画完了で消える                     |
 | controlValue(String)                | フック内。スライダーまたは進捗の値を Int で返す                                       |
@@ -99,7 +99,7 @@ on draw() {
 
 ### 更新と通知
 
-[前景ジョブの制御](../../docs/rzui-script.md#前景ジョブの制御)からの更新には、[宣言と制限](../rzui-runtime/src/parameters.rinzu)を使う。
+[前景ジョブの制御](../../README.md#keep-a-panel-open-during-a-conversation)からの更新には、[宣言と制限](../rzui-runtime/src/parameters.rinzu)を使う。
 [動作例](../../tests/acceptance/rzui-input/data.rzui)は既知の入力を使う開発試験用。自動実行は無効。
 
 | 関数 | フックと内容 |
@@ -210,7 +210,7 @@ export RINZU_RZUI_TEST_ROOT="$PWD"
 | 監視         | 読込、検査・起動は各 5 秒、最初の表示領域を待つ時間 4 秒、描画要求 2 秒。観測した子の RSS が 256 MiB を超えると停止する   |
 | OS の制限    | 子の CPU 時間 120 秒、出力ファイル 1 個につき 128 KiB。診断の読み込みは 64 KiB                                            |
 
-`rzui capabilities --json` の `available` と `reason` で[前景ペインの利用可否](../../docs/cell-ui-protocol.md#パネルの利用可否を照会する)を確認する。
+`rzui capabilities --json` の `available` と `reason` で[前景ペインの利用可否](../rzui/src/capabilities.rinzu)を確認する。
 照合できたときだけ `session.busy`・`panel`・`input` が付く。`topics` の仕様は CLI と同じマニフェストで検証する [spec](../../commands/rzui/spec) にある。
 
 `rzui capabilities --json` は[管理側と VM の上限](../rzui-runtime/src/limits.rinzu)、[描画の上限](../rzui-drawing/src/limits.rinzu)、[送受信する本文の上限](../rzui-runtime/src/protocol.rinzu)を `limits` に整数で返す。`requestBytes` は許可と入力 64 件を含む 84776 バイト、`replyBytes` は画像と操作対象を含む 1114112 バイト。`frameBytes` は端末に提出する本文だけに適用する。`maxFps` はシーンが指定できる更新頻度で、入力やリサイズによる更新は別途発生する。`script.run` は開発用の明示実行中も `false`。自動実行の公開判定は 4C と承認後に行う。
@@ -221,7 +221,7 @@ export RINZU_RZUI_TEST_ROOT="$PWD"
 
 ## 配布版の検証
 
-[配布確認](../../docs/rzui-plan.md#vm-の配布確認)で生成したアプリから、同じ CLI、実行器、隔離設定を持つ計測用アプリを作る。
+[配布手順](../../README.md#build-a-macos-app-with-the-cell-ui-tools)で生成したアプリから、同じ CLI、実行器、隔離設定を持つ計測用アプリを作る。
 [実表示の試験](../../tests/acceptance/compare_rzui.py)は、毎回新しいアプリ・ホームでの初回と、同一ペインでの再実行・編集、共有場所、同じアプリ、新しいセッション、事前検査後を区別する。
 記録は各条件の入力ハッシュ、設置先、画面 ID、実表示完了時刻まで照合する。旧版の実行ファイルやビルド環境は使わない。
 
@@ -240,12 +240,20 @@ python3 tests/acceptance/profile_rzui_resources.py --app "$RZUI_APP_VM" --measur
 display="$PWD/build/display/Rinzu Terminal.app"
 scripts/build-rzui-display.sh "$display" "$RZUI_APP_VM"
 python3 tests/acceptance/compare_rzui.py --app "$display" --embedded --trials 20 --logs build/startup
-python3 tests/acceptance/analyze_rzui_startup.py --reference docs/rzui-vm4-reference.csv \
+python3 tests/acceptance/analyze_rzui_startup.py --compare \
   --trials 20 --csv build/startup.csv build/startup/*.log
 python3 tests/acceptance/profile_rzui_resources.py --app "$display" --embedded --measure input
 python3 tests/acceptance/profile_rzui_resources.py --app "$display" --embedded --measure reopen playback
 ```
 
-起動測定では詳細トレースを無効にし、他のビルド・画面試験を止める。`--reference` は [VM4-03 の 280 件](../../docs/rzui-vm4-reference.csv)の SHA-256 と測定の組み合わせを検査し、初回の中央値 150 ms 以下、中央値と P95 の両方が保存値未満であることを各例で確認する。
+起動測定では詳細トレースを無効にし、他のビルド・画面試験を止める。`--compare` は今回の測定値を集計する。
+配布判定には、別途保管した VM4-03 の基準表 `rzui-vm4-reference.csv` の絶対パスを `RZUI_REFERENCE` に指定し、同じログで次の照合も行う。基準表がない場合は配布判定を保留する。
+
+```sh
+python3 tests/acceptance/analyze_rzui_startup.py --reference "${RZUI_REFERENCE:?}" \
+  --trials 20 build/startup/*.log
+```
+
+[判定処理](../../tests/acceptance/analyze_rzui_startup.py)は基準表 280 件の SHA-256 と測定の組み合わせを検査し、初回の中央値 150 ms 以下、中央値と P95 の両方が保存値未満であることを各例で確認する。
 短い試行は `--trials 3` と `--compare` で集計し、配布判定から分ける。入力試験と CPU・RSS の採取は別に行う。
 子の内訳は `python3 tests/acceptance/profile_rzui_startup.py` で計測用コピーを作って照合する。署名済みアプリの実表示時間と合算しない。

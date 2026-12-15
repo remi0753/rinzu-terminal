@@ -27,11 +27,11 @@ ASSETS = Path(
 
 
 class Sources(unittest.TestCase):
-    @unittest.skipUnless(
-        (ROOT / "docs/rzui-script.md").is_file(), "optional local design document"
-    )
+    design = ROOT / "docs/design/rzui-script.md"
+
+    @unittest.skipUnless(design.is_file(), "optional local design document")
     def test_design_examples(self):
-        doc = (ROOT / "docs/rzui-script.md").read_text()
+        doc = self.design.read_text()
         hello = doc.split("<<'RZUI'\n", 1)[1].split("\nRZUI\n", 1)[0] + "\n"
         orbit = doc.split("```rzui\n", 1)[1].split("```", 1)[0]
         self.assertEqual(hello, (ROOT / "examples/rzui-vm/hello.rzui").read_text())
