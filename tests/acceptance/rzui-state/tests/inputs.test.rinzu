@@ -48,8 +48,44 @@ fn vary(original: ByteArray, sample: Int, seed: Int) -> ByteArray {
     return rinzu.bytes.concatAll([head, rinzu.bytes.from([CUInt8(byte)]), tail]);
 }
 
+let controlSource = "rzui 2; on draw() { let x = 2 + 3; }";
+
+fn accepts(entry: String, data: ByteArray, base: vm.Image, block: vm.Block) -> Bool {
+    try {
+        if entry == "source" {
+            let compiled = vm.compile(data);
+            vm.verify(compiled);
+        }
+        else if entry == "instructions" {
+            vm.verify(
+                {
+                    ...base,
+                    blocks = [{ ...block, code = data }]
+                }
+            );
+        }
+        else if entry == "ui" {
+            let controls = runtime.Controls.create();
+            controls.replace(rinzu.string.decodeUtf8(data), 1);
+        }
+        else if entry == "update" {
+            let command = manager.decode(manager.envelope(data));
+        }
+        else if entry == "reply" {
+            let received = runtime.receive(data);
+        }
+        else {
+            return false;
+        }
+        return true;
+    }
+    catch [problem: Error, ...rest] {
+        return false;
+    }
+}
+
 fn corpus() throws(Error) {
-    let source = rinzu.string.encodeUtf8("rzui 2; on draw() { let x = 2 + 3; }");
+    let source = rinzu.string.encodeUtf8(controlSource);
     let base = vm.compile(source);
     let block = rinzu.option.require(rinzu.list.get(base.blocks, 0), "empty program");
     let view = rinzu.string.encodeUtf8(r#"{"version":1,"type":"text","text":"Hello, 世界"}"#);
@@ -83,6 +119,7 @@ fn corpus() throws(Error) {
             continue;
         }
         measured = measured + 1;
+        let tag = rinzu.stdio.writeLine(f"RZUI-ENTRY {entry}");
         let begin = rinzu.io.monotonicMillis();
         var seed = initial;
         var sample = 0;
@@ -108,37 +145,12 @@ fn corpus() throws(Error) {
                 input = payload;
             }
             let data = vary(input, sample, seed);
-            var valid = false;
-            try {
-                if entry == "source" {
-                    let compiled = vm.compile(data);
-                    vm.verify(compiled);
-                }
-                else if entry == "instructions" {
-                    vm.verify(
-                        {
-                            ...base,
-                            blocks = [{ ...block, code = data }]
-                        }
-                    );
-                }
-                else if entry == "ui" {
-                    let controls = runtime.Controls.create();
-                    controls.replace(rinzu.string.decodeUtf8(data), 1);
-                }
-                else if entry == "update" {
-                    let command = manager.decode(manager.envelope(data));
-                }
-                else {
-                    let received = runtime.receive(data);
-                }
-                valid = true;
-            }
-            catch [problem: Error, ...rest] {
-                errors = errors + 1;
-            }
+            let valid = accepts(entry, data, base, block);
             if valid {
                 accepted = accepted + 1;
+            }
+            else {
+                errors = errors + 1;
             }
             if sample < 1024 {
                 bits = bits * 2;
@@ -168,6 +180,235 @@ fn corpus() throws(Error) {
     rinzu.testing.assertTrue(measured > 0, "unknown RZUI_TEST_SOAK entry");
 }
 
+// Complement the mutations with entire structures and valid boundaries
+// that cannot be produced by editing one byte of the original samples.
+type Examples = {
+    entry: String,
+    valid: List<ByteArray>,
+    invalid: List<ByteArray>
+};
+
+fn encoded(values: List<String>) -> List<ByteArray> {
+    var result: List<ByteArray> = [];
+    for value in values {
+        result = rinzu.list.append(result, rinzu.string.encodeUtf8(value));
+    }
+    return result;
+}
+
+fn targetPair(second: ByteArray) -> ByteArray {
+    return rinzu.bytes.concatAll(
+        [
+            runtime.words([1, 1, 1, 0, 0, 100, 2, 0, 0, 0, 0, 1, 1, 1]),
+            rinzu.bytes.from(b"x"),
+            runtime.words([1, 0, 1, 1, 1]),
+            second,
+            runtime.words([0, 0])
+        ]
+    );
+}
+
+fn repeated(chunk: String, count: Int) -> String {
+    var text = "";
+    var step = chunk;
+    var n = count;
+    while n > 0 {
+        if n % 2 == 1 {
+            text = f"{text}{step}";
+        }
+        n = n / 2;
+        if n > 0 {
+            step = f"{step}{step}";
+        }
+    }
+    return text;
+}
+
+// Keep the statement names distinct so the parser reaches the count check.
+fn declarations(prefix: String, suffix: String, limit: Int) -> String {
+    var result = "";
+    var i = 0;
+    while i <= limit {
+        result = f"{result}{prefix}{i}{suffix}";
+        i = i + 1;
+    }
+    return result;
+}
+
+fn targeted() throws(Error) {
+    let tokens = repeated(";", runtime.limits.tokens);
+    let locals = declarations("let v", " = 1;", runtime.limits.locals);
+    let states = declarations("state v", " = 1;", runtime.limits.states);
+    let functions = declarations("fn f", "(x: Int) -> Int = x;", runtime.limits.functions);
+    let negate = repeated("!", runtime.limits.expressionDepth);
+    let nested = repeated("if true {", runtime.limits.blockDepth);
+    let ends = repeated("}", runtime.limits.blockDepth);
+    let literal = repeated("x", runtime.limits.literalBytes + 1);
+    let excessive = repeated("x", runtime.limits.sourceBytes + 1);
+    let base = vm.compile(rinzu.string.encodeUtf8(controlSource));
+    let block = rinzu.option.require(rinzu.list.get(base.blocks, 0), "empty program");
+    let rest = part(block.code, 3, rinzu.bytes.length(block.code));
+    var invalid: List<ByteArray> = [];
+    for op in ["jump", "counter", "state", "call", "next", "let", "end", "if"] {
+        invalid = rinzu.list.append(invalid, rinzu.bytes.concat(vm.encode(op, 0), rest));
+    }
+    let groups: List<Examples> = [
+        {
+            entry = "source",
+            valid = encoded(
+                [
+                    "rzui 2;\r\n// point\non draw(){let px = point(1.0,2.0)[0]; let c = #ABCDEF;}",
+                    r#"rzui 2; on setup(){components("{\"version\":1,\"type\":\"text\",\"text\":\"ok\"}");} on draw(){}"#,
+                    "rzui 2; state n = 0; on draw(){repeat 2 {repeat 3 {n = n + 2 * 4 - 1;}} if true || (1 / 0 == 0) {n = n / 2;} else {n = 0;}}",
+                    "rzui 2; state phase = 0.0; fn offset(t: Float) -> Float = 32.0 * cos(t); on update(dt){phase = phase + dt;} on draw(){circle(point(offset(phase),1.0),5.0,#75dbce);}",
+                    "rzui 2; state g = grid(4,4); on setup(){repeat 4 as i {put(g,i,-1);}} on draw(){}",
+                    "rzui 2; state held = false; on pointer(kind,x,y,inside,id){if kind == down && inside {held = !held;}} on draw(){}",
+                    r#"rzui 2; on draw(){text(1,1,"Hello, 世界",#75dbce);}"#,
+                    r#"rzui 2; on draw(){let msg = "a\n\t\"\\b"; let b = 1 < 2;}"#
+                ]
+            ),
+            invalid = encoded(
+                [
+                    excessive,
+                    f"rzui 2;{tokens}",
+                    f"rzui 2; {states} on draw()\{\}",
+                    f"rzui 2; {functions} on draw()\{\}",
+                    f"rzui 2; on draw()\{{locals}\}",
+                    f"rzui 2; on draw()\{let flag = {negate}true;\}",
+                    f"rzui 2; on draw()\{{nested}{ends}\}",
+                    repeated("x", runtime.limits.identifierBytes + 1),
+                    f"rzui 2; state msg = \"{literal}\"; on draw()\{\}",
+                    "rzui 2; state g = grid(512,513); on draw(){}",
+                    "rzui 2; state n = true; on draw(){n = 1;}",
+                    "rzui 2; state n = point(1.0,1.0); on draw(){}",
+                    "rzui 2; fn f(t: Int) -> Int = f(t); on draw(){}",
+                    "rzui 2; fn f(t: Bad) -> Int = 1; on draw(){}",
+                    "rzui 2; on draw(){repeat 1025 {}}",
+                    "rzui 2; on draw(){let n = 1[0];}",
+                    "rzui 2; on draw(){let n = !1;}",
+                    "rzui 2; on draw(){let n = 1 && 1;}",
+                    "rzui 2; on update(){} on draw(){}",
+                    "rzui 2; on draw(){unknown();}",
+                    "rzui 2; on draw(){text();}",
+                    "rzui 2; on draw(){text(1,2,3,4,5,6,7,8,9);}",
+                    "rzui 2; on draw(){components(1);}",
+                    "rzui 2; on setup(){components(1);} on draw(){}",
+                    "// rzui: 9\non draw(){}",
+                    "// rzui: 1\non draw(){}",
+                    "rzui 2; on draw(){let n = 1234567890123456;}",
+                    "rzui 2; on draw(){let n = 2147483649;}",
+                    "rzui 2; on draw(){let n = 1 + false;}",
+                    "rzui 2; on init(){} on draw(){}",
+                    "rzui 2; on draw(){repeat true {}}",
+                    "rzui 2; on draw(){let true = false;}",
+                    "rzui 2; on draw(){while true {}}",
+                    "rzui 2; fn f(t: String) -> Bool = t; on draw(){}",
+                    "rzui 2; state n = grid(1.0,1); on draw(){}",
+                    "rzui 2; on draw(){let n = \"unfinished;}",
+                    "rzui 2; on draw(){let a = #123;}",
+                    "rzui 2; on draw(){let a = #1234567;}",
+                    r#"rzui 2; on draw(){let a = "\q";}"#,
+                    "rzui 2; on draw(){let a = 1.;}",
+                    "rzui 2; state g = grid(0,4); on draw(){}",
+                    "rzui 2; on draw(){repeat 2 as i {i = 1;}}",
+                    "rzui 2; on draw(){if 1 {}}",
+                    "rzui 2; on draw(){} on draw(){}"
+                ]
+            )
+        },
+        {
+            entry = "instructions",
+            valid = [block.code],
+            invalid = rinzu.list.append(invalid, rinzu.bytes.concat(vm.encode("jump", 4), rest))
+        },
+        {
+            entry = "ui",
+            valid = encoded(
+                [
+                    r#"{"version":1,"type":"column","gap":2,"padding":1,"children":[{"type":"row","children":[{"type":"slider","id":"a","value":4},{"type":"button","id":"b","label":"OK"}]},{"type":"graph","values":[0,100]},{"type":"progress","value":50,"id":"p"},{"type":"text","text":"yes","wrap":true}]}"#,
+                    r#"{"version":1,"type":"table","columns":["X"],"selection":"single","rows":[{"id":"r","cells":["x"]}]}"#
+                ]
+            ),
+            invalid = encoded(
+                [
+                    r#"{"version":2,"type":"text","text":"bad version"}"#,
+                    r#"{"version":1,"type":"table","columns":[],"selection":"single","rows":[]}"#,
+                    r#"{"version":1,"type":"table","columns":["X"],"selection":"many","rows":[]}"#,
+                    r#"{"version":1,"type":"table","columns":["X"],"selection":"single","rows":[{"id":"r","cells":["x","y"]}]}"#,
+                    r#"{"version":1,"type":"row","children":[{"type":"slider","id":"a","value":1},{"type":"button","id":"a","label":"OK"}]}"#,
+                    r#"{"version":1,"type":"column","gap":-1,"children":[]}"#,
+                    r#"{"version":1,"type":"slider","id":"","value":0}"#,
+                    r#"{"version":1,"type":"slider","id":"a\n","value":0}"#,
+                    r#"{"version":1,"type":"graph","values":[101]}"#
+                ]
+            )
+        },
+        {
+            entry = "update",
+            valid = encoded(
+                [
+                    r#"{"version":1,"op":"update","requestId":"a","id":"b","ifRevision":2147483646,"data":{"value":100}}"#,
+                    r#"{"version":1,"op":"events","requestId":"a","id":"b","after":0}"#,
+                    r#"{"version":1,"op":"status","requestId":"a","id":"b"}"#,
+                    r#"{"version":1,"op":"show","requestId":"a","script":"rzui 2; on draw(){}"}"#,
+                    r#"{"version":1,"op":"ask","requestId":"a","ui":{}}"#,
+                    r#"{"version":1,"op":"ask","requestId":"a","ui":{},"timeoutMs":120000}"#
+                ]
+            ),
+            invalid = encoded(
+                [
+                    r#"{"version":1,"op":"update","requestId":"a","id":"b","ifRevision":1,"data":{}}"#,
+                    r#"{"version":1,"op":"update","requestId":"a","id":"b","ifRevision":0,"data":{"value":0}}"#,
+                    r#"{"version":1,"op":"update","requestId":"a","id":"b","ifRevision":2147483647,"data":{"value":0}}"#,
+                    f"\{\"version\":1,\"op\":\"show\",\"requestId\":\"a\",\"script\":\"{excessive}\"\}",
+                    r#"{"version":1,"op":"ask","requestId":"a","script":""}"#,
+                    r#"{"version":1,"op":"status","requestId":"a","id":"b","extra":0}"#,
+                    r#"{"version":1,"op":"status","requestId":"","id":"b"}"#,
+                    r#"{"version":2,"op":"status","requestId":"a","id":"b"}"#
+                ]
+            )
+        },
+        {
+            entry = "reply",
+            valid = [
+                targetPair(rinzu.bytes.from(b"y")),
+                runtime.words([1, 1, 1, 0, 0, 100, 0, 0, 0, 1, 1, 1, 4, 0]),
+                rinzu.bytes.concat(
+                    runtime.words([1, 1, 1, 0, 0, 100, 0, 0, 0, 2, 1, 1, 4, 0, 1, 0, 0, 1, 0, 0, 0, 1]),
+                    rinzu.bytes.from(b"A")
+                )
+            ],
+            invalid = [
+                rinzu.string.encodeUtf8(repeated("x", runtime.maxBytes + 1)),
+                targetPair(rinzu.bytes.from(b"x")),
+                runtime.words([1, 1, 1, 0, 0, 100, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0]),
+                runtime.words([1, 1, 1, 0, 0, 1000000000, 0, 0, 0, 0, 0]),
+                runtime.words([1, 1, 1, 0, 0, 100, 0, 0, 0, 0, 4294967295]),
+                runtime.words([1, 1, 1, 0, 0, 100, 0, 0, 0, 1, 1, 1, 5, 0, 0])
+            ]
+        }
+    ];
+    for group in groups {
+        let entry = group.entry;
+        let tag = rinzu.stdio.writeLine(f"RZUI-EXTRA {entry}");
+        var index = 0;
+        for data in group.valid {
+            rinzu.testing.assertTrue(accepts(entry, data, base, block), f"{entry} rejected valid example {index}");
+            index = index + 1;
+        }
+        let accepted = index;
+        index = 0;
+        for data in group.invalid {
+            rinzu.testing.assertTrue(!accepts(entry, data, base, block), f"{entry} accepted invalid example {index}");
+            index = index + 1;
+        }
+        let summary = rinzu.stdio.writeLine(f"RZUI-CHECKED {entry} {accepted} {index}");
+    }
+}
+
 fn main() {
     rinzu.testing.runCase("replay deterministic RZUI input mutations", corpus);
+    if rinzu.process.setting("RZUI_TEST_SOAK", "") == "" {
+        rinzu.testing.runCase("validate structured RZUI input boundaries", targeted);
+    }
 }
