@@ -72,5 +72,314 @@ fn split(outer: macos.Rect, grid: geometry.Grid, dock: wire.Placement) -> Split 
     }
 }
 
+/// All frames except the window frame and visible screen use content
+/// coordinates. Project the entire split tree into host, never into panel.
+type Expansion = {
+    original: macos.Rect,
+    frame: macos.Rect,
+    host: macos.Rect,
+    panel: macos.Rect
+};
+
+fn origin(position: Float, lower: Float, upper: Float) -> Float {
+    if position < lower {
+        return lower;
+    }
+    if position > upper {
+        return upper;
+    }
+    return position;
+}
+
+/// Preserve the original content size exactly, including on fractional
+/// grids. Compute the padding once and round only the new strip outward.
+fn expand(
+    frame: macos.Rect,
+    content: macos.Rect,
+    visible: macos.Rect,
+    scale: Float,
+    grid: geometry.Grid,
+    spec: wire.Dock
+) throws(Error) -> Expansion {
+    if !(scale > 0.0 && scale <= 8.0)
+        || spec.cells < 1
+        || spec.cells > 255
+        || (spec.edge != wire.right && spec.edge != wire.bottom)
+        || !(
+            content.width > 0.0
+                && content.height > 0.0
+                && frame.width >= content.width
+                && frame.height >= content.height
+        ) {
+        throw error(1, "invalid panel geometry");
+    }
+    let right = spec.edge == wire.right;
+    var needed = Float(spec.cells) * grid.height + 2.0 * grid.verticalInset;
+    if right {
+        needed = Float(spec.cells) * grid.width + 2.0 * grid.inset;
+    }
+    if needed * scale > 65535.0 {
+        throw error(1, "panel exceeds display limits");
+    }
+    let strip = Float(geometry.ceiling(needed * scale)) / scale;
+    var dx = 0.0;
+    var dy = 0.0;
+    var panel = macos.Rect(x: content.x, y: content.y, width: content.width, height: strip);
+    if right {
+        dx = strip;
+        panel = macos.Rect(x: content.x + content.width, y: content.y, width: strip, height: content.height);
+    }
+    else {
+        dy = strip;
+    }
+    let width = frame.width + dx;
+    let height = frame.height + dy;
+    if !(width <= visible.width && height <= visible.height) {
+        throw error(1, "not enough visible screen space for the panel");
+    }
+    return {
+        original = frame,
+        frame = macos.Rect(
+            x: origin(frame.x, visible.x, visible.x + visible.width - width),
+            y: origin(frame.y - dy, visible.y, visible.y + visible.height - height),
+            width: width,
+            height: height
+        ),
+        host = macos.Rect(x: content.x, y: content.y + dy, width: content.width, height: content.height),
+        panel = panel
+    };
+}
+
+/// NSWindow can round an outer frame to whole points even on Retina.
+/// Preflight the applied frame as well as the pixel-aligned minimum.
+fn windowExpansion(
+    frame: macos.Rect,
+    content: macos.Rect,
+    visible: macos.Rect,
+    scale: Float,
+    grid: geometry.Grid,
+    spec: wire.Dock
+) throws(Error) -> Expansion {
+    let minimum = expand(frame, content, visible, scale, grid, spec);
+    let width = minimum.frame.width - frame.width;
+    let height = minimum.frame.height - frame.height;
+    if width == Float(geometry.ceiling(width)) && height == Float(geometry.ceiling(height)) {
+        return minimum;
+    }
+    return expand(frame, content, visible, 1.0, grid, spec);
+}
+
+fn same(a: macos.Rect, b: macos.Rect) -> Bool {
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+/// One temporary strip per tab. It belongs to the pane that started it,
+/// but lies entirely outside the rectangle projected into the split tree.
+class WindowPanel {
+    private target: Int,
+    private plan: Expansion,
+    private applied: Bool,
+    private manual: Bool,
+    private hidden: Bool,
+    private parked: Bool,
+    private spec: wire.Dock,
+    private const window: macos.Window
+
+    fn create(window: macos.Window) -> WindowPanel {
+        let empty = macos.Rect(x: 0.0, y: 0.0, width: 0.0, height: 0.0);
+        return WindowPanel(
+            window: window,
+            target: 0,
+            applied: false,
+            manual: false,
+            hidden: false,
+            parked: false,
+            spec: { edge = wire.right, cells = 0 },
+            plan: {
+                frame = empty,
+                original = empty,
+                host = empty,
+                panel = empty
+            }
+        );
+    }
+
+    fn busy(self: WindowPanel) -> Bool {
+        return self.target != 0;
+    }
+
+    fn owns(self: WindowPanel, id: Int) -> Bool {
+        return self.target != 0 && self.target == id;
+    }
+
+    fn prepare(
+        self: WindowPanel,
+        id: Int,
+        visible: macos.Rect,
+        scale: Float,
+        grid: geometry.Grid,
+        spec: wire.Dock
+    ) throws(Error) {
+        if self.busy() {
+            throw error(1, "window panel already reserved");
+        }
+        let view = self.window.contentView();
+        let bounds = view.frame();
+        let content = macos.Rect(x: 0.0, y: 0.0, width: bounds.width, height: bounds.height);
+        self.plan = windowExpansion(self.window.frame(), content, visible, scale, grid, spec);
+        self.spec = spec;
+        self.manual = false;
+        self.hidden = false;
+        self.parked = false;
+        self.target = id;
+    }
+
+    fn accepts(self: WindowPanel, id: Int, spec: wire.Dock) -> Bool {
+        return self.owns(id) && self.spec == spec;
+    }
+
+    fn layout(self: WindowPanel, host: macos.Rect) -> Split {
+        return {
+            host = host,
+            panel = self.plan.panel,
+            collapsed = self.hidden
+        };
+    }
+
+    /// Called synchronously on Main only after validating the initial frame.
+    fn commit(self: WindowPanel, id: Int) throws(Error) {
+        if !self.owns(id) || self.applied {
+            return;
+        }
+        let before = self.window.frame();
+        if !same(before, self.plan.original) {
+            throw error(1, "window changed before panel attachment");
+        }
+        self.applied = true;
+        try {
+            let moved = self.window.setFrame(self.plan.frame);
+            let actual = self.window.frame();
+            if !same(actual, self.plan.frame) {
+                let wanted = self.plan.frame;
+                let rollback = self.window.setFrame(before);
+                throw error(
+                    1,
+                    f"window rejected panel frame {wanted.x} {wanted.y} {wanted.width} {wanted.height}, actual {actual.x} {actual.y} {actual.width} {actual.height}"
+                );
+            }
+        }
+        catch [problem: Error, ...rest] {
+            self.dismiss(id);
+            throw problem;
+        }
+    }
+
+    fn saved(self: WindowPanel, actual: macos.Rect) -> macos.Rect {
+        if self.applied && !self.manual && !self.parked && same(actual, self.plan.frame) {
+            return self.plan.original;
+        }
+        return actual;
+    }
+
+    // A screen change can invalidate the previous visible rectangle.
+    // Rebuild from the saved, unexpanded frame. When there is no room,
+    // leave the tree the entire base frame and suspend the stream.
+    fn relocate(self: WindowPanel, base: macos.Rect, visible: macos.Rect, scale: Float, grid: geometry.Grid) throws(
+        Error
+    ) {
+        if !self.applied || self.manual {
+            return;
+        }
+        let width = base.width - (self.plan.original.width - self.plan.host.width);
+        let height = base.height - (self.plan.original.height - self.plan.host.height);
+        let area = macos.Rect(x: 0.0, y: 0.0, width: width, height: height);
+        self.hidden = true;
+        try {
+            let next = windowExpansion(base, area, visible, scale, grid, self.spec);
+            let moved = self.window.setFrame(next.frame);
+            let actual = self.window.frame();
+            if actual.width == next.frame.width && actual.height == next.frame.height {
+                self.plan = { ...next, frame = actual };
+                self.parked = false;
+                self.hidden = false;
+                return;
+            }
+        }
+        catch errors {}
+        self.parked = true;
+        let parked = self.window.setFrame(base);
+        self.plan = {
+            ...self.plan,
+            original = base,
+            host = area
+        };
+    }
+
+    fn automatic(self: WindowPanel) -> Bool {
+        return self.applied && !self.manual;
+    }
+
+    fn content(self: WindowPanel, bounds: macos.Rect) -> macos.Rect {
+        if !self.applied || self.parked {
+            return bounds;
+        }
+        let width = self.plan.frame.width - self.plan.original.width;
+        let height = self.plan.frame.height - self.plan.original.height;
+        if !self.manual
+            && bounds.width == self.plan.host.width + width
+            && bounds.height == self.plan.host.height + height {
+            return self.plan.host;
+        }
+        // A manual resize defines a new outer frame. Keep the panel out
+        // of the split tree while there is room for its full requested size.
+        // A tab bar may change the content height without a user resize.
+        if bounds.width != self.plan.host.width + width {
+            self.manual = true;
+        }
+        self.hidden = bounds.width - width < 132.0 || bounds.height - height < 112.0;
+        if self.hidden {
+            return bounds;
+        }
+        let host = macos.Rect(
+            x: bounds.x,
+            y: bounds.y + height,
+            width: bounds.width - width,
+            height: bounds.height - height
+        );
+        var panel = macos.Rect(x: bounds.x + host.width, y: bounds.y, width: width, height: bounds.height);
+        if height > 0.0 {
+            panel = macos.Rect(x: bounds.x, y: bounds.y, width: bounds.width, height: height);
+        }
+        self.plan = {
+            ...self.plan,
+            host = host,
+            panel = panel
+        };
+        return host;
+    }
+
+    fn dismiss(self: WindowPanel, id: Int) {
+        if self.owns(id) {
+            let restore = self.applied && !self.manual && !self.parked;
+            self.target = 0;
+            self.applied = false;
+            if restore {
+                try {
+                    if same(self.window.frame(), self.plan.frame) {
+                        let restored = self.window.setFrame(self.plan.original);
+                    }
+                }
+                catch errors {
+                    // An already destroyed window has no frame to restore.
+                }
+            }
+        }
+    }
+}
+
+export WindowPanel;
+export Expansion;
+export expand;
+export windowExpansion;
 export Split;
 export split;

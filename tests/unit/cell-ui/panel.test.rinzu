@@ -4,7 +4,10 @@ import rinzu.macos as macos;
 import rinzu.option;
 import rinzu.testing;
 import "../../../src/cell-ui/protocol.rinzu" as protocol;
+import "../../../src/cell-ui/wire.rinzu" as wire;
 import "../../../src/desktop/dock.rinzu" as dock;
+import "../../../src/workspace/layout.rinzu" as layout;
+import "../../../src/workspace/state.rinzu" as state;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 
 fn pacing() {
@@ -123,6 +126,116 @@ fn requests() {
             rejected = true;
         }
         rinzu.testing.assertTrue(rejected, "invalid request must not start a session");
+    }
+}
+
+fn expansionChecks() throws(Error) {
+    let content = macos.Rect(x: 0.0, y: 0.0, width: 800.0, height: 400.0);
+    let frame = macos.Rect(x: 150.0, y: 45.0, width: 800.0, height: 432.0);
+    let screen = macos.Rect(x: -50.0, y: 10.0, width: 968.0, height: 508.0);
+    let grid = geometry.Grid.withInsets(8.0, 16.0, 12.0, 4.0, 6.0);
+    let side = dock.expand(frame, content, screen, 1.0, grid, { edge = wire.right, cells = 20 });
+    let sideSize = grid.fit(side.panel.width, side.panel.height);
+    rinzu.testing.assertTrue(
+        side.frame.width == 968.0
+            && side.frame.height == 432.0
+            && side.frame.x == -50.0
+            && side.frame.y == frame.y
+            && side.host.width == 800.0
+            && side.panel.width == 168.0
+            && side.panel.x == 800.0
+            && sideSize.columns == 20,
+        "move only far enough to fit the complete right strip"
+    );
+    let below = dock.expand(frame, content, screen, 2.0, grid, { edge = wire.bottom, cells = 4 });
+    let belowSize = grid.fit(below.panel.width, below.panel.height);
+    rinzu.testing.assertTrue(
+        below.frame.width == 800.0
+            && below.frame.height == 508.0
+            && below.frame.y == 10.0
+            && below.host.height == 400.0
+            && below.panel.y == 0.0
+            && below.panel.height == 76.0
+            && below.host.y == 76.0
+            && belowSize.rows == 4,
+        "bottom strip translates the entire original content"
+    );
+    let tree = layout.Tree.create();
+    tree.leaf(1, { width = 100.0, height = 75.0 });
+    tree.leaf(2, { width = 100.0, height = 75.0 });
+    tree.branch(3, true, 0.4, 1, 2);
+    tree.root = 3;
+    let original = tree.project(
+        3,
+        {
+            x = 0.0,
+            y = 0.0,
+            width = 800.0,
+            height = 400.0
+        }
+    );
+    let fractional = geometry.Grid.withInsets(7.125, 15.25, 12.0, 4.0, 6.0);
+    for scale in [1.0, 2.0] {
+        for plan in [side, below] {
+            let host = plan.host;
+            let after = tree.project(
+                3,
+                {
+                    x = host.x,
+                    y = host.y,
+                    width = host.width,
+                    height = host.height
+                }
+            );
+            var index = 0;
+            for item in after {
+                let before = rinzu.option.require(rinzu.list.get(original, index), "missing split position");
+                let rect = item.bounds;
+                let old = before.bounds;
+                rinzu.testing.assertTrue(
+                    item.id == before.id
+                        && rect.x - host.x == old.x
+                        && rect.y - host.y == old.y
+                        && rect.width == old.width
+                        && rect.height == old.height
+                        && grid.fitAtScale(rect.width, rect.height, scale) == grid.fitAtScale(
+                            old.width,
+                            old.height,
+                            scale
+                        ),
+                    "unchanged splits, rows, columns and pixel extents"
+                );
+                index = index + 1;
+            }
+            rinzu.testing.assertTrue(index == 3, "two panes and one divider");
+        }
+        let pixels = dock.expand(frame, content, screen, scale, fractional, { edge = wire.right, cells = 20 });
+        var extent = 151.0;
+        if scale == 2.0 {
+            extent = 150.5;
+        }
+        rinzu.testing.assertTrue(pixels.panel.width == extent && pixels.host.width == 800.0, "outward pixel rounding");
+        let window = dock.windowExpansion(frame, content, screen, scale, fractional, { edge = wire.right, cells = 20 });
+        rinzu.testing.assertTrue(
+            window.frame.width == 951.0 && window.panel.width == 151.0 && window.host.width == 800.0,
+            "AppKit rounding belongs to the panel, never a PTY"
+        );
+        for edge in [wire.right, wire.bottom] {
+            var tooSmall = macos.Rect(x: 0.0, y: 0.0, width: 968.0 - 1.0 / scale, height: 508.0);
+            var count = 20;
+            if edge == wire.bottom {
+                tooSmall = macos.Rect(x: 0.0, y: 0.0, width: 968.0, height: 508.0 - 1.0 / scale);
+                count = 4;
+            }
+            var refused = false;
+            try {
+                let invalid = dock.expand(frame, content, tooSmall, scale, grid, { edge = edge, cells = count });
+            }
+            catch errors {
+                refused = true;
+            }
+            rinzu.testing.assertTrue(refused, "one missing pixel cannot be taken from a PTY");
+        }
     }
 }
 
@@ -293,7 +406,54 @@ fn layers() throws(Error) {
     }
 }
 
+fn visibleFrameChanges() {
+    let original: state.Placement = {
+        frame = {
+            x = 538.0,
+            y = 214.0,
+            width = 664.0,
+            height = 592.0
+        },
+        screen = {
+            id = 1,
+            visible = {
+                x = 60.0,
+                y = 0.0,
+                width = 1620.0,
+                height = 1020.0
+            }
+        },
+        fullscreen = false
+    };
+    let more: state.Screen = {
+        id = 1,
+        visible = {
+            x = 58.0,
+            y = 0.0,
+            width = 1622.0,
+            height = 1020.0
+        }
+    };
+    let less: state.Screen = {
+        id = 1,
+        visible = {
+            x = 0.0,
+            y = 0.0,
+            width = 1064.0,
+            height = 1000.0
+        }
+    };
+    let same = state.placePanel(original, [more]);
+    rinzu.testing.assertTrue(same.frame == original.frame && same.screen == more, "unexpected shift on Dock change");
+    let clamped = state.placePanel(same, [less]);
+    rinzu.testing.assertTrue(clamped.frame.x == 400.0 && clamped.frame.width == 664.0, "keep base on screen");
+    let other: state.Screen = { ...less, id = 2 };
+    let relocated = state.placePanel(original, [other]);
+    rinzu.testing.assertTrue(relocated == state.place(original, [other]), "lost screen migration");
+}
+
 fn main() {
+    rinzu.testing.runCase("keep saved coordinates when the visible area changes", visibleFrameChanges);
     rinzu.testing.runCase("reject mismatched or partial layers", layers);
     rinzu.testing.runCase("defer panel replay until display settles", presentationRetry);
     rinzu.testing.runCase("bound first presentation recovery", firstPresentation);
@@ -302,6 +462,7 @@ fn main() {
     rinzu.testing.runCase("retain displayed targets while presentation stalls", historyLimit);
     rinzu.testing.runCase("validate RGBA dimensions, generation and length", verifyImages);
     rinzu.testing.runCase("open panel fields", requests);
+    rinzu.testing.runCase("preserve the original split tree on expansion", expansionChecks);
     rinzu.testing.runCase("panel reservation and collapse", geometryChecks);
     rinzu.testing.runCase("validated ASCII and Unicode runs", validateRuns);
 }

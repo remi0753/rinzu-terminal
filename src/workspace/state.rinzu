@@ -141,6 +141,20 @@ fn place(saved: Placement, displays: List<Screen>) -> Placement {
     }
 }
 
+/// A temporary panel must not move the saved window when the Dock
+/// changes the same screen's visible frame. Clamp only if necessary.
+/// On a different screen use the normal proportional placement.
+fn placePanel(saved: Placement, displays: List<Screen>) -> Placement {
+    switch screen(displays, saved.screen.id) {
+        case Option.Some(current): {
+            return place({ ...saved, screen = current }, displays);
+        }
+        case Option.None: {
+            return place(saved, displays);
+        }
+    }
+}
+
 fn nodeAt(nodes: List<SavedNode>, index: Int) -> SavedNode {
     switch rinzu.list.get(nodes, index) {
         case Option.Some(node): {
@@ -343,6 +357,7 @@ export screens;
 export screen;
 export fallbackScreen;
 export place;
+export placePanel;
 export nodeAt;
 export decode;
 export encode;
