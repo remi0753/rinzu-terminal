@@ -10,6 +10,7 @@ enum { sampleLimit = 2048 };
 typedef id<CAMetalDrawable> (*NextDrawable)(CAMetalLayer *, SEL);
 
 static NSWindow *observedWindow;
+static NSWindowLevel previousLevel;
 static CAMetalLayer *observedLayer;
 static Method nextDrawableMethod;
 static NextDrawable originalNextDrawable;
@@ -100,6 +101,13 @@ int64_t rinzu_terminal_test_cell_presentation_start(void) {
     observedWindow = nil;
     return -3;
   }
+  // Measure visible frames even if a background test runner becomes
+  // active during the 30-second shell trial. Only lift this fixture's
+  // window for that opt-in measurement. Do not change input focus again.
+  previousLevel = observedWindow.level;
+  if (NSProcessInfo.processInfo.environment[@"RINZU_RZUI_TEST_SHELL"].length ||
+      NSProcessInfo.processInfo.environment[@"RINZU_RZUI_TEST_WINDOW"].length)
+    observedWindow.level = NSFloatingWindowLevel;
   [NSApp activate];
   [observedWindow makeKeyAndOrderFront:nil];
   clear_samples();
@@ -123,6 +131,7 @@ int64_t rinzu_terminal_test_cell_presentation_stop(void) {
   clear_samples();
   nextDrawableMethod = NULL;
   observedLayer = nil;
+  observedWindow.level = previousLevel;
   observedWindow = nil;
   return 0;
 }

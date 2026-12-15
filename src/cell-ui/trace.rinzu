@@ -5,7 +5,8 @@ import rinzu_terminal.pty as pty;
 type Stamp = {
     frame: Int,
     phase: String,
-    time: Int
+    time: Int,
+    signature: Int
 };
 
 /// Optional, bounded tracing in the host's monotonic clock domain. The display
@@ -17,6 +18,9 @@ class Recorder {
     sampleFrame: Int,
     pixel: ByteArray,
     captureRgba: Bool,
+    captureText: Bool,
+    text: String,
+    signature: fn (ByteArray) -> Int,
     imageId: Int,
     generation: Int,
     rgba: ByteArray
@@ -29,6 +33,11 @@ class Recorder {
             sampleFrame: 0,
             pixel: rinzu.bytes.from(b""),
             captureRgba: false,
+            captureText: false,
+            text: "",
+            signature: fn (image: ByteArray) -> Int {
+                return 0;
+            },
             imageId: 0,
             generation: 0,
             rgba: rinzu.bytes.from(b"")
@@ -52,12 +61,18 @@ class Recorder {
 
     fn stamp(self: Recorder, frame: Int, phase: String, time: Int) {
         if self.active && frame > 0 && time > 0 && rinzu.list.length(self.samples) < 40960 {
+            var value = 0;
+            if phase == "surface" && self.captureRgba && self.imageId == frame {
+                let measure = self.signature;
+                value = measure(self.rgba);
+            }
             self.samples = rinzu.list.append(
                 self.samples,
                 {
                     frame = frame,
                     phase = phase,
-                    time = time
+                    time = time,
+                    signature = value
                 }
             );
         }

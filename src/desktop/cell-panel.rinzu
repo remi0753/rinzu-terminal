@@ -132,6 +132,20 @@ class Panel {
             case protocol.Image.None: {
                 self.output.directImage = false;
                 self.previous = rows;
+                switch self.output.recorder {
+                    case Option.Some(trace): {
+                        if trace.captureText {
+                            var content = "";
+                            for line in data.rows {
+                                for cell in line {
+                                    content = f"{content}{cell.text}";
+                                }
+                            }
+                            trace.text = content;
+                        }
+                    }
+                    case Option.None: {}
+                }
             }
         }
         let frame = vt.Frame(

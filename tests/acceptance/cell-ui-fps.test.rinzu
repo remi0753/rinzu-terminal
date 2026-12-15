@@ -15,7 +15,9 @@ import "../support.rinzu" as support;
 import "../../src/cell-ui/trace.rinzu" as telemetry;
 import "../../src/cell-ui/wire.rinzu" as wire;
 import "../../src/desktop/desktop.rinzu" as desktop;
+import "../../src/desktop/geometry.rinzu" as geometry;
 import "../../src/vt/support.rinzu" as util;
+import "../../src/workspace/state.rinzu" as windowState;
 import "../../src/workspace/workspace.rinzu" as workspace;
 
 let drawableLimit = 2048;
@@ -34,7 +36,11 @@ fn expect(ok: Bool, message: String) throws(Error) {
 }
 
 fn firstPane(app: workspace.Workspace) -> desktop.Pane {
-    switch rinzu.list.get(app.panes(app.active), 0) {
+    return paneAt(app, 0);
+}
+
+fn paneAt(app: workspace.Workspace, index: Int) -> desktop.Pane {
+    switch rinzu.list.get(app.panes(app.active), index) {
         case Option.Some(pane): {
             return pane;
         }
@@ -1583,6 +1589,856 @@ async fn queryResult(folder: String, label: String) throws(Error) {
     throw error(1, f"query did not reach {label}: {detail}");
 }
 
+// Orbit uses a teal circle on a dark background. Sample its actual
+// uploaded pixels, then match the surface to Metal's presentation clock.
+fn orbitPoint(pixels: ByteArray) -> Int {
+    if rinzu.bytes.length(pixels) == 129600 {
+        var y = 52;
+        while y < 129 {
+            var x = 52;
+            while x < 129 {
+                let offset = (y * 180 + x) * 4;
+                if util.byte(pixels, offset + 1) > 160 {
+                    return y * 180 + x;
+                }
+                x = x + 4;
+            }
+            y = y + 4;
+        }
+    }
+    return 0;
+}
+
+fn keptPresentations(recorder: telemetry.Recorder, name: String, begin: Int) throws(Error) {
+    let marks = recorder.stop();
+    let samples = fixture.cellPresentation();
+    expect(samples.drawables <= drawableLimit, "Metal trace truncated");
+    var index = 0;
+    var first = 0;
+    var last = 0;
+    var point = 0;
+    var changed = false;
+    var complete = 0;
+    var submitted = 0;
+    var within = 0;
+    var start = 0;
+    var id = 0;
+    var signature = 0;
+    for mark in marks {
+        if mark.phase == "published" {
+            submitted = submitted + 1;
+        }
+        if mark.phase == "surface" {
+            start = mark.time;
+            id = mark.frame;
+            signature = mark.signature;
+        }
+        if mark.phase == "surface-done" && index < samples.drawables {
+            // A drawable outside this surface's time span cannot match a
+            // later frame either. Never let a single unmatched acquisition
+            // erase all later evidence or contribute a guessed phase.
+            while index < samples.drawables {
+                let earlier = fixture.cellDrawable(index);
+                if earlier.begin >= start {
+                    break;
+                }
+                index = index + 1;
+            }
+            if index == samples.drawables {
+                break;
+            }
+            let sample = fixture.cellDrawable(index);
+            if sample.begin >= start && sample.acquired <= mark.time && mark.frame == id {
+                index = index + 1;
+                if sample.shown <= 0 {
+                    continue;
+                }
+                if first == 0 {
+                    first = sample.shown;
+                }
+                if sample.shown >= begin && sample.shown < begin + 30000000000 {
+                    within = within + 1;
+                }
+                if name == "orbit" && sample.shown >= begin && sample.shown < begin + 30000000000 {
+                    let second = (sample.shown - begin) / 1000000000;
+                    if second > complete {
+                        expect(changed && second == complete + 1, f"orbit stopped in second {complete}");
+                        complete = second;
+                        changed = false;
+                        point = 0;
+                    }
+                    if signature > 0 {
+                        if point == 0 {
+                            point = signature;
+                        }
+                        else if !changed && point != signature {
+                            changed = true;
+                            let logged = rinzu.stdio.writeLine(
+                                f"KEEP-PHASE second={second} frame={id} shown={sample.shown} points={point}/{signature}"
+                            );
+                        }
+                    }
+                }
+                last = id;
+            }
+        }
+    }
+    let observed = rinzu.stdio.writeLine(
+        f"KEEP-METAL {name} samples={samples.drawables} displayed={samples.presented} through={index} lastFrame={last} submitted={submitted} stamps={rinzu.list.length(marks)}"
+    );
+    expect(first > 0 && first <= begin, "missing initial Metal presentation");
+    if name == "orbit" {
+        expect(complete == 29 && changed, f"Orbit visible for only {complete} complete intervals");
+    }
+    else {
+        expect(submitted == 1 && last == 1, f"{name} submitted {submitted} frames");
+    }
+    let report = rinzu.stdio.writeLine(
+        f"KEEP-DISPLAY {name} first={first} lastFrame={last} submitted={submitted} shown={samples.presented} interval={within} screenHz={samples.displayHz}"
+    );
+}
+
+async fn shellResult(pane: desktop.Pane, folder: String, label: String, command: String) throws(Error) -> String {
+    let path = shellPath(f"{folder}/{label}");
+    let begin = pty.uptimeNanoseconds();
+    let token = begin % 1000000;
+    // Split the literal so the echo of our command cannot match the prompt.
+    pane.submit(
+        rinzu.string.encodeUtf8(
+            f"{command} >{path}.new 2>>{path}.err; PROMPT='RZ-'{token}'> '; /bin/mv {path}.new {path}\r"
+        )
+    );
+    let data = await waitForFile(f"{folder}/{label}");
+    await waitUntil(
+        fn () -> Bool {
+            if outerShell(pane) {
+                let visible = pane.frame();
+                for row in visible.rows {
+                    var text = "";
+                    for cell in row.cells {
+                        text = f"{text}{cell.text}";
+                    }
+                    if rinzu.string.find(text, f"RZ-{token}>", 0) != Option<Int>.None() {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        },
+        f"prompt after {label}"
+    );
+    let end = pty.uptimeNanoseconds();
+    let logged = rinzu.stdio.writeLine(f"KEEP-COMMAND {label} begin={begin} end={end}");
+    return rinzu.string.decodeUtf8(data);
+}
+
+fn keptString(data: String, key: String) throws(Error) -> String {
+    switch rinzu.json.field(rinzu.json.parseString(data), key) {
+        case Option.Some(value): {
+            return rinzu.json.asString(value);
+        }
+        case Option.None: {
+            throw error(1, f"missing {key} in {data}");
+        }
+    }
+}
+
+async fn sameShell(app: workspace.Workspace, folder: String, name: String) throws(Error) {
+    let pane = firstPane(app);
+    let pid = shellPid(pane);
+    pane.focusView();
+    await waitUntil(
+        fn () -> Bool {
+            return outerShell(pane) && pane.output.frames > 0;
+        },
+        "kept shell"
+    );
+    let inspect = "(echo $$; tty; pwd; echo $keep_private; stty size; echo $keep_winch)";
+    let before = await shellResult(
+        pane,
+        folder,
+        "before",
+        f"keep_private=rzui-{pid}; keep_winch=0; trap '((++keep_winch))' WINCH; {inspect}"
+    );
+    let initialSize = pane.size;
+    let resizes = pane.viewportChanges();
+    expect(rinzu.string.find(before, f"rzui-{pid}", 0) != Option<Int>.None(), "missing shell variable");
+    let checkout = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", support.resourceRoot());
+    let view = shellPath(f"{folder}/view.json");
+    var command = f"rzui show --keep --ui {view}";
+    var expected = "Retained UI";
+    if name == "widget" {
+        app.pinCellSample("");
+        let saved = await rinzu.io.replaceText(
+            f"{folder}/view.json",
+            "{\"version\":1,\"type\":\"text\",\"text\":\"Retained UI\"}"
+        );
+    }
+    else {
+        let source = f"{checkout}/examples/rzui-vm/{name}.rzui";
+        let pin = await rinzu.io.readText(source, 262144);
+        app.pinCellSample(pin);
+        let quoted = shellPath(source);
+        command = f"rzui show --keep --script {quoted}";
+        expected = "Hello, 世界";
+    }
+    let recorder = telemetry.Recorder.create();
+    recorder.captureRgba = name == "orbit";
+    recorder.captureText = name != "orbit";
+    recorder.signature = orbitPoint;
+    app.observeCellFrames(pane.viewId, recorder);
+    recorder.start();
+    let hz = fixture.startCellPresentation();
+    expect(hz > 0, "missing display");
+    try {
+        // Compare with the actual frame at handoff, after bringing the
+        // measurement window to the front.
+        await rinzu.timer.sleep(200);
+        let original = pane.scope.window.frame();
+        let show = await shellResult(pane, folder, "show", command);
+        app.pinCellSample("");
+        expect(keptString(show, "status") == "starting", show);
+        let id = shellPath(keptString(show, "id"));
+        let deadline = rinzu.io.monotonicMillis() + 3000;
+        while presentedCount() == 0 {
+            if rinzu.io.monotonicMillis() >= deadline {
+                let timedOut = await shellResult(pane, folder, "timeout", f"rzui status --keep {id}");
+                let samples = fixture.cellPresentation();
+                throw error(1, f"missing {name} presentation, {samples.drawables} drawables, status {timedOut}");
+            }
+            await rinzu.timer.sleep(12);
+        }
+        let begin = pty.uptimeNanoseconds();
+        let opened = pane.scope.window.frame();
+        expect(
+            opened.width > original.width && opened.height == original.height && pane.size == initialSize,
+            "window did not expand around the PTY"
+        );
+        if name != "orbit" {
+            expect(rinzu.string.find(recorder.text, expected, 0) != Option<Int>.None(), f"wrong text for {name}");
+        }
+        var managerPid = 0;
+        switch pane.panelManager {
+            case pty.PanelOwner.Retained(manager): {
+                managerPid = manager.pid;
+            }
+            case pty.PanelOwner.Foreground: {
+                throw error(1, "no manager");
+            }
+        }
+        let worker = await support.command("/usr/bin/pgrep", ["-P", f"{managerPid}"], folder);
+        let during = await shellResult(pane, folder, "during", inspect);
+        expect(during == before, "shell identity during display");
+        let output = await shellResult(pane, folder, "print", "printf kept");
+        expect(output == "kept", "printf output");
+        let failure = await shellResult(pane, folder, "failed", "false; echo $?");
+        expect(failure == "1\n", "false exit code");
+        let slept = await shellResult(pane, folder, "slept", "/bin/sleep 3; echo $?");
+        expect(slept == "0\n" && sessionCount(app) == 1, "external sleep or display failed");
+        pane.submit(rinzu.bytes.from(b"/bin/sleep 30\r"));
+        await waitUntil(
+            fn () -> Bool {
+                return !outerShell(pane);
+            },
+            "interruptible foreground sleep"
+        );
+        let interrupted = pty.uptimeNanoseconds();
+        pane.submit(rinzu.bytes.from(b"\x03"));
+        await waitUntil(
+            fn () -> Bool {
+                return outerShell(pane);
+            },
+            "Ctrl-C return"
+        );
+        let exit = await shellResult(pane, folder, "interrupted", "echo $?");
+        expect(exit == "130\n", f"Ctrl-C exit {exit}");
+        let receipt = rinzu.stdio.writeLine(f"KEEP-CTRL-C {name} time={interrupted}");
+        var nextReading = begin;
+        while pty.uptimeNanoseconds() - begin < 30000000000 {
+            if pty.uptimeNanoseconds() >= nextReading {
+                let seen = presentedCount();
+                let flags = pane.scope.window.state();
+                let tick = rinzu.stdio.writeLine(f"KEEP-VISIBLE {name} window={flags} presented={seen}");
+                nextReading = pty.uptimeNanoseconds() + 1000000000;
+            }
+            expect(sessionCount(app) == 1, f"lost panel during {name}");
+            expect(outerShell(pane) && shellPid(pane) == pid, f"lost original shell during {name}");
+            await rinzu.timer.sleep(50);
+        }
+        let finalWorker = await support.command("/usr/bin/pgrep", ["-P", f"{managerPid}"], folder);
+        expect(worker != "" && worker == finalWorker, "worker was replaced");
+        let status = await shellResult(pane, folder, "status", f"rzui status --keep {id}");
+        expect(keptString(status, "status") == "active", status);
+        keptPresentations(recorder, name, begin);
+        let closed = await shellResult(pane, folder, "closed", f"rzui close --keep {id}");
+        expect(keptString(closed, "status") == "closed", closed);
+        await waitUntil(
+            fn () -> Bool {
+                return sessionCount(app) == 0 && !pane.windowPanel.busy();
+            },
+            "kept panel and window release"
+        );
+        let after = await shellResult(pane, folder, "after", inspect);
+        expect(after == before && shellPid(pane) == pid, "shell identity after close");
+        let changes = pane.viewportChanges() - resizes;
+        let finalFrame = pane.scope.window.frame();
+        expect(changes == 0 && pane.size == initialSize, f"PTY resized {changes} times during {name}");
+        expect(
+            sameFrame(original, finalFrame),
+            f"window after {name} {finalFrame.x} {finalFrame.y} {finalFrame.width} {finalFrame.height}, expected {original.x} {original.y} {original.width} {original.height}"
+        );
+    }
+    finally {
+        app.pinCellSample("");
+        let stopped = fixture.stopCellPresentation();
+    }
+}
+
+fn sameFrame(a: macos.Rect, b: macos.Rect) -> Bool {
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+async fn splitWindow(app: workspace.Workspace, folder: String, view: String) throws(Error) {
+    let left = firstPane(app);
+    let window = left.scope.window;
+    await action(app, "split-right");
+    let right = paneAt(app, 1);
+    await waitUntil(
+        fn () -> Bool {
+            return outerShell(left) && outerShell(right);
+        },
+        "both split PTYs"
+    );
+    await rinzu.timer.sleep(200);
+    let original = window.frame();
+    let first = left.output.view.frame();
+    let second = right.output.view.frame();
+    let a = left.viewportChanges();
+    let b = right.viewportChanges();
+    let shown = await shellResult(right, folder, "split", f"rzui show --keep --ui {view}");
+    let id = shellPath(keptString(shown, "id"));
+    await waitUntil(
+        fn () -> Bool {
+            return !sameFrame(window.frame(), original) && sessionCount(app) == 1;
+        },
+        "expanded split"
+    );
+    let denial = await shellResult(left, folder, "conflict", f"rzui show --keep --ui {view}");
+    expect(keptString(denial, "status") == "busy", denial);
+    expect(
+        sameFrame(first, left.output.view.frame()) && sameFrame(second, right.output.view.frame()),
+        "moved split divider"
+    );
+    let reply = await shellResult(right, folder, "finish", f"rzui close --keep {id}");
+    expect(keptString(reply, "status") == "closed", reply);
+    await waitUntil(
+        fn () -> Bool {
+            return sessionCount(app) == 0 && sameFrame(window.frame(), original);
+        },
+        "restore split"
+    );
+    expect(a == left.viewportChanges() && b == right.viewportChanges(), "split PTY resized");
+    await action(app, "close-pane");
+}
+
+async fn windowOwnership(app: workspace.Workspace, folder: String, view: String) throws(Error) {
+    let first = firstPane(app);
+    let original = first.scope.window.frame();
+    let changes = first.viewportChanges();
+    let one = await shellResult(first, folder, "one", f"rzui show --keep --ui {view}");
+    let id = shellPath(keptString(one, "id"));
+    await waitUntil(
+        fn () -> Bool {
+            let current = first.scope.window.frame();
+            return sessionCount(app) == 1 && current.width > original.width;
+        },
+        "first window"
+    );
+    let expanded = first.scope.window.frame();
+    await action(app, "new-window");
+    let second = firstPane(app);
+    await waitUntil(
+        fn () -> Bool {
+            return app.windowCount() == 2 && outerShell(second);
+        },
+        "second shell"
+    );
+    await rinzu.timer.sleep(200);
+    let base = second.scope.window.frame();
+    let count = second.viewportChanges();
+    let two = await shellResult(second, folder, "two", f"rzui show --keep --ui {view}");
+    let other = shellPath(keptString(two, "id"));
+    await waitUntil(
+        fn () -> Bool {
+            let current = second.scope.window.frame();
+            return sessionCount(app) == 2 && current.width > base.width;
+        },
+        "second window"
+    );
+    await action(app, "save-workspace");
+    switch await windowState.read(f"{folder}/../workspace.json") {
+        case Option.Some(snapshot): {
+            expect(rinzu.list.length(snapshot.windows) == 2, "missing saved window");
+            for window in snapshot.windows {
+                let rect = windowState.nativeRect(window.placement.frame);
+                expect(sameFrame(rect, original) || sameFrame(rect, base), "saved an expanded window");
+            }
+        }
+        case Option.None: {
+            throw error(1, "missing saved workspace");
+        }
+    }
+    let closed = await shellResult(second, folder, "closeTwo", f"rzui close --keep {other}");
+    expect(keptString(closed, "status") == "closed", closed);
+    await waitUntil(
+        fn () -> Bool {
+            return sessionCount(app) == 1 && sameFrame(second.scope.window.frame(), base);
+        },
+        "second window not restored"
+    );
+    expect(count == second.viewportChanges(), "second PTY resized");
+    expect(first.windowPanel.busy() && sameFrame(first.scope.window.frame(), expanded), "lost first reservation");
+    await action(app, "close-window");
+    await waitUntil(
+        fn () -> Bool {
+            return app.windowCount() == 1 && app.active == first.scope.windowId && outerShell(first);
+        },
+        "return to first window"
+    );
+    let done = await shellResult(first, folder, "closeOne", f"rzui close --keep {id}");
+    expect(keptString(done, "status") == "closed", done);
+    await waitUntil(
+        fn () -> Bool {
+            return sessionCount(app) == 0 && sameFrame(first.scope.window.frame(), original);
+        },
+        "first window not restored"
+    );
+    expect(changes == first.viewportChanges(), "first PTY resized");
+    let result = rinzu.stdio.writeLine("KEEP-WINDOW reverse=1 saved=2");
+}
+
+async fn fullScreenRefusal(app: workspace.Workspace, folder: String, view: String) throws(Error) {
+    let pane = firstPane(app);
+    let window = pane.scope.window;
+    await action(app, "fullscreen");
+    await waitUntil(
+        fn () -> Bool {
+            return rinzu.number.bitAnd(window.state(), macos.windowFullScreen) != 0;
+        },
+        "enter full screen"
+    );
+    await rinzu.timer.sleep(800);
+    let original = window.frame();
+    let count = pane.viewportChanges();
+    let refused = await shellResult(pane, folder, "full", f"rzui show --keep --ui {view}");
+    expect(keptString(refused, "status") == "unavailable" && keptString(refused, "reason") != "", refused);
+    expect(sessionCount(app) == 0 && !pane.windowPanel.busy(), "unexpected reservation in full screen");
+    expect(count == pane.viewportChanges() && sameFrame(original, window.frame()), "resized in full screen");
+    await action(app, "fullscreen");
+    await waitUntil(
+        fn () -> Bool {
+            return rinzu.number.bitAnd(window.state(), macos.windowFullScreen) == 0;
+        },
+        "leave full screen"
+    );
+    await rinzu.timer.sleep(800);
+    let result = rinzu.stdio.writeLine("KEEP-WINDOW fullscreen=unavailable");
+}
+
+async fn windowTrials(app: workspace.Workspace, folder: String) throws(Error) {
+    let pane = firstPane(app);
+    let window = pane.scope.window;
+    let view = shellPath(f"{folder}/view.json");
+    let saved = await rinzu.io.replaceText(
+        f"{folder}/view.json",
+        "{\"version\":1,\"type\":\"text\",\"text\":\"Width\"}"
+    );
+    let measure = "(stty size; echo $changes)";
+    let before = await shellResult(pane, folder, "initial", f"changes=0; trap '((++changes))' WINCH; {measure}");
+    let original = window.frame();
+    let size = pane.size;
+    let count = pane.viewportChanges();
+    let bounds = pane.output.view.frame();
+    let spec: wire.Dock = { edge = wire.right, cells = 56 };
+    let grid = pane.grid();
+    let expected = Float(geometry.ceiling(grid.width * 56.0 + grid.inset * 2.0));
+    let monitor = telemetry.Recorder.create();
+    app.observeCellFrames(pane.viewId, monitor);
+    let hz = fixture.startCellPresentation();
+    expect(hz > 0, "window trials require a screen");
+    try {
+        var index = 0;
+        while index < 21 {
+            let manual = index == 20;
+            let previous = presentedCount();
+            let shown = await shellResult(pane, folder, f"show{index}", f"rzui show --keep --ui {view}");
+            expect(keptString(shown, "status") == "starting", shown);
+            let id = shellPath(keptString(shown, "id"));
+            await waitUntil(
+                fn () -> Bool {
+                    return presentedCount() > previous;
+                },
+                f"no presentation in window trial {index}"
+            );
+            let current = window.frame();
+            let panel = pane.panelLayout(wire.Placement.Panel(value: spec));
+            let actual = await shellResult(pane, folder, f"size{index}", measure);
+            expect(
+                current.width == original.width + expected && current.height == original.height,
+                "unexpected outer frame"
+            );
+            expect(
+                panel.panel.width == expected && panel.panel.x == bounds.x + bounds.width,
+                "panel did not occupy the entire strip"
+            );
+            expect(
+                sameFrame(bounds, pane.output.view.frame()) && actual == before && pane.size == size,
+                "shell size or WINCH changed"
+            );
+            expect(sameFrame(pane.windowPanel.saved(current), original), "saved temporary expansion");
+            if index == 5 {
+                // Exercise the display-change path with deterministic screen
+                // rectangles without changing the user's display settings.
+                pane.windowPanel.relocate(original, original, 1.0, grid);
+                await rinzu.timer.sleep(200);
+                let parked = pane.panelLayout(wire.Placement.Panel(value: spec));
+                expect(parked.collapsed && sameFrame(window.frame(), original), "small display did not park panel");
+                let visible = macos.Rect(x: current.x, y: current.y, width: current.width, height: current.height);
+                pane.windowPanel.relocate(original, visible, pane.backingScale(), grid);
+                await rinzu.timer.sleep(200);
+                let resumed = pane.panelLayout(wire.Placement.Panel(value: spec));
+                expect(!resumed.collapsed && sameFrame(window.frame(), current), "panel did not resume exactly once");
+            }
+            var finalFrame = original;
+            if manual {
+                finalFrame = macos.Rect(
+                    x: current.x + 4.0,
+                    y: current.y,
+                    width: current.width - 36.0,
+                    height: current.height
+                );
+                let resized = window.setFrame(finalFrame);
+                await rinzu.timer.sleep(250);
+            }
+            let reply = await shellResult(pane, folder, f"close{index}", f"rzui close --keep {id}");
+            expect(keptString(reply, "status") == "closed", reply);
+            await waitUntil(
+                fn () -> Bool {
+                    return sessionCount(app) == 0 && !pane.windowPanel.busy() && sameFrame(window.frame(), finalFrame);
+                },
+                f"window restoration {index}"
+            );
+            if !manual {
+                let again = await shellResult(pane, folder, f"again{index}", measure);
+                expect(again == before && pane.size == size && count == pane.viewportChanges(), "transient PTY resize");
+            }
+            let log = rinzu.stdio.writeLine(
+                f"KEEP-WINDOW trial={index} manual={manual} width={original.width}/{current.width} panel={expected} resized={pane.viewportChanges() - count}"
+            );
+            index = index + 1;
+        }
+        let restored = window.setFrame(original);
+        await rinzu.timer.sleep(150);
+        let displayId = window.display();
+        var checked = false;
+        for display in pane.scope.session.displays() {
+            if display.identifier == displayId {
+                let wide = macos.Rect(x: display.x, y: original.y, width: display.width, height: original.height);
+                let widened = window.setFrame(wide);
+                await rinzu.timer.sleep(250);
+                let wideSize = pane.size;
+                let wideChanges = pane.viewportChanges();
+                let full = window.frame();
+                let refused = await shellResult(pane, folder, "refused", f"rzui show --keep --ui {view}");
+                expect(keptString(refused, "status") == "unavailable" && keptString(refused, "reason") != "", refused);
+                expect(
+                    sessionCount(app) == 0 && !pane.windowPanel.busy() && sameFrame(full, window.frame()),
+                    "failed show altered window"
+                );
+                expect(pane.size == wideSize && pane.viewportChanges() == wideChanges, "failed show shrank the shell");
+                let back = window.setFrame(original);
+                checked = true;
+            }
+        }
+        expect(checked, "screen unavailable for size refusal");
+        await rinzu.timer.sleep(200);
+        await splitWindow(app, folder, view);
+        let finished = rinzu.stdio.writeLine("KEEP-WINDOW automatic=20 manual=1 insufficient=1 split=1 remap=1");
+    }
+    finally {
+        let stopped = fixture.stopCellPresentation();
+    }
+    await rinzu.timer.sleep(250);
+    await windowOwnership(app, folder, view);
+    await fullScreenRefusal(app, folder, view);
+}
+
+fn managerGone(pane: desktop.Pane) -> Bool {
+    switch pane.panelManager {
+        case pty.PanelOwner.Foreground: {
+            return true;
+        }
+        case pty.PanelOwner.Retained(owner): {
+            return !owner.reserved();
+        }
+    }
+}
+
+async fn retainedInput(app: workspace.Workspace, folder: String) throws(Error) {
+    let homePane = firstPane(app);
+    let tab = app.active;
+    let original = shellPid(homePane);
+    let checkout = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", support.resourceRoot());
+    let source = f"{checkout}/examples/rzui-vm/orbit.rzui";
+    let pin = await rinzu.io.readText(source, 262144);
+    let quoted = shellPath(source);
+    let hz = fixture.startCellPresentation();
+    expect(hz > 0, "input trial needs a screen");
+    try {
+        var retired = 0;
+        var retiredWorker = "";
+        for mode in ["focus", "manager", "worker", "close", "exit", "destroy"] {
+            let disposable = mode == "exit" || mode == "destroy";
+            if disposable {
+                await action(app, "new-tab");
+                expect(app.active != tab, "failed to open disposable tab");
+            }
+            let pane = firstPane(app);
+            pane.focusView();
+            await waitUntil(
+                fn () -> Bool {
+                    return pane.inputEligible() && outerShell(pane);
+                },
+                "shell ready"
+            );
+            let recorder = telemetry.Recorder.create();
+            recorder.detail = true;
+            recorder.captureRgba = true;
+            app.observeCellFrames(pane.viewId, recorder);
+            recorder.start();
+            app.pinCellSample(pin);
+            let show = await shellResult(pane, folder, mode, f"rzui show --keep --script {quoted}");
+            app.pinCellSample("");
+            expect(keptString(show, "status") == "starting", show);
+            let id = shellPath(keptString(show, "id"));
+            await waitUntil(
+                fn () -> Bool {
+                    return recorder.imageId > 5;
+                },
+                "Orbit in retained pane"
+            );
+            var managerPid = 0;
+            switch pane.panelManager {
+                case pty.PanelOwner.Retained(owner): {
+                    managerPid = owner.pid;
+                }
+                case pty.PanelOwner.Foreground: {
+                    throw error(1, "missing terminal owner");
+                }
+            }
+            let audit = f"{checkout}/tests/acceptance/test_rzui_owner.py";
+            if retired > 0 {
+                let released = await support.command(
+                    "/usr/bin/python3",
+                    [audit, "--reaped", f"{retired}", retiredWorker],
+                    folder
+                );
+                retired = 0;
+            }
+            let host = rinzu.process.identifier();
+            let worker = await support.command(
+                "/usr/bin/python3",
+                [audit, "--inspect-kept", f"{host}", f"{managerPid}"],
+                folder
+            );
+            expect(rinzu.number.parseInt(worker) > 1, "invalid worker PID");
+            if mode == "focus" {
+                let target = shellPath(f"{folder}/input");
+                pane.submit(rinzu.string.encodeUtf8(f"printf %s >{target} "));
+                await rinzu.timer.sleep(50);
+                exampleKey(0, rinzu.bytes.from(b"a"));
+                await rinzu.timer.sleep(50);
+                expect(await pane.pasteText("shell"), "paste into active shell");
+                exampleKey(36, rinzu.bytes.from(b"\r"));
+                let received = await waitForFile(f"{folder}/input");
+                expect(received == rinzu.bytes.from(b"ashell"), "shell delivery");
+                for mark in recorder.snapshot() {
+                    expect(
+                        rinzu.string.find(mark.phase, "panel-input-", 0) == Option<Int>.None(),
+                        "shell input reached VM"
+                    );
+                }
+                await action(app, "new-tab");
+                await waitUntil(
+                    fn () -> Bool {
+                        return app.active != tab && pane.paneSuppressed();
+                    },
+                    "hide panel"
+                );
+                await rinzu.timer.sleep(250);
+                let hidden = recorder.imageId;
+                await rinzu.timer.sleep(1100);
+                expect(recorder.imageId == hidden, "hidden animation advanced");
+                await action(app, "close-tab");
+                await waitUntil(
+                    fn () -> Bool {
+                        return app.active == tab && recorder.imageId > hidden + 3 && pane.inputEligible();
+                    },
+                    "resume animation"
+                );
+                await rinzu.timer.sleep(200);
+                let before = pane.ptyWrittenBytes();
+                let layout = pane.panelLayout(wire.Placement.Panel(value: { edge = wire.right, cells = 56 }));
+                let x = layout.panel.width / 2.0;
+                let y = layout.panel.height / 2.0;
+                expect(fixture.panelPointer(8, x, y) == 0, "panel press");
+                await rinzu.timer.sleep(30);
+                expect(fixture.panelPointer(10, x + 12.0, y) == 0, "panel drag");
+                await rinzu.timer.sleep(30);
+                expect(fixture.panelPointer(9, x + 12.0, y) == 0, "panel release");
+                await waitUntil(
+                    fn () -> Bool {
+                        return !pane.inputEligible();
+                    },
+                    "panel focus"
+                );
+                exampleKey(11, rinzu.bytes.from(b"b"));
+                expect(!await pane.pasteText("blocked"), "shell paste accepted with panel focus");
+                await rinzu.timer.sleep(150);
+                expect(before == pane.ptyWrittenBytes(), "panel input reached shell");
+                exampleKey(53, rinzu.bytes.from(b"\x1b"));
+            }
+            else if mode == "close" {
+                let reply = await shellResult(pane, folder, "done", f"rzui close --keep {id}");
+                expect(keptString(reply, "status") == "closed", reply);
+            }
+            else if mode == "exit" {
+                pane.submit(rinzu.bytes.from(b"exit\r"));
+                // The normal shell-exit policy leaves the ended tab open.
+                await waitUntil(
+                    fn () -> Bool {
+                        return pane.ended && sessionCount(app) == 0 && managerGone(pane);
+                    },
+                    "release after shell exit"
+                );
+                await action(app, "close-tab");
+            }
+            else if mode == "destroy" {
+                await action(app, "close-tab");
+            }
+            else {
+                var targetPid = f"{managerPid}";
+                if mode == "worker" {
+                    targetPid = worker;
+                }
+                let killed = await support.command("/bin/kill", ["-KILL", targetPid], folder);
+            }
+            await waitUntil(
+                fn () -> Bool {
+                    return sessionCount(app) == 0 && managerGone(pane) && app.active == tab && homePane.inputEligible();
+                },
+                f"release after {mode}"
+            );
+            let marks = recorder.stop();
+            if mode == "focus" {
+                for mark in marks {
+                    if mark.phase == "press" || rinzu.string.find(mark.phase, "panel-input-", 0) != Option<Int>.None() {
+                        let delivered = rinzu.stdio.writeLine(f"KEEP-INPUT {mark.phase} frame={mark.frame}");
+                    }
+                }
+                for kind in [8, 9, 10, 6] {
+                    var count = 0;
+                    for mark in marks {
+                        if mark.phase == f"panel-input-{kind}" {
+                            count = count + 1;
+                        }
+                    }
+                    var expected = 1;
+                    if kind == 6 {
+                        expected = 2;
+                    }
+                    expect(count == expected, f"input {kind} delivered {count} times");
+                }
+            }
+            expect(shellPid(homePane) == original, "lost original shell");
+            if mode == "worker" {
+                // A failed status is readable until the next reservation.
+                retired = managerPid;
+                retiredWorker = worker;
+            }
+            else {
+                let gone = await support.command(
+                    "/usr/bin/python3",
+                    [audit, "--reaped", f"{managerPid}", worker],
+                    folder
+                );
+            }
+            let logged = rinzu.stdio.writeLine(f"KEEP-RELEASE {mode} pid={managerPid} worker={worker}");
+        }
+    }
+    finally {
+        app.pinCellSample("");
+        let stopped = fixture.stopCellPresentation();
+    }
+}
+
+async fn keptStep(pane: desktop.Pane, folder: String, stage: String) throws(Error) {
+    let checkout = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", support.resourceRoot());
+    let script = shellPath(f"{checkout}/tests/acceptance/test_rzui_owner.py");
+    let path = shellPath(folder);
+    pane.submit(rinzu.string.encodeUtf8(f"python3 {script} --kept {stage} {path} 2>>{path}/error\r"));
+    await queryResult(folder, stage);
+    await waitUntil(
+        fn () -> Bool {
+            return outerShell(pane);
+        },
+        f"original shell after {stage}"
+    );
+}
+
+async fn keptOwner(app: workspace.Workspace, folder: String) throws(Error) {
+    let pane = firstPane(app);
+    let pid = shellPid(pane);
+    let tab = app.active;
+    pane.focusView();
+    await waitUntil(
+        fn () -> Bool {
+            return pane.inputEligible();
+        },
+        "initial shell focus"
+    );
+    await keptStep(pane, folder, "begin");
+    await keptStep(pane, folder, "edit");
+    expect(sessionCount(app) == 1 && shellPid(pane) == pid, "kept display lost after caller exit");
+    await action(app, "new-tab");
+    await waitUntil(
+        fn () -> Bool {
+            return app.active != tab && pane.paneSuppressed();
+        },
+        "second pane"
+    );
+    let other = firstPane(app);
+    other.focusView();
+    await waitUntil(
+        fn () -> Bool {
+            return outerShell(other);
+        },
+        "foreign shell"
+    );
+    await keptStep(other, folder, "foreign");
+    expect(sessionCount(app) == 1, "foreign close succeeded");
+    await action(app, "close-tab");
+    await waitUntil(
+        fn () -> Bool {
+            return app.active == tab && outerShell(pane);
+        },
+        "resume kept pane"
+    );
+    await keptStep(pane, folder, "finish");
+    expect(sessionCount(app) == 0 && shellPid(pane) == pid, "session leaked or original shell replaced");
+    let line = rinzu.stdio.writeLine("CELL-KEEP concurrent=1 stale=denied foreign=denied background=denied released=1");
+}
+
 async fn discovery(app: workspace.Workspace, folder: String) throws(Error) {
     let pane = firstPane(app);
     let pid = shellPid(pane);
@@ -1715,6 +2571,23 @@ async fn trialsOf(
             if rinzu.process.setting("RINZU_RZUI_TEST_QUERY", "") == "1" {
                 workloads = ["query"];
             }
+            if rinzu.process.setting("RINZU_RZUI_TEST_KEEP", "") == "1" {
+                workloads = ["owner"];
+            }
+            if rinzu.process.setting("RINZU_RZUI_TEST_WINDOW", "") == "1" {
+                workloads = ["window"];
+            }
+            let retained = rinzu.process.setting("RINZU_RZUI_TEST_SHELL", "");
+            if retained == "1" {
+                workloads = ["widget", "hello", "orbit"];
+            }
+            else if retained != "" {
+                expect(retained == "widget" || retained == "hello" || retained == "orbit", "unknown --keep workload");
+                workloads = [retained];
+            }
+            if rinzu.process.setting("RINZU_RZUI_TEST_RELEASE", "") == "1" {
+                workloads = ["release"];
+            }
             if fieldMode == "compare" {
                 workloads = ["rgba", "cells"];
                 if trial % 2 == 0 {
@@ -1725,7 +2598,19 @@ async fn trialsOf(
                 let folder = f"{home}/trial-{trial}-{workload}";
                 let prepared = await support.command("/bin/mkdir", ["-m", "700", folder], home);
                 let label = rinzu.stdio.writeLine(f"CELL-TRIAL {trial}");
-                if workload == "query" {
+                if workload == "window" {
+                    await windowTrials(controller, folder);
+                }
+                else if workload == "release" {
+                    await retainedInput(controller, folder);
+                }
+                else if retained != "" {
+                    await sameShell(controller, folder, workload);
+                }
+                else if workload == "owner" {
+                    await keptOwner(controller, folder);
+                }
+                else if workload == "query" {
                     await discovery(controller, folder);
                 }
                 else if listenerMode == "" {
@@ -1740,6 +2625,14 @@ async fn trialsOf(
     }
     catch [problem: Error, ...rest] {
         failure.message = problem.message;
+        // A fixture can report a failed assertion just before its foreground
+        // process exits. Wait for zsh before requesting a normal quit.
+        let current = firstPane(controller);
+        var waits = 0;
+        while !outerShell(current) && waits < 150 {
+            await rinzu.timer.sleep(20);
+            waits = waits + 1;
+        }
     }
     let quit = controller.perform("quit", 0);
 }
@@ -1749,10 +2642,14 @@ async fn displayFps() throws(Error) {
     try {
         let home = scratch.path;
         let config = f"{home}/settings";
-        let created = await rinzu.io.replaceBytes(
-            config,
-            rinzu.bytes.from(b"window-width = 950\nwindow-height = 540\n")
-        );
+        var settings = rinzu.bytes.from(b"window-width = 950\nwindow-height = 540\n");
+        if rinzu.process.setting("RINZU_RZUI_TEST_SHELL", "") != ""
+            || rinzu.process.setting("RINZU_RZUI_TEST_KEEP", "") == "1"
+            || rinzu.process.setting("RINZU_RZUI_TEST_RELEASE", "") == "1"
+            || rinzu.process.setting("RINZU_RZUI_TEST_WINDOW", "") == "1" {
+            settings = rinzu.bytes.from(b"window-width = 664\nwindow-height = 540\n");
+        }
+        let created = await rinzu.io.replaceBytes(config, settings);
         let options = macos.ApplicationOptions.create(950.0, 540.0);
         options.window.visible = false;
         let traceSetting = rinzu.process.setting("RINZU_TERMINAL_CELL_TRACE", "");
