@@ -1,0 +1,173 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.option;
+import rinzu.process;
+import rinzu.stdio;
+import rinzu.string;
+import rinzu.testing;
+import rinzu_terminal.rzui as manager;
+import rinzu_terminal.rzui_drawing as draw;
+import rinzu_terminal.rzui_runtime as runtime;
+import rinzu_terminal.rzui_vm as vm;
+
+// Only the test binary imports both the manager and the VM verifier.
+// No generated instructions are dispatched and no channel is opened.
+fn part(data: ByteArray, start: Int, end: Int) -> ByteArray {
+    return rinzu.option.require(rinzu.bytes.slice(data, start, end), "invalid corpus span");
+}
+
+fn vary(original: ByteArray, sample: Int, seed: Int) -> ByteArray {
+    let n = rinzu.bytes.length(original);
+    let index = seed % n;
+    let head = part(original, 0, index);
+    let tail = part(original, index + 1, n);
+    let mode = sample % 8;
+    if mode == 0 {
+        return original;
+    }
+    if mode == 1 {
+        return head;
+    }
+    if mode == 2 {
+        return rinzu.bytes.concat(head, tail);
+    }
+    if mode == 3 {
+        return rinzu.bytes.concat(original, part(original, index, n));
+    }
+    if mode == 4 {
+        return rinzu.bytes.concat(head, original);
+    }
+    var byte = (seed / n) % 256;
+    if mode == 5 {
+        byte = 0;
+    }
+    if mode == 6 {
+        byte = 255;
+    }
+    return rinzu.bytes.concatAll([head, rinzu.bytes.from([CUInt8(byte)]), tail]);
+}
+
+fn corpus() throws(Error) {
+    let source = rinzu.string.encodeUtf8("rzui 2; on draw() { let x = 2 + 3; }");
+    let base = vm.compile(source);
+    let block = rinzu.option.require(rinzu.list.get(base.blocks, 0), "empty program");
+    let view = rinzu.string.encodeUtf8(r#"{"version":1,"type":"text","text":"Hello, 世界"}"#);
+    let edit = rinzu.string.encodeUtf8(
+        r#"{"version":1,"op":"update","requestId":"a","id":"b","ifRevision":1,"data":{"text":"two"}}"#
+    );
+    let packet = runtime.reply(
+        {
+            ticket = 1,
+            generation = 1,
+            revision = 1,
+            fps = 0,
+            selection = draw.noSelection,
+            frame = draw.frame(draw.Content.Cells(), [], 0, [])
+        },
+        100
+    );
+    let payload = part(packet, 4, rinzu.bytes.length(packet));
+    // A Rinzu test worker has a 600-second ceiling. Run two independent
+    // five-minute batches per entry for a release, with --timeout-ms 600000.
+    let soak = rinzu.process.setting("RZUI_TEST_SOAK", "");
+    let batch = rinzu.process.setting("RZUI_TEST_BATCH", "1");
+    rinzu.testing.assertTrue(batch == "1" || batch == "2", "expected a batch of 1 or 2");
+    var initial = 20261215;
+    if batch == "2" {
+        initial = 20261216;
+    }
+    var measured = 0;
+    for entry in ["source", "instructions", "ui", "update", "reply"] {
+        if soak != "" && soak != entry {
+            continue;
+        }
+        measured = measured + 1;
+        let begin = rinzu.io.monotonicMillis();
+        var seed = initial;
+        var sample = 0;
+        var accepted = 0;
+        var errors = 0;
+        // Preserve each fixed case's verdict so opposite changes cannot
+        // cancel each other out when comparing totals between builds.
+        var outcomes = "";
+        var bits = 0;
+        while sample < 1024 || (soak == entry && rinzu.io.monotonicMillis() - begin < 300000) {
+            seed = (seed * 48271) % 2147483647;
+            var input = source;
+            if entry == "instructions" {
+                input = block.code;
+            }
+            else if entry == "ui" {
+                input = view;
+            }
+            else if entry == "update" {
+                input = edit;
+            }
+            else if entry == "reply" {
+                input = payload;
+            }
+            let data = vary(input, sample, seed);
+            var valid = false;
+            try {
+                if entry == "source" {
+                    let compiled = vm.compile(data);
+                    vm.verify(compiled);
+                }
+                else if entry == "instructions" {
+                    vm.verify(
+                        {
+                            ...base,
+                            blocks = [{ ...block, code = data }]
+                        }
+                    );
+                }
+                else if entry == "ui" {
+                    let controls = runtime.Controls.create();
+                    controls.replace(rinzu.string.decodeUtf8(data), 1);
+                }
+                else if entry == "update" {
+                    let command = manager.decode(manager.envelope(data));
+                }
+                else {
+                    let received = runtime.receive(data);
+                }
+                valid = true;
+            }
+            catch [problem: Error, ...rest] {
+                errors = errors + 1;
+            }
+            if valid {
+                accepted = accepted + 1;
+            }
+            if sample < 1024 {
+                bits = bits * 2;
+                if valid {
+                    bits = bits + 1;
+                }
+                if sample % 32 == 31 {
+                    outcomes = f"{outcomes} {bits}";
+                    bits = 0;
+                }
+            }
+            if sample % 8 == 0 {
+                rinzu.testing.assertTrue(valid, f"{entry} rejected its valid control at {sample}");
+            }
+            if sample % 8 == 1 {
+                rinzu.testing.assertTrue(!valid, f"{entry} accepted a truncated document at {sample}");
+            }
+            sample = sample + 1;
+        }
+        let elapsed = rinzu.io.monotonicMillis() - begin;
+        rinzu.testing.assertTrue(errors > 0 && accepted > 0 && accepted + errors == sample, "missing input outcome");
+        let verdicts = rinzu.stdio.writeLine(f"RZUI-OUTCOMES {entry}{outcomes}");
+        let report = rinzu.stdio.writeLine(
+            f"RZUI-CORPUS {entry} seed={initial} cases={sample} accepted={accepted} rejected={errors} elapsed_ms={elapsed}"
+        );
+    }
+    rinzu.testing.assertTrue(measured > 0, "unknown RZUI_TEST_SOAK entry");
+}
+
+fn main() {
+    rinzu.testing.runCase("replay deterministic RZUI input mutations", corpus);
+}
