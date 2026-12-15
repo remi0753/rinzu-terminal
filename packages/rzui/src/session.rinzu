@@ -170,7 +170,9 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
     let extra = Int(job.descriptor());
     var dataRevision = 1;
     while true {
-        var pollMs = 0;
+        // A worker may consume resources even without a pending permit.
+        // Keep supervising idle or hidden panels without requesting a draw.
+        var pollMs = 100;
         switch owner {
             case Option.Some(host): {
                 host.pump();

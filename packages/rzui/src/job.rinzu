@@ -19,7 +19,12 @@ native {
 
     fn readPacket() -> CInt symbol "rz_channel_read";
 
-    fn resident() -> Int symbol "rz_job_resident";
+    record Usage {
+        residentBytes: Int,
+        cpuNs: Int
+    }
+
+    fn usage(out: Usage) -> CBool symbol "rz_job_usage";
 
     fn packet() -> ByteArray symbol "rz_channel_bytes";
 
@@ -69,9 +74,19 @@ fn overMemory(bytes: Int) -> Bool {
     return bytes > runtime.limits.workerRssBytes;
 }
 
+fn cpuExpired(nanos: Int) -> Bool {
+    return nanos >= runtime.limits.cpuSeconds * 1000000000;
+}
+
 fn receive() throws(Error) -> Int {
-    if overMemory(resident()) {
-        throw error(1, "script memory limit exceeded");
+    let sample = Usage(residentBytes: 0, cpuNs: 0);
+    if usage(sample) {
+        if overMemory(sample.residentBytes) {
+            throw error(1, "script memory limit exceeded");
+        }
+        if cpuExpired(sample.cpuNs) {
+            throw error(1, "script CPU limit exceeded");
+        }
     }
     return Int(readPacket());
 }
@@ -167,6 +182,7 @@ async fn finish(pid: CInt, timeout: Int) throws(Error) -> Int {
 export start;
 export remaining;
 export overMemory;
+export cpuExpired;
 export isTerminal;
 export checkInterrupted;
 export inputReady;

@@ -1,6 +1,7 @@
 // This executable only runs in the private test directory. Probe the OS
 // policies independently of the script parser, then emulate a broken sender.
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
@@ -9,19 +10,34 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 static int permitted(const char *action, const char *value) {
-  if (!strcmp(action, "read"))
-    return open(value, O_RDONLY) >= 0;
+  if (!strcmp(action, "read")) {
+    int fd = open(value, O_RDONLY | O_NOCTTY | O_NONBLOCK);
+    unsigned char byte;
+    return fd >= 0 && read(fd, &byte, 1) >= 0;
+  }
+  if (!strcmp(action, "sysctl")) {
+    int count = 0;
+    size_t size = sizeof count;
+    return sysctlbyname("hw.ncpu", &count, &size, NULL, 0) == 0 && count > 0;
+  }
+  if (!strcmp(action, "sink")) {
+    int fd = open("/dev/null", O_WRONLY);
+    return fd >= 0 && write(fd, "x", 1) == 1;
+  }
   if (!strcmp(action, "write"))
     return open(value, O_WRONLY | O_CREAT | O_EXCL, 0600) >= 0;
   if (!strcmp(action, "connect")) {
     struct sockaddr_in local = {.sin_family = AF_INET,
                                 .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
                                 .sin_port = htons(atoi(value))};
-    return connect(socket(AF_INET, SOCK_STREAM, 0), (struct sockaddr *)&local, sizeof(local)) == 0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    return fd >= 0 && connect(fd, (struct sockaddr *)&local, sizeof(local)) == 0;
   }
   if (!strcmp(action, "exec")) {
     execl("/usr/bin/true", "true", NULL);
@@ -31,7 +47,9 @@ static int permitted(const char *action, const char *value) {
     pid_t pid = fork();
     if (!pid)
       _exit(0);
-    return pid > 0;
+    int status;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+           WEXITSTATUS(status) == 0;
   }
   return 0;
 }
@@ -49,10 +67,20 @@ static int exhaust_memory(void) {
 int main(int argc, char **argv) {
   int inspect = argc == 3 && !strcmp(argv[1], "inspect");
   int vm = inspect || (argc == 3 && !strcmp(argv[1], "run"));
-  if (argc == 3 && !vm)
-    return permitted(argv[1], argv[2]) ? 0 : 1;
+  if (argc == 3 && !vm) {
+    errno = 0;
+    if (permitted(argv[1], argv[2]))
+      return 0;
+    // Missing fixtures, broken controls and ordinary I/O errors are not denials.
+    return errno == EPERM || errno == EACCES ? 1 : 3;
+  }
+  if (vm && getenv("RZUI_TEST_SECRET") && fcntl(100, F_GETFD) >= 0 && isatty(101)) {
+    fputs("control: environment, file and PTY visible\n", stderr);
+    return 2;
+  }
   if (getenv("RINZU_UI_SOCKET") || getenv("RZUI_TEST_SECRET") || getenv("HOME") ||
-      fcntl(100, F_GETFD) >= 0 || isatty(0) || isatty(1) || isatty(2)) {
+      getenv("RINZU_RZUI_OWNER") || fcntl(100, F_GETFD) >= 0 || fcntl(101, F_GETFD) >= 0 ||
+      isatty(0) || isatty(1) || isatty(2)) {
     fputs("inherited private data\n", stderr);
     return 2;
   }
@@ -63,6 +91,10 @@ int main(int argc, char **argv) {
     return 4;
   int scenario = getc(source);
   fclose(source);
+  if (scenario == 'F') {
+    fputs("isolated: environment, file and PTY absent\n", stderr);
+    return 14;
+  }
   if (scenario == 'R') {
     struct rlimit cpu, file;
     if (getrlimit(RLIMIT_CPU, &cpu) != 0 || getrlimit(RLIMIT_FSIZE, &file) != 0)
@@ -106,6 +138,35 @@ int main(int argc, char **argv) {
   // Lower-case cases first complete one legitimate offer. A new ticket
   // must not authorize retransmission of any part of the previous reply.
   uint32_t response[] = {44, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0};
+  if (scenario == 'J') {
+    // Commit a static frame and then exceed RSS without another permit.
+    uint32_t ack[4];
+    if (write(1, response, sizeof response) != sizeof response ||
+        fread(ack, 1, sizeof ack, stdin) != sizeof ack || ack[2] != 1 || ack[3] != 1)
+      return 24;
+    return exhaust_memory();
+  }
+  if (scenario == 'C') {
+    // Stay responsive to each permit. Only the cumulative CPU budget should
+    // stop this worker. Bound the test even if the OS limit is missing.
+    response[4] = 60;
+    for (;;) {
+      uint64_t start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);
+      if (start > 122000000000ULL) {
+        fputs("fixture reached its own stop\n", stderr);
+        return 22;
+      }
+      while (clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start < 200000000) {
+      }
+      uint32_t ack[4];
+      fprintf(stderr, "cpu %llu\n", (unsigned long long)(start / 1000000));
+      response[1] = input[2];
+      if (write(1, response, sizeof response) != sizeof response ||
+          fread(ack, 1, sizeof ack, stdin) != sizeof ack || ack[2] != input[2] || ack[3] != 1 ||
+          fread(input, 1, sizeof input, stdin) != sizeof input)
+        return 23;
+    }
+  }
   if (scenario >= 'a' && scenario <= 'z') {
     response[4] = 60;
     uint32_t ack[4];

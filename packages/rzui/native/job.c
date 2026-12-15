@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <libproc.h>
 #include <limits.h>
+#include <mach/mach_time.h>
 #include <poll.h>
 #include <removefile.h>
 #include <rinzu/native_completion.h>
@@ -144,14 +145,15 @@ static int reap(pid_t child, int64_t ms) {
     close(queue);
   int status;
   pid_t collected = waitpid(child, &status, WNOHANG);
-  // A short-lived worker can exit while EVFILT_PROC is being installed.
+  // A worker or agent can exit while EVFILT_PROC is being installed.
   // The process may already be gone from kqueue but not yet waitable.
-  // Never infer the exit status from the failed registration.
-  if (ms && (n < 0 || (n > 0 && (result.flags & EV_ERROR)))) {
+  // The agent has no deadline (ms == 0). Keep waiting for its real status
+  // while still allowing the wrapper's signal pipe to cancel the wait.
+  if (n < 0 || (n > 0 && (result.flags & EV_ERROR))) {
     struct pollfd cancel = {wake[0], POLLIN, 0};
     while ((collected == 0 || (collected < 0 && errno == EINTR)) && !interrupted &&
-           rz_job_time() < deadline) {
-      poll(&cancel, 1, 1);
+           (!ms || rz_job_time() < deadline)) {
+      poll(&cancel, 1, ms ? 1 : 10);
       collected = waitpid(child, &status, WNOHANG);
     }
   }
@@ -248,12 +250,19 @@ int32_t rz_channel_write(const uint8_t *data, size_t length) {
   }
   return 0;
 }
-int64_t rz_job_resident(void) {
+bool rz_job_usage(struct RzJobUsage *out) {
   struct proc_taskinfo task;
-  if (renderer > 0 &&
-      proc_pidinfo(renderer, PROC_PIDTASKINFO, 0, &task, sizeof(task)) == sizeof(task))
-    return (int64_t)task.pti_resident_size;
-  return 0;
+  mach_timebase_info_data_t scale;
+  if (renderer <= 0 ||
+      proc_pidinfo(renderer, PROC_PIDTASKINFO, 0, &task, sizeof(task)) != sizeof(task) ||
+      mach_timebase_info(&scale) != KERN_SUCCESS || !scale.denom)
+    return false;
+  // PROC_PIDTASKINFO reports Mach ticks, including all live threads.
+  // Convert the sum just once, without rounding the two counters separately.
+  __uint128_t ticks = (__uint128_t)task.pti_total_user + task.pti_total_system;
+  out->residentBytes = (int64_t)task.pti_resident_size;
+  out->cpuNs = (int64_t)(ticks * scale.numer / scale.denom);
+  return true;
 }
 int32_t rz_channel_read(void) {
   if (interrupted || receiver < 0)

@@ -120,6 +120,30 @@ fn malformed() throws(Error) {
     }
 }
 
+fn truncatedBlock() throws(Error) {
+    let img = program("rzui 2; on draw() {}");
+    let block = {
+        ...at(img.blocks, 0),
+        slots = ["Int"]
+    };
+    let value = vm.integer(1);
+    let code = rinzu.bytes.concatAll([vm.encode("const", 0), vm.encode("let", 0), vm.encode("end", 0)]);
+    // Even complete instructions must be rejected when the end is missing.
+    // Keep the source table aligned with every complete prefix.
+    var size = 0;
+    var values: List<vm.Value> = [];
+    while size <= rinzu.bytes.length(code) {
+        if size > 0 && size % 3 == 0 {
+            values = rinzu.list.append(values, value);
+        }
+        let prefix = rinzu.option.require(rinzu.bytes.slice(code, 0, size), "prefix");
+        test.assertTrue(invalid(block, [prefix], values) == (size < rinzu.bytes.length(code)), f"RZV12 at byte {size}");
+        size = size + 1;
+    }
+    reject(block, [code], [value, value]);
+    reject(block, [code], [value, value, value, value]);
+}
+
 fn instructionLimit() throws(Error) {
     let img = program("rzui 2; on draw() {}");
     let block = at(img.blocks, 0);
@@ -238,6 +262,7 @@ fn calculations() throws(Error) {
 async fn main() {
     test.runCase("verified instruction count", instructionLimit);
     test.runCase("reject malformed instructions and control flow", malformed);
+    test.runCase("RZV12 for truncated instructions and mismatched source tables", truncatedBlock);
     test.runCase("arithmetic, limits and short circuit", calculations);
     await test.runAsyncCase("execute the two reference programs", examples);
 }

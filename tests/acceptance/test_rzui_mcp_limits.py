@@ -124,10 +124,42 @@ class Limits(ToolCase):
                         if delta > 0:
                             self.assertIn("RZV", final["reason"])
                         diagnostics.append(final["reason"])
-                        print("DRAW", mode, name, delta, elapsed(begin), flush=True)
+                        print(
+                            "DRAW",
+                            mode,
+                            name,
+                            delta,
+                            elapsed(begin),
+                            final["acceptedFrame"],
+                            final["status"],
+                            flush=True,
+                        )
                     self.assertEqual(diagnostics[0], diagnostics[1])
                     self.shutdown()
                     self.finish()
+
+    def test_invalid_ui(self):
+        self.begin()
+        for name, ui in (
+            ("version", dict(VIEW, version=True)),
+            ("extra", dict(VIEW, script="rzui 2;")),
+            ("rows", dict(VIEW, rows=VIEW["rows"] * 2)),
+            ("shape", dict(VIEW, columns=[])),
+            ("selection", dict(VIEW, selection="none")),
+        ):
+            with self.subTest(case=name):
+                data = json.dumps(ui).encode()
+                cli = invoke("check", "--ui", "-", "--json", data=data, env=self.env)
+                check = self.tool("check", ui=ui)
+                self.assertEqual(cli.returncode, 2)
+                self.assertEqual(json.loads(cli.stdout), check)
+                self.assertEqual(check["status"], "invalid")
+                self.assertEqual(check["diagnostics"][0]["code"], "RZUI01")
+                self.assertEqual(self.tool("show", ui=ui)["status"], "invalid")
+                print("UI", name, check["diagnostics"][0]["code"], flush=True)
+        self.assertFalse(select.select([self.listener], [], [], 0.05)[0])
+        self.shutdown()
+        self.finish()
 
     def test_forbidden(self):
         self.begin()
@@ -174,13 +206,26 @@ class Limits(ToolCase):
                 (tools / "vm.sb").write_text("(invalid profile)")
             self.approve_fixture(source)
             check = self.tool("check", script=source)
+            cli = invoke("check", "-", "--json", data=source.encode(), env=self.env)
+            self.assertNotEqual(cli.returncode, 0)
+            self.assertEqual(json.loads(cli.stdout), check)
             self.assertEqual(check["status"], "invalid")
             self.assertEqual(check["diagnostics"][0]["code"], "unavailable")
             for mode in ("cli", "mcp"):
-                for _ in range(2):
+                for attempt in (1, 2):
                     sid = self.start_source(mode, source)
                     final = self.ended(mode, sid, "failed")
                     self.assertEqual(final["acceptedFrame"], 0)
+                    print(
+                        "POLICY",
+                        issue,
+                        mode,
+                        attempt,
+                        final["status"],
+                        final["acceptedFrame"],
+                        flush=True,
+                    )
+            self.assertFalse(select.select([self.listener], [], [], 0.05)[0])
             self.assertFalse(self.tool("capabilities")["script"]["run"])
             self.shutdown()
             self.finish()

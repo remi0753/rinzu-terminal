@@ -1,19 +1,24 @@
 """Exercise the prebuilt VM through the normal broker and the macOS sandbox."""
 
+from contextlib import closing
 import ctypes
 import fcntl
 import json
 import os
+import select
 import shutil
+import socket
 import struct
 from pathlib import Path
 import subprocess
 import tempfile
 import time
+import tty
 import unittest
 
 from cell_broker import ROOT, command, read_exact
 from rzui_language import EXAMPLES, cases
+from rzui_replay import invocation, words
 from test_cell_tool import broker_directory
 from test_rzui_dev import ScriptInput
 from test_rzui_vm_limits import runtime_cases, static_cases
@@ -400,9 +405,162 @@ class Manager(unittest.TestCase):
         shutil.copy2(TOOLS / "vm.sb", directory / "vm.sb")
         return directory
 
+    def observe_forks(self, args, env, packet=b"", *, control=False):
+        # Hold the initial exec until the observer is armed. Even a very short
+        # inspect must have an exit event. Exercise the observer without the
+        # policy first so lack of permission to observe is never a pass.
+        with (
+            closing(select.kqueue()) as monitor,
+            subprocess.Popen(
+                ["/bin/sh", "-c", 'read -r go && exec "$@"', "observer", *args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                cwd=self.cwd,
+            ) as child,
+        ):
+            watch = select.kevent(
+                child.pid,
+                filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD,
+                fflags=select.KQ_NOTE_FORK | select.KQ_NOTE_EXIT,
+            )
+            try:
+                monitor.control([watch], 0, 0)
+                out, err = child.communicate(b"go\n" + packet, timeout=6)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+            self.assertEqual(child.returncode, 0, err)
+            self.assertEqual(out, b"" if control else words(4, 0))
+            events = monitor.control([], 1, 1)
+            self.assertEqual(len(events), 1)
+            self.assertTrue(events[0].fflags & select.KQ_NOTE_EXIT)
+            self.assertEqual(bool(events[0].fflags & select.KQ_NOTE_FORK), control)
+
+    def test_private_resources(self):
+        """Run the same manager first with an observable probe, then the real VM."""
+        directory = self.install_probe()
+        markers = (b"private-file-84", b"private-env-62", b"private-pty-51")
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        tty.setraw(slave)
+        os.write(master, markers[2])
+        protected = self.cwd / "outside"
+        protected.write_bytes(markers[0])
+        file = self.enterContext(protected.open("rb"))
+        for descriptor, expected in ((file.fileno(), 100), (slave, 101)):
+            fd = fcntl.fcntl(descriptor, fcntl.F_DUPFD, expected)
+            self.addCleanup(os.close, fd)
+            self.assertEqual(fd, expected)
+        self.env.update(
+            RZUI_TEST_SECRET=markers[1].decode(), RINZU_RZUI_DEVELOPMENT="1"
+        )
+        fds = (100, 101)
+        sample = self.cwd / "fixture.rzui"
+        sample.write_text("F")
+        control = subprocess.run(
+            [directory / "rzui-vm", "inspect", sample],
+            env=self.env,
+            pass_fds=fds,
+            capture_output=True,
+            timeout=4,
+        )
+        self.assertEqual(control.returncode, 2)
+        self.assertEqual(
+            control.stderr, b"control: environment, file and PTY visible\n"
+        )
+        self.env["RINZU_RZUI_TOOL"] = str(directory / "rzui")
+        for mode in ("check", "run"):
+            result = self.invoke(mode, sample, pass_fds=fds)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn(b"isolated: environment, file and PTY absent", result.stderr)
+
+        self.env["RINZU_RZUI_TOOL"] = str(self.cli)
+        self.env.pop("RINZU_RZUI_TRACE")
+        listener = self.enterContext(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.env["RZUI_TEST_PORT"] = str(listener.getsockname()[1])
+        # Verify the external observer independently of the child under test.
+        with socket.create_connection(listener.getsockname(), timeout=2):
+            listener.accept()[0].close()
+
+        def snapshot():
+            return {
+                p.relative_to(self.cwd): p.read_bytes() if p.is_file() else None
+                for p in self.cwd.rglob("*")
+            }
+
+        baseline = snapshot()
+        script = EXAMPLES / "hello.rzui"
+        self.observe_forks([directory / "rzui-vm", "fork", "-"], {}, control=True)
+        for mode in ("inspect", "run"):
+            args, env = invocation(TOOLS / "rzui-vm", TOOLS / "vm.sb", script)
+            args[-2] = mode
+            self.observe_forks(args, env, words(4, 0) if mode == "run" else b"")
+        checked = self.invoke("check", script, pass_fds=fds)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(snapshot(), baseline)
+        with self.launch(script, pass_fds=fds) as peer:
+            peer.open(panel=True)
+            frame = peer.text_frame()
+            self.assertEqual(frame, "Hello, 世界")
+            worker = int(
+                subprocess.check_output(
+                    ["/usr/bin/pgrep", "-P", str(peer.child.pid), "-x", "rzui-vm"],
+                    timeout=3,
+                )
+            )
+            with closing(select.kqueue()) as monitor:
+                watch = select.kevent(
+                    worker,
+                    filter=select.KQ_FILTER_PROC,
+                    flags=select.KQ_EV_ADD,
+                    fflags=select.KQ_NOTE_FORK
+                    | select.KQ_NOTE_EXEC
+                    | select.KQ_NOTE_EXIT,
+                )
+                monitor.control([watch], 0, 0)
+                peer.result()
+                peer.quiet()
+                peer.key(53)
+                out, err = peer.finish()
+                events = monitor.control([], 1, 1)
+                self.assertEqual([e.fflags for e in events], [select.KQ_NOTE_EXIT])
+            self.assertEqual(os.read(peer.reader, 1), b"")
+        for output in (checked.stdout, checked.stderr, frame.encode(), out, err):
+            for marker in markers:
+                self.assertNotIn(marker, output)
+        self.assertFalse(select.select([listener, master], [], [], 0.1)[0])
+        self.assertEqual(snapshot(), baseline)
+        self.assertEqual(protected.read_bytes(), markers[0])
+        self.assertEqual(file.tell(), 0)
+        os.set_blocking(slave, False)
+        self.assertEqual(os.read(slave, 256), markers[2])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(worker, 0)
+        print(
+            "PRIVATE check/run markers=0 files=0 connections=0 fork=0 exec=0 reaped=1"
+        )
+
     def test_permits(self):
         directory = self.install_probe()
         case = self.cwd / "fault.rzui"
+        diagnostics = {
+            "P": "invalid drawing packet",
+            "B": "invalid drawing packet",
+            "T": "mismatched drawing permit",
+            "G": "mismatched drawing permit",
+            "V": "mismatched drawing permit",
+            "r": "mismatched drawing permit",
+            "L": "invalid script reply",
+            "K": "selection requires a registered target",
+            "D": "excessive script field",
+            "I": "frame requires 20 bytes, limit 19 bytes",
+        }
         with tempfile.TemporaryFile() as private:
             fd = fcntl.fcntl(private, fcntl.F_DUPFD, 100)
             self.addCleanup(os.close, fd)
@@ -426,22 +584,29 @@ class Manager(unittest.TestCase):
                                 peer.result()
                         if fault in "cx":
                             peer.quiet(0.08)
+                            log = next(self.cwd.glob("rzui-*/diagnostics")).read_text()
+                            pid = int(log.split(f"fixture {fault} ")[1].split()[0])
                             if fault == "c":
                                 peer.resize(40, 20)
                                 self.assertEqual(peer.text_frame(), "")
                                 peer.result()
                             peer.send(8)
                             peer.finish()
+                            reason = "resize" if fault == "c" else "close"
                         else:
                             _, err = peer.finish(1)
                             marker = f"fixture {fault} ".encode()
                             self.assertIn(marker, err)
-                            if fault in "rtgvTGV":
-                                self.assertIn(b"mismatched drawing permit", err)
+                            reason = diagnostics["r" if fault == "r" else fault.upper()]
+                            self.assertIn(reason.encode(), err)
                             pid = int(err.split(marker)[1].split()[0])
-                            with self.assertRaises(ProcessLookupError):
-                                os.kill(pid, 0)
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(pid, 0)
+                        self.assertEqual(
+                            peer.id, int(fault.islower()) + int(fault == "c")
+                        )
                         self.assertEqual(os.read(peer.reader, 1), b"")
+                        print("PERMIT", fault, peer.id, reason, flush=True)
                     self.assertFalse(list(self.cwd.glob("rzui-*")))
                     self.env["RINZU_RZUI_TOOL"] = str(self.cli)
                     self.hello()
@@ -597,14 +762,16 @@ class Manager(unittest.TestCase):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        for delta in (0, 1):
+        # Reuse this slave and broker after the rejected draw as well.
+        for delta in (0, 1, 0):
             path.write_text(dict(runtime_cases(delta))["fuel"])
             with command(
                 self,
                 [
                     "/bin/sh",
                     "-c",
-                    '"$1" run "$2"\nstatus=$?\necho ready\nread -r input\necho "$status-$input"',
+                    '"$1" run "$2"\nstatus=$?\necho ready\nread -r input\n'
+                    '/usr/bin/tty\n/usr/bin/printf "%s-%s\\n" "$status" "$input"',
                     "pty",
                     self.cli,
                     path,
@@ -630,7 +797,7 @@ class Manager(unittest.TestCase):
                     "ms",
                     flush=True,
                 )
-                self.assertEqual(out, f"{delta}-marker\n".encode())
+                self.assertEqual(out, f"{os.ttyname(slave)}\n{delta}-marker\n".encode())
                 if delta:
                     self.assertIn(b"RZV10", err)
                 self.assertEqual(os.read(peer.reader, 1), b"")
@@ -783,24 +950,77 @@ class Manager(unittest.TestCase):
                 self.env["RINZU_RZUI_TOOL"] = str(self.cli)
                 self.hello()
 
-    def test_cancel(self):
+    def test_idle_limit(self):
         self.env["RINZU_RZUI_TOOL"] = str(self.install_probe() / "rzui")
-        case = self.cwd / "fault.rzui"
-        case.write_text("S")
+        case = self.cwd / "idle.rzui"
+        case.write_text("J")
         with self.launch(case) as peer:
             peer.open(panel=True)
-            peer.quiet(0.1)
-            log = next(self.cwd.glob("rzui-*/diagnostics")).read_text()
-            pid = int(log.split("fixture S ")[1].split()[0])
+            self.assertEqual(peer.text_frame(), "")
             start = time.monotonic()
-            peer.key(53, frame=0)
-            peer.finish()
+            peer.result()
+            _, err = peer.finish(1)
             elapsed = time.monotonic() - start
-            print("cancel", round(elapsed * 1000, 2), "ms", flush=True)
-            self.assertLess(elapsed, 0.25)
+            self.assertIn(b"memory limit exceeded", err)
+            pid = int(err.split(b"fixture J ")[1].split()[0])
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
             self.assertEqual(os.read(peer.reader, 1), b"")
+            self.assertLess(elapsed, 2)
+            print("IDLE", round(elapsed * 1000, 3), "ms", peer.id, flush=True)
+        self.env["RINZU_RZUI_TOOL"] = str(self.cli)
+        self.hello()
+
+    @unittest.skipUnless(
+        os.environ.get("RZUI_TEST_CPU_LIMIT") == "1", "uses 120 CPU seconds"
+    )
+    def test_cpu_limit(self):
+        self.env["RINZU_RZUI_TOOL"] = str(self.install_probe() / "rzui")
+        case = self.cwd / "cpu.rzui"
+        case.write_text("C")
+        with self.launch(case) as peer:
+            peer.open(panel=True)
+            deadline = time.monotonic() + 240
+            with self.assertRaises(EOFError):
+                while time.monotonic() < deadline:
+                    self.assertEqual(peer.text_frame(), "")
+                    peer.result()
+            _, err = peer.finish(1)
+            self.assertNotIn(b"fixture reached its own stop", err)
+            self.assertIn(b"script CPU limit exceeded", err)
+            pid = int(err.split(b"fixture C ")[1].split()[0])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+            last = int(err.rsplit(b"cpu ", 1)[1].split()[0])
+            self.assertGreaterEqual(last, 119000)
+            self.assertLess(last, 120000)
+            print("CPU", last, "ms", peer.id, flush=True)
+        self.env["RINZU_RZUI_TOOL"] = str(self.cli)
+        self.hello()
+
+    def test_cancel(self):
+        self.env["RINZU_RZUI_TOOL"] = str(self.install_probe() / "rzui")
+        case = self.cwd / "fault.rzui"
+        for fault in ("S", "H", "x"):
+            case.write_text(fault)
+            with self.subTest(fault=fault), self.launch(case) as peer:
+                peer.open(panel=True)
+                if fault == "x":
+                    self.assertEqual(peer.text_frame(), "")
+                    peer.result()
+                peer.quiet(0.1)
+                log = next(self.cwd.glob("rzui-*/diagnostics")).read_text()
+                pid = int(log.split(f"fixture {fault} ")[1].split()[0])
+                start = time.monotonic()
+                peer.key(53)
+                peer.finish()
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+                elapsed = time.monotonic() - start
+                print("CANCEL", fault, round(elapsed * 1000, 3), "ms", flush=True)
+                self.assertLess(elapsed, 0.25)
+                self.assertEqual(os.read(peer.reader, 1), b"")
+                self.assertFalse(list(self.cwd.glob("rzui-*")))
         self.env["RINZU_RZUI_TOOL"] = str(self.cli)
         self.hello()
 

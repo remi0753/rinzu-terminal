@@ -419,6 +419,7 @@ export job.start;
 export policy.capabilities;
 export job.remaining;
 export job.overMemory;
+export job.cpuExpired;
 export launch;
 export permits.Permits;
 export portal.Peer;

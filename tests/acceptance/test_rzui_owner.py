@@ -173,7 +173,9 @@ class PanelCase(unittest.TestCase):
             PATH="/usr/bin:/bin",
             RINZU_UI_SOCKET=str(self.path),
             RINZU_RZUI_TOOL=str(CLI),
-            RINZU_CELL_UI_TOOL=str(ROOT / "commands/rzui/compat/tool.sh"),
+            RINZU_CELL_UI_TOOL=os.environ.get(
+                "RZUI_VM_TOOL", str(ROOT / "commands/rzui/compat/tool.sh")
+            ),
         )
         self.start()
 
@@ -183,6 +185,9 @@ class PanelCase(unittest.TestCase):
         self.master = controller.fileno()
         tty.setraw(slave)
         try:
+            # Only the driver's JSON replies travel on the test PTY. A runtime
+            # warning from the owner is not a reply and can arrive mid-line.
+            diagnostics = self.enterContext(tempfile.TemporaryFile(dir=self.root))
             self.owner = subprocess.Popen(
                 [
                     CLI,
@@ -201,7 +206,7 @@ class PanelCase(unittest.TestCase):
                 env=self.env,
                 stdin=slave,
                 stdout=slave,
-                stderr=slave,
+                stderr=diagnostics,
                 cwd=self.root,
                 preexec_fn=controlling,
             )
@@ -217,6 +222,13 @@ class PanelCase(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         child.kill()
                         child.wait(timeout=4)
+                diagnostics.seek(0)
+                for line in diagnostics:
+                    self.assertTrue(
+                        line.startswith(b"rinzu warning: long-managed "), line[:160]
+                    )
+                    self.assertNotIn(b"synthetic-owner-env-62", line)
+                    print("OWNER runtime-warning", flush=True)
 
             self.addCleanup(stop, self.owner)
         finally:
@@ -634,6 +646,58 @@ class Owner(PanelCase):
         self.assertFalse(select.select([self.listener], [], [], 0.1)[0])
         self.finish()
 
+    def test_close_during_update(self):
+        for revision in (1, 2):
+            with self.subTest(revision=revision):
+                session = self.show()
+                with self.panel() as peer:
+                    child = self.worker()
+                    peer.resize(1, 1, flags=3)
+                    peer.quiet()
+                    before = self.reply(command("status", session))
+                    self.assertEqual(before["status"], "hidden")
+                    change = self.edit(
+                        session, {"rows": VIEW["rows"][::-1]}, rev=revision
+                    )
+                    self.write([change, command("close", session)])
+                    updated, closed = [row[1] for row in self.line()]
+                    self.assertIn(
+                        updated["status"],
+                        ("applied" if revision == 1 else "conflict", "closed"),
+                    )
+                    self.assertEqual(closed["status"], "closed")
+                    self.assertEqual(
+                        closed["revision"], 1 + int(updated["status"] == "applied")
+                    )
+                    self.assertEqual(closed["acceptedFrame"], before["acceptedFrame"])
+                    self.assertEqual(closed["acceptedRevision"], 1)
+                    self.closed(peer)
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(child, 0)
+                replacement = self.show()
+                self.assertNotEqual(replacement, session)
+                with self.panel() as peer:
+                    self.assertEqual(self.reply(change)["status"], "closed")
+                    self.assertEqual(
+                        self.reply(command("close", session))["status"], "closed"
+                    )
+                    self.assertEqual(
+                        self.reply(command("status", replacement))["revision"], 1
+                    )
+                    peer.quiet()
+                    self.assertEqual(
+                        self.reply(command("close", replacement))["status"], "closed"
+                    )
+                    self.closed(peer)
+                print(
+                    "RACE",
+                    revision,
+                    updated["status"],
+                    closed["acceptedFrame"],
+                    flush=True,
+                )
+        self.finish()
+
     def test_bad_requests(self):
         session = self.show()
         with self.panel() as peer:
@@ -774,7 +838,18 @@ class Owner(PanelCase):
                 [(e["source"], e["status"], e["revision"]) for e in after["events"]],
                 [("manager", "failed", 1)],
             )
-            self.assertEqual(self.reply(command("status", session))["status"], "failed")
+            failed = self.reply(command("status", session))
+            self.assertEqual(failed["status"], "failed")
+            for key in ("acceptedFrame", "acceptedRevision", "revision"):
+                self.assertEqual(failed[key], before[key])
+            print(
+                "UPDATE",
+                failed["status"],
+                failed["revision"],
+                failed["acceptedFrame"],
+                after["events"][0]["source"],
+                flush=True,
+            )
         self.show()
         with self.panel() as peer:
             self.finish()
@@ -843,6 +918,8 @@ class Owner(PanelCase):
         self.finish()
 
     def test_untrusted_notifications(self):
+        marker = "synthetic-owner-env-62"
+        self.env["RZUI_TEST_SECRET"] = marker
         session = self.sample()
         with self.panel() as peer:
             requested = self.reply(command("ask", "--ui", "-", view=VIEW))
@@ -852,6 +929,7 @@ class Owner(PanelCase):
             ]
             self.assertEqual(sum(e["name"] == "confirmed" for e in notifications), 2)
             self.assertTrue(all(e["source"] == "script" for e in notifications))
+            self.assertNotIn(marker, json.dumps(notifications))
             self.assertEqual(self.reply(command("close", session))["status"], "closed")
         raw = {
             "version": 1,
@@ -872,6 +950,14 @@ class Owner(PanelCase):
             self.assertEqual(
                 (reply["status"], reply["source"], reply["itemId"]),
                 ("confirmed", "user", "a"),
+            )
+            print(
+                "CONFIRM",
+                len(notifications),
+                notifications[0]["source"],
+                reply["status"],
+                reply["source"],
+                flush=True,
             )
             self.closed(peer)
         self.finish()
@@ -1066,14 +1152,22 @@ class Owner(PanelCase):
             self.assertEqual((json.loads(out)["itemId"], err), ("a", b""))
 
     def test_agent_signal(self):
-        self.show()
-        with self.panel() as peer:
-            os.kill(self.agent, signal.SIGTERM)
-            self.closed(peer)
-            self.assertEqual(self.wait_owner(3), 128 + signal.SIGTERM)
-            self.assertFalse(Path(self.address).exists())
-            self.assertFalse(list(self.root.glob("rzui-*")))
-        self.start()
+        # Agent exit can race registration of the owner's process watch.
+        # Exercise both the first display and fresh owners on this broker.
+        for attempt in range(5):
+            self.show()
+            with self.panel() as peer:
+                worker = self.worker()
+                os.kill(self.agent, signal.SIGTERM)
+                self.closed(peer)
+                status = self.wait_owner(3)
+                self.assertEqual(status, 128 + signal.SIGTERM)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(worker, 0)
+                self.assertFalse(Path(self.address).exists())
+                self.assertFalse(list(self.root.glob("rzui-*")))
+                print("SIGNAL", attempt + 1, status, flush=True)
+            self.start()
         self.show()
         with self.panel() as peer:
             self.finish()

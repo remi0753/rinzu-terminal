@@ -1,10 +1,12 @@
 """A control run must succeed before a sandbox denial is counted."""
 
+import hashlib
 import os
 from pathlib import Path
 import socket
 import subprocess
 from tempfile import TemporaryDirectory
+import tty
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -22,6 +24,39 @@ def compile_probe(output):
 
 
 class Profiles(unittest.TestCase):
+    @unittest.skipUnless(
+        os.environ.get("RINZU_SOURCE"), "needs the Rinzu native headers"
+    )
+    def test_process_watch(self):
+        with TemporaryDirectory() as directory:
+            probe = Path(directory) / "reap"
+            subprocess.run(
+                [
+                    "/usr/bin/cc",
+                    "-Wall",
+                    "-Werror",
+                    "-I",
+                    Path(os.environ["RINZU_SOURCE"]) / "include",
+                    "-I",
+                    HERE.parents[2] / "packages/rzui/native",
+                    HERE / "reap.c",
+                    "-o",
+                    probe,
+                ],
+                check=True,
+                timeout=30,
+            )
+            result = subprocess.run([probe], capture_output=True, timeout=3)
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(result.stdout, b"REAP 143\n")
+
+    def test_reviewed_policy(self):
+        # Revisit both the permission inventory and the probes on any change.
+        self.assertEqual(
+            hashlib.sha256((PROFILES / "vm.sb").read_bytes()).hexdigest(),
+            "39efad13ba2275ff6c9ce51d5adae8601cc186d7ae33876a48c37c62b966cc5a",
+        )
+
     def test_operations(self):
         with TemporaryDirectory() as directory, socket.socket() as listener:
             root = Path(directory).resolve()
@@ -79,6 +114,11 @@ class Profiles(unittest.TestCase):
 
             entry = work / "entry"
             entry.write_text("source")
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            tty.setraw(slave)
+            os.write(master, b"AB")
             output = work / "output"
             params = {"SCENE": probe, "INPUT": entry}
             args = ["/usr/bin/sandbox-exec"]
@@ -87,6 +127,13 @@ class Profiles(unittest.TestCase):
             args.extend(("-f", PROFILES / "vm.sb"))
             for action, value, allowed in [
                 ("read", entry, True),
+                ("read", probe, True),
+                ("read", "/System/Library/CoreServices/SystemVersion.plist", True),
+                ("read", "/dev/null", True),
+                ("read", "/dev/urandom", True),
+                ("sink", "-", True),
+                ("sysctl", "-", True),
+                ("read", os.ttyname(slave), False),
                 ("read", inside, False),
                 ("read", component, True),
                 ("write", runtime / "unrelated", False),
@@ -113,6 +160,30 @@ class Profiles(unittest.TestCase):
                     if action == "connect":
                         with self.assertRaises(TimeoutError):
                             listener.accept()
+                    resource = value
+                    if action == "connect":
+                        resource = "loopback"
+                    elif value == os.ttyname(slave):
+                        resource = "other-pty"
+                    elif isinstance(value, Path):
+                        if value.is_relative_to(root):
+                            resource = value.relative_to(root)
+                        else:
+                            resource = (
+                                "manager-runtime"
+                                if value.suffix == ".dylib"
+                                else "manager"
+                            )
+                    print(
+                        "PROFILE",
+                        action,
+                        resource,
+                        "allowed" if allowed else "denied",
+                        flush=True,
+                    )
+            # The unrestricted control consumed A. The sandbox must leave B intact.
+            os.set_blocking(slave, False)
+            self.assertEqual(os.read(slave, 2), b"B")
             self.assertEqual(outside.read_text(), "fixture")
 
 
