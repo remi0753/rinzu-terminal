@@ -3,6 +3,8 @@ import "job.rinzu" as job;
 import rinzu.list;
 import "portal.rinzu" as portal;
 import rinzu.bytes;
+import rinzu.int;
+import rinzu.option;
 import rinzu.json as json;
 import rinzu.map;
 import rinzu.process;
@@ -19,6 +21,7 @@ type Access = {
     available: Bool,
     busy: Bool,
     keep: Bool,
+    application: Bool,
     reason: String
 };
 
@@ -27,6 +30,7 @@ fn unavailable(reason: String) -> Access {
         available = false,
         busy = false,
         keep = false,
+        application = false,
         reason = reason
     };
 }
@@ -51,6 +55,30 @@ fn probe() -> ByteArray {
     return rinzu.bytes.from(b"RZUQ\x01");
 }
 
+fn parseReply(response: ByteArray) throws(Error) -> Access {
+    if response == rinzu.bytes.from(b"RZUQ\x01\x02\x00") {
+        return unavailable("denied");
+    }
+    if rinzu.bytes.length(response) != 7
+        || rinzu.bytes.slice(response, 0, 5) != Option<ByteArray>.Some(value: probe()) {
+        return unavailable("incompatible");
+    }
+    let state = Int(rinzu.option.require(rinzu.bytes.get(response, 5), "missing query state"));
+    let flags = Int(rinzu.option.require(rinzu.bytes.get(response, 6), "missing query flags"));
+    // The base capabilities (5) may be combined with --keep (8) and
+    // foreground application control (16). Fail closed on unknown flags.
+    if state > 1 || !rinzu.list.contains([5, 13, 21, 29], flags) {
+        return unavailable("incompatible");
+    }
+    return {
+        available = true,
+        busy = state == 1,
+        keep = rinzu.int.hasAnyBits(flags, 8),
+        application = rinzu.int.hasAnyBits(flags, 16),
+        reason = ""
+    };
+}
+
 // Progress both the foreground and delegated probes without blocking a frame.
 class Inquiry {
     private const host: Option<portal.Peer>,
@@ -72,6 +100,9 @@ class Inquiry {
             return Inquiry.missing("invalid-query");
         }
         let fd = connectQuery(address);
+        if fd == -4 {
+            return Inquiry.missing("permission-denied");
+        }
         if fd < 0 {
             return Inquiry.missing("unreachable");
         }
@@ -100,23 +131,7 @@ class Inquiry {
                 try {
                     switch peer.receive() {
                         case Option.Some(response): {
-                            let occupied = response == rinzu.bytes.from(b"RZUQ\x01\x01\x0d");
-                            let keep = occupied || response == rinzu.bytes.from(b"RZUQ\x01\x00\x0d");
-                            let busy = occupied || response == rinzu.bytes.from(b"RZUQ\x01\x01\x05");
-                            if keep || busy || response == rinzu.bytes.from(b"RZUQ\x01\x00\x05") {
-                                result = {
-                                    available = true,
-                                    busy = busy,
-                                    keep = keep,
-                                    reason = ""
-                                };
-                            }
-                            else if response == rinzu.bytes.from(b"RZUQ\x01\x02\x00") {
-                                result = unavailable("denied");
-                            }
-                            else {
-                                result = unavailable("incompatible");
-                            }
+                            result = parseReply(response);
                         }
                         case Option.None: {
                             return Option<Access>.None();
@@ -131,7 +146,7 @@ class Inquiry {
     }
 }
 
-async fn capabilities() throws(Error) -> String {
+async fn discover(tool: Bool) throws(Error) -> String {
     if rinzu.process.setting("RINZU_RZUI_DELEGATED", "") == "1" {
         try {
             let body = await portal.call(probe(), 1200);
@@ -149,12 +164,20 @@ async fn capabilities() throws(Error) -> String {
             return describe(unavailable("no-delegation"), [], 0);
         }
     }
+    let current = await currentAccess();
+    if tool && !portal.managed() && current.available && !current.application {
+        return describe(unavailable("no-owner"), [], 0);
+    }
+    return describe(current, [], 0);
+}
+
+async fn currentAccess() throws(Error) -> Access {
     let inquiry = Inquiry.start();
     try {
         while true {
             switch inquiry.poll() {
                 case Option.Some(access): {
-                    return describe(access, [], 0);
+                    return access;
                 }
                 case Option.None: {
                     await rinzu.timer.sleep(4);
@@ -165,7 +188,7 @@ async fn capabilities() throws(Error) -> String {
     finally {
         inquiry.close();
     }
-    return describe(unavailable("query-failed"), [], 0);
+    return unavailable("query-failed");
 }
 
 fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> String {
@@ -274,8 +297,10 @@ fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> 
             "session",
             json.object(
                 {
-                    "persistent": json.boolean(true), "keep": json.boolean(access.keep && expires == 0), "slots":
-                        json.intValue(1), "busy": json.boolean(access.busy)
+                    "persistent": json.boolean(true), "application": json.boolean(
+                        access.application && expires == 0 && !portal.managed()
+                    ), "keep": json.boolean(access.keep && expires == 0), "slots": json.intValue(1), "busy":
+                        json.boolean(access.busy)
                 }
             )
         );
@@ -303,13 +328,18 @@ fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> 
     return json.stringify(json.object(result));
 }
 
-async fn toolCapabilities() throws(Error) -> String {
-    if rinzu.process.setting("RINZU_RZUI_OWNER", "") == "" {
-        return describe(unavailable("no-owner"), [], 0);
-    }
-    return await capabilities();
+async fn capabilities() throws(Error) -> String {
+    return await discover(false);
 }
 
+async fn toolCapabilities() throws(Error) -> String {
+    if !portal.managed() && rinzu.process.setting("RINZU_UI_SOCKET", "") == "" {
+        return describe(unavailable("no-owner"), [], 0);
+    }
+    return await discover(true);
+}
+
+export currentAccess;
 export toolCapabilities;
 export capabilities;
 export describe;

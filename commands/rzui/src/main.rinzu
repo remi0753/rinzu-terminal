@@ -28,7 +28,14 @@ async fn command(args: List<String>) throws(Error) -> Int {
         let action = argument(args, 0);
         let size = rinzu.list.length(args);
         if action == "--terminal-owner" && size == 3 {
-            return await manager.terminalOwner(json.asInt(json.parseString(argument(args, 1))), argument(args, 2));
+            return await manager.terminalOwner(json.asInt(json.parseString(argument(args, 1))), argument(args, 2), 0);
+        }
+        if action == "--application-owner" && size == 3 {
+            return await manager.terminalOwner(
+                json.asInt(json.parseString(argument(args, 1))),
+                "",
+                json.asInt(json.parseString(argument(args, 2)))
+            );
         }
         if action == "mcp" && size == 1 {
             return await mcp.serve();

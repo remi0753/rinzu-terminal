@@ -125,10 +125,25 @@ int32_t rz_owner_spawn(const uint8_t *arguments, size_t bytes,
   return e ? -1 : child;
 }
 
+// An implicit owner is pinned to the original foreground application.
+// Tool processes may have their own session, but must remain descendants.
+static struct proc_bsdinfo application;
+
+static bool application_live(pid_t session) {
+  struct proc_bsdinfo p;
+  pid_t host = (pid_t)application.pbi_pid;
+  return info(host, &p) && getsid(host) == session && p.pbi_pgid == application.pbi_pid &&
+         p.e_tdev != (uint32_t)-1 && p.e_tdev == application.e_tdev &&
+         p.e_tpgid == application.pbi_pid &&
+         p.pbi_start_tvsec == application.pbi_start_tvsec &&
+         p.pbi_start_tvusec == application.pbi_start_tvusec;
+}
+
 int32_t rz_owner_live(int32_t agent) {
   if (agent < -1) {
     struct pollfd channel = {3, POLLIN, 0};
-    return !rz_job_interrupted() && poll(&channel, 1, 0) >= 0 &&
+    return !rz_job_interrupted() && (!application.pbi_pid || application_live(-agent)) &&
+           poll(&channel, 1, 0) >= 0 &&
            !(channel.revents & (POLLHUP | POLLERR | POLLNVAL));
   }
   struct proc_bsdinfo self, child;
@@ -185,47 +200,72 @@ int64_t rz_owner_peer(int32_t fd, int32_t agent) {
   // The terminal sent the already authenticated stream over a private
   // socketpair. Check the process incarnation, tty and foreground again
   // when a fragmented request completes and before applying an edit.
-  if (agent < -1) {
+  if (agent < -1 && application.pbi_pid) {
+    if (!info(pid, &p))
+      return 0;
+    pid_t parent = (pid_t)p.pbi_ppid;
+    for (int depth = 1; depth < 64 && parent != (pid_t)application.pbi_pid; ++depth) {
+      if (!info(parent, &self))
+        return 0;
+      parent = (pid_t)self.pbi_ppid;
+    }
+    if (parent != (pid_t)application.pbi_pid || !application_live(-agent))
+      return 0;
+  } else if (agent < -1) {
     if (!info(pid, &p) || getsid(pid) != -agent || !info(-agent, &self) ||
         getsid(-agent) != -agent || p.e_tdev == (uint32_t)-1 || p.e_tdev != self.e_tdev ||
         p.pbi_pgid <= 1 || p.pbi_pgid != self.e_tpgid || p.pbi_pgid != p.e_tpgid)
       return 0;
   } else if (!foreground(&self) ||
-             !(delegated ? detached_member(pid, delegated, &p) : member(pid, &self, &p)) ||
+             !(delegated ? detached_member(pid, delegated, &p)
+                         : member(pid, &self, &p)) ||
              !descendant(pid, agent, &self, delegated))
     return 0;
   return (int64_t)p.pbi_start_tvsec * 1000000 + p.pbi_start_tvusec;
 }
 
+// Distinguish an OS refusal from a stale socket or an incompatible host.
+// Preserve the error before closing the stream.
+static int connection_error(void) { return errno == EPERM || errno == EACCES ? -4 : -1; }
+
 int32_t rz_query_connect(const char *address) {
   struct sockaddr_un un = {0};
   struct stat st;
-  if (!endpoint(&un, address) || lstat(address, &st) || !S_ISSOCK(st.st_mode) ||
-      st.st_uid != geteuid())
+  if (!endpoint(&un, address))
+    return -1;
+  if (lstat(address, &st))
+    return connection_error();
+  if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid())
     return -1;
   int fd = local_fd(socket(AF_UNIX, SOCK_STREAM, 0));
   uid_t user;
   gid_t group;
   if (fd < 0)
-    return -1;
-  if (connect(fd, (struct sockaddr *)&un, un.sun_len) || getpeereid(fd, &user, &group) ||
-      user != geteuid()) {
+    return connection_error();
+  if (connect(fd, (struct sockaddr *)&un, un.sun_len)) {
+    int result = connection_error();
+    close(fd);
+    return result;
+  }
+  if (getpeereid(fd, &user, &group) || user != geteuid()) {
     close(fd);
     return -1;
   }
   return fd;
 }
 
-int32_t rz_keep_connect(const char *address, int32_t show) {
+int32_t rz_keep_connect(const char *address, int32_t show, int32_t app) {
   struct proc_bsdinfo self;
-  if (!foreground(&self))
+  if (!app && !foreground(&self))
     return -1;
   int fd = rz_query_connect(address);
   if (fd < 0)
-    return -1;
+    return fd;
   struct pollfd wait = {fd, POLLIN, 0};
   unsigned char reply = 1;
-  if (write(fd, show ? "RZUK\x01" : "RZUC\x01", 5) == 5 && poll(&wait, 1, 1500) > 0 &&
+  const char *request =
+      app ? (show ? "RZUA\x01" : "RZUT\x01") : (show ? "RZUK\x01" : "RZUC\x01");
+  if (write(fd, request, 5) == 5 && poll(&wait, 1, 1500) > 0 &&
       read(fd, &reply, 1) == 1 && reply == 0)
     return fd;
   close(fd);
@@ -235,7 +275,9 @@ int32_t rz_keep_connect(const char *address, int32_t show) {
 }
 
 // The inherited endpoint is never a pathname or a listening socket.
-int32_t rz_keep_inherited(void) {
+int32_t rz_keep_inherited(int32_t group) {
+  if (group && !info(group, &application))
+    return 0;
   struct proc_bsdinfo self;
   int type;
   socklen_t size = sizeof(type);

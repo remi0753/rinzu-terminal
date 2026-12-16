@@ -171,7 +171,7 @@ class Owner {
     }
 
     private fn dispatch(self: Owner, cmd: api.Command, call: Pending) throws(Error) {
-        if self.endpoint.kept() && (cmd.op == "show") != (self.state.id == "" && self.expires == 0) {
+        if self.endpoint.kept() && (cmd.op == "show" || cmd.op == "ask") != (self.state.id == "" && self.expires == 0) {
             self.respond(call, api.status("", "unavailable", "invalid display generation"), false);
             return;
         }
@@ -194,7 +194,7 @@ class Owner {
             // A retained show acknowledges the bounded body before VM startup.
             // Keep the synchronous validation contract for existing owners.
             let next = live.State.pendingScene(portal.nonce(), cmd.ui, cmd.body);
-            if !self.endpoint.kept() {
+            if !self.endpoint.kept() || self.endpoint.application {
                 next.prepareControls();
             }
             if !self.valid(call) {

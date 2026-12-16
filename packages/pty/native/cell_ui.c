@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/proc.h>
 #include <sys/proc_info.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -126,8 +127,7 @@ static pid_t peer_process(int fd) {
   return pid;
 }
 
-bool rinzu_cell_ui_peer(int32_t fd, struct RzCellUiPeer *out) {
-  pid_t pid = peer_process(fd);
+static bool identify(pid_t pid, struct RzCellUiPeer *out) {
   struct proc_bsdinfo info;
   if (!process_info(pid, &info) || info.pbi_uid != geteuid() || info.e_tdev == (uint32_t)-1)
     return false;
@@ -141,6 +141,49 @@ bool rinzu_cell_ui_peer(int32_t fd, struct RzCellUiPeer *out) {
                                info.pbi_start_tvsec,
                                info.pbi_start_tvusec};
   return true;
+}
+
+bool rinzu_cell_ui_peer(int32_t fd, struct RzCellUiPeer *out) {
+  return identify(peer_process(fd), out);
+}
+
+// A tool may run in a private process group, a new session or a nested
+// PTY. Walk real parent links only. Never treat a pane's login shell as
+// the host of its background jobs, or cross an explicit agent/delegate.
+bool rinzu_cell_ui_application(int32_t fd, const char *path, struct RzCellUiPeer *out) {
+  pid_t pid = peer_process(fd);
+  struct proc_bsdinfo p;
+  for (int depth = 0; depth < 64 && pid > 1; ++depth) {
+    if (!process_info(pid, &p) || p.pbi_uid != geteuid() || p.pbi_status == SZOMB)
+      return false;
+    if (depth > 0) {
+      // A delegated process may outlive its grant and clear its own
+      // environment. Its rzui parent remains until it exits, even after
+      // the private owner socket below has been withdrawn.
+      if (strcmp(p.pbi_comm, "rzui") == 0)
+        return false;
+      char owner[PATH_MAX];
+      struct stat st;
+      if (snprintf(owner, sizeof(owner), "%s.agent-%d", path, pid) >=
+              (int)sizeof(owner) ||
+          lstat(owner, &st) == 0 || errno != ENOENT)
+        return false;
+    }
+    if (p.e_tdev != (uint32_t)-1) {
+      pid_t sid = getsid(pid);
+      struct proc_bsdinfo leader;
+      if (sid <= 1 || !process_info(sid, &leader))
+        return false;
+      if (leader.pbi_ppid == (uint32_t)getpid()) {
+        if (pid == sid)
+          return false;
+        if (p.pbi_pgid == (uint32_t)pid && p.e_tpgid == (uint32_t)pid)
+          return depth > 0 && identify(pid, out);
+      }
+    }
+    pid = (pid_t)p.pbi_ppid;
+  }
+  return false;
 }
 
 bool rinzu_cell_ui_peer_live(int64_t pid, int64_t birth, int64_t micros,
@@ -282,8 +325,9 @@ bool rinzu_cell_ui_forward(void *opaque, int32_t channel, int32_t fd) {
   return true;
 }
 
-static int start_manager(const char *tool, const char *path, int64_t sid, const char *sample,
-                         const char *dir, struct RzCellUiManager *out) {
+static int start_manager(const char *tool, const char *path, int64_t sid, int64_t group,
+                         const char *sample, const char *dir,
+                         struct RzCellUiManager *out) {
   char binary[PATH_MAX + 32], socket_name[PATH_MAX + 32], session[32], tmp[PATH_MAX + 16];
   if (tool[0] != '/' || path[0] != '/' || sid <= 1 ||
       (size_t)snprintf(binary, sizeof(binary), "RINZU_RZUI_TOOL=%s", tool) >= sizeof(binary) ||
@@ -292,7 +336,10 @@ static int start_manager(const char *tool, const char *path, int64_t sid, const 
       (size_t)snprintf(tmp, sizeof(tmp), "TMPDIR=%s", dir) >= sizeof(tmp))
     return -EINVAL;
   snprintf(session, sizeof(session), "%lld", (long long)sid);
-  char *const args[] = {(char *)tool, "--terminal-owner", session, (char *)sample, NULL};
+  char host[32];
+  snprintf(host, sizeof(host), "%lld", (long long)group);
+  char *const args[] = {(char *)tool, group ? "--application-owner" : "--terminal-owner",
+                        session, group ? host : (char *)sample, NULL};
   char *const env[] = {binary, socket_name, tmp, "RINZU_EVIDENCE_OUTPUT=/dev/null", NULL};
   posix_spawn_file_actions_t actions;
   posix_spawnattr_t attr;
@@ -341,7 +388,8 @@ static void release_manager(struct Manager *manager) {
   free(manager);
 }
 
-void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid, const char *sample,
+void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid,
+                            int64_t group, const char *sample,
                             struct RzCellUiManager *out) {
   const char *tmp = getenv("TMPDIR");
   struct Manager *manager = calloc(1, sizeof(*manager));
@@ -353,7 +401,7 @@ void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid, con
     free(manager);
     return NULL;
   }
-  if (start_manager(tool, path, sid, sample, manager->directory, out)) {
+  if (start_manager(tool, path, sid, group, sample, manager->directory, out)) {
     release_manager(manager);
     return NULL;
   }

@@ -142,23 +142,53 @@ operations keep their existing lifetime and scope.
 
 ## Keep a panel open during a conversation
 
-Start the foreground program with `rzui agent -- PROGRAM ARGS...` in a pane.
-Its subprocesses in the same foreground job can pipe a
-[component definition](commands/rzui/spec/components.json) to `rzui show --ui -`,
-then use the returned ID with `rzui status ID` and `rzui close ID`.
+Start your application normally in a Rinzu Terminal pane. For example, run
+`codex` and give the agent this first prompt.
+
+> This terminal provides the rzui command. Run `rzui capabilities --json`.
+> Request permission for the local socket if access is blocked. When available
+> and session.application are true and session.busy is false, pipe
+> `{"version":1,"type":"text","text":"Hello from my agent"}` to
+> `rzui show --ui -`. Check `rzui status ID` with the returned id until
+> active or failed. Report acceptedFrame and leave the panel open.
+
+The terminal verifies that each request comes from a descendant of the
+pane's foreground application. Shell tools and stdio servers may run in
+their own process groups or sessions. On the first display request, the
+terminal starts a panel manager. It releases the panel when the application
+exits or loses the foreground. Use `rzui close ID` to dismiss it earlier.
+
+The application decides how to tell its model about RZUI. It must give
+its tools access to `rzui` on `PATH` and pass through `RINZU_RZUI_TOOL`,
+`RINZU_CELL_UI_QUERY` and `RINZU_UI_SOCKET`. These variables locate the
+tools and sockets. Each application controls its own sandbox and permission
+prompts. Allow access to both local sockets for queries and drawing.
+Rinzu Terminal never changes the application's settings.
+
+| Discovery result            | Next step                                                                                             |
+| --------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `permission-denied`         | Use the application's normal approval flow for this operation.                                        |
+| `no-query` or `unreachable` | Check the inherited environment and that the terminal session is still open.                          |
+| `denied`                    | Run the tool from the foreground application in this pane. An unrelated daemon cannot claim the pane. |
+| `session.busy`              | Leave the current panel in place.                                                                     |
+| `script.run: false`         | Use a [JSON component](commands/rzui/spec/components.json) with `--ui`.                               |
+
 Use `rzui update ID --if-revision N --data -` to apply JSON changes and
 `rzui events ID --after 0` to read selections. A one-time `rzui ask --ui -`
 closes the panel after an answer, cancellation or timeout.
-The owner releases the panel when the program exits or loses the foreground.
 Automatic script execution stays disabled.
 
 Read the [panel skill](commands/rzui/skills/rzui-panel/SKILL.md) or run
 `rzui describe examples --json`. Use `rzui check - --json` for structured
 diagnostics. The [stdio MCP server](commands/rzui/src/mcp.rinzu)
-runs as `rzui mcp` inside the managed foreground job. Start with
-`ui_capabilities`. It accepts inline data and source, with the same VM limits.
+can be configured in any supporting application as `rzui mcp`. Pass the
+same environment through to the server. Start with `ui_capabilities`.
 
-To give a program without a controlling terminal a scoped session, launch it
+`rzui agent -- PROGRAM ARGS...` remains available for explicit ownership
+within one foreground job. An expired or missing explicit grant never
+falls back to the application's panel.
+
+To give a program a restricted set of operations and a deadline, launch it
 from the foreground with explicit operations and a lifetime. For example,
 `rzui delegate --allow show,status,events,close --ttl-ms 60000 -- PROGRAM`
 allows those four operations for up to one minute. The panel closes when

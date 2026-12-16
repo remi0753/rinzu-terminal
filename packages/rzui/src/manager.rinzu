@@ -314,8 +314,8 @@ async fn agent(args: List<String>, samplePath: String, scope: List<String>, ttl:
 
 // The terminal launches one owner per reservation, with a private control
 // channel on fd 3. Neither the CLI nor MCP can choose the pinned sample.
-async fn terminalOwner(sessionId: Int, sample: String) throws(Error) -> Int {
-    let endpoint = portal.Portal.terminal(sessionId);
+async fn terminalOwner(sessionId: Int, sample: String, group: Int) throws(Error) -> Int {
+    let endpoint = portal.Portal.terminal(sessionId, group);
     let owner = control.Owner.create(endpoint, rinzu.string.encodeUtf8(sample));
     try {
         let initial = await endpoint.first();
@@ -342,7 +342,16 @@ async fn terminalOwner(sessionId: Int, sample: String) throws(Error) -> Int {
 
 async fn controlRequest(data: ByteArray) throws(Error) -> ByteArray {
     let operation = api.decode(api.envelope(data));
-    if operation.op == "ask" && rinzu.process.setting("RINZU_RZUI_OWNER", "") == "" {
+    if operation.op == "ask" && !portal.managed() {
+        let access = await policy.currentAccess();
+        if access.application {
+            return await ops.remote(data);
+        }
+        // A standalone question can still render directly on a legacy
+        // foreground terminal, including one without the query lane.
+        if !access.available && access.reason != "no-query" {
+            return api.encode(operation.request, api.status("", "unavailable", access.reason));
+        }
         let single = control.Owner.create(portal.Portal.single(), rinzu.bytes.from(b""));
         try {
             single.submit(Option<portal.Peer>.None(), data);
@@ -398,7 +407,12 @@ async fn cancelAsk(req: String) {
                 "op": json.text("cancelAsk")
             }
         );
-        let ignored = await portal.call(message, 1000);
+        if portal.managed() {
+            let ignored = await portal.call(message, 1000);
+        }
+        else {
+            let cancelled = await portal.response(portal.framed(portal.terminalConnection(false, true), message, 1000));
+        }
     }
     catch errors {}
 }
@@ -432,7 +446,7 @@ async fn request(args: List<String>) throws(Error) -> Int {
         }
         let body = await ops.parse(parts, req);
         if keep {
-            reply = await ops.keep(body);
+            reply = await ops.send(body, true);
         }
         else {
             reply = await controlRequest(body);
@@ -477,7 +491,7 @@ export ops.remote;
 export api.decode;
 export api.envelope;
 export portal.nonce;
-export portal.open;
+export ops.openQuestion;
 export job.pollInput;
 export spec.describe;
 export spec.invalid;

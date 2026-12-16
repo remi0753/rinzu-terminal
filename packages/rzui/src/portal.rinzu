@@ -22,9 +22,9 @@ native {
 
     fn connect(path: String) -> CInt symbol "rz_owner_connect";
 
-    fn keepConnect(path: String, show: CInt) -> CInt symbol "rz_keep_connect";
+    fn keepConnect(path: String, show: CInt, application: CInt) -> CInt symbol "rz_keep_connect";
 
-    fn inherited() -> CInt symbol "rz_keep_inherited";
+    fn inherited(group: CInt) -> CInt symbol "rz_keep_inherited";
 
     fn forwarded() -> CInt symbol "rz_keep_accept";
 
@@ -162,6 +162,7 @@ class Portal {
     private const path: String,
     private const listener: CInt,
     const agent: CInt,
+    const application: Bool,
     const scope: List<String>,
     const expires: Int,
     private pending: List<Peer>,
@@ -173,6 +174,7 @@ class Portal {
             path: "",
             listener: CInt(-1),
             agent: CInt(0),
+            application: false,
             scope: [],
             expires: 0,
             pending: [],
@@ -182,14 +184,15 @@ class Portal {
     }
 
     // Negative identities are terminal-owned sessions, never child PIDs.
-    fn terminal(session: Int) throws(Error) -> Portal {
-        if session <= 1 || session > 2147483647 || inherited() == 0 {
+    fn terminal(session: Int, group: Int) throws(Error) -> Portal {
+        if session <= 1 || session > 2147483647 || group < 0 || group > 2147483647 || inherited(CInt(group)) == 0 {
             throw error(1, "invalid terminal session");
         }
         return Portal(
             path: "",
             listener: CInt(3),
             agent: CInt(0 - session),
+            application: group != 0,
             scope: [],
             expires: 0,
             pending: [],
@@ -230,6 +233,7 @@ class Portal {
             path: path,
             listener: listener,
             agent: agent,
+            application: false,
             scope: scope,
             expires: deadline,
             pending: [],
@@ -247,7 +251,7 @@ class Portal {
     }
 
     fn permits(self: Portal, op: String) -> Bool {
-        if self.kept() {
+        if self.kept() && !self.application {
             return op == "show" || op == "update" || op == "close" || op == "status";
         }
         if self.expires == 0 {
@@ -381,6 +385,18 @@ class Portal {
     }
 }
 
+fn framed(fd: CInt, data: ByteArray, timeout: Int) throws(Error) -> Peer {
+    if fd < 0 {
+        throw error(1, "terminal owner unavailable");
+    }
+    let peer = Peer.create(fd, 0, timeout);
+    if !peer.request(data) {
+        peer.close();
+        throw error(1, "control request refused");
+    }
+    return peer;
+}
+
 fn open(data: ByteArray, timeout: Int) throws(Error) -> Peer {
     let path = rinzu.process.setting("RINZU_RZUI_OWNER", "");
     let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
@@ -403,12 +419,22 @@ async fn call(data: ByteArray, timeout: Int) throws(Error) -> ByteArray {
     return await response(open(data, timeout));
 }
 
-fn terminalConnection(show: Bool) -> CInt {
+// A missing or revoked explicit grant must never select another route.
+fn managed() -> Bool {
+    return rinzu.process.setting("RINZU_RZUI_OWNER", "") != ""
+        || rinzu.process.setting("RINZU_RZUI_DELEGATED", "") != "";
+}
+
+fn terminalConnection(show: Bool, application: Bool) -> CInt {
+    var app = CInt(0);
+    if application {
+        app = CInt(1);
+    }
     let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
     if show {
-        return keepConnect(pane, CInt(1));
+        return keepConnect(pane, CInt(1), app);
     }
-    return keepConnect(pane, CInt(0));
+    return keepConnect(pane, CInt(0), app);
 }
 
 async fn response(peer: Peer) throws(Error) -> ByteArray {
@@ -434,6 +460,8 @@ async fn response(peer: Peer) throws(Error) -> ByteArray {
     throw error(1, "no control response");
 }
 
+export framed;
+export managed;
 export terminalConnection;
 export response;
 export maximum;

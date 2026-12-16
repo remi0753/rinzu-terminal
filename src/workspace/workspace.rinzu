@@ -479,24 +479,52 @@ class Workspace {
     // No session creation, input registration or transfer of descriptors.
     private fn queryCells(self: Workspace, socket: pty.Endpoint) {
         var reply = rinzu.bytes.from(b"RZUQ\x01\x02\x00");
-        switch socket.identity() {
+        var identity = socket.identity();
+        var directSession = 0;
+        var application = false;
+        switch identity {
+            case Option.Some(caller): {
+                if socket.canQuery(caller) {
+                    directSession = caller.session;
+                }
+            }
+            case Option.None: {}
+        }
+        let keep = self.shellDefaults.managerTool() != "";
+        if keep {
+            switch self.cellListener {
+                case Option.Some(listener): {
+                    switch socket.application(listener.path) {
+                        case Option.Some(host): {
+                            identity = Option<pty.Peer>.Some(value: host);
+                            application = true;
+                        }
+                        case Option.None: {}
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+        switch identity {
             case Option.Some(peer): {
                 switch self.cellOwner(peer) {
                     case Option.Some(pane): {
                         if !pane.scope.isStopping() && socket.canQuery(peer) {
-                            let keep = self.shellDefaults.managerTool() != "";
+                            var busy = 0;
                             if self.occupied(pane) || (pane.windowPanel.busy() && !pane.windowPanel.owns(pane.viewId)) {
-                                reply = rinzu.bytes.from(b"RZUQ\x01\x01\x05");
-                                if keep {
-                                    reply = rinzu.bytes.from(b"RZUQ\x01\x01\x0d");
-                                }
+                                busy = 1;
                             }
-                            else {
-                                reply = rinzu.bytes.from(b"RZUQ\x01\x00\x05");
-                                if keep {
-                                    reply = rinzu.bytes.from(b"RZUQ\x01\x00\x0d");
-                                }
+                            var flags = 5;
+                            if keep && directSession == peer.session {
+                                flags = flags + 8;
                             }
+                            if application {
+                                flags = flags + 16;
+                            }
+                            reply = rinzu.bytes.concat(
+                                rinzu.bytes.from(b"RZUQ\x01"),
+                                rinzu.bytes.from([CUInt8(busy), CUInt8(flags)])
+                            );
                         }
                     }
                     case Option.None: {}
@@ -553,9 +581,10 @@ class Workspace {
         }
     }
 
-    private fn reserve(self: Workspace, pane: terminal.Pane, peer: pty.Peer, path: String) throws(Error)
-        -> pty.Manager {
-        let owner = pty.Manager.start(self.shellDefaults.managerTool(), path, peer, self.pinnedSample);
+    private fn reserve(self: Workspace, pane: terminal.Pane, peer: pty.Peer, path: String, application: Bool) throws(
+        Error
+    ) -> pty.Manager {
+        let owner = pty.Manager.start(self.shellDefaults.managerTool(), path, peer, self.pinnedSample, application);
         let generation = pane.panelGeneration + 1;
         pane.panelGeneration = generation;
         pane.panelManager = pty.PanelOwner.Retained(manager: owner);
@@ -614,16 +643,22 @@ class Workspace {
                 }
             }
         }
-        switch socket.identity() {
+        let application = mode == cellWire.Attach.Application() || mode == cellWire.Attach.ApplicationControl();
+        let control = mode == cellWire.Attach.Control() || mode == cellWire.Attach.ApplicationControl();
+        var identity = socket.identity();
+        if application {
+            identity = socket.application(path);
+        }
+        switch identity {
             case Option.Some(peer): {
                 switch self.cellOwner(peer) {
                     case Option.Some(pane): {
                         if !pane.scope.isStopping() && socket.canQuery(peer) {
-                            if mode != cellWire.Attach.Control() && self.occupied(pane) {
+                            if !control && self.occupied(pane) {
                                 let replied = socket.write(rinzu.bytes.from(b"\x02"), 0);
                                 return;
                             }
-                            if mode != cellWire.Attach.Control() {
+                            if !control {
                                 // A previous failure may still answer status, but cannot
                                 // outlive the next reservation in the same pane.
                                 switch pane.panelManager {
@@ -639,7 +674,7 @@ class Workspace {
                                 return;
                             }
                             if self.shellDefaults.managerTool() != "" {
-                                if mode == cellWire.Attach.Keep() {
+                                if !control {
                                     if pane.windowPanel.busy() {
                                         if !pane.windowPanel.owns(pane.viewId) {
                                             let conflict = socket.write(rinzu.bytes.from(b"\x02"), 0);
@@ -647,12 +682,12 @@ class Workspace {
                                         }
                                         self.releaseWindow(pane);
                                     }
-                                    if !self.prepareWindow(pane) {
+                                    if !application && !self.prepareWindow(pane) {
                                         let unavailable = socket.write(rinzu.bytes.from(b"\x03"), 0);
                                         return;
                                     }
                                     try {
-                                        let owner = self.reserve(pane, peer, path);
+                                        let owner = self.reserve(pane, peer, path, application);
                                         if owner.submit(socket, peer) {
                                             return;
                                         }
@@ -667,7 +702,7 @@ class Workspace {
                                 else {
                                     switch pane.panelManager {
                                         case pty.PanelOwner.Retained(current): {
-                                            if current.submit(socket, peer) {
+                                            if current.application == application && current.submit(socket, peer) {
                                                 return;
                                             }
                                         }

@@ -20,7 +20,8 @@ struct RzCellUiManager {
 bool rinzu_cell_ui_reserved(void *manager, int32_t channel);
 bool rinzu_cell_ui_forward(void *manager, int32_t channel, int32_t fd);
 bool rinzu_cell_ui_child(int32_t fd, int32_t child);
-void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid, const char *sample,
+void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid,
+                            int64_t group, const char *sample,
                             struct RzCellUiManager *out);
 bool rinzu_cell_ui_reap(void *manager, bool stop);
 void *rinzu_cell_ui_listen(void);
@@ -31,6 +32,7 @@ const rinzu_native_byte_array_t *rinzu_cell_ui_path(void *listener);
 void rinzu_cell_ui_unlisten(void *listener);
 int32_t rinzu_cell_ui_accept(void *listener);
 bool rinzu_cell_ui_peer(int32_t fd, struct RzCellUiPeer *out);
+bool rinzu_cell_ui_application(int32_t fd, const char *path, struct RzCellUiPeer *out);
 bool rinzu_cell_ui_peer_live(int64_t pid, int64_t birth, int64_t micros,
                              int64_t session, int64_t group, int64_t tty);
 int32_t rinzu_cell_ui_handoff(int32_t fd, struct RzCellUiPipes *out);

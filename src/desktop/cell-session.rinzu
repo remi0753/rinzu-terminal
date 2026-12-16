@@ -384,7 +384,7 @@ class CellSession {
                             let spec = protocol.panelRequest(message.body);
                             switch self.manager {
                                 case pty.PanelOwner.Retained(owner): {
-                                    if !self.host.windowPanel.accepts(self.host.viewId, spec) {
+                                    if !owner.application && !self.host.windowPanel.accepts(self.host.viewId, spec) {
                                         return;
                                     }
                                 }

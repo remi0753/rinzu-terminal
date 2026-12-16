@@ -5,7 +5,9 @@ description: Use a Rinzu Terminal panel when a conversation needs a selectable t
 
 # Work with an interactive panel
 
-Start with `ui_capabilities` or `rzui capabilities --json`. If discovery fails or `available` is false, continue in text. Respect `delegation.operations` and its remaining lifetime. Use the current conversation's owner. Never grant yourself permissions or replace a busy panel.
+Start with `ui_capabilities` or run `rzui capabilities --json` from the application that will draw. When `available` and `session.application` are true, use the ordinary CLI or MCP tools directly. Rinzu Terminal manages the panel while the application remains in the foreground. Respect `delegation.operations` and its remaining lifetime for explicit grants. Never replace a busy panel.
+
+If the OS reports `permission-denied`, use the application's normal approval flow for local RZUI socket access when the user requested a panel. Retry only after approval. Never change the sandbox or grant yourself access. If permission or the service is unavailable, continue in text. `script.run` controls script execution separately from JSON components.
 
 Read an advertised topic with `ui_describe` or `rzui describe examples --json`. Prefer version 1 component data for choices, tables, graphs and controls. See `components` for the input schema. Use stable, unique row IDs and retain the mapping to the original items across sorting and updates.
 

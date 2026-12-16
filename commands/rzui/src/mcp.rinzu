@@ -191,7 +191,7 @@ class Server {
                 return;
             }
             try {
-                let peer = manager.open(data, cmd.timeout + 11000);
+                let peer = manager.openQuestion(data, cmd.timeout + 11000);
                 self.waiting = Option<Question>.Some(
                     value: {
                         id = id,
@@ -290,7 +290,7 @@ class Server {
                             "name": json.text("rzui"), "version": json.text("2")
                         }
                     ), "instructions": json.text(
-                        "Use ui_capabilities first. Prefer ui_ask for one selection. Use ui_describe for examples. Respect delegation and script.run. Continue in text if unavailable."
+                        "Rinzu Terminal provides rzui. Call ui_capabilities first. If available and free, use ui_show with a version 1 ui object and check ui_status with the returned id. Use ui_ask for one selection and ui_describe for examples. Respect delegation and script.run. Continue in text if unavailable."
                     )
                 }
             )

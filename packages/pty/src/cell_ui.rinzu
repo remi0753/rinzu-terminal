@@ -30,7 +30,7 @@ native {
         channel: Int
     }
 
-    fn spawnManager(tool: String, path: String, session: Int, sample: String, result: ManagerProcess)
+    fn spawnManager(tool: String, path: String, session: Int, group: Int, sample: String, result: ManagerProcess)
         -> ManagerHandle symbol "rinzu_cell_ui_manager";
 
     fn reservedSlot(manager: ManagerHandle, channel: CInt) -> CBool symbol "rinzu_cell_ui_reserved";
@@ -52,6 +52,8 @@ native {
     fn accept(handle: ListenerHandle) -> CInt symbol "rinzu_cell_ui_accept";
 
     fn peer(fd: CInt, result: Peer) -> CBool symbol "rinzu_cell_ui_peer";
+
+    fn applicationHost(fd: CInt, path: String, result: Peer) -> CBool symbol "rinzu_cell_ui_application";
 
     fn queryLive(pid: Int, birth: Int, micros: Int, session: Int, group: Int, tty: Int)
         -> CBool symbol "rinzu_cell_ui_query_live";
@@ -143,6 +145,14 @@ class Endpoint {
         return Option<Peer>.None();
     }
 
+    fn application(self: Endpoint, path: String) -> Option<Peer> {
+        let result = Peer(pid: 0, session: 0, group: 0, tty: 0, birth: 0, micros: 0);
+        if !self.closed && applicationHost(CInt(self.fd), path, result) {
+            return Option<Peer>.Some(value: result);
+        }
+        return Option<Peer>.None();
+    }
+
     fn canQuery(self: Endpoint, value: Peer) -> Bool {
         return !self.closed && queryLive(value.pid, value.birth, value.micros, value.session, value.group, value.tty);
     }
@@ -178,17 +188,23 @@ class Endpoint {
 class Manager {
     const pid: Int,
     const origin: Peer,
+    const application: Bool,
     private const handle: ManagerHandle,
     private const channel: Endpoint,
     private retired: Bool,
     private closed: Bool
 
-    fn start(tool: String, path: String, origin: Peer, sample: String) throws(Error) -> Manager {
+    fn start(tool: String, path: String, origin: Peer, sample: String, application: Bool) throws(Error) -> Manager {
         let result = ManagerProcess(pid: 0, channel: -1);
-        let handle = spawnManager(tool, path, origin.session, sample, result);
+        var group = 0;
+        if application {
+            group = origin.group;
+        }
+        let handle = spawnManager(tool, path, origin.session, group, sample, result);
         return Manager(
             pid: result.pid,
             origin: origin,
+            application: application,
             handle: handle,
             channel: Endpoint.owned(result.channel),
             retired: false,
@@ -197,6 +213,18 @@ class Manager {
     }
 
     fn active(self: Manager) -> Bool {
+        if !self.closed
+            && self.application
+            && !queryLive(
+                self.origin.pid,
+                self.origin.birth,
+                self.origin.micros,
+                self.origin.session,
+                self.origin.group,
+                self.origin.tty
+            ) {
+            self.close();
+        }
         if !self.closed && reap(self.handle, false) {
             self.closed = true;
             self.channel.close();
@@ -219,6 +247,7 @@ class Manager {
         return self.active()
             && self.origin.session == caller.session
             && self.origin.tty == caller.tty
+            && (!self.application || self.origin.group == caller.group)
             && socket.canQuery(caller)
             && forward(self.handle, CInt(self.channel.fd), CInt(socket.fd));
     }

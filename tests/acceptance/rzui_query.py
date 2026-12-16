@@ -97,7 +97,7 @@ def probes():
     assert not call("capabilities", "--json", env=legacy)["available"]
 
 
-def mcp(busy, session=None, delegate=False):
+def mcp(busy, session=None, delegate=False, isolated=False):
     # One server in the foreground group and one with no controlling tty.
     # The latter gets only the explicitly requested subject and operations.
     command = [CLI, "mcp"]
@@ -141,17 +141,133 @@ def mcp(busy, session=None, delegate=False):
         json.dumps(dict(jsonrpc="2.0", **packet)).encode() + b"\n"
         for packet in messages
     )
-    process = subprocess.run(command, input=data, capture_output=True, timeout=6)
+    process = subprocess.run(
+        command,
+        input=data,
+        capture_output=True,
+        timeout=6,
+        preexec_fn=os.setpgrp if isolated else None,
+    )
     assert process.returncode == 0, process.stderr
     replies = [json.loads(row) for row in process.stdout.splitlines()]
     info = replies[1]["result"]["structuredContent"]
     assert info["available"] and info["session"]["busy"] is busy, info
+    if isolated:
+        assert info["session"]["application"] and not info["session"]["keep"], info
     if delegate:
         assert info["delegation"]["operations"] == ["status"], info
         assert not info["session"]["keep"], info
     if session:
         state = replies[2]["result"]["structuredContent"]
         assert state["status"] == ("unknown" if delegate else "active"), state
+
+
+def application():
+    """An ordinary foreground program with no rzui launcher or owner."""
+    assert "RINZU_RZUI_OWNER" not in os.environ
+    assert capabilities(False)["session"]["application"]
+    # Even after the owner's socket has been withdrawn, a restricted
+    # child cannot switch to its grandparent's implicit display channel.
+    subprocess.run(
+        [
+            CLI,
+            "delegate",
+            "--allow",
+            "status",
+            "--ttl-ms",
+            "300",
+            "--",
+            sys.executable,
+            __file__,
+            "expired",
+            str(ROOT),
+        ],
+        check=True,
+        timeout=6,
+    )
+    assert (ROOT / "expired").read_text() == "ok"
+    info = call("capabilities", "--json", detach=True)
+    assert info["available"] and info["session"]["application"], info
+    assert not info["session"]["keep"] and not info["script"]["run"]
+    view = {
+        "version": 1,
+        "type": "table",
+        "selection": "single",
+        "columns": ["title"],
+        "rows": [{"id": "a", "cells": ["ordinary application"]}],
+    }
+    data = json.dumps(view).encode()
+
+    def start():
+        shown = call("show", "--ui", "-", data=data, detach=True)
+        assert shown["status"] == "starting", shown
+        key = shown["id"]
+        for _ in range(80):
+            state = call("status", key, detach=True)
+            if state["status"] == "active":
+                assert state["acceptedFrame"] > 0, state
+                return key
+            time.sleep(0.03)
+        raise AssertionError(state)
+
+    def released():
+        for _ in range(80):
+            if not call("capabilities", "--json", detach=True)["session"]["busy"]:
+                return
+            time.sleep(0.03)
+        raise AssertionError("application panel still reserved")
+
+    key = start()
+    assert (
+        call("show", "--ui", "-", data=data, detach=True, status=4)["status"] == "busy"
+    )
+    assert call("status", "--keep", key, status=3)["status"] == "unavailable"
+    stale = dict(
+        os.environ, RINZU_RZUI_OWNER=os.environ["RINZU_UI_SOCKET"] + ".agent-1"
+    )
+    assert call("close", key, env=stale, status=3)["status"] == "unavailable"
+    mcp(True, key, isolated=True)
+    change = {"rows": [{"id": "b", "cells": ["updated"]}]}
+    applied = call(
+        "update", key, "--if-revision", "1", "--data", json.dumps(change), detach=True
+    )
+    assert applied["status"] == "applied" and applied["revision"] == 2, applied
+    assert "events" in call("events", key, "--after", "0", detach=True)
+    assert call("close", key, detach=True)["status"] == "closed"
+    released()
+    timed = call(
+        "ask", "--ui", "-", "--timeout-ms", "650", data=data, detach=True, status=6
+    )
+    assert timed["status"] == "timeout", timed
+    released()
+    # Exit with an active panel. The next foreground program cannot
+    # inherit the app's display, even when it knows the ID.
+    publish("application-id", start())
+    publish("application")
+
+
+def expired():
+    time.sleep(0.55)
+    assert not Path(os.environ.pop("RINZU_RZUI_OWNER")).exists()
+    os.environ.pop("RINZU_RZUI_DELEGATED")
+    info = call("capabilities", "--json")
+    assert not info["available"] and info["reason"] == "denied", info
+    show = call("show", "--ui", "-", data=json.dumps(VIEW).encode(), status=3)
+    assert show["status"] == "unavailable", show
+    publish("expired")
+
+
+def successor():
+    available = False
+    for _ in range(80):
+        if not call("capabilities", "--json")["session"]["busy"]:
+            available = True
+            break
+        time.sleep(0.03)
+    assert available
+    key = (ROOT / "application-id").read_text()
+    assert call("status", key, detach=True, status=3)["status"] == "unavailable"
+    publish("released")
 
 
 def first():
@@ -197,7 +313,13 @@ def second():
 
 
 try:
-    if sys.argv[1] == "first":
+    if sys.argv[1] == "application":
+        application()
+    elif sys.argv[1] == "expired":
+        expired()
+    elif sys.argv[1] == "successor":
+        successor()
+    elif sys.argv[1] == "first":
         first()
     else:
         second()

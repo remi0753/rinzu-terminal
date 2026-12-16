@@ -72,15 +72,47 @@ async fn parse(args: List<String>, req: String) throws(Error) -> ByteArray {
     return json.encode(obj);
 }
 
+fn openQuestion(data: ByteArray, timeout: Int) throws(Error) -> portal.Peer {
+    if portal.managed() {
+        return portal.open(data, timeout);
+    }
+    return portal.framed(portal.terminalConnection(true, true), data, timeout);
+}
+
 async fn remote(data: ByteArray) throws(Error) -> ByteArray {
+    return await send(data, false);
+}
+
+async fn send(data: ByteArray, keep: Bool) throws(Error) -> ByteArray {
     let cmd = api.decode(api.envelope(data));
     var timeout = 11000;
     if cmd.op == "ask" {
-        timeout = cmd.timeout + 11000;
+        timeout = timeout + cmd.timeout;
     }
     var reply = rinzu.bytes.from(b"");
     try {
-        reply = await portal.call(data, timeout);
+        if !keep && portal.managed() {
+            reply = await portal.call(data, timeout);
+        }
+        else {
+            let fd = portal.terminalConnection(cmd.op == "show" || cmd.op == "ask", !keep);
+            if fd == -2 {
+                return api.encode(cmd.request, api.status("", "busy", "panel in use"));
+            }
+            if fd == -4 {
+                return api.encode(
+                    cmd.request,
+                    api.status("", "unavailable", "permission denied connecting to the terminal socket")
+                );
+            }
+            if fd == -3 {
+                return api.encode(
+                    cmd.request,
+                    api.status("", "unavailable", "window cannot expand on the current screen")
+                );
+            }
+            reply = await portal.response(portal.framed(fd, data, timeout));
+        }
     }
     catch errors {
         return api.encode(cmd.request, api.status("", "unavailable", "no authorized foreground owner"));
@@ -91,34 +123,8 @@ async fn remote(data: ByteArray) throws(Error) -> ByteArray {
     return reply;
 }
 
-async fn keep(data: ByteArray) throws(Error) -> ByteArray {
-    let cmd = api.decode(api.envelope(data));
-    let fd = portal.terminalConnection(cmd.op == "show");
-    if fd == -2 {
-        return api.encode(cmd.request, api.status("", "busy", "panel in use"));
-    }
-    if fd == -3 {
-        return api.encode(cmd.request, api.status("", "unavailable", "window cannot expand on the current screen"));
-    }
-    if fd >= 0 {
-        let peer = portal.Peer.create(fd, 0, 11000);
-        try {
-            if peer.request(data) {
-                let reply = await portal.response(peer);
-                if api.identifier(api.envelope(reply), "requestId") == cmd.request {
-                    return reply;
-                }
-            }
-        }
-        catch errors {}
-        finally {
-            peer.close();
-        }
-    }
-    return api.encode(cmd.request, api.status("", "unavailable", "no authorized terminal owner"));
-}
-
-export keep;
+export openQuestion;
+export send;
 export arg;
 export parse;
 export remote;

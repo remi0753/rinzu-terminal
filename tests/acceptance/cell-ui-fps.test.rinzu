@@ -2731,6 +2731,16 @@ async fn discovery(app: workspace.Workspace, folder: String) throws(Error) {
         },
         "release queried pane"
     );
+    pane.submit(rinzu.string.encodeUtf8(f"python3 {script} application {path} 2>>{path}/error\r"));
+    await queryResult(folder, "application");
+    await waitUntil(
+        fn () -> Bool {
+            return outerShell(pane) && sessionCount(app) == 0;
+        },
+        "release implicit application panel"
+    );
+    pane.submit(rinzu.string.encodeUtf8(f"python3 {script} successor {path} 2>>{path}/error\r"));
+    await queryResult(folder, "released");
     expect(shellPid(pane) == pid && pane.inputEligible(), "query shell changed");
     let answer = shellPath(f"{folder}/return");
     pane.submit(rinzu.string.encodeUtf8(f"echo ok >{answer}\r"));

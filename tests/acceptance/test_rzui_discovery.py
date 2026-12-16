@@ -87,6 +87,32 @@ class Discovery(unittest.TestCase):
             for key in ("session", "panel", "input", "id", "pid", "directory"):
                 self.assertNotIn(key, report)
 
+    def test_socket_permission(self):
+        path = str(self.broker / "query")
+        self.env["RINZU_CELL_UI_QUERY"] = path
+        self.assertEqual(self.caps()["reason"], "unreachable")
+        with socket.socket(socket.AF_UNIX) as query:
+            query.bind(path)
+            query.listen()
+            result = subprocess.run(
+                [
+                    "/usr/bin/sandbox-exec",
+                    "-p",
+                    "(version 1)(allow default)(deny network-outbound)",
+                    CLI,
+                    "capabilities",
+                    "--json",
+                ],
+                env=self.env,
+                capture_output=True,
+                timeout=6,
+                check=True,
+            )
+            info = json.loads(result.stdout)
+            self.assertEqual(info["reason"], "permission-denied")
+            self.assertFalse(info["available"])
+            self.assertNotIn("session", info)
+
     def test_query(self):
         path = str(self.broker / "query")
         self.env["RINZU_CELL_UI_QUERY"] = path
@@ -99,6 +125,11 @@ class Discovery(unittest.TestCase):
                 (b"RZUQ\x01\x01\x05", True),
                 (b"RZUQ\x01\x00\x0d", False),
                 (b"RZUQ\x01\x01\x0d", True),
+                (b"RZUQ\x01\x00\x15", False),
+                (b"RZUQ\x01\x01\x15", True),
+                (b"RZUQ\x01\x00\x1d", False),
+                (b"RZUQ\x01\x01\x1d", True),
+                (b"RZUQ\x01\x00\x1f", None),
                 (b"RZUQ\x02\x00\x05", None),
                 (b"RZUQ\x01\x02\x00", None),
                 (b"RZUQ\x01\x00\x05\x00", None),
@@ -122,7 +153,10 @@ class Discovery(unittest.TestCase):
                     self.assertEqual(result["available"], busy is not None)
                     self.assertEqual(result.get("session", {}).get("busy"), busy)
                     if busy is not None:
-                        self.assertEqual(result["session"]["keep"], reply[-1] == 13)
+                        self.assertEqual(result["session"]["keep"], bool(reply[-1] & 8))
+                        self.assertEqual(
+                            result["session"]["application"], bool(reply[-1] & 16)
+                        )
                     self.assertNotIn("id", result)
                     self.assertNotIn("fd", result)
                     if busy is None:
