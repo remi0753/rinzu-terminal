@@ -9,6 +9,9 @@ across windows.
 - Apple Silicon Mac running macOS 14 or later, with Xcode.
 - A local Rinzu build with `rinzu.unicode`, `rinzu.int`, `rinzu.bytes.endian`, and `rinzu.option.require`.
   [Build the local toolchain](examples/cell-ui/README.md#build-the-local-rinzu-toolchain)
+- A checkout of [rinzu.macos](https://github.com/remi0753/rinzu-macos) at
+  `../../rinzuModules/rinzu-macos` with `View.setSurfaceStretching`. This API
+  is newer than the published v0.5.4 archive.
 
 ## Run
 
@@ -21,9 +24,9 @@ make
 ```
 
 `make` and `make run` build the Cell UI library, CLI and VM, sync the SDK
-and run `rinzu run .`. Subsequent launches reuse up-to-date tools. The first sync downloads
-[rinzu.macos v0.5.4](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.4)
-and checks it against `rinzu.modules.lock`. The packaged app includes the runtime.
+and run `rinzu run .`. Subsequent launches reuse up-to-date tools. The JIT,
+app bundle and display tests all build against the local SDK sources. The
+packaged app includes the runtime.
 
 - `make tools` builds `packages/cell-ui/librzui.1.dylib`, `build/commands/rzui`,
   `build/commands/rzui-vm` and their support files without opening a window.

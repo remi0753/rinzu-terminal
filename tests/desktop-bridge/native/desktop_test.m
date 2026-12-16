@@ -34,6 +34,26 @@ static CAMetalLayer *test_metal_layer(NSView *surface) {
   return nil;
 }
 
+// Inspect the displayed layers, independently of the size of the next drawable.
+int64_t rinzu_terminal_test_unscaled_surfaces(void) {
+  @autoreleasepool {
+    int64_t count = 0;
+    NSWindow *window = NSApp.keyWindow ?: test_window();
+    for (NSView *view in window.contentView.subviews) {
+      if (view.hiddenOrHasHiddenAncestor ||
+          (![view.accessibilityIdentifier isEqualToString:@"terminal-output"] &&
+           ![view.accessibilityIdentifier isEqualToString:@"cell-ui"]))
+        continue;
+      CAMetalLayer *layer = test_metal_layer(view);
+      if (![layer.contentsGravity isEqualToString:kCAGravityTopLeft] || !layer.masksToBounds ||
+          layer.contentsScale != view.window.backingScaleFactor)
+        return -1;
+      ++count;
+    }
+    return count;
+  }
+}
+
 int64_t rinzu_terminal_test_window_opacity(_Bool translucent) {
   @autoreleasepool {
     NSWindow *window = NSApp.keyWindow;

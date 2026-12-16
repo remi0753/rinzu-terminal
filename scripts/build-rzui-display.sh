@@ -21,12 +21,11 @@ if [ "$#" -eq 2 ]; then
 	rinzu bundle-verify "$2"
 fi
 mkdir -p "$(dirname -- "$output")"
-work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/rzui-display.XXXXXXXX")
-trap '/bin/rm -rf -- "$work"' EXIT
+scratch=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/rzui-display.XXXXXXXX")
+trap '/bin/rm -rf -- "$scratch"' EXIT
+work=$(/bin/sh "$root/scripts/stage-terminal.sh" "$scratch")
 (
 	cd "$root"
-	/usr/bin/rsync -aR --exclude=.rinzu --exclude=build --exclude=rinzu.lock \
-		rinzu.modules.lock modules src packages/pty tests/desktop-bridge "$work/"
 	# Application entry points have to reside under src. Keep the exact
 	# displayFps body and propagate failures through the process status.
 	/usr/bin/sed '/^\[package\]/a\

@@ -659,6 +659,7 @@ fn checkShell(pane: desktop.Pane, mode: String, attached: Bool) throws(Error) {
         "shell grid exceeds its view"
     );
     if attached {
+        expect(fixture.unscaledSurfaces() == 2, "panel layout stretched the shell or panel");
         var spec: wire.Dock = { edge = wire.right, cells = 24 };
         if mode == "bottom" {
             spec = { edge = wire.bottom, cells = 6 };
@@ -1923,6 +1924,7 @@ async fn splitWindow(app: workspace.Workspace, folder: String, view: String) thr
         },
         "expanded split"
     );
+    expect(fixture.unscaledSurfaces() == 3, "window expansion stretched split panes or the panel");
     let denial = await shellResult(left, folder, "conflict", f"rzui show --keep --ui {view}");
     expect(keptString(denial, "status") == "busy", denial);
     expect(
@@ -1937,6 +1939,7 @@ async fn splitWindow(app: workspace.Workspace, folder: String, view: String) thr
         },
         "restore split"
     );
+    expect(fixture.unscaledSurfaces() == 2, "window restoration stretched split panes");
     expect(a == left.viewportChanges() && b == right.viewportChanges(), "split PTY resized");
     await action(app, "close-pane");
 }
@@ -2195,6 +2198,83 @@ async fn windowContinuation(app: workspace.Workspace, folder: String, mode: Stri
     );
     expect(pane.size == size && !pane.windowPanel.busy(), "stale reservation or changed viewport");
     let done = rinzu.stdio.writeLine(f"KEEP-RESTORED {mode} active=0 width={target.width}");
+}
+
+// Widen the interval between layout and the first replacement frame. A fast GPU
+// must not be able to hide a stretched previous drawable from this test.
+async fn resizeTrial(app: workspace.Workspace, folder: String) throws(Error) {
+    let pane = firstPane(app);
+    let window = pane.scope.window;
+    let root = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", support.resourceRoot());
+    let source = shellPath(f"{root}/examples/rzui-vm/fluid.rzui");
+    let ready = await shellResult(pane, folder, "resize-ready", "echo ready");
+    let original = window.frame();
+    let full = pane.output.view.frame();
+    let size = pane.size;
+    let hz = fixture.startCellPresentation();
+    expect(hz > 0, "resize trial requires a display");
+    try {
+        pane.submit(rinzu.string.encodeUtf8(f"RINZU_RZUI_DEVELOPMENT=1 rzui run {source}\r"));
+        await waitUntil(
+            fn () -> Bool {
+                let bounds = pane.output.view.frame();
+                return presentedCount() > 1 && bounds.width < full.width;
+            },
+            "fluid did not appear beside the shell"
+        );
+        let narrow = pane.output.view.frame();
+        let change = macos.Rect(
+            x: original.x,
+            y: original.y,
+            width: original.width + 48.0,
+            height: original.height - 48.0
+        );
+        let moved = window.setFrame(change);
+        await waitUntil(
+            fn () -> Bool {
+                let bounds = pane.output.view.frame();
+                return bounds.height < narrow.height && bounds.width > narrow.width;
+            },
+            "resized panel layout"
+        );
+        expect(fixture.unscaledSurfaces() == 2, "window resize stretched the shell or fluid");
+        let restored = window.setFrame(original);
+        await waitUntil(
+            fn () -> Bool {
+                return sameFrame(pane.output.view.frame(), narrow) && !pane.output.drawing;
+            },
+            "restore panel layout"
+        );
+        pane.output.hold();
+        let frames = pane.output.frames;
+        try {
+            let interrupt = rinzu.bytes.from(b"\x03");
+            expect(fixture.injectKey(8, macos.modifierControl, interrupt, 1, 0) == 0, "send Ctrl+C");
+            await waitUntil(
+                fn () -> Bool {
+                    return sessionCount(app) == 0 && outerShell(pane) && sameFrame(pane.output.view.frame(), full);
+                },
+                "Ctrl+C did not restore the shell"
+            );
+            expect(pane.output.frames == frames && pane.size == size, "missed the transition before repaint");
+            expect(fixture.unscaledSurfaces() == 1, "panel close stretched the shell");
+        }
+        finally {
+            pane.output.release();
+        }
+        await waitUntil(
+            fn () -> Bool {
+                return pane.output.frames > frames;
+            },
+            "shell never repainted"
+        );
+        let done = await shellResult(pane, folder, "resize-done", "echo done");
+        expect(done == "done\n", "shell did not resume");
+        let logged = rinzu.stdio.writeLine(f"RESIZE fluid Ctrl+C width={narrow.width}/{full.width} displayHz={hz}");
+    }
+    finally {
+        let stopped = fixture.stopCellPresentation();
+    }
 }
 
 async fn windowTrials(app: workspace.Workspace, folder: String) throws(Error) {
@@ -2730,6 +2810,7 @@ async fn trialsOf(
             if windowTest != "" {
                 expect(
                     windowTest == "1"
+                        || windowTest == "resize"
                         || windowTest == "save"
                         || windowTest == "restore"
                         || windowTest == "move"
@@ -2762,6 +2843,9 @@ async fn trialsOf(
                 if workload == "window" {
                     if windowTest == "1" {
                         await windowTrials(controller, folder);
+                    }
+                    else if windowTest == "resize" {
+                        await resizeTrial(controller, folder);
                     }
                     else {
                         await windowContinuation(controller, folder, windowTest);
@@ -2822,7 +2906,7 @@ async fn displayFps() throws(Error) {
         if rinzu.process.setting("RINZU_RZUI_TEST_SHELL", "") != ""
             || rinzu.process.setting("RINZU_RZUI_TEST_KEEP", "") == "1"
             || rinzu.process.setting("RINZU_RZUI_TEST_RELEASE", "") == "1"
-            || (windowTest != "" && windowTest != "restore") {
+            || (windowTest != "" && windowTest != "restore" && windowTest != "resize") {
             settings = rinzu.bytes.from(b"window-width = 664\nwindow-height = 540\n");
         }
         let created = await rinzu.io.replaceBytes(config, settings);

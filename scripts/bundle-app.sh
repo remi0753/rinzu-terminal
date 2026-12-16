@@ -29,15 +29,12 @@ trap '/bin/rm -rf -- "$scratch"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-project="$scratch/rinzu_terminal"
+project=$(/bin/sh "$project_root/scripts/stage-terminal.sh" "$scratch")
 sdk="$project/assets/cell-ui"
 /bin/mkdir -p "$sdk/examples" "$sdk/include" "$sdk/rzui-tools" "$project/assets/rzui"
 (
 	cd "$project_root"
-	/usr/bin/rsync -a --relative --exclude='.DS_Store' --exclude=.rinzu --exclude=build --exclude=rinzu.lock \
-		--exclude=/packages/pty/tests --exclude=/tests/desktop-bridge/fixtures \
-		rinzu.toml rinzu.modules.lock macos-app.json assets/title.txt assets/shell-integration assets/terminfo \
-		src packages/pty tests/desktop-bridge "$project/"
+	/usr/bin/rsync -aR --exclude=.DS_Store macos-app.json assets/title.txt assets/shell-integration assets/terminfo "$project/"
 	# Build the native clients in the checkout layout, outside the resource tree.
 	/usr/bin/rsync -aR --exclude=.rinzu --exclude=build --exclude=rinzu.lock \
 		examples/cell-ui packages/cell-ui packages/rzui-drawing "$project/"
@@ -49,11 +46,7 @@ sdk="$project/assets/cell-ui"
 )
 
 cd "$project"
-# Reuse a locally synced, locked SDK when building offline.
-if [ -d "$project_root/modules/store" ]; then
-	/bin/cp -R "$project_root/modules" .
-fi
-"$rinzu_bin" modules sync --offline 2>/dev/null || "$rinzu_bin" modules sync
+"$rinzu_bin" modules sync --offline
 commands="$scratch/commands"
 "$project_root/scripts/build-rzui-vm.sh" "$commands"
 (

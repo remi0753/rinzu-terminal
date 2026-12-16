@@ -287,6 +287,7 @@ async fn build(app: workspace.Workspace, home: String) {
         },
         "divider drag did not resize the viewport"
     );
+    expect(fixture.unscaledSurfaces() == 4, "divider drag stretched a pane");
     await settle(app, "equalize", tab);
     await settle(app, "zoom-pane", tab);
     expect(original.output.view.isHidden(), "zoom must hide all other panes");
@@ -416,6 +417,7 @@ async fn translucentBackground(app: workspace.Workspace, config: String) {
     let opaque = fixture.windowOpacity(false);
     expect(opaque == 1, f"opaque window background restored: {opaque}");
     await settle(app, "previous-tab", app.active);
+    expect(fixture.unscaledSurfaces() == 2, "tab switch stretched restored panes");
     let previousOpacity = fixture.windowOpacity(false);
     expect(previousOpacity == 2, f"opaque setting applied to the other tab and splits: {previousOpacity}");
     await write(config, "theme = dark\nbackground-opacity = 0.85\n");

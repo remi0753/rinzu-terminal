@@ -115,6 +115,8 @@ class PackedCanvas {
                 let view = scope.surface(device, frame);
                 try {
                     let colorSpace = view.setPixelFormat(macos.pixelBGRA8Srgb);
+                    // Keep text and panel pixels at their original size until the next frame.
+                    let anchored = view.setSurfaceStretching(false);
                     let clock = surfaceClock(view, pacedByClient);
                     try {
                         let canvas = PackedCanvas(
