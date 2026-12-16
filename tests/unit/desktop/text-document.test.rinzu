@@ -4,7 +4,6 @@ import rinzu.list;
 import rinzu.string;
 import "../../../src/text-input/input.rinzu" as editing;
 import "../../../src/vt/vt.rinzu" as vt;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/preedit.rinzu" as preedit;
 import rinzu.testing;
 
@@ -34,9 +33,9 @@ fn assertGridDocument(
                 var column = 0;
                 var index = 0;
                 while index < rinzu.bytes.length(line) {
-                    let length = util.byte(line, index);
-                    let columns = util.byte(line, index + 1);
-                    let expected = util.get(ordinary.clusters, ordinal);
+                    let length = rinzu.bytes.intAt(line, index);
+                    let columns = rinzu.bytes.intAt(line, index + 1);
+                    let expected = rinzu.list.at(ordinary.clusters, ordinal);
                     rinzu.testing.assertTrue(
                         expected.row == row
                             && expected.column == column
@@ -120,10 +119,7 @@ fn visibleDocumentUtf16ConcealmentAndWideSelection() {
             Option<editing.Composition>.None(),
             Option<vt.SelectionSnapshot>.Some(value: selection)
         );
-        rinzu.testing.assertTrue(
-            rinzu.string.find(doc.text, "秘密", 0) == Option<Int>.None(),
-            "concealed text is not exposed"
-        );
+        rinzu.testing.assertTrue(!rinzu.string.contains(doc.text, "秘密"), "concealed text is not exposed");
         rinzu.testing.assertTrue(
             doc.selectedStart == 1 && doc.selectedLength == 3,
             "CJK continuation and emoji use full UTF-16 clusters"
@@ -199,21 +195,16 @@ fn visibleDocumentWrapGapHiddenCursorAndLimit() {
         );
         switch plan.frame {
             case Option.Some(composed): {
-                let first = util.get(composed.rows, 0);
-                let gap = util.get(first.cells, 3);
+                let first = rinzu.list.at(composed.rows, 0);
+                let gap = rinzu.list.at(first.cells, 3);
                 rinzu.testing.assertTrue(gap.text == " " && gap.column == 3, "the drawn wrap gap is cleared too");
             }
             case Option.None: {
                 rinzu.testing.assertTrue(false, "missing marked frame");
             }
         }
-        var repeated = "\u{301}";
-        var index = 0;
-        while index < 5 {
-            repeated = f"{repeated}{repeated}";
-            index = index + 1;
-        }
-        repeated = f"e{repeated}";
+        let marks = rinzu.string.repeat("\u{301}", 32);
+        let repeated = f"e{marks}";
         var cells: List<vt.PaintCell> = [];
         var column = 0;
         while column < 255 {
@@ -279,7 +270,7 @@ fn visibleDocumentWrapGapHiddenCursorAndLimit() {
         let narrow = subject.project(narrowFrame, narrowPlan, narrowMark, noSelection);
         assertGridDocument(cache, narrowFrame, narrowPlan, narrowMark, noSelection);
         rinzu.testing.assertTrue(
-            narrowPublished && rinzu.string.find(narrow.text, "a AB", 0) == Option<Int>.Some(value: 0),
+            narrowPublished && rinzu.string.startsWith(narrow.text, "a AB"),
             "the exposed remainder of an overwritten wide cell is a real blank in both projections"
         );
         core.feed(rinzu.string.encodeUtf8("\u{1b}[2;3H"));

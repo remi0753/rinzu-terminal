@@ -392,7 +392,7 @@ class Owner {
         if self.endpoint.local() {
             return;
         }
-        if rinzu.list.length(self.queries) > 0 {
+        if !rinzu.list.isEmpty(self.queries) {
             self.pollQueries();
         }
         switch self.endpoint.poll() {

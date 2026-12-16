@@ -1,3 +1,4 @@
+import rinzu.float;
 import rinzu_terminal.rzui_runtime as runtime;
 import "model.rinzu" as m;
 import "bytecode.rinzu" as bc;
@@ -10,7 +11,7 @@ import rinzu.option;
 type Dispatch = fn (String, List<m.Value>) -> m.Value;
 
 fn intResult(token: m.Token, n: Int) throws(Error) -> m.Value {
-    if n < -2147483648 || n > 2147483647 {
+    if !rinzu.int.between(n, -2147483648, 2147483647) {
         m.fail(token, "11", "integer overflow");
     }
     return m.integer(n);
@@ -85,7 +86,7 @@ fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch
         };
     }
     if name == "integer" {
-        if !(a.x >= -2147483648.0 && a.x <= 2147483647.0) {
+        if !(rinzu.float.between(a.x, -2147483648.0, 2147483647.0)) {
             m.fail(t, "11", "integer conversion out of range");
         }
         return m.integer(m.truncate(a.x));
@@ -97,7 +98,7 @@ fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch
         return m.integer(a.n * 48271 % 2147483647);
     }
     if name == "rgb" {
-        if a.n < 0 || a.n > 16777215 {
+        if !rinzu.int.between(a.n, 0, 16777215) {
             m.fail(t, "11", "invalid color");
         }
         return { ...m.value("Color"), n = a.n };

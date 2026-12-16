@@ -1,7 +1,6 @@
 import rinzu.list;
 import rinzu.testing;
 import "../../src/desktop/search-outline.rinzu" as outline;
-import "../../src/vt/support.rinzu" as values;
 
 fn srgb(component: Int) -> Float {
     let scaled = Float(component) / 255.0;
@@ -29,12 +28,12 @@ fn srgb(component: Int) -> Float {
 }
 
 fn expectedCutoff(red: Int, green: Int, reference: List<Float>) -> Int {
-    let base = 0.2126 * values.get(reference, red) + 0.7152 * values.get(reference, green);
+    let base = 0.2126 * rinzu.list.at(reference, red) + 0.7152 * rinzu.list.at(reference, green);
     var low = 0;
     var high = 256;
     while low < high {
         let blue = (low + high) / 2;
-        if base + 0.0722 * values.get(reference, blue) > 0.179 {
+        if base + 0.0722 * rinzu.list.at(reference, blue) > 0.179 {
             high = blue;
         }
         else {

@@ -68,7 +68,7 @@ class Inquiry {
         }
         if address == rinzu.process.setting("RINZU_UI_SOCKET", "")
             || suffix < 1
-            || rinzu.string.find(address, "/query", suffix) != Option<Int>.Some(value: suffix) {
+            || !rinzu.string.endsWith(address, "/query") {
             return Inquiry.missing("invalid-query");
         }
         let fd = connectQuery(address);

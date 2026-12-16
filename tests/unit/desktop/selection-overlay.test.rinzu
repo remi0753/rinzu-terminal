@@ -5,7 +5,6 @@ import rinzu.bytes;
 import rinzu.list;
 import rinzu.string;
 import "../../../src/vt/vt.rinzu" as vt;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 import rinzu.testing;
 
@@ -20,19 +19,23 @@ fn selectionOverlayProjectionHistoryWideAndStale() throws(Error) {
         let plan = state.plan(frame);
         rinzu.testing.assertTrue(published && plan.cells == 9, "backward selection spans rows and wide cells");
         rinzu.testing.assertEqual<ByteArray>(
-            util.get(plan.rows, 0),
+            rinzu.list.at(plan.rows, 0),
             rinzu.bytes.from(b"\x00\x00\x01\x01\x01\x01\x01\x01"),
             "first row mask"
         );
         rinzu.testing.assertEqual<ByteArray>(
-            util.get(plan.rows, 1),
+            rinzu.list.at(plan.rows, 1),
             rinzu.bytes.from(b"\x01\x01\x01\x00\x00\x00\x00\x00"),
             "wide endpoint mask"
         );
-        let row = util.get(frame.rows, 0);
-        rinzu.testing.assertEqual<Int>(plan.background(0, util.get(row.cells, 2)), 0x346299, "selection tint oracle");
+        let row = rinzu.list.at(frame.rows, 0);
         rinzu.testing.assertEqual<Int>(
-            plan.background(0, util.get(row.cells, 0)),
+            plan.background(0, rinzu.list.at(row.cells, 2)),
+            0x346299,
+            "selection tint oracle"
+        );
+        rinzu.testing.assertEqual<Int>(
+            plan.background(0, rinzu.list.at(row.cells, 0)),
             0x203040,
             "outside selection unchanged"
         );
@@ -46,7 +49,7 @@ fn selectionOverlayProjectionHistoryWideAndStale() throws(Error) {
             alternate.generation != frame.generation && alternate.revision == frame.revision && stale.cells == 0,
             "alternate screen generation invalidates a selection without a content revision change"
         );
-        rinzu.testing.assertEqual<Int>(util.byte(util.get(plan.rows, 1), 2), 1, "old mask remains owned");
+        rinzu.testing.assertEqual<Int>(rinzu.bytes.intAt(rinzu.list.at(plan.rows, 1), 2), 1, "old mask remains owned");
     }
     finally {
         state.close();
@@ -129,12 +132,9 @@ fn selectionOverlayPublicationBoundariesAndOwnedMasks() throws(Error) {
         );
         let cleared = state.publish(3, Option<vt.SelectionSnapshot>.None());
         let empty = state.plan(frame);
-        rinzu.testing.assertTrue(
-            cleared && empty.cells == 0 && rinzu.list.length(empty.rows) == 0,
-            "clear retires masks"
-        );
+        rinzu.testing.assertTrue(cleared && empty.cells == 0 && rinzu.list.isEmpty(empty.rows), "clear retires masks");
         rinzu.testing.assertEqual<Int>(
-            util.byte(util.get(plan.rows, 127), 254),
+            rinzu.bytes.intAt(rinzu.list.at(plan.rows, 127), 254),
             1,
             "clear never mutates caller-owned masks"
         );

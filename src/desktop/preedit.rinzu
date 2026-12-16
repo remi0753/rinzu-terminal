@@ -1,10 +1,10 @@
+import rinzu.int;
 import "../render-color/color.rinzu" as color;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.string;
 import "../vt/vt.rinzu" as vt;
 import rinzu.unicode as unicode;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 
 let marked = 2048;
@@ -40,7 +40,7 @@ fn display(tables: unicode.Tables, scalars: List<Int>, start: Int, end: Int) -> 
     var visible: List<Int> = [];
     for scalar in scalars {
         var shown = scalar;
-        if scalar < 32 || util.between(scalar, 127, 159) || scalar == 0x2028 || scalar == 0x2029 {
+        if scalar < 32 || rinzu.int.between(scalar, 127, 159) || scalar == 0x2028 || scalar == 0x2029 {
             shown = 0xfffd;
         }
         visible = rinzu.list.append(visible, shown);
@@ -93,7 +93,7 @@ class PreeditText {
         // Decode once in linear time; repeated scalar-index String.get would
         // rescan long UTF-8 input. Native IME ranges use UTF-16 units.
         while index < byteLength {
-            let scalar = decoder.add(util.byte(encoded, index));
+            let scalar = decoder.add(rinzu.bytes.intAt(encoded, index));
             if scalar >= 0 {
                 var length = 1;
                 if scalar > 0xffff {
@@ -104,13 +104,13 @@ class PreeditText {
                     throw error(1, "preedit selection splits a surrogate pair");
                 }
                 let boundary = breaker.add(tables.get(scalar));
-                if rinzu.list.length(scalars) != 0 && (boundary || rinzu.list.length(scalars) == 64) {
+                if !rinzu.list.isEmpty(scalars) && (boundary || rinzu.list.length(scalars) == 64) {
                     clusters = rinzu.list.append(clusters, display(tables, scalars, start, offset));
                     scalars = [];
                     breaker.reset();
                     let restarted = breaker.add(tables.get(scalar));
                 }
-                if rinzu.list.length(scalars) == 0 {
+                if rinzu.list.isEmpty(scalars) {
                     start = offset;
                 }
                 scalars = rinzu.list.append(scalars, scalar);
@@ -121,7 +121,7 @@ class PreeditText {
         if selectionLocation > offset || selectionLength > offset - selectionLocation {
             throw error(1, "preedit selection exceeds UTF-16 text");
         }
-        if rinzu.list.length(scalars) != 0 {
+        if !rinzu.list.isEmpty(scalars) {
             clusters = rinzu.list.append(clusters, display(tables, scalars, start, offset));
         }
         return PreeditText(
@@ -146,8 +146,8 @@ class PreeditSnapshot {
             || rinzu.list.length(frame.rows) < 1
             || rinzu.list.length(frame.rows) > geometry.maximumRows
             || frame.firstRow < 0
-            || !util.between(frame.cursor.row, 0, rinzu.list.length(frame.rows) - 1)
-            || !util.between(frame.cursor.column, 0, frame.columns - 1) {
+            || !rinzu.int.between(frame.cursor.row, 0, rinzu.list.length(frame.rows) - 1)
+            || !rinzu.int.between(frame.cursor.column, 0, frame.columns - 1) {
             throw error(1, "invalid preedit source frame");
         }
         return PreeditSnapshot(
@@ -286,7 +286,7 @@ class PreeditPlan {
         }
         return {
             ...area,
-            width = util.minimum(area.width, util.maximum(1, geometry.pixel(scale)))
+            width = rinzu.int.minimum(area.width, rinzu.int.maximum(1, geometry.pixel(scale)))
         };
     }
 }
@@ -484,11 +484,11 @@ class PreeditOverlay {
             var first = frame.columns;
             var last = 0;
             while cellIndex < rinzu.list.length(cells) {
-                let next = util.get(cells, cellIndex);
+                let next = rinzu.list.at(cells, cellIndex);
                 if next.row != index {
                     break;
                 }
-                first = util.minimum(first, next.cell.column);
+                first = rinzu.int.minimum(first, next.cell.column);
                 last = next.cell.column + next.cell.columns;
                 replacements = rinzu.list.append(replacements, next.cell);
                 cellIndex = cellIndex + 1;

@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.float;
 import rinzu.io;
 import rinzu.json;
 import rinzu.list;
@@ -46,14 +48,10 @@ type Snapshot = { version: Int, windows: List<Window> };
 type TreeSize = { next: Int, panes: Int };
 
 fn validRect(rect: layout.Box) -> Bool {
-    return rect.x >= -131072.0
-        && rect.x <= 131072.0
-        && rect.y >= -131072.0
-        && rect.y <= 131072.0
-        && rect.width >= 64.0
-        && rect.width <= 16384.0
-        && rect.height >= 64.0
-        && rect.height <= 16384.0;
+    return rinzu.float.between(rect.x, -131072.0, 131072.0)
+        && rinzu.float.between(rect.y, -131072.0, 131072.0)
+        && rinzu.float.between(rect.width, 64.0, 16384.0)
+        && rinzu.float.between(rect.height, 64.0, 16384.0);
 }
 
 fn nativeRect(rect: layout.Box) -> macos.Rect {
@@ -107,27 +105,35 @@ fn fallbackScreen(rect: layout.Box) -> Screen {
 fn place(saved: Placement, displays: List<Screen>) -> Placement {
     var destination = screen(displays, saved.screen.id);
     if destination == Option<Screen>.None() {
-        destination = rinzu.list.get(displays, 0);
+        destination = rinzu.list.first(displays);
     }
     switch destination {
         case Option.Some(target): {
             let source = saved.screen.visible;
             let visible = target.visible;
             let frame = saved.frame;
-            let width = layout.minimum(frame.width, visible.width);
-            let height = layout.minimum(frame.height, visible.height);
+            let width = rinzu.float.minimum(frame.width, visible.width);
+            let height = rinzu.float.minimum(frame.height, visible.height);
             var x = frame.x;
             var y = frame.y;
             if source != visible {
-                let horizontal = layout.maximum(1.0, source.width - frame.width);
-                let vertical = layout.maximum(1.0, source.height - frame.height);
-                x = visible.x + (visible.width - width) * layout.clamp((frame.x - source.x) / horizontal, 0.0, 1.0);
-                y = visible.y + (visible.height - height) * layout.clamp((frame.y - source.y) / vertical, 0.0, 1.0);
+                let horizontal = rinzu.float.maximum(1.0, source.width - frame.width);
+                let vertical = rinzu.float.maximum(1.0, source.height - frame.height);
+                x = visible.x + (visible.width - width) * rinzu.float.clamp(
+                    (frame.x - source.x) / horizontal,
+                    0.0,
+                    1.0
+                );
+                y = visible.y + (visible.height - height) * rinzu.float.clamp(
+                    (frame.y - source.y) / vertical,
+                    0.0,
+                    1.0
+                );
             }
             return {
                 frame = {
-                    x = layout.clamp(x, visible.x, visible.x + visible.width - width),
-                    y = layout.clamp(y, visible.y, visible.y + visible.height - height),
+                    x = rinzu.float.clamp(x, visible.x, visible.x + visible.width - width),
+                    y = rinzu.float.clamp(y, visible.y, visible.y + visible.height - height),
                     width = width,
                     height = height
                 },
@@ -178,7 +184,7 @@ fn inspect(nodes: List<SavedNode>, index: Int, depth: Int) throws(Error) -> Tree
         return { next = index + 1, panes = 1 };
     }
     if (node.kind != "columns" && node.kind != "rows")
-        || !(node.ratio >= 0.05 && node.ratio <= 0.95)
+        || !(rinzu.float.between(node.ratio, 0.05, 0.95))
         || node.cwd != "" {
         throw error(1, "invalid restored split");
     }
@@ -203,8 +209,7 @@ fn validate(snapshot: Snapshot) throws(Error) {
         tabs = tabs + count;
         if !validRect(placement.frame)
             || !validRect(placement.screen.visible)
-            || placement.screen.id < 0
-            || placement.screen.id > 4294967295
+            || !rinzu.int.between(placement.screen.id, 0, 4294967295)
             || window.selected < 0
             || window.selected >= count
             || tabs > tabLimit {

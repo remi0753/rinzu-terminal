@@ -18,23 +18,12 @@ fn maxRequest() -> Int {
 }
 
 fn words(values: List<Int>) -> ByteArray {
-    var chunks: List<ByteArray> = [];
-    for value in values {
-        chunks = rinzu.list.append(chunks, rinzu.option.require(endian.packUIntLE(value, 4), "invalid script word"));
-    }
-    return rinzu.bytes.concatAll(chunks);
+    return rinzu.option.require(rinzu.bytes.packUInt32LE(values), "invalid script word");
 }
 
 fn packet(chunks: List<ByteArray>, limit: Int) throws(Error) -> ByteArray {
-    var n = 0;
-    for chunk in chunks {
-        let size = rinzu.bytes.length(chunk);
-        if size > limit - n {
-            throw error(1, "excessive script packet");
-        }
-        n = n + size;
-    }
-    return rinzu.bytes.concat(words([n]), rinzu.bytes.concatAll(chunks));
+    let data = rinzu.option.require(rinzu.bytes.concatAllWithLimit(chunks, limit), "excessive script packet");
+    return rinzu.bytes.concat(words([rinzu.bytes.length(data)]), data);
 }
 
 class Reader {

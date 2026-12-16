@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.collections;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.list;
@@ -5,7 +7,6 @@ import rinzu.string;
 import "screen.rinzu" as grid;
 import "semantic.rinzu" as marks;
 import "state.rinzu" as model;
-import "support.rinzu" as util;
 import "unicode.rinzu" as unicode;
 import "wire.rinzu" as wire;
 import "frame.rinzu" as painting;
@@ -19,7 +20,7 @@ fn viewport(state: model.State) -> Int {
 
 fn historyRows(state: model.State, screen: grid.Screen) -> Int {
     if screen.primary {
-        return state.history.rows.count;
+        return state.history.rows.length();
     }
     return 0;
 }
@@ -51,12 +52,12 @@ fn hyperlink(state: model.State, row: Int, column: Int, generation: Int, revisio
     if cell.link < 1 || cell.link > rinzu.list.length(state.links) {
         return Option<String>.None();
     }
-    let link = util.get(state.links, cell.link - 1);
+    let link = rinzu.list.at(state.links, cell.link - 1);
     return Option<String>.Some(value: link.uri);
 }
 
 fn joins(row: grid.Row, next: grid.Row) -> Bool {
-    return util.has(row.flags, grid.soft) && row.id == next.id;
+    return rinzu.int.hasAnyBits(row.flags, grid.soft) && row.id == next.id;
 }
 
 fn glyph(cell: grid.Cell) -> ByteArray {
@@ -102,12 +103,12 @@ fn visible(state: model.State) -> String {
 fn selectionRange(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> painting.CellRange {
     let screen = state.screen();
     let rows = screen.rows + historyRows(state, screen);
-    if !util.between(r1, 0, rows - 1) || !util.between(r2, 0, rows - 1) {
+    if !rinzu.int.between(r1, 0, rows - 1) || !rinzu.int.between(r2, 0, rows - 1) {
         throw rinzu.error.create(1, "VT selection row is out of range");
     }
     let first = documentRow(state, screen, r1);
     let last = documentRow(state, screen, r2);
-    if !util.between(c1, 0, first.columns - 1) || !util.between(c2, 0, last.columns - 1) {
+    if !rinzu.int.between(c1, 0, first.columns - 1) || !rinzu.int.between(c2, 0, last.columns - 1) {
         throw rinzu.error.create(1, "VT selection column is out of range");
     }
     var startRow = r1;
@@ -165,7 +166,7 @@ fn copy(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> ByteArray {
             x = range.startColumn;
         }
         if y == range.endRow {
-            end = util.minimum(end, range.endColumn + 1);
+            end = rinzu.int.minimum(end, range.endColumn + 1);
         }
         rowText(writer, row, x, end);
         if y < range.endRow && !joins(row, documentRow(state, screen, y + 1)) {
@@ -179,7 +180,7 @@ fn copy(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> ByteArray {
 /// UI copy may span history outside the visible AX document. Preserve the
 /// displayed concealment and stop before allocating beyond the copy budget.
 fn copyPresented(state: model.State, source: painting.SelectionSnapshot, maximum: Int) -> Option<ByteArray> {
-    if maximum < 1 || maximum > 1048576 {
+    if !rinzu.int.between(maximum, 1, 1048576) {
         throw error(1, "invalid displayed copy budget");
     }
     let screen = state.screen();
@@ -211,14 +212,14 @@ fn copyPresented(state: model.State, source: painting.SelectionSnapshot, maximum
             x = range.startColumn;
         }
         if y == range.endRow {
-            end = util.minimum(end, range.endColumn + 1);
+            end = rinzu.int.minimum(end, range.endColumn + 1);
         }
         while x < end {
             let cell = row.at(x);
             let width = grid.width(cell);
             if width != grid.continuation {
                 var data = rinzu.bytes.from(b" ");
-                if util.has(cell.style.attrs, 256) {
+                if rinzu.int.hasAnyBits(cell.style.attrs, 256) {
                     if width == 2 {
                         data = rinzu.bytes.from(b"  ");
                     }
@@ -257,8 +258,8 @@ type Location = {
 class Search {
     const query: ByteArray,
     const length: Int,
-    const failure: util.Slots<Int>,
-    const locations: util.Slots<Location>,
+    const failure: rinzu.collections.Slots<Int>,
+    const locations: rinzu.collections.Slots<Location>,
     private const typed: Bool,
     matches: List<painting.SearchMatch>,
     progress: Int,
@@ -270,7 +271,7 @@ class Search {
         if length == 0 || length > 1024 {
             throw rinzu.error.create(1, "invalid VT search query size");
         }
-        let failure = util.Slots<Int>.create(
+        let failure = rinzu.collections.Slots<Int>.create(
             length,
             fn (index: Int) -> Int {
                 return 0;
@@ -279,11 +280,11 @@ class Search {
         var prefix = 0;
         var i = 1;
         while i < length {
-            let byte = util.byte(query, i);
-            while prefix > 0 && util.byte(query, prefix) != byte {
+            let byte = rinzu.bytes.intAt(query, i);
+            while prefix > 0 && rinzu.bytes.intAt(query, prefix) != byte {
                 prefix = failure.at(prefix - 1);
             }
-            if util.byte(query, prefix) == byte {
+            if rinzu.bytes.intAt(query, prefix) == byte {
                 prefix = prefix + 1;
             }
             failure.put(i, prefix);
@@ -298,7 +299,7 @@ class Search {
             progress: 0,
             index: 0,
             count: 0,
-            locations: util.Slots<Location>.create(
+            locations: rinzu.collections.Slots<Location>.create(
                 length,
                 fn (index: Int) -> Location {
                     return {
@@ -316,13 +317,13 @@ class Search {
         var i = 0;
         let length = rinzu.bytes.length(data);
         while i < length && self.count < 256 {
-            let byte = util.byte(data, i);
+            let byte = rinzu.bytes.intAt(data, i);
             self.locations.put(self.index % self.length, end);
             self.index = self.index + 1;
-            while self.progress > 0 && util.byte(self.query, self.progress) != byte {
+            while self.progress > 0 && rinzu.bytes.intAt(self.query, self.progress) != byte {
                 self.progress = self.failure.at(self.progress - 1);
             }
-            if util.byte(self.query, self.progress) == byte {
+            if rinzu.bytes.intAt(self.query, self.progress) == byte {
                 self.progress = self.progress + 1;
             }
             if self.progress == self.length {
@@ -442,7 +443,9 @@ fn writeRow(writer: wire.Writer, row: grid.Row) {
 fn writeCursor(writer: wire.Writer, c: grid.Cursor) {
     let s = c.style;
     writer.text(f"[{c.y},{c.x},{s.foreground},{s.background},{s.attrs},{s.underline},");
-    writer.text(f"{util.bit(c.protectedCell)},{util.bit(c.g0)},{util.bit(c.g1)},{util.bit(c.gl)}]");
+    writer.text(
+        f"{rinzu.int.fromBool(c.protectedCell)},{rinzu.int.fromBool(c.g0)},{rinzu.int.fromBool(c.g1)},{rinzu.int.fromBool(c.gl)}]"
+    );
 }
 
 fn writeScreen(writer: wire.Writer, screen: grid.Screen) {
@@ -451,10 +454,12 @@ fn writeScreen(writer: wire.Writer, screen: grid.Screen) {
     writer.text(",");
     writeCursor(writer, screen.saved);
     writer.text(f"],\"margins\":[{screen.top},{screen.bottom},{screen.left},{screen.right}],");
-    writer.text(f"\"modes\":[{util.bit(screen.origin)},{util.bit(screen.insert)},{util.bit(screen.autowrap)},");
-    writer.text(f"{util.bit(screen.reverse)},{util.bit(screen.horizontal)}],");
     writer.text(
-        f"\"presentation\":[{screen.shape},{util.bit(screen.visible)},{util.bit(screen.blink)},{util.bit(screen.wrap)}],\"tabs\":["
+        f"\"modes\":[{rinzu.int.fromBool(screen.origin)},{rinzu.int.fromBool(screen.insert)},{rinzu.int.fromBool(screen.autowrap)},"
+    );
+    writer.text(f"{rinzu.int.fromBool(screen.reverse)},{rinzu.int.fromBool(screen.horizontal)}],");
+    writer.text(
+        f"\"presentation\":[{screen.shape},{rinzu.int.fromBool(screen.visible)},{rinzu.int.fromBool(screen.blink)},{rinzu.int.fromBool(screen.wrap)}],\"tabs\":["
     );
     var x = 0;
     var sep = "";
@@ -480,7 +485,7 @@ fn writeScreen(writer: wire.Writer, screen: grid.Screen) {
 fn writeTitles(writer: wire.Writer, titles: model.Titles) {
     writer.text("[");
     var index = 0;
-    while index < titles.stack.count {
+    while index < titles.stack.length() {
         if index > 0 {
             writer.text(",");
         }
@@ -507,18 +512,20 @@ fn writeMetadata(writer: wire.Writer, state: model.State) {
 fn writeInput(writer: wire.Writer, state: model.State) {
     let keyboard = state.keyboard();
     writer.text(
-        f"\"input\":\{\"applicationCursor\":{util.bit(state.mode(1))},\"applicationKeypad\":{util.bit(state.keypad)},"
+        f"\"input\":\{\"applicationCursor\":{rinzu.int.fromBool(state.mode(1))},\"applicationKeypad\":{rinzu.int.fromBool(state.keypad)},"
     );
-    writer.text(f"\"applicationEscape\":{util.bit(state.mode(7727))},\"bracketedPaste\":{util.bit(state.mode(2004))},");
     writer.text(
-        f"\"focusReporting\":{util.bit(state.mode(1004))},\"mouseTracking\":{state.modeIndex(model.mouseTracking)},"
+        f"\"applicationEscape\":{rinzu.int.fromBool(state.mode(7727))},\"bracketedPaste\":{rinzu.int.fromBool(state.mode(2004))},"
+    );
+    writer.text(
+        f"\"focusReporting\":{rinzu.int.fromBool(state.mode(1004))},\"mouseTracking\":{state.modeIndex(model.mouseTracking)},"
     );
     writer.text(f"\"mouseEncoding\":{state.modeIndex(model.mouseEncoding)},\"modifyOtherKeys\":{state.modifyKeys},");
     writer.text(f"\"kittyKeyboardFlags\":{keyboard.flags},\"kittyStackDepth\":{rinzu.list.length(keyboard.stack)},");
     writer.text(
-        f"\"inBandSizeReporting\":{util.bit(state.mode(2048))},\"synchronizedOutput\":{util.bit(state.mode(2026))},"
+        f"\"inBandSizeReporting\":{rinzu.int.fromBool(state.mode(2048))},\"synchronizedOutput\":{rinzu.int.fromBool(state.mode(2026))},"
     );
-    writer.text(f"\"colorSchemeReporting\":{util.bit(state.mode(2031))}\},");
+    writer.text(f"\"colorSchemeReporting\":{rinzu.int.fromBool(state.mode(2031))}\},");
 }
 
 fn anchorRow(state: model.State, point: marks.Anchor) -> Int {
@@ -534,10 +541,10 @@ fn anchorRow(state: model.State, point: marks.Anchor) -> Int {
         if row.id == point.id && point.offset >= row.offset {
             var extent = row.extent();
             if y == screen.cursor.y {
-                extent = util.maximum(extent, screen.cursor.x + 1);
+                extent = rinzu.int.maximum(extent, screen.cursor.x + 1);
             }
             if y == screen.saved.y {
-                extent = util.maximum(extent, screen.saved.x + 1);
+                extent = rinzu.int.maximum(extent, screen.saved.x + 1);
             }
             if point.offset <= row.logicalOffset(extent) {
                 return index;
@@ -554,8 +561,10 @@ fn writeRange(writer: wire.Writer, state: model.State, range: marks.Range, compl
     if start < 0 || end < start || (start == end && range.end.offset < range.start.offset) {
         return false;
     }
-    writer.text(f"{sep}[{util.bit(range.start.alternate)},{range.command},{range.kind},");
-    writer.text(f"[{range.start.id},{range.start.offset}],[{range.end.id},{range.end.offset}],{util.bit(complete)}]");
+    writer.text(f"{sep}[{rinzu.int.fromBool(range.start.alternate)},{range.command},{range.kind},");
+    writer.text(
+        f"[{range.start.id},{range.start.offset}],[{range.end.id},{range.end.offset}],{rinzu.int.fromBool(complete)}]"
+    );
     return true;
 }
 
@@ -564,7 +573,7 @@ fn writeSemantic(writer: wire.Writer, state: model.State) {
     var index = 0;
     var missing = 0;
     var sep = "";
-    while index < state.semantic.completed.count {
+    while index < state.semantic.completed.length() {
         if writeRange(writer, state, state.semantic.completed.at(index), true, sep) {
             sep = ",";
         }
@@ -595,7 +604,7 @@ fn writeSemantic(writer: wire.Writer, state: model.State) {
 fn snapshot(state: model.State) -> ByteArray {
     let writer = wire.Writer.create();
     writer.text(
-        f"\{\"version\":1,\"active\":{util.bit(state.usingAlternate)},\"mode1049\":{util.bit(state.mode1049)},"
+        f"\{\"version\":1,\"active\":{rinzu.int.fromBool(state.usingAlternate)},\"mode1049\":{rinzu.int.fromBool(state.mode1049)},"
     );
     writer.text(
         f"\"viewport\":{state.history.viewport},\"generation\":{state.clock.generation},\"revision\":{state.clock.revision},\"bell\":{state.bell},"
@@ -623,7 +632,7 @@ fn snapshot(state: model.State) -> ByteArray {
     }
     writer.text("],\"history\":[");
     index = 0;
-    while index < state.history.rows.count {
+    while index < state.history.rows.length() {
         if index != 0 {
             writer.text(",");
         }
@@ -646,11 +655,11 @@ fn damage(state: model.State, generation: Int, revision: Int) -> ByteArray {
     let full = generation != state.clock.generation || revision < 0 || revision > state.clock.revision;
     writer.text(f"\{\"version\":1,\"generation\":{state.clock.generation},\"revision\":{state.clock.revision},");
     writer.text(
-        f"\"active\":{util.bit(state.usingAlternate)},\"full\":{util.bit(full)},\"dimensions\":[{screen.rows},{screen.columns}],"
+        f"\"active\":{rinzu.int.fromBool(state.usingAlternate)},\"full\":{rinzu.int.fromBool(full)},\"dimensions\":[{screen.rows},{screen.columns}],"
     );
-    writer.text(f"\"historyRows\":{state.history.rows.count},\"viewport\":{viewport(state)},");
+    writer.text(f"\"historyRows\":{state.history.rows.length()},\"viewport\":{viewport(state)},");
     writer.text(
-        f"\"cursor\":[{screen.cursor.y},{screen.cursor.x},{screen.shape},{util.bit(screen.visible)},{util.bit(screen.blink)}],\"rows\":["
+        f"\"cursor\":[{screen.cursor.y},{screen.cursor.x},{screen.shape},{rinzu.int.fromBool(screen.visible)},{rinzu.int.fromBool(screen.blink)}],\"rows\":["
     );
     var y = 0;
     var sep = "";

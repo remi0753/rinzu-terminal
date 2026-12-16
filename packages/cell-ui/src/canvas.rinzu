@@ -58,7 +58,7 @@ fn printable(text: String) -> String {
                 allowed = false;
             }
         }
-        if allowed && rinzu.bytes.length(rinzu.string.encodeUtf8(cluster.text)) <= 64 {
+        if allowed && Int(rinzu.string.utf8ByteLength(cluster.text)) <= 64 {
             clean = f"{clean}{cluster.text}";
         }
     }

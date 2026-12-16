@@ -1,12 +1,15 @@
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.macos as macos;
 import rinzu.testing;
 import "../../src/desktop/packed.rinzu" as packing;
-import "../../src/vt/support.rinzu" as util;
 
 fn pixel(bytes: ByteArray, x: Int, y: Int, expected: ByteArray) {
     let offset = (y * 6 + x) * 4;
-    rinzu.testing.assertTrue(util.bytes(bytes, offset, offset + 4) == expected, f"RGBA at {x},{y}");
+    rinzu.testing.assertTrue(
+        rinzu.option.require(rinzu.bytes.slice(bytes, offset, offset + 4), "VT byte slice is out of range") == expected,
+        f"RGBA at {x},{y}"
+    );
 }
 
 async fn images(batch: packing.PackedBatch, target: macos.Texture) {

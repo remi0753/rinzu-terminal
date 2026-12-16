@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.option;
 import "../frame-scheduler/scheduler.rinzu" as admission;
 import "../render-preferences/preferences.rinzu" as preferences;
 import rinzu.bytes;
@@ -6,7 +8,6 @@ import rinzu.io;
 import rinzu.json;
 import rinzu.list;
 import rinzu.macos as macos;
-import rinzu.number;
 import rinzu.process;
 import rinzu.string;
 import rinzu.timer;
@@ -25,7 +26,6 @@ import "text-document.rinzu" as document;
 import "../input-protocols/input.rinzu" as protocols;
 import "../input-policy/policy.rinzu" as policy;
 import "../vt/vt.rinzu" as vt;
-import "../vt/support.rinzu" as util;
 import "pointer.rinzu" as pointer;
 
 type PermissionOperation = policy.Operation;
@@ -41,10 +41,12 @@ fn terminalSize(width: Float, height: Float) -> geometry.Size {
 
 fn systemPreferences(snapshot: macos.Environment) -> preferences.Preferences {
     return {
-        reduceMotion = rinzu.number.bitAnd(snapshot.preferences, macos.preferenceReduceMotion) != 0,
-        increaseContrast = rinzu.number.bitAnd(snapshot.preferences, macos.preferenceIncreaseContrast) != 0,
-        differentiateWithoutColor = rinzu.number.bitAnd(snapshot.preferences, macos.preferenceDifferentiateWithoutColor)
-            != 0
+        reduceMotion = rinzu.int.hasAnyBits(snapshot.preferences, macos.preferenceReduceMotion),
+        increaseContrast = rinzu.int.hasAnyBits(snapshot.preferences, macos.preferenceIncreaseContrast),
+        differentiateWithoutColor = rinzu.int.hasAnyBits(
+            snapshot.preferences,
+            macos.preferenceDifferentiateWithoutColor
+        )
     };
 }
 
@@ -690,7 +692,7 @@ class Pane {
         }
         self.reconcileInput();
         let mode = self.terminal.inputModes();
-        self.inputOwner.releaseReports(rinzu.number.bitAnd(mode.kitty, 2) != 0);
+        self.inputOwner.releaseReports(rinzu.int.hasAnyBits(mode.kitty, 2));
         let result = self.inputOwner.route(
             binding,
             sequence,
@@ -828,7 +830,7 @@ class Pane {
                         self.finishHistoryScroll();
                     }
                     if packet.kind == 12 {
-                        let entered = rinzu.number.bitAnd(packet.flags, 1) != 0;
+                        let entered = rinzu.int.hasAnyBits(packet.flags, 1);
                         self.revokeInputFocus(entered, event.sequence);
                         if entered {
                             self.nativeInput.consumed();
@@ -861,7 +863,7 @@ class Pane {
                             }
                         }
                     }
-                    if packet.kind >= 8 && packet.kind <= 11 {
+                    if rinzu.int.between(packet.kind, 8, 11) {
                         if !self.pointerPacket(packet, event.scale, event.sequence) {
                             break;
                         }
@@ -879,7 +881,7 @@ class Pane {
                             unmodified = packet.unmodified,
                             source = packet.source,
                             modifiers = packet.modifiers,
-                            repeated = rinzu.number.bitAnd(packet.flags, 1) != 0,
+                            repeated = rinzu.int.hasAnyBits(packet.flags, 1),
                             released = packet.kind == 2
                         }
                     );
@@ -958,7 +960,7 @@ class Pane {
         }
         if self.permissions.pending() && event.flags == 12 && event.sequence > self.permissionBarrier {
             let focusPacket = self.output.view.inputPacket(event);
-            if rinzu.number.bitAnd(focusPacket.flags, 2) == 0 {
+            if !rinzu.int.hasAnyBits(focusPacket.flags, 2) {
                 self.permissions.revoke();
                 let dismissed = self.scope.window.dismissSheet();
             }
@@ -1217,10 +1219,10 @@ class Pane {
             return;
         }
         self.observeEnvironment();
-        if rinzu.number.bitAnd(reason, macos.environmentDevices + macos.environmentWake) != 0 {
+        if rinzu.int.hasAnyBits(reason, macos.environmentDevices + macos.environmentWake) {
             self.renderer.requestDeviceRecovery();
         }
-        if self.canBrowse() && rinzu.number.bitAnd(reason, macos.environmentDisplays + macos.environmentWake) != 0 {
+        if self.canBrowse() && rinzu.int.hasAnyBits(reason, macos.environmentDisplays + macos.environmentWake) {
             if self.applyViewport(self.dimensions(self.width, self.height)) {
                 self.render();
             }
@@ -1273,11 +1275,11 @@ class Pane {
     /// Pause product deadlines along with the SDK's physical frame admission.
     async fn refreshPresentation(self: Pane) {
         let flags = self.scope.window.state();
-        let visible = rinzu.number.bitAnd(flags, macos.windowVisible) != 0
-            && rinzu.number.bitAnd(flags, macos.windowMinimized) == 0
-            && rinzu.number.bitAnd(flags, macos.windowOccluded) == 0
+        let visible = rinzu.int.hasAnyBits(flags, macos.windowVisible)
+            && !rinzu.int.hasAnyBits(flags, macos.windowMinimized)
+            && !rinzu.int.hasAnyBits(flags, macos.windowOccluded)
             && !self.output.view.isHidden();
-        let active = self.selected && rinzu.number.bitAnd(flags, macos.windowKey) != 0;
+        let active = self.selected && rinzu.int.hasAnyBits(flags, macos.windowKey);
         let resuming = visible && active && (!self.presentationVisible || !self.presentationActive);
         self.presentationVisible = visible;
         self.presentationActive = active;
@@ -1469,54 +1471,38 @@ class Pane {
         if !hit.inside {
             return true;
         }
-        if rinzu.number.bitAnd(packet.phase, 16) != 0
-            || (rinzu.number.bitAnd(packet.phase, 1) != 0 && packet.momentum == 0) {
+        if rinzu.int.hasAnyBits(packet.phase, 16) || (rinzu.int.hasAnyBits(packet.phase, 1) && packet.momentum == 0) {
             self.inputScroll.reset();
         }
         let proposal = self.inputScroll.copied();
         let steps = proposal.add(
             packet.deltaX,
             packet.deltaY,
-            rinzu.number.bitAnd(packet.flags, 1) != 0,
+            rinzu.int.hasAnyBits(packet.flags, 1),
             grid.width,
             grid.height,
             packet.phase,
             packet.momentum
         );
         var data = rinzu.bytes.from(b"");
-        let override = rinzu.number.bitAnd(packet.modifiers, 0x20000) != 0;
+        let override = rinzu.int.hasAnyBits(packet.modifiers, 0x20000);
         if self.ready && mode.mouse != 0 && !override {
             data = pointer.wheel(steps, packet.modifiers, hit, mode);
         }
-        else if self.ready && mode.alternate && !override {
-            var parts: List<ByteArray> = [];
-            var count = steps.y;
-            while count != 0 {
-                var code = 126;
-                if count < 0 {
-                    code = 125;
-                    count = count + 1;
-                }
-                else {
-                    count = count - 1;
-                }
-                parts = rinzu.list.append(
-                    parts,
-                    protocols.encode(
-                        {
-                            code = code,
-                            text = "",
-                            unmodified = "",
-                            source = "scroll",
-                            modifiers = 0,
-                            repeated = false,
-                            released = false
-                        },
-                        mode
-                    )
-                );
-            }
-            data = rinzu.bytes.concatAll(parts);
+        else if self.ready && mode.alternate && !override && steps.y != 0 {
+            let key = protocols.encode(
+                {
+                    code = 126 - rinzu.int.fromBool(steps.y < 0),
+                    text = "",
+                    unmodified = "",
+                    source = "scroll",
+                    modifiers = 0,
+                    repeated = false,
+                    released = false
+                },
+                mode
+            );
+            data = rinzu.bytes.repeat(key, rinzu.int.abs(steps.y));
         }
         if rinzu.bytes.length(data) != 0 {
             if self.hasInputStream() || !self.pending.append(data) {
@@ -1629,7 +1615,7 @@ class Pane {
         if self.inputPointer.cursorHint(cursor) {
             let changedCursor = self.output.view.setCursor(cursor);
         }
-        if packet.kind == 8 && packet.button == 0 && rinzu.number.bitAnd(packet.modifiers, 0x100000) != 0 {
+        if packet.kind == 8 && packet.button == 0 && rinzu.int.hasAnyBits(packet.modifiers, 0x100000) {
             switch link {
                 case Option.Some(uri): {
                     if policy.allowedURL(uri) {
@@ -1652,7 +1638,7 @@ class Pane {
             }
             return true;
         }
-        let override = rinzu.number.bitAnd(packet.modifiers, 0x20000) != 0;
+        let override = rinzu.int.hasAnyBits(packet.modifiers, 0x20000);
         if self.ready && mode.mouse != 0 && !override {
             let data = pointer.report(packet.kind, packet.button, packet.buttons, packet.modifiers, hit, mode);
             if rinzu.bytes.length(data) == 0 {
@@ -1701,9 +1687,9 @@ class Pane {
     private fn hasTerminalFocus(self: Pane) throws(Error) -> Bool {
         let state = self.scope.window.state();
         return self.nativeInput.focused()
-            && rinzu.number.bitAnd(state, macos.windowKey) != 0
-            && rinzu.number.bitAnd(state, macos.windowVisible) != 0
-            && rinzu.number.bitAnd(state, macos.windowMinimized) == 0;
+            && rinzu.int.hasAnyBits(state, macos.windowKey)
+            && rinzu.int.hasAnyBits(state, macos.windowVisible)
+            && !rinzu.int.hasAnyBits(state, macos.windowMinimized);
     }
 
     fn inputEligible(self: Pane) throws(Error) -> Bool {
@@ -1999,7 +1985,7 @@ class Pane {
                 return true;
             }
         }
-        if packet.kind != 1 || rinzu.number.bitAnd(packet.modifiers, 0x100000) == 0 {
+        if packet.kind != 1 || !rinzu.int.hasAnyBits(packet.modifiers, 0x100000) {
             return false;
         }
         if packet.keyCode == 8 {
@@ -2089,7 +2075,10 @@ class Pane {
                         && request.finalByte == 52 {
                         try {
                             let value = policy.clipboard(
-                                util.bytes(request.bytes, 5, rinzu.bytes.length(request.bytes))
+                                rinzu.option.require(
+                                    rinzu.bytes.slice(request.bytes, 5, rinzu.bytes.length(request.bytes)),
+                                    "VT byte slice is out of range"
+                                )
                             );
                             if self.clipboardScheduled
                                 || self.permissions.pending()
@@ -2466,7 +2455,7 @@ class Pane {
         }
         else if (event.kind == macos.eventKeyDown || event.kind == macos.eventKeyUp) && self.ready {
             var owner = textInput.KeyOwner.Terminal();
-            if rinzu.number.bitAnd(event.modifiers, 0x100000) != 0 {
+            if rinzu.int.hasAnyBits(event.modifiers, 0x100000) {
                 owner = textInput.KeyOwner.Menu();
             }
             let delivered = self.deliverInput(
@@ -2475,7 +2464,7 @@ class Pane {
                         code = event.keyCode,
                         text = event.text,
                         modifiers = event.modifiers,
-                        repeated = rinzu.number.bitAnd(event.flags, macos.keyRepeat) != 0,
+                        repeated = rinzu.int.hasAnyBits(event.flags, macos.keyRepeat),
                         released = event.kind == macos.eventKeyUp,
                         owner = owner
                     }

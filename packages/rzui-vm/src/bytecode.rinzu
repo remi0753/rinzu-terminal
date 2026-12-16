@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu_terminal.rzui_runtime as runtime;
 import "model.rinzu" as m;
 import rinzu.list;
@@ -65,24 +66,17 @@ fn read(block: Block, pc: Int) throws(Error) -> Instruction {
     guard(pc >= 0 && pc % 3 == 0 && pc < rinzu.bytes.length(block.code));
     return {
         op = at(names, byte(block.code, pc)),
-        arg = byte(block.code, pc + 1) + 256 * byte(block.code, pc + 2),
+        arg = rinzu.option.require(rinzu.bytes.readUIntLE(block.code, pc + 1, 2), "1:1: RZV12: truncated instruction"),
         token = at(block.source, pc / 3)
     };
 }
 
 fn id(items: List<String>, name: String) throws(Error) -> Int {
-    var i = 0;
-    for item in items {
-        if item == name {
-            return i;
-        }
-        i = i + 1;
-    }
-    throw error(1, "1:1: RZV12: unknown operation");
+    return rinzu.option.require(rinzu.list.indexOf(items, name), "1:1: RZV12: unknown operation");
 }
 
 fn encode(op: String, arg: Int) throws(Error) -> ByteArray {
-    guard(arg >= 0 && arg <= 65535);
+    guard(rinzu.int.between(arg, 0, 65535));
     return rinzu.bytes.from([CUInt8(id(names, op)), CUInt8(arg % 256), CUInt8(arg / 256)]);
 }
 
@@ -108,7 +102,7 @@ fn lower(program: m.Program) throws(Error) -> Image {
             else if op == "binary" || op == "unary" {
                 arg = id(operators, item.token.text);
             }
-            else if m.contains(["if", "jump", "&&", "||", "repeat", "next"], op) {
+            else if rinzu.list.contains(["if", "jump", "&&", "||", "repeat", "next"], op) {
                 guard(arg >= 0 && arg <= runtime.limits.instructions);
                 arg = arg * 3;
             }

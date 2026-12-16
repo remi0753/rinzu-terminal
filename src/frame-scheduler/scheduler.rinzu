@@ -108,7 +108,7 @@ class Scheduler {
                 if self.closed || slot.closing || slot.active || !slot.queued || self.current != 0 {
                     return false;
                 }
-                switch rinzu.list.get(self.pending, 0) {
+                switch rinzu.list.first(self.pending) {
                     case Option.Some(first): {
                         if first != slot.serial {
                             return false;

@@ -1,5 +1,4 @@
 import "../../../src/text-input/input.rinzu" as subject;
-import rinzu.bytes;
 import rinzu.string;
 import rinzu.testing;
 
@@ -77,12 +76,7 @@ fn compositionUtf16SelectionAndByteBounds() {
         empty.utf16Length == 0 && controls.utf16Length == 2,
         "owned strings preserve controls and empty compositions"
     );
-    var text = "a";
-    var index = 0;
-    while index < 16 {
-        text = f"{text}{text}";
-        index = index + 1;
-    }
+    let text = rinzu.string.repeat("a", 65536);
     let maximum = subject.Composition.create(text, 65536, 0);
     var oversized = false;
     try {
@@ -330,12 +324,7 @@ fn invalidPacketsDoNotAdvanceTheDeliveryStream() {
             "foreign or unissued binding cannot poison the stream"
         );
     }
-    var text = "日";
-    var count = 0;
-    while count < 15 {
-        text = f"{text}{text}";
-        count = count + 1;
-    }
+    let text = rinzu.string.repeat("日", 32768);
     var oversized = false;
     try {
         let oversizedResult = owner.route(owner.binding(), 1, subject.Event.Commit(text: text), receive);

@@ -1,10 +1,8 @@
 import rinzu.string;
-import rinzu_terminal.rzui_clock as clock;
 import rinzu_terminal.rzui_runtime as runtime;
 import rinzu_terminal.rzui_vm as vm;
 import rinzu.io;
 import rinzu.process;
-import rinzu.bytes;
 import rinzu.option;
 import rinzu.list;
 
@@ -21,25 +19,15 @@ async fn source(path: String) throws(Error) -> ByteArray {
         }
     }
     let input = await rinzu.io.standardInput();
-    var parts: List<ByteArray> = [];
-    var size = 0;
-    while true {
-        let part = await rinzu.io.read(input, 65536);
-        if part.eof {
-            break;
-        }
-        size = size + rinzu.bytes.length(part.data);
-        if size > runtime.limits.sourceBytes {
-            throw error(1, "1:1: RZV10: source exceeds 256 KiB");
-        }
-        parts = rinzu.list.append(parts, part.data);
-    }
-    return rinzu.bytes.concatAll(parts);
+    return rinzu.option.require(
+        await rinzu.io.readToEnd(input, runtime.limits.sourceBytes),
+        "1:1: RZV10: source exceeds 256 KiB"
+    );
 }
 
 async fn play(model: runtime.Scene) throws(Error) {
     try {
-        await runtime.play(model, clock.timestamp);
+        await runtime.play(model);
     }
     finally {
         model.close();
@@ -61,7 +49,7 @@ async fn main() nothrow {
     var path = "-";
     try {
         let args = rinzu.process.arguments();
-        let mode = rinzu.option.require(rinzu.list.get(args, 0), "missing mode");
+        let mode = rinzu.option.require(rinzu.list.first(args), "missing mode");
         path = rinzu.option.require(rinzu.list.get(args, 1), "missing script");
         let ui = mode == "inspect-ui" || mode == "run-ui";
         if rinzu.list.length(args) != 2 || (!ui && mode != "check" && mode != "inspect" && mode != "run") {
@@ -71,7 +59,7 @@ async fn main() nothrow {
         if ui {
             let view = controls(input);
             if mode == "run-ui" {
-                await runtime.playView(view, clock.timestamp);
+                await runtime.playView(view);
                 return;
             }
         }

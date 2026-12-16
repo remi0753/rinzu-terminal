@@ -1,10 +1,9 @@
+import rinzu.int;
 import "../render-preferences/preferences.rinzu" as preferences;
 import "../render-color/color.rinzu" as color;
 import rinzu.bytes;
 import rinzu.list;
-import rinzu.string;
 import "../vt/vt.rinzu" as vt;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 
 fn tint(background: Int) -> Int {
@@ -32,8 +31,7 @@ class SelectionPlan {
     }
 
     fn create(key: String, rows: List<ByteArray>, cells: Int, background: Int) -> SelectionPlan {
-        if cells < 1
-            || cells > 32640
+        if !rinzu.int.between(cells, 1, 32640)
             || rinzu.list.length(rows) < 1
             || rinzu.list.length(rows) > geometry.maximumRows
             || background < 0
@@ -68,11 +66,11 @@ class SelectionPlan {
         if self.cells == 0 {
             return cell.background;
         }
-        let mask = util.get(self.rows, row);
+        let mask = rinzu.list.at(self.rows, row);
         if cell.column < 0 || cell.columns < 1 || cell.column + cell.columns > rinzu.bytes.length(mask) {
             throw error(1, "selection cell exceeds projected columns");
         }
-        if util.byte(mask, cell.column) == 0 {
+        if rinzu.bytes.intAt(mask, cell.column) == 0 {
             return cell.background;
         }
         if cell.background == self.baseBackground {
@@ -92,8 +90,7 @@ fn identity(selection: Option<vt.SelectionSnapshot>) -> String {
             if source.generation < 0
                 || source.revision < 0
                 || source.rows < 1
-                || source.columns < 1
-                || source.columns > 1024
+                || !rinzu.int.between(source.columns, 1, 1024)
                 || range.startRow < 0
                 || range.endRow < range.startRow
                 || range.endRow >= source.rows

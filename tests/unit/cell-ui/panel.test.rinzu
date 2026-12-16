@@ -310,7 +310,7 @@ fn validateRuns() {
     };
     let body = rinzu.bytes.concat(prefix, rinzu.bytes.from(b"A Z"));
     let frame = rinzu.option.require(protocol.verify(body, view, offer), "ASCII frame");
-    let row = rinzu.option.require(rinzu.list.get(frame.rows, 0), "ASCII row");
+    let row = rinzu.option.require(rinzu.list.first(frame.rows), "ASCII row");
     let last = rinzu.option.require(rinzu.list.get(row, 2), "ASCII cell");
     rinzu.testing.assertTrue(last.text == "Z" && last.column == 2 && last.columns == 1, "ASCII columns");
     for invalid in [b"\x1b Z", b"A\x7fZ", b"A\xffZ", b"\xe6\x97\xa5"] {

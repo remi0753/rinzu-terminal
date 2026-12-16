@@ -1,5 +1,5 @@
+import rinzu.int;
 import rinzu.macos as macos;
-import "../vt/support.rinzu" as util;
 
 /// Two premultiplied RGBA8 frames support cached presentation and partial
 /// repaint while preserving pixels outside the dirty band.
@@ -64,7 +64,7 @@ class RetainedFrame {
     }
 
     fn prepare(self: RetainedFrame, width: Int, height: Int) throws(Error) -> Option<macos.Texture> {
-        if self.closed || !util.between(width, 1, 32768) || !util.between(height, 1, 32768) {
+        if self.closed || !rinzu.int.between(width, 1, 32768) || !rinzu.int.between(height, 1, 32768) {
             throw error(1, "invalid terminal retained frame extent");
         }
         // Large surfaces retain the existing direct full-frame path.

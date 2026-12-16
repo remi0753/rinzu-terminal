@@ -1,8 +1,8 @@
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.list;
 import rinzu.string;
-import "support.rinzu" as util;
 
 /// Bound encoded snapshots and group writes before concatenating.
 class Writer {
@@ -45,23 +45,32 @@ class Writer {
         while start < size {
             switch rinzu.bytes.findAny(data, escaped, start) {
                 case Option.Some(index): {
-                    self.raw(util.bytes(data, start, index));
-                    let byte = util.byte(data, index);
+                    self.raw(
+                        rinzu.option.require(rinzu.bytes.slice(data, start, index), "VT byte slice is out of range")
+                    );
+                    let byte = rinzu.bytes.intAt(data, index);
                     if byte < 32 {
                         let suffix = rinzu.bytes.from(
-                            [CUInt8(util.byte(digits, byte / 16)), CUInt8(util.byte(digits, byte % 16))]
+                            [CUInt8(rinzu.bytes.intAt(digits, byte / 16)), CUInt8(rinzu.bytes.intAt(digits, byte % 16))]
                         );
                         self.text("\\u00");
                         self.raw(suffix);
                     }
                     else {
                         self.text("\\");
-                        self.raw(util.bytes(data, index, index + 1));
+                        self.raw(
+                            rinzu.option.require(
+                                rinzu.bytes.slice(data, index, index + 1),
+                                "VT byte slice is out of range"
+                            )
+                        );
                     }
                     start = index + 1;
                 }
                 case Option.None: {
-                    self.raw(util.bytes(data, start, size));
+                    self.raw(
+                        rinzu.option.require(rinzu.bytes.slice(data, start, size), "VT byte slice is out of range")
+                    );
                     start = size;
                 }
             }

@@ -1,9 +1,9 @@
+import rinzu.int;
+import rinzu.option;
 import "wire.rinzu" as wire;
 import rinzu.bytes;
 import rinzu.list;
-import rinzu.number;
 import rinzu.string;
-import "../vt/support.rinzu" as util;
 import rinzu.unicode as unicode;
 import "../vt/vt.rinzu" as vt;
 
@@ -51,7 +51,7 @@ class PresentationRetry {
     /// no incoming frames to wake it at an earlier presentation deadline.
     fn readTimeout(self: PresentationRetry, now: Int, complete: Int) -> Int {
         if self.delay == initialGrace && self.deadline != 0 {
-            let remaining = util.maximum(self.deadline, complete + self.delay) - now;
+            let remaining = rinzu.int.maximum(self.deadline, complete + self.delay) - now;
             if remaining > 0 && remaining < 20 {
                 return remaining;
             }
@@ -71,12 +71,12 @@ class PresentationRetry {
             self.deadline = 0;
             return false;
         }
-        if pending || newer || now - complete < util.minimum(self.delay, presentationGrace) {
+        if pending || newer || now - complete < rinzu.int.minimum(self.delay, presentationGrace) {
             return false;
         }
         self.deadline = 0;
         if self.delay < 200 {
-            self.delay = util.maximum(self.delay, presentationGrace) * 2;
+            self.delay = rinzu.int.maximum(self.delay, presentationGrace) * 2;
             self.deadline = now + self.delay;
         }
         return true;
@@ -102,7 +102,7 @@ class Submissions {
     /// drawables. Count submissions, not consecutive numeric IDs.
     fn backlogged(self: Submissions, generation: Int, displayed: Int) -> Bool {
         let count = rinzu.list.length(self.ids);
-        return self.generation == generation && count >= 3 && util.get(self.ids, count - 3) > displayed;
+        return self.generation == generation && count >= 3 && rinzu.list.at(self.ids, count - 3) > displayed;
     }
 
     fn accept(self: Submissions, generation: Int, id: Int) {
@@ -114,7 +114,7 @@ class Submissions {
     }
 
     fn retireBefore(self: Submissions, displayed: Int) {
-        if rinzu.list.length(self.ids) == 0 || displayed <= util.get(self.ids, 0) {
+        if rinzu.list.isEmpty(self.ids) || displayed <= rinzu.list.at(self.ids, 0) {
             return;
         }
         var retained: List<Int> = [];
@@ -142,7 +142,7 @@ fn text(data: ByteArray) throws(Error) -> String {
     let value = rinzu.string.decodeUtf8(data);
     var index = 0;
     while index < rinzu.bytes.length(data) {
-        let byte = util.byte(data, index);
+        let byte = rinzu.bytes.intAt(data, index);
         if byte < 32 || byte == 127 {
             throw error(1, "control character in cell UI text");
         }
@@ -160,8 +160,8 @@ fn launch(data: ByteArray) throws(Error) -> Launch {
     if count > 32 {
         throw error(1, "too many cell UI launch arguments");
     }
-    let executable = text(util.bytes(data, 4, 4 + size));
-    if executable != "" && rinzu.string.get(executable, 0) != Option<String>.Some(value: "/") {
+    let executable = text(rinzu.option.require(rinzu.bytes.slice(data, 4, 4 + size), "VT byte slice is out of range"));
+    if executable != "" && !rinzu.string.startsWith(executable, "/") {
         throw error(1, "cell UI shell needs an absolute path");
     }
     var offset = 4 + size;
@@ -170,7 +170,12 @@ fn launch(data: ByteArray) throws(Error) -> Launch {
     while index < count {
         let length = wire.u16(data, offset);
         offset = offset + 2;
-        arguments = rinzu.list.append(arguments, text(util.bytes(data, offset, offset + length)));
+        arguments = rinzu.list.append(
+            arguments,
+            text(
+                rinzu.option.require(rinzu.bytes.slice(data, offset, offset + length), "VT byte slice is out of range")
+            )
+        );
         offset = offset + length;
         index = index + 1;
     }
@@ -189,7 +194,7 @@ fn panelRequest(data: ByteArray) throws(Error) -> wire.Dock {
     }
     let edge = wire.u16(data, 0);
     let cells = wire.u16(data, 2);
-    if (edge != wire.right && edge != wire.bottom) || cells < 1 || cells > 255 {
+    if (edge != wire.right && edge != wire.bottom) || !rinzu.int.between(cells, 1, 255) {
         throw error(1, "invalid panel edge or extent");
     }
     return { edge = edge, cells = cells };
@@ -225,7 +230,7 @@ fn addCluster(cells: List<vt.PaintCell>, tables: unicode.Tables, scalars: List<I
     -> List<vt.PaintCell> {
     let glyph = unicode.fromScalars(scalars);
     let width = unicode.columns(tables, scalars);
-    if width < 1 || width > 2 || rinzu.string.utf8ByteLength(glyph) > 64 {
+    if !rinzu.int.between(width, 1, 2) || rinzu.string.utf8ByteLength(glyph) > 64 {
         throw error(1, "invalid grapheme in cell UI text");
     }
     return rinzu.list.append(cells, cell(x, width, glyph, style));
@@ -241,7 +246,7 @@ fn runCells(data: ByteArray, tables: unicode.Tables, style: Style, start: Int, e
     // Keep the whole run on the Unicode path if it contains any other byte.
     if rinzu.bytes.length(data) == extent {
         var ascii = 0;
-        while ascii < extent && util.between(util.byte(data, ascii), 32, 126) {
+        while ascii < extent && rinzu.int.between(rinzu.bytes.intAt(data, ascii), 32, 126) {
             ascii = ascii + 1;
         }
         if ascii == extent {
@@ -270,14 +275,14 @@ fn runCells(data: ByteArray, tables: unicode.Tables, style: Style, start: Int, e
     var x = start;
     var index = 0;
     while index < rinzu.bytes.length(data) {
-        let scalar = decoder.add(util.byte(data, index));
+        let scalar = decoder.add(rinzu.bytes.intAt(data, index));
         if scalar >= 0 {
-            if util.between(scalar, 127, 159) || scalar == 0x2028 || scalar == 0x2029 {
+            if rinzu.int.between(scalar, 127, 159) || scalar == 0x2028 || scalar == 0x2029 {
                 throw error(1, "invalid scalar in cell UI text");
             }
-            if breaker.add(tables.get(scalar)) && rinzu.list.length(scalars) != 0 {
+            if breaker.add(tables.get(scalar)) && !rinzu.list.isEmpty(scalars) {
                 result = addCluster(result, tables, scalars, style, x);
-                let previous = util.get(result, rinzu.list.length(result) - 1);
+                let previous = rinzu.list.at(result, rinzu.list.length(result) - 1);
                 x = x + previous.columns;
                 scalars = [];
             }
@@ -288,9 +293,9 @@ fn runCells(data: ByteArray, tables: unicode.Tables, style: Style, start: Int, e
         }
         index = index + 1;
     }
-    if rinzu.list.length(scalars) != 0 {
+    if !rinzu.list.isEmpty(scalars) {
         result = addCluster(result, tables, scalars, style, x);
-        let last = util.get(result, rinzu.list.length(result) - 1);
+        let last = rinzu.list.at(result, rinzu.list.length(result) - 1);
         x = x + last.columns;
     }
     if x != start + extent {
@@ -327,7 +332,14 @@ fn verifyPixels(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) ->
                     rows = 0
                 },
                 rows = [],
-                image = wire.Image.Rgba(width: width, height: height, data: util.bytes(data, 16, expected.size))
+                image = wire.Image.Rgba(
+                    width: width,
+                    height: height,
+                    data: rinzu.option.require(
+                        rinzu.bytes.slice(data, 16, expected.size),
+                        "VT byte slice is out of range"
+                    )
+                )
             }
         );
     }
@@ -364,7 +376,7 @@ fn decodeFrame(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) thr
         let width = wire.u16(data, offset + 4);
         let foreground = wire.u32(data, offset + 6);
         let background = wire.u32(data, offset + 10);
-        let attrs = util.byte(data, offset + 14);
+        let attrs = rinzu.bytes.intAt(data, offset + 14);
         let length = wire.u16(data, offset + 15);
         offset = offset + 17;
         if row < y
@@ -373,7 +385,7 @@ fn decodeFrame(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) thr
             || x + width > screen.columns
             || foreground > 0xffffff
             || background > 0xffffff
-            || rinzu.number.bitAnd(attrs, 0xf0) != 0
+            || rinzu.int.hasAnyBits(attrs, 0xf0)
             || overlaps(rect, row, x, width) {
             throw error(1, "invalid cell UI run");
         }
@@ -386,7 +398,10 @@ fn decodeFrame(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) thr
         if x < end {
             throw error(1, "overlapping cell UI runs");
         }
-        let body = util.bytes(data, offset, offset + length);
+        let body = rinzu.option.require(
+            rinzu.bytes.slice(data, offset, offset + length),
+            "VT byte slice is out of range"
+        );
         let style: Style = {
             foreground = foreground,
             background = background,
@@ -429,7 +444,7 @@ fn verifyLayers(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) ->
             return Option<Decoded>.None();
         }
         let cells = decodeFrame(
-            util.bytes(data, offset, expected.size),
+            rinzu.option.require(rinzu.bytes.slice(data, offset, expected.size), "VT byte slice is out of range"),
             screen,
             {
                 ...expected,
@@ -442,7 +457,11 @@ fn verifyLayers(data: ByteArray, screen: wire.Viewport, expected: wire.Offer) ->
         return Option<Decoded>.Some(
             value: {
                 ...cells,
-                image = wire.Image.Rgba(width: width, height: height, data: util.bytes(data, 16, offset))
+                image = wire.Image.Rgba(
+                    width: width,
+                    height: height,
+                    data: rinzu.option.require(rinzu.bytes.slice(data, 16, offset), "VT byte slice is out of range")
+                )
             }
         );
     }

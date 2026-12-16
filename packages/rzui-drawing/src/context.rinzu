@@ -1,3 +1,4 @@
+import rinzu.float;
 import "limits.rinzu" as policy;
 import rinzu.int;
 import rinzu.list;
@@ -140,7 +141,7 @@ class Key {
     }
 
     fn selectByKey(self: Key, previous: String, next: String, revision: Int) {
-        if self.active && self.key >= 123 && self.key <= 126 {
+        if self.active && rinzu.int.between(self.key, 123, 126) {
             self.active = false;
             self.keyboard.move(self.source, { id = previous, revision = revision }, { id = next, revision = revision });
         }
@@ -298,7 +299,7 @@ class Stepper {
 // Reduce about the nearest half-turn before evaluating the sine series.
 fn sin(angle: Float) throws(Error) -> Float {
     let pi = 3.141592653589793;
-    if !(angle >= -1000000000.0 && angle <= 1000000000.0) {
+    if !(rinzu.float.between(angle, -1000000000.0, 1000000000.0)) {
         throw error(1, "invalid angle");
     }
     var x = rinzu.number.abs(angle);

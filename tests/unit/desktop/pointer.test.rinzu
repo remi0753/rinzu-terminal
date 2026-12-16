@@ -1,9 +1,7 @@
 import "../../../src/desktop/pointer.rinzu" as subject;
 import rinzu.bytes;
-import rinzu.list;
 import "../../../src/input-protocols/input.rinzu" as protocols;
 import "../../../src/vt/vt.rinzu" as vt;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 import rinzu.testing;
 
@@ -50,6 +48,23 @@ fn pointerPhysicalPixelsFloorScaleAndBoundaries() {
         let first = subject.hit(frame, grid, Float(grid.x(0, 2.0)) / 2.0, Float(grid.y(0, 2.0)) / 2.0, 2.0);
         let edge = subject.hit(frame, grid, Float(grid.x(1, 2.0)) / 2.0, Float(grid.y(0, 2.0)) / 2.0, 2.0);
         let last = subject.hit(frame, grid, Float(grid.x(size.columns, 2.0) - 1) / 2.0, 10.0, 2.0);
+        let mode = {
+            ...protocols.standard(),
+            mouse = 1000,
+            mouseEncoding = 1006
+        };
+        let down = subject.report(8, 65, 0, 0, first, mode);
+        let right = subject.report(8, 66, 0, 0, first, mode);
+        rinzu.testing.assertEqual<ByteArray>(
+            subject.wheel({ x = 3, y = -2 }, 0, first, mode),
+            rinzu.bytes.concatAll([down, down, right, right, right]),
+            "repeat vertical scroll reports before horizontal reports"
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            subject.wheel({ x = 0, y = 0 }, 0, first, mode),
+            rinzu.bytes.from(b""),
+            "zero steps emit no report"
+        );
         rinzu.testing.assertTrue(first.inside && first.pixelX == 1 && first.pixelY == 1, "first rendered pixel");
         rinzu.testing.assertEqual<Int>(edge.column, 1, "the mouse crosses cells at the drawn edge");
         rinzu.testing.assertTrue(last.inside && last.pixelX == size.width, "last pixel matches the reported width");

@@ -1,10 +1,7 @@
 import "../../../src/workspace/settings.rinzu" as subject;
-import rinzu.bytes;
 import rinzu.io;
-import rinzu.json;
 import rinzu.list;
 import rinzu.macos as macos;
-import rinzu.number;
 import rinzu.process;
 import rinzu.string;
 import "../../../src/vt/vt.rinzu" as vt;
@@ -75,7 +72,7 @@ fn settingsTextErrorsReportTheLine() throws(Error) {
             }
         }
         catch [problem: Error, ...rest] {
-            rejected = rinzu.string.find(problem.message, "bad.conf:2:", 0) == Option<Int>.Some(value: 0);
+            rejected = rinzu.string.startsWith(problem.message, "bad.conf:2:");
         }
         rinzu.testing.assertTrue(rejected, f"invalid assignment with line diagnostic: {value}");
     }

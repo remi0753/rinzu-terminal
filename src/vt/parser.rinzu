@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.list;
@@ -161,7 +162,7 @@ class Parser {
         if self.rejected {
             return;
         }
-        if util.between(byte, 0x3c, 0x3f) && self.header.marker == 0 {
+        if rinzu.int.between(byte, 0x3c, 0x3f) && self.header.marker == 0 {
             self.header.marker = byte;
         }
         else if rinzu.list.length(self.header.intermediates) == self.sink.limits.intermediates {
@@ -175,7 +176,7 @@ class Parser {
     private fn sealParameter(self: Parser) {
         if self.parameterCount != 0 {
             let part: model.Parameter = {
-                value = util.maximum(0, self.parameterValue),
+                value = rinzu.int.maximum(0, self.parameterValue),
                 present = self.parameterValue >= 0,
                 sub = self.parameterSub
             };
@@ -190,7 +191,7 @@ class Parser {
         if self.parameterCount == 0 {
             self.parameterCount = 1;
         }
-        if !util.between(byte, 48, 57) {
+        if !rinzu.int.between(byte, 48, 57) {
             if self.parameterCount == self.sink.limits.parameters {
                 self.limit();
                 return;
@@ -259,16 +260,16 @@ class Parser {
         if self.family == 0 || self.stringEscape {
             return false;
         }
-        if self.stringUtf8 != 0 && util.between(byte, self.utfMin, self.utfMax) {
+        if self.stringUtf8 != 0 && rinzu.int.between(byte, self.utfMin, self.utfMax) {
             self.stringUtf8 = self.stringUtf8 - 1;
         }
-        else if util.between(byte, 0xc2, 0xdf) {
+        else if rinzu.int.between(byte, 0xc2, 0xdf) {
             self.stringUtf8 = 1;
         }
-        else if util.between(byte, 0xe0, 0xef) {
+        else if rinzu.int.between(byte, 0xe0, 0xef) {
             self.stringUtf8 = 2;
         }
-        else if util.between(byte, 0xf0, 0xf4) {
+        else if rinzu.int.between(byte, 0xf0, 0xf4) {
             self.stringUtf8 = 3;
         }
         else {
@@ -403,7 +404,7 @@ class Parser {
             self.endString(byte == 0x9c);
         }
         else if restart {
-            self.sink.counters.cancelled = self.sink.counters.cancelled + util.bit(!self.stringRejected);
+            self.sink.counters.cancelled = self.sink.counters.cancelled + rinzu.int.fromBool(!self.stringRejected);
             self.discard();
         }
     }
@@ -415,9 +416,9 @@ class Parser {
         }
         var index = 0;
         while index < length {
-            let byte = util.byte(data, index);
+            let byte = rinzu.bytes.intAt(data, index);
             index = index + 1;
-            if self.state == ground && !self.utf8.isPending() && util.between(byte, 32, 126) {
+            if self.state == ground && !self.utf8.isPending() && rinzu.int.between(byte, 32, 126) {
                 if length - index >= 7 {
                     let screen = self.sink.screen();
                     if screen.acceptsAsciiRun() {
@@ -458,12 +459,15 @@ class Parser {
                 continue;
             }
             if self.stringEscape && self.state == escape && byte != 92 {
-                self.sink.counters.cancelled = self.sink.counters.cancelled + util.bit(!self.stringRejected);
+                self.sink.counters.cancelled = self.sink.counters.cancelled + rinzu.int.fromBool(!self.stringRejected);
                 self.discard();
             }
             let previous = self.state;
             let offset = (previous * 256 + byte) * 2;
-            let packed = util.byte(self.transitions, offset) + 256 * util.byte(self.transitions, offset + 1);
+            let packed = rinzu.bytes.intAt(self.transitions, offset) + 256 * rinzu.bytes.intAt(
+                self.transitions,
+                offset + 1
+            );
             let next = packed % 16;
             let restart = packed >= 512;
             if previous != ground {
@@ -471,14 +475,14 @@ class Parser {
             }
             self.transition(byte, packed / 16 % 32);
             if next != previous || restart {
-                if util.byte(self.onExit, previous) != 0 {
+                if rinzu.bytes.intAt(self.onExit, previous) != 0 {
                     self.leave(byte, restart);
                 }
                 if restart {
                     self.endSequence(1);
                 }
                 self.state = next;
-                self.enter(util.byte(self.onEntry, next), byte);
+                self.enter(rinzu.bytes.intAt(self.onEntry, next), byte);
             }
             if next == ground && previous != ground && !restart {
                 self.endSequence(0);

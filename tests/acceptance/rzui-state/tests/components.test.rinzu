@@ -113,7 +113,7 @@ fn revisions() throws(Error) {
         data.replace(table(""), 5);
         let empty = render(view, 2, 5, []);
         rinzu.testing.assertTrue(
-            empty.selection == draw.noSelection && rinzu.list.length(empty.frame.targets) == 0,
+            empty.selection == draw.noSelection && rinzu.list.isEmpty(empty.frame.targets),
             "no stale id"
         );
     }

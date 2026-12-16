@@ -55,7 +55,7 @@ async fn usePane(app: macos.UiApplication, home: String, body: fn (desktop.Pane)
         async fn (pane: desktop.Pane) {
             let startup = pane.frame();
             testing.assertTrue(
-                startup.columns > 0 && rinzu.list.length(startup.rows) > 0,
+                startup.columns > 0 && !rinzu.list.isEmpty(startup.rows),
                 "valid frame before shell startup"
             );
             pane.redraw();

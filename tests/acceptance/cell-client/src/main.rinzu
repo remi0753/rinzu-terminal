@@ -1,3 +1,4 @@
+import rinzu.string;
 import rinzu.bytes;
 import rinzu.io;
 import rinzu.process;
@@ -276,12 +277,7 @@ async fn exercise(client: ui.Client) throws(Error) {
     let end = await receive(client);
     expect(end.event == ui.Event.Closed() && !client.ready(), "disconnected");
     // Verify the snapshots after the native slot has been reused and freed.
-    var text = "界a";
-    var i = 0;
-    while i < 8 {
-        text = f"{text}{text}";
-        i = i + 1;
-    }
+    let text = rinzu.string.repeat("界a", 256);
     let key = {
         ...pointer(2, ui.keyDown, 0),
         column = 0,

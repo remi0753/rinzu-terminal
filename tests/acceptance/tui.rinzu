@@ -50,7 +50,7 @@ async fn drive(session: terminal.Session, state: State, steps: List<Step>) nothr
     try {
         let deadline = rinzu.io.monotonicMillis() + 20000;
         for step in steps {
-            while rinzu.string.find(session.visibleText(), step.waitFor, 0) == Option<Int>.None() {
+            while !rinzu.string.contains(session.visibleText(), step.waitFor) {
                 if state.ended || rinzu.io.monotonicMillis() >= deadline {
                     panic(f"TUI checkpoint missing: {step.waitFor}; screen={session.visibleText()}");
                 }
@@ -409,7 +409,7 @@ async fn tmux(executable: String) throws(Error) {
             }
         );
         rinzu.testing.assertTrue(
-            rinzu.string.find(rinzu.string.decodeUtf8(output), "RINZU_TMUX_SIZE:27 87", 0) != Option<Int>.None(),
+            rinzu.string.contains(rinzu.string.decodeUtf8(output), "RINZU_TMUX_SIZE:27 87"),
             "tmux propagated the real PTY resize"
         );
     }
@@ -486,10 +486,10 @@ async fn runSsh(home: String, user: String, port: Int, hostKey: String, clientKe
     let console = consoleFixture.Console(terminal: daemon, output: "");
     try {
         daemon.start();
-        while rinzu.string.find(console.output, "Server listening on 127.0.0.1", 0) == Option<Int>.None() {
+        while !rinzu.string.contains(console.output, "Server listening on 127.0.0.1") {
             let event = await console.next();
             if event == pty.Event.End() {
-                if rinzu.string.find(console.output, "Address already in use", 0) != Option<Int>.None() {
+                if rinzu.string.contains(console.output, "Address already in use") {
                     return false;
                 }
                 throw error(1, f"could not start the SSH fixture: {console.output}");

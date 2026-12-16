@@ -1,7 +1,8 @@
+import rinzu.int;
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.list;
 import "../vt/vt.rinzu" as vt;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 
 type Mark = {
@@ -69,7 +70,7 @@ class Layer {
             || outline.width < 1
             || outline.left + outline.width > width
             || outline.thickness < 1
-            || outline.thickness > util.minimum(outline.width, height)
+            || outline.thickness > rinzu.int.minimum(outline.width, height)
             || outline.color < 0
             || outline.color > 0xffffff {
             throw error(1, "invalid terminal row outline");
@@ -180,9 +181,18 @@ class Layer {
             if self.cutLeft < self.cutRight {
                 row = rinzu.bytes.concatAll(
                     [
-                        util.bytes(row, 0, self.cutLeft * 4),
-                        util.bytes(original, self.cutLeft * 4, self.cutRight * 4),
-                        util.bytes(row, self.cutRight * 4, self.width * 4)
+                        rinzu.option.require(
+                            rinzu.bytes.slice(row, 0, self.cutLeft * 4),
+                            "VT byte slice is out of range"
+                        ),
+                        rinzu.option.require(
+                            rinzu.bytes.slice(original, self.cutLeft * 4, self.cutRight * 4),
+                            "VT byte slice is out of range"
+                        ),
+                        rinzu.option.require(
+                            rinzu.bytes.slice(row, self.cutRight * 4, self.width * 4),
+                            "VT byte slice is out of range"
+                        )
                     ]
                 );
             }
@@ -198,16 +208,26 @@ class Layer {
         let ink = rgba(outline.color, 255);
         if y < outline.thickness || y >= self.height - outline.thickness || 2 * outline.thickness >= outline.width {
             return rinzu.bytes.concatAll(
-                [util.bytes(row, 0, left * 4), repeat(ink, outline.width), util.bytes(row, right * 4, self.width * 4)]
+                [
+                    rinzu.option.require(rinzu.bytes.slice(row, 0, left * 4), "VT byte slice is out of range"),
+                    repeat(ink, outline.width),
+                    rinzu.option.require(
+                        rinzu.bytes.slice(row, right * 4, self.width * 4),
+                        "VT byte slice is out of range"
+                    )
+                ]
             );
         }
         return rinzu.bytes.concatAll(
             [
-                util.bytes(row, 0, left * 4),
+                rinzu.option.require(rinzu.bytes.slice(row, 0, left * 4), "VT byte slice is out of range"),
                 repeat(ink, outline.thickness),
-                util.bytes(row, (left + outline.thickness) * 4, (right - outline.thickness) * 4),
+                rinzu.option.require(
+                    rinzu.bytes.slice(row, (left + outline.thickness) * 4, (right - outline.thickness) * 4),
+                    "VT byte slice is out of range"
+                ),
                 repeat(ink, outline.thickness),
-                util.bytes(row, right * 4, self.width * 4)
+                rinzu.option.require(rinzu.bytes.slice(row, right * 4, self.width * 4), "VT byte slice is out of range")
             ]
         );
     }
@@ -249,27 +269,18 @@ class Layer {
         // A row-local phase continues through adjacent cells and wide-cell boundaries.
         let offset = mark.left % pixels;
         let tiled = repeat(period, (offset + mark.width + pixels - 1) / pixels);
-        return util.bytes(tiled, offset * 4, (offset + mark.width) * 4);
+        return rinzu.option.require(
+            rinzu.bytes.slice(tiled, offset * 4, (offset + mark.width) * 4),
+            "VT byte slice is out of range"
+        );
     }
 }
 
 fn repeat(bytes: ByteArray, count: Int) throws(Error) -> ByteArray {
-    if count < 0 || count > 4194304 || rinzu.bytes.length(bytes) * count > 4194304 {
+    if !rinzu.int.between(count, 0, 4194304) || (count > 0 && rinzu.bytes.length(bytes) > 4194304 / count) {
         throw error(1, "terminal decoration raster exceeds byte limit");
     }
-    var parts: List<ByteArray> = [];
-    var block = bytes;
-    var remaining = count;
-    while remaining > 0 {
-        if remaining % 2 != 0 {
-            parts = rinzu.list.append(parts, block);
-        }
-        remaining = remaining / 2;
-        if remaining > 0 {
-            block = rinzu.bytes.concat(block, block);
-        }
-    }
-    return rinzu.bytes.concatAll(parts);
+    return rinzu.bytes.repeat(bytes, count);
 }
 
 fn rgba(rgb: Int, alpha: Int) -> ByteArray {
@@ -277,7 +288,7 @@ fn rgba(rgb: Int, alpha: Int) -> ByteArray {
 }
 
 fn requireExtent(width: Int, height: Int) {
-    if width < 1 || width > 4096 || height < 1 || height > 4096 || width * height > 1048576 {
+    if !rinzu.int.between(width, 1, 4096) || !rinzu.int.between(height, 1, 4096) || width * height > 1048576 {
         throw error(1, "terminal decoration row exceeds raster limits");
     }
 }
@@ -296,25 +307,29 @@ fn plan(
     cursorDrawn: Bool
 ) throws(Error) -> Option<Layer> {
     let area = grid.cell(row, 0, columns, scale);
-    let thickness = util.clamp(geometry.pixel(lineThickness * scale), 1, area.height);
+    let thickness = rinzu.int.clamp(geometry.pixel(lineThickness * scale), 1, area.height);
     let baseline = grid.textBaseline(row, scale) - area.y;
     // Reserve room for the second underline where the exact cell permits it.
-    let underline = util.clamp(
+    let underline = rinzu.int.clamp(
         geometry.pixel(Float(baseline) - position * scale),
         0,
-        util.maximum(0, area.height - 3 * thickness)
+        rinzu.int.maximum(0, area.height - 3 * thickness)
     );
-    let strike = util.clamp(geometry.pixel(Float(baseline) - grid.baseline * scale * 0.35), 0, area.height - thickness);
+    let strike = rinzu.int.clamp(
+        geometry.pixel(Float(baseline) - grid.baseline * scale * 0.35),
+        0,
+        area.height - thickness
+    );
     var marks: List<Mark> = [];
     var key = f"decor:{area.width}:{area.height}:{thickness}:{underline}:{strike}";
     var previous = 0;
     for cell in cells {
         let style = cell.attrs / 8 % 8;
-        let struck = util.has(cell.attrs, 512);
-        let overline = util.has(cell.attrs, 1024);
-        if (style >= 1 && style <= 5 || struck || overline)
-            && !util.has(cell.attrs, 256)
-            && (!util.has(cell.attrs, 64) || textDrawn) {
+        let struck = rinzu.int.hasAnyBits(cell.attrs, 512);
+        let overline = rinzu.int.hasAnyBits(cell.attrs, 1024);
+        if (rinzu.int.between(style, 1, 5) || struck || overline)
+            && !rinzu.int.hasAnyBits(cell.attrs, 256)
+            && (!rinzu.int.hasAnyBits(cell.attrs, 64) || textDrawn) {
             let rect = grid.cell(row, cell.column, cell.columns, scale);
             let left = rect.x - area.x;
             if left < previous || rect.width < 1 || left + rect.width > area.width {
@@ -323,7 +338,7 @@ fn plan(
             var foreground = cell.foreground;
             var underlineColor = cell.underline;
             var alpha = 255;
-            if util.has(cell.attrs, 2) {
+            if rinzu.int.hasAnyBits(cell.attrs, 2) {
                 alpha = 128;
             }
             if cursorDrawn
@@ -354,7 +369,7 @@ fn plan(
             previous = left + rect.width;
         }
     }
-    if rinzu.list.length(marks) == 0 {
+    if rinzu.list.isEmpty(marks) {
         return Option<Layer>.None();
     }
     requireExtent(area.width, area.height);

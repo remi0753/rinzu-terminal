@@ -1,6 +1,6 @@
+import rinzu.int;
 import "targets.rinzu" as hit;
 import rinzu.io;
-import rinzu.number;
 import rinzu.process;
 import rinzu.timer;
 import "canvas.rinzu" as paint;
@@ -30,7 +30,7 @@ fn view(draw: fn (paint.Canvas) -> Unit) -> Program {
 
 fn exits(input: ui.Input) -> Bool {
     return input.kind == ui.keyDown
-        && (input.key == 53 || (input.key == 8 && rinzu.number.bitAnd(input.modifiers, 0x40000) != 0));
+        && (input.key == 53 || (input.key == 8 && rinzu.int.hasAnyBits(input.modifiers, 0x40000)));
 }
 
 async fn play(program: Program, client: ui.Client, history: hit.TargetHistory) throws(Error) {

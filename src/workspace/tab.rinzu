@@ -1,4 +1,4 @@
-import rinzu.bytes;
+import rinzu.float;
 import rinzu.list;
 import rinzu.map;
 import rinzu.macos as macos;
@@ -13,8 +13,8 @@ import "state.rinzu" as state;
 
 fn minimumCells(grid: terminal.Grid) -> layout.Extent {
     return {
-        width = layout.maximum(132.0, 2.0 * grid.inset + 12.0 * grid.width),
-        height = layout.maximum(112.0, 2.0 * grid.verticalInset + 4.0 * grid.height)
+        width = rinzu.float.maximum(132.0, 2.0 * grid.inset + 12.0 * grid.width),
+        height = rinzu.float.maximum(112.0, 2.0 * grid.verticalInset + 4.0 * grid.height)
     };
 }
 
@@ -127,7 +127,7 @@ class Tab {
         self.panes = rinzu.map.remove(self.panes, id);
         if self.focused == id {
             let leaves = self.tree.leaves();
-            switch rinzu.list.get(leaves, 0) {
+            switch rinzu.list.first(leaves) {
                 case Option.Some(next): {
                     self.focused = next.id;
                 }
@@ -200,10 +200,10 @@ class Tab {
 
     fn minimum(self: Tab, screen: state.Screen) {
         let space = self.tree.extent(self.tree.root);
-        let width = layout.minimum(layout.maximum(360.0, space.width), screen.visible.width);
-        let height = layout.minimum(
-            layout.maximum(220.0, space.height),
-            layout.maximum(96.0, screen.visible.height - 60.0)
+        let width = rinzu.float.minimum(rinzu.float.maximum(360.0, space.width), screen.visible.width);
+        let height = rinzu.float.minimum(
+            rinzu.float.maximum(220.0, space.height),
+            rinzu.float.maximum(96.0, screen.visible.height - 60.0)
         );
         let applied = self.window.setMinimumContentSize(width, height);
     }

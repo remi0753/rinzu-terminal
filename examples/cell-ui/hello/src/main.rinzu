@@ -3,7 +3,6 @@ import rinzu.bytes;
 import rinzu.int;
 import rinzu.list;
 import rinzu.option;
-import rinzu.number;
 import rinzu.string;
 
 class Hello {
@@ -15,7 +14,7 @@ class Hello {
     }
 
     fn input(self: Hello, value: ui.Input) -> Bool {
-        if value.kind != ui.keyDown || rinzu.number.bitAnd(value.modifiers, 0x140000) != 0 {
+        if value.kind != ui.keyDown || rinzu.int.hasAnyBits(value.modifiers, 0x140000) {
             return false;
         }
         if value.key == 36 || value.key == 76 {
@@ -54,7 +53,7 @@ class Hello {
             return false;
         }
         let updated = ui.printable(f"{self.draft}{value.text}");
-        if updated == self.draft || rinzu.bytes.length(rinzu.string.encodeUtf8(updated)) > 512 {
+        if updated == self.draft || Int(rinzu.string.utf8ByteLength(updated)) > 512 {
             return false;
         }
         self.draft = updated;

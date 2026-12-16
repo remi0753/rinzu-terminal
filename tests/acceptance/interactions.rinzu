@@ -25,7 +25,7 @@ fn contains(pane: desktop.Pane, needle: String) -> Bool {
         for cell in row.cells {
             text = f"{text}{cell.text}";
         }
-        if rinzu.string.find(text, needle, 0) != Option<Int>.None() {
+        if rinzu.string.contains(text, needle) {
             return true;
         }
     }
@@ -68,7 +68,7 @@ async fn prompt(pane: desktop.Pane) throws(Error) {
                         }
                         text = f"{text}{scalar}";
                     }
-                    if rinzu.string.find(text, "RZ> ", 0) == Option<Int>.Some(value: 0) {
+                    if rinzu.string.startsWith(text, "RZ> ") {
                         return;
                     }
                 }
@@ -707,7 +707,7 @@ async fn historyAndFocus(pane: desktop.Pane, home: String, tool: String) throws(
     await waitText(pane, "PH5:HISTORY-READY");
     await prompt(pane);
     let hidden = pane.search("HISTORY-PRIVATE", -1);
-    switch rinzu.list.get(hidden.matches, 0) {
+    switch rinzu.list.first(hidden.matches) {
         case Option.Some(range): {
             let currentHistory = pane.frame();
             expect(range.endRow < currentHistory.firstRow, "copy source lies outside the visible AX document");

@@ -1,15 +1,10 @@
+import rinzu.string;
 import "../../../src/desktop/shaping.rinzu" as subject;
-import rinzu.bytes;
 import rinzu.error;
-import rinzu.json;
 import rinzu.list;
-import rinzu.map;
 import rinzu.macos as macos;
 import rinzu.number;
-import rinzu.string;
-import "../../../src/cell-mask/mask.rinzu" as masks;
 import "../../../src/vt/vt.rinzu" as vt;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/font-configuration.rinzu" as configuration;
 import "../../../src/desktop/preedit.rinzu" as preedit;
 import rinzu.testing;
@@ -88,7 +83,7 @@ fn indexedRasterFragmentsPreserveNativeGlyphOrderAndStyles() throws(Error) {
     let regular = styleRun(4);
     let bold = styleRun(5);
     let color = styleRun(8);
-    let first = util.get(regular.glyphs, 0);
+    let first = rinzu.list.at(regular.glyphs, 0);
     let second = {
         ...first,
         identity = 2,
@@ -145,11 +140,11 @@ fn indexedRasterFragmentsPreserveNativeGlyphOrderAndStyles() throws(Error) {
         ]
     };
     let indices = subject.indexRuns(shape);
-    let forward = util.get(indices, 0);
-    let reverse = util.get(indices, 1);
-    let forwardMarks = util.get(indices, 2);
-    let reverseMarks = util.get(indices, 3);
-    let unordered = util.get(indices, 4);
+    let forward = rinzu.list.at(indices, 0);
+    let reverse = rinzu.list.at(indices, 1);
+    let forwardMarks = rinzu.list.at(indices, 2);
+    let reverseMarks = rinzu.list.at(indices, 3);
+    let unordered = rinzu.list.at(indices, 4);
     rinzu.testing.assertTrue(
         forward.contiguous
             && reverse.contiguous
@@ -190,7 +185,7 @@ async fn fontStyleMissingFacesFallbackAndRetireOnce() throws(Error) {
     try {
         let book = subject.FontBook.create(session, "Monaco", 18.0, true);
         try {
-            let baseInfo = util.get(book.infos, 0);
+            let baseInfo = rinzu.list.at(book.infos, 0);
             rinzu.testing.assertEqual<String>(
                 baseInfo.postscriptName,
                 "Monaco",
@@ -264,7 +259,7 @@ fn sampleCursor(column: Int, visible: Bool) -> vt.PaintCursor {
 
 fn shapingBoundariesAndUtf16Mapping() throws(Error) {
     rinzu.testing.assertEqual<Int>(
-        subject.utf16Length("A👩🏽‍💻🇯🇵é"),
+        rinzu.string.utf16Length("A👩🏽‍💻🇯🇵é"),
         14,
         "UTF-16 mapping counts astral scalars and combining marks"
     );
@@ -281,14 +276,14 @@ fn shapingBoundariesAndUtf16Mapping() throws(Error) {
     ];
     let normal = subject.spans(cells, sampleCursor(0, false), 0);
     rinzu.testing.assertEqual<Int>(rinzu.list.length(normal), 5, "style, synthetic cell and gaps split runs");
-    let first = util.get(normal, 0);
+    let first = rinzu.list.at(normal, 0);
     rinzu.testing.assertEqual<String>(first.text, "ffi 日", "spaces inside a run retain shaping context");
-    let mapped = util.get(first.cells, 4);
+    let mapped = rinzu.list.at(first.cells, 4);
     rinzu.testing.assertTrue(
         mapped.start == 4 && mapped.end == 5 && mapped.cell.column == 4 && mapped.cell.columns == 2,
         "UTF-16 source ranges retain canonical wide-cell geometry"
     );
-    let spaces = util.get(
+    let spaces = rinzu.list.at(
         subject.spans(
             [sampleCell(0, 1, "f", 0), sampleCell(1, 1, "", 0), sampleCell(2, 1, "i", 0)],
             sampleCursor(0, false),
@@ -343,7 +338,7 @@ async fn shapingCorpusLruAndOwnedLifetimes() throws(Error) {
                 );
                 // Owned metadata survives the shape it came from.
                 rinzu.testing.assertTrue(
-                    b.value.utf16Length == 2 && rinzu.list.length(b.value.runs) > 0,
+                    b.value.utf16Length == 2 && !rinzu.list.isEmpty(b.value.runs),
                     "retired metadata remains owned"
                 );
             }
@@ -375,7 +370,7 @@ async fn shapingCorpusLruAndOwnedLifetimes() throws(Error) {
                             {
                                 cell = sampleCell(0, 2, text, 0),
                                 start = 0,
-                                end = subject.utf16Length(text)
+                                end = rinzu.string.utf16Length(text)
                             }
                         ],
                         synthetic = false
@@ -397,7 +392,7 @@ async fn shapingCorpusLruAndOwnedLifetimes() throws(Error) {
             try {
                 let layout = proportional.shape("ffi", true);
                 try {
-                    let span = util.get(
+                    let span = rinzu.list.at(
                         subject.spans(
                             [sampleCell(0, 1, "f", 0), sampleCell(1, 1, "f", 0), sampleCell(2, 1, "i", 0)],
                             sampleCursor(0, false),

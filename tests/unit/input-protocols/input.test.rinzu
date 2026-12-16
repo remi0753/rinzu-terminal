@@ -1,12 +1,9 @@
 import "../../../src/input-protocols/input.rinzu" as subject;
 import rinzu.bytes;
 import rinzu.list;
-import rinzu.map;
-import rinzu.number;
 import rinzu.string;
 import "../../../src/vt/vt.rinzu" as vt;
 import "../../../src/vt/unicode.rinzu" as unicode;
-import "../../../src/vt/support.rinzu" as util;
 import rinzu.testing;
 
 fn keyboardProgressiveFlagsAndLegacyControls() {
@@ -237,12 +234,7 @@ fn pointerEncodingsPrecisionCarryAndLargePaste() {
     rinzu.testing.assertTrue(part.y == 0 && rest.y == 1 && !scroll.pending(), "precision carries into momentum");
     let discarded = scroll.add(0.0, 12.0, true, 8.0, 16.0, 16, 0);
     rinzu.testing.assertTrue(discarded.y == 0 && !scroll.pending(), "cancelled scroll carries nothing");
-    var text = "日😀";
-    var index = 0;
-    while index < 14 {
-        text = f"{text}{text}";
-        index = index + 1;
-    }
+    let text = rinzu.string.repeat("日😀", 16384);
     let paste = subject.Paste.create(text, true, 9);
     var pieces: List<ByteArray> = [];
     while !paste.done() {

@@ -1,3 +1,4 @@
+import rinzu.float;
 import rinzu_terminal.rzui_runtime as runtime;
 import "model.rinzu" as m;
 import "execute.rinzu" as exec;
@@ -44,14 +45,14 @@ fn require(ok: Bool) throws(Error) {
 }
 
 fn signed(n: Int) throws(Error) -> Int {
-    if n < -2147483648 || n > 2147483647 {
+    if !rinzu.int.between(n, -2147483648, 2147483647) {
         throw error(1, "grid integer overflow");
     }
     return n;
 }
 
 fn component(x: Float) throws(Error) -> Int {
-    require(x >= -8192.0 && x <= 8192.0 && x == Float(m.truncate(x)));
+    require(rinzu.float.between(x, -8192.0, 8192.0) && x == Float(m.truncate(x)));
     return Int(x);
 }
 
@@ -155,7 +156,7 @@ class Grid {
     ) throws(Error) {
         let x = component(center.x);
         let y = component(center.y);
-        require(radius >= 1 && radius <= 8192 && spacing >= 1 && spacing <= 8192 && divisor > 0 && limit >= 0);
+        require(rinzu.int.between(radius, 1, 8192) && rinzu.int.between(spacing, 1, 8192) && divisor > 0 && limit >= 0);
         let x0 = rinzu.int.maximum(0, (x - radius) / spacing);
         let x1 = rinzu.int.minimum(self.width - 1, (x + radius) / spacing);
         var row = rinzu.int.maximum(0, (y - radius) / spacing);
@@ -193,7 +194,7 @@ class Grid {
     fn warp(self: Grid, src: Grid, u: Grid, v: Grid, unit: Int, gain: Int) throws(Error) {
         require(self.sameShape(src) && u.sameShape(v) && self.id != src.id && self.id != u.id && self.id != v.id);
         require(self.width % u.width == 0 && self.height % u.height == 0);
-        require(unit >= 1 && unit <= 8192 && gain >= 0 && gain <= 256);
+        require(rinzu.int.between(unit, 1, 8192) && rinzu.int.between(gain, 0, 256));
         require(remap(self.cells, src.cells, u.cells, v.cells, unit, gain) == 1);
     }
 
@@ -292,7 +293,7 @@ class Grid {
         let length = self.read(i + 3);
         let scale = self.read(i + 5);
         let ink = self.read(i + 6);
-        require(length > 0 && scale > 0 && ink >= -1 && ink <= 16777215);
+        require(length > 0 && scale > 0 && rinzu.int.between(ink, -1, 16777215));
         return {
             dx = self.read(i),
             dy = self.read(i + 1),
@@ -342,7 +343,7 @@ class Grid {
         var i = 0;
         while i < self.size {
             let color = base + a.read(self.read(i)) + b.read(other.read(i));
-            require(color >= 0 && color <= 16777215);
+            require(rinzu.int.between(color, 0, 16777215));
             canvas.pixel(i % self.width, i / self.width, color);
             i = i + 1;
         }

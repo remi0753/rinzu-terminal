@@ -1,3 +1,5 @@
+import rinzu.float;
+import rinzu.number;
 import rinzu.list;
 
 let maximumRows = 128;
@@ -18,34 +20,18 @@ type Size = {
     height: Int
 };
 
-/// At 2^52, adjacent binary64 values are one integer apart. Adding the
-/// offset rounds to one of the adjacent integers, and subtracting it is exact.
-fn integralExtent(value: Float) -> Float {
-    if !(value >= 0.0 && value <= 65535.0) {
+fn ceiling(value: Float) -> Int {
+    if !rinzu.float.between(value, 0.0, 65535.0) {
         throw error(1, "invalid terminal pixel extent");
     }
-    let offset = 4503599627370496.0;
-    return (value + offset) - offset;
-}
-
-fn ceiling(value: Float) -> Int {
-    let rounded = integralExtent(value);
-    if rounded < value {
-        return Int(rounded) + 1;
-    }
-    return Int(rounded);
+    return Int(rinzu.number.ceil(value));
 }
 
 fn pixel(value: Float) -> Int {
-    if value < 0.0 {
-        return -pixel(-value);
+    if !(rinzu.number.abs(value) + 0.5 <= 65535.0) {
+        throw error(1, "invalid terminal pixel extent");
     }
-    let biased = value + 0.5;
-    let rounded = integralExtent(biased);
-    if rounded > biased {
-        return Int(rounded) - 1;
-    }
-    return Int(rounded);
+    return Int(rinzu.number.round(value));
 }
 
 fn fitting(extent: Float, unit: Float, limit: Int) -> Int {
@@ -77,16 +63,12 @@ class Grid {
 
     fn withInsets(width: Float, height: Float, baseline: Float, inset: Float, verticalInset: Float) -> Grid {
         if !(
-            width >= 1.0
-                && width <= 512.0
-                && height >= 1.0
-                && height <= 1024.0
+            rinzu.float.between(width, 1.0, 512.0)
+                && rinzu.float.between(height, 1.0, 1024.0)
                 && baseline >= 0.0
                 && baseline <= height
-                && inset >= 0.0
-                && inset <= 64.0
-                && verticalInset >= 0.0
-                && verticalInset <= 64.0
+                && rinzu.float.between(inset, 0.0, 64.0)
+                && rinzu.float.between(verticalInset, 0.0, 64.0)
         ) {
             throw error(1, "invalid terminal font grid");
         }

@@ -1,7 +1,6 @@
 import "../support.rinzu" as support;
 import rinzu.bytes;
 import rinzu.error;
-import rinzu.list;
 import rinzu.stdio;
 import rinzu.string;
 import rinzu_terminal.pty as pty;
@@ -12,10 +11,6 @@ fn expect(ok: Bool, message: String) {
     if !ok {
         panic(message);
     }
-}
-
-fn contains(value: String, fragment: String) -> Bool {
-    return rinzu.string.find(value, fragment, 0) != Option<Int>.None();
 }
 
 fn selection() {
@@ -32,13 +27,14 @@ fn selection() {
         terminal.resize(3, 4);
         let resized = rinzu.string.decodeUtf8(terminal.damage(1, 0));
         expect(
-            contains(resized, "\"generation\":2") && contains(resized, "\"full\":1"),
+            rinzu.string.contains(resized, "\"generation\":2") && rinzu.string.contains(resized, "\"full\":1"),
             "reflow did not invalidate damage"
         );
         terminal.feed(rinzu.bytes.from(b"\x1bc\x1b]133;A\x07$ \x1b]133;B\x07cmd\x1b]133;C\x07"));
         let semantic = rinzu.string.decodeUtf8(terminal.snapshot());
         expect(
-            contains(semantic, "\"semantic\":{\"ranges\":[[0,1,2,") && contains(semantic, "],[0,1,4,"),
+            rinzu.string.contains(semantic, "\"semantic\":{\"ranges\":[[0,1,2,")
+                && rinzu.string.contains(semantic, "],[0,1,4,"),
             "semantic ranges are missing"
         );
     }
@@ -67,7 +63,7 @@ fn core() {
         }
         expect(terminal.request() == Option<vt.ProtocolRequest>.None(), "request was not acknowledged");
         let damage = rinzu.string.decodeUtf8(terminal.damage(0, 0));
-        expect(contains(damage, "\"full\":1"), "generation did not invalidate damage");
+        expect(rinzu.string.contains(damage, "\"full\":1"), "generation did not invalidate damage");
         let stats = terminal.stats();
         expect(stats.repliesAccepted == 1, "reply counter was wrong");
     }
@@ -119,7 +115,7 @@ async fn shell(home: String) {
                 case pty.Event.Output(chunk): {
                     if !inputSent {
                         state = rinzu.string.decodeUtf8(session.copy(0, 0, 3, 15));
-                        if contains(state, "READY") {
+                        if rinzu.string.contains(state, "READY") {
                             session.resize(6, 20);
                             let data = rinzu.string.encodeUtf8("paste\n");
                             expect(session.submit(data) == pty.Admission.Accepted(sequence: 10), "paste FIFO order");

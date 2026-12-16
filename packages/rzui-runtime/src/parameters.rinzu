@@ -29,7 +29,7 @@ fn parse(text: String) throws(Error) -> json.Value {
 }
 
 fn checkName(name: String) throws(Error) {
-    if name == "" || rinzu.string.utf8ByteLength(name) > 128 || rinzu.string.find(name, "/", 0) != Option<Int>.None() {
+    if name == "" || rinzu.string.utf8ByteLength(name) > 128 || rinzu.string.contains(name, "/") {
         throw error(1, "invalid data key");
     }
 }
@@ -231,7 +231,7 @@ class Bindings {
                 json.floatValue(param.value)
             );
         }
-        if rinzu.map.length(self.specs) > 0 || rinzu.map.length(self.signals) > 0 {
+        if !rinzu.map.isEmpty(self.specs) || !rinzu.map.isEmpty(self.signals) {
             let validated = json.parseWithLimits(json.encode(self.describe()), dataBounds);
             let values = json.parseWithLimits(json.encode(json.object(self.values)), dataBounds);
         }
@@ -270,7 +270,7 @@ class Bindings {
             throw error(1, "parameter read limit");
         }
         let keys = rinzu.string.split(path, "/");
-        let key = rinzu.option.require(rinzu.list.get(keys, 0), "expected name");
+        let key = rinzu.option.require(rinzu.list.first(keys), "expected name");
         var value = rinzu.option.require(rinzu.map.get(self.values, key), "unknown parameter");
         var index = 1;
         while index < rinzu.list.length(keys) {

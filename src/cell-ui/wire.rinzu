@@ -1,6 +1,5 @@
 import rinzu.bytes;
 import rinzu.bytes.endian as endian;
-import rinzu.list;
 import rinzu.option;
 
 let magic = 0x49555a52;
@@ -85,14 +84,7 @@ fn u32(data: ByteArray, offset: Int) -> Int {
 }
 
 fn words(values: List<Int>) -> ByteArray {
-    var encoded: List<ByteArray> = [];
-    for value in values {
-        encoded = rinzu.list.append(
-            encoded,
-            rinzu.option.require(endian.packUIntLE(value, 4), "RZUI field is outside the u32 range")
-        );
-    }
-    return rinzu.bytes.concatAll(encoded);
+    return rinzu.option.require(rinzu.bytes.packUInt32LE(values), "RZUI field is outside the u32 range");
 }
 
 fn packet(kind: Int, body: ByteArray) -> ByteArray {

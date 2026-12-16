@@ -116,7 +116,7 @@ class Motion {
         let track = frame.columns - label;
         if count > 1 {
             let elapsed = rinzu.option.require(rinzu.list.get(self.accepted, count - 1), "index outside the scene list")
-                - rinzu.option.require(rinzu.list.get(self.accepted, 0), "index outside the scene list");
+                - rinzu.option.require(rinzu.list.first(self.accepted), "index outside the scene list");
             if elapsed > 0 {
                 let fps = ((count - 1) * 1000 + elapsed / 2) / elapsed;
                 rate = f" {fps} fps (accepted)";

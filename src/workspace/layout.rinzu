@@ -1,3 +1,6 @@
+import rinzu.int;
+import rinzu.float;
+import rinzu.number;
 import rinzu.list;
 import rinzu.map;
 
@@ -47,24 +50,6 @@ class Node {
     fn leaf(self: Node) -> Bool {
         return self.first == 0;
     }
-}
-
-fn maximum(first: Float, second: Float) -> Float {
-    if first >= second {
-        return first;
-    }
-    return second;
-}
-
-fn minimum(first: Float, second: Float) -> Float {
-    if first <= second {
-        return first;
-    }
-    return second;
-}
-
-fn clamp(value: Float, lower: Float, upper: Float) -> Float {
-    return minimum(maximum(value, lower), upper);
 }
 
 class Tree {
@@ -205,7 +190,7 @@ class Tree {
                     first = a.columns;
                     second = b.columns;
                 }
-                node.fraction = clamp(Float(first) / Float(first + second), 0.05, 0.95);
+                node.fraction = rinzu.float.clamp(Float(first) / Float(first + second), 0.05, 0.95);
             }
         }
     }
@@ -213,7 +198,7 @@ class Tree {
     fn order(self: Tree, id: Int) throws(Error) -> List<Node> {
         var pending = [id];
         var result: List<Node> = [];
-        while rinzu.list.length(pending) != 0 {
+        while !rinzu.list.isEmpty(pending) {
             let index = rinzu.list.length(pending) - 1;
             switch rinzu.list.get(pending, index) {
                 case Option.Some(key): {
@@ -252,7 +237,7 @@ class Tree {
 
     /// Compute minima from leaves to root once per topology or font change.
     private fn measure(self: Tree) throws(Error) {
-        if rinzu.map.length(self.measures) != 0 {
+        if !rinzu.map.isEmpty(self.measures) {
             return;
         }
         let nodes = self.order(self.root);
@@ -334,7 +319,7 @@ class Tree {
         if available <= 0.0 {
             return false;
         }
-        let next = clamp(offset / available, 0.05, 0.95);
+        let next = rinzu.float.clamp(offset / available, 0.05, 0.95);
         if next == node.fraction {
             return false;
         }
@@ -365,26 +350,19 @@ fn boxAt(frames: Map<Int, Box>, id: Int) throws(Error) -> Box {
     }
 }
 
-fn larger(first: Int, second: Int) -> Int {
-    if first > second {
-        return first;
-    }
-    return second;
-}
-
 fn measureSplit(first: Measure, second: Measure, columns: Bool) -> Measure {
     if columns {
         return {
             width = first.width + Float(dividerPoints) + second.width,
-            height = maximum(first.height, second.height),
+            height = rinzu.float.maximum(first.height, second.height),
             columns = first.columns + second.columns,
-            rows = larger(first.rows, second.rows)
+            rows = rinzu.int.maximum(first.rows, second.rows)
         };
     }
     return {
-        width = maximum(first.width, second.width),
+        width = rinzu.float.maximum(first.width, second.width),
         height = first.height + Float(dividerPoints) + second.height,
-        columns = larger(first.columns, second.columns),
+        columns = rinzu.int.maximum(first.columns, second.columns),
         rows = first.rows + second.rows
     };
 }
@@ -392,7 +370,7 @@ fn measureSplit(first: Measure, second: Measure, columns: Bool) -> Measure {
 fn divide(bounds: Box, node: Node, first: Measure, second: Measure) -> Children {
     let gap = Float(dividerPoints);
     if node.columns {
-        let width = maximum(0.0, bounds.width - gap);
+        let width = rinzu.float.maximum(0.0, bounds.width - gap);
         let left = partition(width, node.fraction, first.width, second.width);
         return {
             first = { ...bounds, width = left },
@@ -408,7 +386,7 @@ fn divide(bounds: Box, node: Node, first: Measure, second: Measure) -> Children 
             }
         };
     }
-    let height = maximum(0.0, bounds.height - gap);
+    let height = rinzu.float.maximum(0.0, bounds.height - gap);
     let top = partition(height, node.fraction, first.height, second.height);
     return {
         first = {
@@ -427,7 +405,7 @@ fn divide(bounds: Box, node: Node, first: Measure, second: Measure) -> Children 
 
 fn partition(available: Float, fraction: Float, first: Float, second: Float) -> Float {
     if available >= first + second {
-        return clamp(available * fraction, first, available - second);
+        return rinzu.float.minimum(rinzu.float.maximum(available * fraction, first), available - second);
     }
     return available * first / (first + second);
 }
@@ -444,27 +422,29 @@ fn neighbor(placements: List<Placement>, origin: Box, dx: Int, dy: Int, excluded
         }
         let rect = candidate.bounds;
         var primary = (rect.x + rect.width / 2.0 - x) * Float(dx);
-        var secondary = absolute(rect.y + rect.height / 2.0 - y);
-        var overlap = minimum(origin.y + origin.height, rect.y + rect.height) - maximum(origin.y, rect.y);
+        var secondary = rinzu.number.abs(rect.y + rect.height / 2.0 - y);
+        var overlap = rinzu.float.minimum(origin.y + origin.height, rect.y + rect.height) - rinzu.float.maximum(
+            origin.y,
+            rect.y
+        );
         if dy != 0 {
             primary = (rect.y + rect.height / 2.0 - y) * Float(dy);
-            secondary = absolute(rect.x + rect.width / 2.0 - x);
-            overlap = minimum(origin.x + origin.width, rect.x + rect.width) - maximum(origin.x, rect.x);
+            secondary = rinzu.number.abs(rect.x + rect.width / 2.0 - x);
+            overlap = rinzu.float.minimum(origin.x + origin.width, rect.x + rect.width) - rinzu.float.maximum(
+                origin.x,
+                rect.x
+            );
         }
         if primary <= 0.0 {
             continue;
         }
-        let score = primary + secondary * 2.0 + maximum(0.0, -overlap) * 8.0;
+        let score = primary + secondary * 2.0 + rinzu.float.maximum(0.0, -overlap) * 8.0;
         if score < distance {
             nearest = candidate.id;
             distance = score;
         }
     }
     return nearest;
-}
-
-fn absolute(value: Float) -> Float {
-    return maximum(value, -value);
 }
 
 export Box;
@@ -475,7 +455,4 @@ export Tree;
 export paneLimit;
 export depthLimit;
 export dividerPoints;
-export maximum;
-export minimum;
-export clamp;
 export neighbor;

@@ -1,8 +1,8 @@
+import rinzu.int;
+import rinzu.option;
 import "../../../src/desktop/search-outline.rinzu" as subject;
 import rinzu.bytes;
-import rinzu.list;
 import "../../../src/vt/vt.rinzu" as vt;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 import "../../../src/desktop/decoration.rinzu" as decoration;
 import "../../../src/desktop/search-overlay.rinzu" as searching;
@@ -52,7 +52,11 @@ fn searchOutlineContrastProjectionAndOwnedGeometry() throws(Error) {
                 );
                 let area = grid.cell(row, 0, 4, scale);
                 let selected = grid.cell(row, start, columns, scale);
-                let thickness = util.clamp(geometry.pixel(scale), 1, util.minimum(selected.width, selected.height));
+                let thickness = rinzu.int.clamp(
+                    geometry.pixel(scale),
+                    1,
+                    rinzu.int.minimum(selected.width, selected.height)
+                );
                 let pixels = layer.raster();
                 var y = 0;
                 while y < area.height {
@@ -74,7 +78,10 @@ fn searchOutlineContrastProjectionAndOwnedGeometry() throws(Error) {
                         }
                         let offset = (y * area.width + x) * 4;
                         rinzu.testing.assertEqual<ByteArray>(
-                            util.bytes(pixels, offset, offset + 4),
+                            rinzu.option.require(
+                                rinzu.bytes.slice(pixels, offset, offset + 4),
+                                "VT byte slice is out of range"
+                            ),
                             expected,
                             "independently rounded four-edge CPU oracle"
                         );

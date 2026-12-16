@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.collections;
 import rinzu.list;
 import rinzu.macos as macos;
 import rinzu.map;
@@ -6,7 +8,6 @@ import rinzu.string;
 import "../text-input/input.rinzu" as editing;
 import "../input-protocols/input.rinzu" as protocols;
 import "../vt/vt.rinzu" as vt;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 import "preedit.rinzu" as preedit;
 import "text-document.rinzu" as document;
@@ -56,8 +57,11 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
     // cancels the terminal's composition, including inserts owned by that key.
     if packet.keyCode == 53
         && packet.keyType == 10
-        && rinzu.number.bitAnd(packet.modifiers, 0x1e0000) == 0
-        && ((packet.kind == 1 && composing) || (packet.kind == 4 && (composing || util.has(packet.flags, 4)))) {
+        && !rinzu.int.hasAnyBits(packet.modifiers, 0x1e0000)
+        && (
+            (packet.kind == 1 && composing)
+                || (packet.kind == 4 && (composing || rinzu.int.hasAnyBits(packet.flags, 4)))
+        ) {
         return Option<editing.Event>.Some(value: editing.Event.Cancel());
     }
     if packet.kind == 3 {
@@ -76,19 +80,19 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
         // protocols. IME, dead-key, Hex Input and non-key inserts stay commits.
         if (mode.kitty != 0 || mode.modifyOtherKeys != 0 || mode.keypad)
             && packet.keyType == 10
-            && !util.has(packet.flags, 4)
+            && !rinzu.int.hasAnyBits(packet.flags, 4)
             && !composing
             && rinzu.string.utf8ByteLength(packet.text) <= 256
             && rinzu.string.utf8ByteLength(packet.unmodified) <= 256
-            && rinzu.string.find(packet.source, "com.apple.keylayout.", 0) == Option<Int>.Some(value: 0)
-            && rinzu.string.find(packet.source, "UnicodeHexInput", 0) == Option<Int>.None() {
+            && rinzu.string.startsWith(packet.source, "com.apple.keylayout.")
+            && !rinzu.string.contains(packet.source, "UnicodeHexInput") {
             return Option<editing.Event>.Some(
                 value: editing.Event.Key(
                     value: {
                         code = packet.keyCode,
                         text = packet.text,
                         modifiers = packet.modifiers,
-                        repeated = util.has(packet.flags, 1),
+                        repeated = rinzu.int.hasAnyBits(packet.flags, 1),
                         released = false,
                         owner = editing.KeyOwner.Terminal()
                     }
@@ -103,7 +107,7 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
     if packet.kind == 7 {
         return Option<editing.Event>.Some(value: editing.Event.Overflow());
     }
-    if packet.kind == 14 && util.has(mode.kitty, 8) {
+    if packet.kind == 14 && rinzu.int.hasAnyBits(mode.kitty, 8) {
         // Device-side modifier bits distinguish left/right even when another
         // key still keeps the aggregate modifier set.
         let masks: Map<Int, Int> = {
@@ -118,7 +122,7 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
                             text = "",
                             modifiers = packet.modifiers,
                             repeated = false,
-                            released = !util.has(packet.modifiers, mask),
+                            released = !rinzu.int.hasAnyBits(packet.modifiers, mask),
                             owner = editing.KeyOwner.Terminal()
                         }
                     )
@@ -166,10 +170,10 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
     }
     if packet.kind == 1 || packet.kind == 2 || packet.kind == 6 {
         var owner = editing.KeyOwner.Terminal();
-        if rinzu.number.bitAnd(packet.modifiers, 0x100000) != 0 {
+        if rinzu.int.hasAnyBits(packet.modifiers, 0x100000) {
             owner = editing.KeyOwner.Menu();
         }
-        else if rinzu.number.bitAnd(packet.flags, 2) != 0 {
+        else if rinzu.int.hasAnyBits(packet.flags, 2) {
             owner = editing.KeyOwner.TextSystem();
         }
         var modifiers = packet.modifiers;
@@ -182,7 +186,7 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
                     code = code,
                     text = packet.text,
                     modifiers = modifiers,
-                    repeated = rinzu.number.bitAnd(packet.flags, 1) != 0,
+                    repeated = rinzu.int.hasAnyBits(packet.flags, 1),
                     released = packet.kind == 2,
                     owner = owner
                 }
@@ -194,7 +198,7 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
 
 class NativeInput {
     const view: macos.View,
-    private const pending: util.Ring<macos.UiEvent>,
+    private const pending: rinzu.collections.Ring<macos.UiEvent>,
     private bytes: Int,
     private seen: Int,
     private acknowledged: Int,
@@ -206,13 +210,13 @@ class NativeInput {
     private marked: Bool,
     private sourceFrame: Option<vt.Frame>,
     private const gridCache: document.GridCache,
-    private const projections: util.Ring<ProjectionMeta>,
+    private const projections: rinzu.collections.Ring<ProjectionMeta>,
     draining: Bool
 
     fn create(view: macos.View) throws(Error) -> NativeInput {
         return NativeInput(
             view: view,
-            pending: util.Ring<macos.UiEvent>.create(256),
+            pending: rinzu.collections.Ring<macos.UiEvent>.create(256),
             bytes: 0,
             seen: 0,
             acknowledged: 0,
@@ -224,7 +228,7 @@ class NativeInput {
             marked: false,
             sourceFrame: Option<vt.Frame>.None(),
             gridCache: document.GridCache.create(),
-            projections: util.Ring<ProjectionMeta>.create(64),
+            projections: rinzu.collections.Ring<ProjectionMeta>.create(64),
             draining: false
         );
     }
@@ -246,7 +250,7 @@ class NativeInput {
     }
 
     fn count(self: NativeInput) -> Int {
-        return self.pending.count;
+        return self.pending.length();
     }
 
     fn focused(self: NativeInput) throws(Error) -> Bool {
@@ -277,7 +281,7 @@ class NativeInput {
     }
 
     fn revoke(self: NativeInput, sequence: Int) throws(Error) {
-        self.seen = util.maximum(self.seen, sequence);
+        self.seen = rinzu.int.maximum(self.seen, sequence);
         self.acknowledged = self.seen;
         self.pending.clear();
         self.bytes = 0;
@@ -296,7 +300,7 @@ class NativeInput {
     fn ownsFrame(self: NativeInput, packet: macos.InputPacket, frame: vt.Frame, grid: geometry.Grid, scale: Float)
         -> Bool {
         var index = 0;
-        while index < self.projections.count {
+        while index < self.projections.length() {
             let source = self.projections.at(index);
             if source.nativeRevision == packet.revision {
                 return source.generation == frame.generation
@@ -354,7 +358,7 @@ class NativeInput {
                 if value.limited {
                     return Option<vt.SelectionSnapshot>.None();
                 }
-                switch value.cellRange(0, document.units(value.text)) {
+                switch value.cellRange(0, rinzu.string.utf16Length(value.text)) {
                     case Option.Some(range): {
                         let frame = value.frame;
                         return Option<vt.SelectionSnapshot>.Some(
@@ -458,7 +462,7 @@ class NativeInput {
         var caret = deviceGrid.cell(frame.cursor.row, frame.cursor.column, 1);
         caret = {
             ...caret,
-            width = util.minimum(caret.width, util.maximum(1, geometry.pixel(scale)))
+            width = rinzu.int.minimum(caret.width, rinzu.int.maximum(1, geometry.pixel(scale)))
         };
         var text = "";
         var selectedStart = 0;
@@ -593,7 +597,7 @@ class NativeInput {
         self.projected = projected;
         self.marked = markedStart >= 0;
         self.sourceFrame = Option<vt.Frame>.Some(value: frame);
-        if self.projections.count == self.projections.capacity {
+        if self.projections.length() == self.projections.capacity {
             self.projections.drop();
         }
         let remembered = self.projections.push(

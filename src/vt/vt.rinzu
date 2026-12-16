@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.error;
@@ -161,10 +162,10 @@ class Terminal {
         var mouse = 0;
         var mouseEncoding = 0;
         if tracking > 0 {
-            mouse = util.get(model.mouseTracking, tracking - 1);
+            mouse = rinzu.list.at(model.mouseTracking, tracking - 1);
         }
         if encoding > 0 {
-            mouseEncoding = util.get(model.mouseEncoding, encoding - 1);
+            mouseEncoding = rinzu.list.at(model.mouseEncoding, encoding - 1);
         }
         return {
             generation = state.clock.generation,
@@ -208,7 +209,7 @@ class Terminal {
     fn identify(self: Terminal, identity: String) {
         let data = rinzu.string.encodeUtf8(identity);
         let length = rinzu.bytes.length(data);
-        if length < 1 || length > 96 || !rinzu.bytes.allIn(data, util.printableAscii()) {
+        if !rinzu.int.between(length, 1, 96) || !rinzu.bytes.allIn(data, util.printableAscii()) {
             throw rinzu.error.create(1, "invalid terminal product identity");
         }
         let engine = self.engine();
@@ -233,7 +234,7 @@ class Terminal {
     /// Peek until the PTY accepts this frame.
     fn reply(self: Terminal) -> ByteArray {
         let engine = self.engine();
-        if engine.state.replies.count == 0 {
+        if engine.state.replies.length() == 0 {
             return rinzu.bytes.from(b"");
         }
         return engine.state.replies.at(0);
@@ -246,7 +247,7 @@ class Terminal {
 
     fn request(self: Terminal) -> Option<model.ProtocolRequest> {
         let engine = self.engine();
-        if engine.state.requests.count == 0 {
+        if engine.state.requests.length() == 0 {
             return Option<model.ProtocolRequest>.None();
         }
         return Option<model.ProtocolRequest>.Some(value: engine.state.requests.at(0));
@@ -263,7 +264,7 @@ class Terminal {
         if state.usingAlternate {
             return 0;
         }
-        state.history.viewport = util.clamp(rowsBack, 0, state.history.rows.count);
+        state.history.viewport = rinzu.int.clamp(rowsBack, 0, state.history.rows.length());
         return state.history.viewport;
     }
 

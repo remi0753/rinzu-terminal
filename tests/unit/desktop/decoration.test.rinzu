@@ -1,8 +1,8 @@
+import rinzu.option;
 import "../../../src/desktop/decoration.rinzu" as subject;
 import rinzu.bytes;
 import rinzu.list;
 import "../../../src/vt/vt.rinzu" as vt;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 import rinzu.testing;
 
@@ -21,7 +21,7 @@ fn alphaRow(layer: subject.Layer, pixels: ByteArray, y: Int) -> ByteArray {
     var row: List<CUInt8> = [];
     var x = 0;
     while x < layer.width {
-        row = rinzu.list.append(row, CUInt8(util.byte(pixels, (y * layer.width + x) * 4 + 3)));
+        row = rinzu.list.append(row, CUInt8(rinzu.bytes.intAt(pixels, (y * layer.width + x) * 4 + 3)));
         x = x + 1;
     }
     return rinzu.bytes.from(row);
@@ -80,23 +80,26 @@ fn decorationPatternsAndPremultipliedColors() throws(Error) {
         "double underline retains a transparent gap"
     );
     let marked: vt.PaintCell = {
-        ...util.get(cells, 0),
+        ...rinzu.list.at(cells, 0),
         attrs = 8 + 512 + 1024 + 2
     };
     let colored = requireLayer(subject.plan(grid, 0, 1, 1.0, -1.0, 1.0, [marked], true, cursor, false));
     let colorPixels = colored.raster();
     rinzu.testing.assertEqual<ByteArray>(
-        util.bytes(colorPixels, 0, 4),
+        rinzu.option.require(rinzu.bytes.slice(colorPixels, 0, 4), "VT byte slice is out of range"),
         rinzu.bytes.from(b"\xff\x00\x00\x80"),
         "faint overline retains straight foreground and opacity"
     );
     rinzu.testing.assertEqual<ByteArray>(
-        util.bytes(colorPixels, 8 * 8 * 4, 8 * 8 * 4 + 4),
+        rinzu.option.require(rinzu.bytes.slice(colorPixels, 8 * 8 * 4, 8 * 8 * 4 + 4), "VT byte slice is out of range"),
         rinzu.bytes.from(b"\xff\x00\x00\x80"),
         "strike uses foreground independently of underline color"
     );
     rinzu.testing.assertEqual<ByteArray>(
-        util.bytes(colorPixels, 13 * 8 * 4, 13 * 8 * 4 + 4),
+        rinzu.option.require(
+            rinzu.bytes.slice(colorPixels, 13 * 8 * 4, 13 * 8 * 4 + 4),
+            "VT byte slice is out of range"
+        ),
         rinzu.bytes.from(b"\x00\xff\x00\x80"),
         "SGR 58 uses its resolved color and faint alpha"
     );
@@ -140,7 +143,7 @@ fn decorationVisibilityFractionalEdgesAndBounds() throws(Error) {
     for scale in [1.0, 1.25, 1.5, 2.0] {
         let layer = requireLayer(subject.plan(grid, 0, 3, scale, -1.0, 1.0, [cell], true, cursor, false));
         let wide = grid.cell(0, 0, 2, scale);
-        let wideMark = util.get(layer.marks, 0);
+        let wideMark = rinzu.list.at(layer.marks, 0);
         rinzu.testing.assertTrue(
             layer.width == grid.x(3, scale) - grid.x(0, scale) && wideMark.width == wide.width,
             "decorations use exact independently rounded wide-cell edges"
@@ -177,7 +180,7 @@ fn decorationVisibilityFractionalEdgesAndBounds() throws(Error) {
         "tiny cells clip overlapping lines without growing the raster"
     );
     let inverted = requireLayer(subject.plan(grid, 0, 3, 1.0, -1.0, 1.0, [cell], true, cursor, true));
-    let invertedMark = util.get(inverted.marks, 0);
+    let invertedMark = rinzu.list.at(inverted.marks, 0);
     rinzu.testing.assertTrue(
         invertedMark.foreground == cell.background && invertedMark.underline == cell.background,
         "block cursor uses the cell's resolved background for default-colored decoration"
@@ -241,12 +244,15 @@ fn decorationOutlineCompositionEdgesAndBounds() throws(Error) {
         var x = 0;
         while x < 8 {
             let offset = (y * 8 + x) * 4;
-            var expected = util.bytes(before, offset, offset + 4);
+            var expected = rinzu.option.require(
+                rinzu.bytes.slice(before, offset, offset + 4),
+                "VT byte slice is out of range"
+            );
             if x >= 1 && x < 7 && (x == 1 || x == 6 || y == 0 || y == 4) {
                 expected = rinzu.bytes.from(b"\xff\xff\xff\xff");
             }
             rinzu.testing.assertEqual<ByteArray>(
-                util.bytes(pixels, offset, offset + 4),
+                rinzu.option.require(rinzu.bytes.slice(pixels, offset, offset + 4), "VT byte slice is out of range"),
                 expected,
                 "opaque edge over premultiplied SGR, interior and outside unchanged"
             );
@@ -274,23 +280,35 @@ fn decorationOutlineCompositionEdgesAndBounds() throws(Error) {
         var edgeColumn = 0;
         while edgeColumn < 8 {
             let unionOffset = (edgeRow * 8 + edgeColumn) * 4;
-            var unionExpected = util.bytes(pixels, unionOffset, unionOffset + 4);
+            var unionExpected = rinzu.option.require(
+                rinzu.bytes.slice(pixels, unionOffset, unionOffset + 4),
+                "VT byte slice is out of range"
+            );
             if edgeColumn >= 2
                 && edgeColumn < 5
                 && (edgeColumn == 2 || edgeColumn == 4 || edgeRow == 0 || edgeRow == 4) {
                 unionExpected = rinzu.bytes.from(b"\x00\xff\xff\xff");
             }
             rinzu.testing.assertEqual<ByteArray>(
-                util.bytes(union, unionOffset, unionOffset + 4),
+                rinzu.option.require(
+                    rinzu.bytes.slice(union, unionOffset, unionOffset + 4),
+                    "VT byte slice is out of range"
+                ),
                 unionExpected,
                 "selection edge and selected-search outline remain independent"
             );
             var occludedExpected = unionExpected;
             if edgeColumn >= 2 && edgeColumn < 5 {
-                occludedExpected = util.bytes(before, unionOffset, unionOffset + 4);
+                occludedExpected = rinzu.option.require(
+                    rinzu.bytes.slice(before, unionOffset, unionOffset + 4),
+                    "VT byte slice is out of range"
+                );
             }
             rinzu.testing.assertEqual<ByteArray>(
-                util.bytes(cut, unionOffset, unionOffset + 4),
+                rinzu.option.require(
+                    rinzu.bytes.slice(cut, unionOffset, unionOffset + 4),
+                    "VT byte slice is out of range"
+                ),
                 occludedExpected,
                 "preedit removes both outlines while preserving SGR"
             );
@@ -395,12 +413,18 @@ fn preeditOutlineOcclusionPreservesRowInk() {
         var x = 0;
         while x < 8 {
             let offset = (y * 8 + x) * 4;
-            var expected = util.bytes(allEdges, offset, offset + 4);
+            var expected = rinzu.option.require(
+                rinzu.bytes.slice(allEdges, offset, offset + 4),
+                "VT byte slice is out of range"
+            );
             if x >= 2 && x < 5 {
-                expected = util.bytes(original, offset, offset + 4);
+                expected = rinzu.option.require(
+                    rinzu.bytes.slice(original, offset, offset + 4),
+                    "VT byte slice is out of range"
+                );
             }
             rinzu.testing.assertEqual<ByteArray>(
-                util.bytes(result, offset, offset + 4),
+                rinzu.option.require(rinzu.bytes.slice(result, offset, offset + 4), "VT byte slice is out of range"),
                 expected,
                 "marked region hides search edges but retains its underline"
             );

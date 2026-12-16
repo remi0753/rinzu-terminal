@@ -1,9 +1,10 @@
+import rinzu.float;
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.error as err;
 import rinzu.list;
 import rinzu.macos as macos;
 import rinzu.number;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 import "atlas.rinzu" as atlas;
 
@@ -31,29 +32,19 @@ fn encode(area: geometry.Pixels, source: geometry.Pixels, rgb: Int, alpha: Float
     let sy = source.y;
     let sw = source.width;
     let sh = source.height;
-    if x < -65535
-        || x > 65535
-        || y < -65535
-        || y > 65535
-        || w < 1
-        || w > 65535
-        || h < 1
-        || h > 65535
-        || sx < 0
-        || sx > 65535
-        || sy < 0
-        || sy > 65535
-        || sw < 1
-        || sw > 65535
-        || sh < 1
-        || sh > 65535
+    if !rinzu.int.between(x, -65535, 65535)
+        || !rinzu.int.between(y, -65535, 65535)
+        || !rinzu.int.between(w, 1, 65535)
+        || !rinzu.int.between(h, 1, 65535)
+        || !rinzu.int.between(sx, 0, 65535)
+        || !rinzu.int.between(sy, 0, 65535)
+        || !rinzu.int.between(sw, 1, 65535)
+        || !rinzu.int.between(sh, 1, 65535)
         || rgb < 0
         || rgb > 0xffffff
-        || !(alpha >= 0.0 && alpha <= 1.0)
-        || width < 1
-        || width > 32768
-        || height < 1
-        || height > 32768 {
+        || !(rinzu.float.between(alpha, 0.0, 1.0))
+        || !rinzu.int.between(width, 1, 32768)
+        || !rinzu.int.between(height, 1, 32768) {
         throw error(1, "invalid packed quad geometry or color");
     }
     if x < 0 {
@@ -106,7 +97,7 @@ fn retire(resources: List<Resource>) throws(Error) {
     while index > 0 {
         index = index - 1;
         try {
-            switch util.get(resources, index) {
+            switch rinzu.list.at(resources, index) {
                 case Resource.Buffer(value): {
                     let released = value.destroy();
                 }
@@ -130,8 +121,8 @@ fn retire(resources: List<Resource>) throws(Error) {
             }
         }
     }
-    if rinzu.list.length(failures) != 0 {
-        throw util.get(failures, 0);
+    if !rinzu.list.isEmpty(failures) {
+        throw rinzu.list.at(failures, 0);
     }
 }
 
@@ -181,7 +172,7 @@ class PackedBatch {
     uploadedBytes: Int
 
     fn create(device: macos.Device, capacity: Int) throws(Error) -> PackedBatch {
-        if capacity < 1 || capacity > 65536 {
+        if !rinzu.int.between(capacity, 1, 65536) {
             throw error(1, "invalid packed quad capacity");
         }
         var resources: List<Resource> = [];
@@ -361,7 +352,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
 
     fn reset(self: PackedBatch, width: Int, height: Int) throws(Error) {
         self.ready();
-        if !util.between(width, 1, 32768) || !util.between(height, 1, 32768) {
+        if !rinzu.int.between(width, 1, 32768) || !rinzu.int.between(height, 1, 32768) {
             throw error(1, "invalid packed quad viewport");
         }
         self.width = width;
@@ -562,7 +553,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
             case Option.None: {}
         }
         var parts = self.recordBlocks;
-        if rinzu.list.length(self.records) != 0 {
+        if !rinzu.list.isEmpty(self.records) {
             parts = rinzu.list.append(parts, pack(self.records));
         }
         let bytes = rinzu.bytes.concatAll(parts);

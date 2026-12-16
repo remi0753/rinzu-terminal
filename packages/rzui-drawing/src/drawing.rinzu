@@ -1,3 +1,4 @@
+import rinzu.float;
 import "limits.rinzu" as policy;
 import "pixels.rinzu" as raster;
 import "frame.rinzu" as output;
@@ -10,7 +11,7 @@ import rinzu.string;
 import rinzu.unicode as unicode;
 
 fn coordinate(value: Float) throws(Error) -> Int {
-    if !(value >= -65535.0 && value <= 65535.0) {
+    if !(rinzu.float.between(value, -65535.0, 65535.0)) {
         throw error(1, "invalid coordinate");
     }
     var low = -65535;

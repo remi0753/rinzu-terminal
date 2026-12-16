@@ -1,7 +1,5 @@
-import rinzu.bytes;
-import rinzu.number;
+import rinzu.int;
 import "../vt/vt.rinzu" as vt;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 import "paint.rinzu" as painting;
 import "glyph-cache.rinzu" as caching;
@@ -15,18 +13,18 @@ class Damage {
     private bottom: Int
 
     fn create(width: Int, height: Int) throws(Error) -> Damage {
-        if !util.between(width, 1, 32768) || !util.between(height, 1, 32768) {
+        if !rinzu.int.between(width, 1, 32768) || !rinzu.int.between(height, 1, 32768) {
             throw error(1, "invalid terminal damage extent");
         }
         return Damage(width: width, height: height, top: height, bottom: 0);
     }
 
     fn add(self: Damage, top: Int, bottom: Int) {
-        let clippedTop = util.clamp(top, 0, self.height);
-        let clippedBottom = util.clamp(bottom, 0, self.height);
+        let clippedTop = rinzu.int.clamp(top, 0, self.height);
+        let clippedBottom = rinzu.int.clamp(bottom, 0, self.height);
         if clippedBottom > clippedTop {
-            self.top = util.minimum(self.top, clippedTop);
-            self.bottom = util.maximum(self.bottom, clippedBottom);
+            self.top = rinzu.int.minimum(self.top, clippedTop);
+            self.bottom = rinzu.int.maximum(self.bottom, clippedBottom);
         }
     }
 

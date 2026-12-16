@@ -180,16 +180,16 @@ export policy.Limits;
 export policy.limits;
 export wire.Reader;
 
-async fn play(model: scene.Scene, timestamp: fn () -> Int) throws(Error) {
+async fn play(model: scene.Scene) throws(Error) {
     let output = await channel.ready();
-    await channel.play(model, output, timestamp, Option<components.Controls>.None());
+    await channel.play(model, output, Option<components.Controls>.None());
 }
 
-async fn playView(view: components.Controls, timestamp: fn () -> Int) throws(Error) {
+async fn playView(view: components.Controls) throws(Error) {
     let sceneView = view.open();
     try {
         let output = await channel.ready();
-        await channel.play(sceneView, output, timestamp, Option<components.Controls>.Some(value: view));
+        await channel.play(sceneView, output, Option<components.Controls>.Some(value: view));
     }
     finally {
         sceneView.close();

@@ -1,9 +1,10 @@
+import rinzu.int;
+import rinzu.float;
 import "../render-color/color.rinzu" as color;
 import rinzu.bytes;
 import rinzu.map;
 import rinzu.macos as macos;
 import rinzu.string;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 import "atlas.rinzu" as storage;
 import "decoration.rinzu" as decoration;
@@ -23,10 +24,10 @@ type RasterMetrics = {
 fn coverageOnly(pixels: ByteArray) -> Bool {
     var offset = 0;
     while offset < rinzu.bytes.length(pixels) {
-        let alpha = util.byte(pixels, offset + 3);
-        if util.byte(pixels, offset) != alpha
-            || util.byte(pixels, offset + 1) != alpha
-            || util.byte(pixels, offset + 2) != alpha {
+        let alpha = rinzu.bytes.intAt(pixels, offset + 3);
+        if rinzu.bytes.intAt(pixels, offset) != alpha
+            || rinzu.bytes.intAt(pixels, offset + 1) != alpha
+            || rinzu.bytes.intAt(pixels, offset + 2) != alpha {
             return false;
         }
         offset = offset + 4;
@@ -82,12 +83,9 @@ class GlyphCache {
         budget: Int,
         transientBudget: Int
     ) -> GlyphCache {
-        if capacity < 1
-            || capacity > 4096
-            || budget < 1
-            || budget > 16777216
-            || transientBudget < 1
-            || transientBudget > 67108864 {
+        if !rinzu.int.between(capacity, 1, 4096)
+            || !rinzu.int.between(budget, 1, 16777216)
+            || !rinzu.int.between(transientBudget, 1, 67108864) {
             throw error(1, "invalid terminal glyph cache budget");
         }
         return GlyphCache(
@@ -135,7 +133,7 @@ class GlyphCache {
     }
 
     fn begin(self: GlyphCache, scale: Float) throws(Error) {
-        if self.closed || !(scale >= 0.25 && scale <= 4.0) {
+        if self.closed || !(rinzu.float.between(scale, 0.25, 4.0)) {
             throw error(1, "invalid terminal glyph cache frame");
         }
         self.retireTransient();
@@ -400,7 +398,7 @@ class GlyphCache {
         try {
             var flags = 0;
             if bold {
-                flags = shaping.synthesis(layout.shaping(), 0, shaping.utf16Length(text), 1);
+                flags = shaping.synthesis(layout.shaping(), 0, rinzu.string.utf16Length(text), 1);
             }
             return self.uploadLayout(key, layout, flags);
         }
@@ -419,7 +417,7 @@ class GlyphCache {
         if self.closed || !self.frameOpen {
             throw error(1, "invalid terminal shape raster frame");
         }
-        if flags < 0 || flags > 3 {
+        if !rinzu.int.between(flags, 0, 3) {
             throw error(1, "invalid terminal font synthesis style");
         }
         var identity = key;

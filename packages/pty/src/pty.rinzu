@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.list;
@@ -212,10 +213,6 @@ fn resources() -> Resources {
     );
 }
 
-fn contains(value: String, literal: String) -> Bool {
-    return rinzu.string.find(value, literal, 0) != Option<Int>.None();
-}
-
 fn failure(message: String) -> Error {
     return rinzu.error.create(1, message);
 }
@@ -226,7 +223,7 @@ class LaunchBytes {
 
     fn add(self: LaunchBytes, text: String) {
         let length = Int(rinzu.string.utf8ByteLength(text));
-        if length >= maxBytes - self.used || contains(text, "\u{0}") {
+        if length >= maxBytes - self.used || rinzu.string.contains(text, "\u{0}") {
             throw failure("PTY launch field exceeds byte limit or contains NUL");
         }
         self.parts = rinzu.list.append(self.parts, rinzu.string.encodeUtf8(text));
@@ -236,14 +233,12 @@ class LaunchBytes {
 }
 
 fn launchBytes(spec: LaunchSpec) -> ByteArray {
-    if rinzu.string.get(spec.executable, 0) != Option<String>.Some(value: "/")
-        || rinzu.string.get(spec.cwd, 0) != Option<String>.Some(value: "/")
+    if !rinzu.string.startsWith(spec.executable, "/")
+        || !rinzu.string.startsWith(spec.cwd, "/")
         || rinzu.list.length(spec.arguments) > 128
         || rinzu.list.length(spec.environment) > 128
-        || spec.rows < 1
-        || spec.rows > 65535
-        || spec.columns < 1
-        || spec.columns > 65535 {
+        || !rinzu.int.between(spec.rows, 1, 65535)
+        || !rinzu.int.between(spec.columns, 1, 65535) {
         throw failure("invalid PTY launch spec");
     }
     let packed = LaunchBytes(parts: [], used: 0);
@@ -255,15 +250,13 @@ fn launchBytes(spec: LaunchSpec) -> ByteArray {
     var names: List<String> = [];
     for variable in spec.environment {
         if variable.name == ""
-            || contains(variable.name, "=")
+            || rinzu.string.contains(variable.name, "=")
             || Int(rinzu.string.utf8ByteLength(variable.name)) >= maxBytes
             || Int(rinzu.string.utf8ByteLength(variable.value)) >= maxBytes {
             throw failure("invalid PTY environment entry");
         }
-        for name in names {
-            if variable.name == name {
-                throw failure("duplicate PTY environment name");
-            }
+        if rinzu.list.contains(names, variable.name) {
+            throw failure("duplicate PTY environment name");
         }
         names = rinzu.list.append(names, variable.name);
         packed.add(f"{variable.name}={variable.value}");
@@ -509,13 +502,11 @@ class Session {
             JobSignal.Hangup(),
             JobSignal.Terminate()
         ];
-        var index = 0;
-        for candidate in signals {
-            if candidate == signal {
+        switch rinzu.list.indexOf(signals, signal) {
+            case Option.Some(index): {
                 let status = bridge.checkStatus(Int(rawSignal(self.handle, index)), "pty.signalForeground");
-                return;
             }
-            index = index + 1;
+            case Option.None: {}
         }
     }
 

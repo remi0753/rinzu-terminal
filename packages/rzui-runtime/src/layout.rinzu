@@ -1,3 +1,4 @@
+import rinzu.string;
 import "widgets.rinzu" as ui;
 import rinzu_terminal.rzui_drawing as draw;
 import rinzu.list;
@@ -42,17 +43,7 @@ fn copies(symbol: String, count: Int) throws(Error) -> String {
     if count > draw.limits.cellPlacements {
         throw error(1, "excessive meter width");
     }
-    var chunk = symbol;
-    var result = "";
-    var n = count;
-    while n > 0 {
-        if n % 2 == 1 {
-            result = f"{result}{chunk}";
-        }
-        chunk = f"{chunk}{chunk}";
-        n = n / 2;
-    }
-    return result;
+    return rinzu.string.repeat(symbol, count);
 }
 
 // A single traversal determines both the clipped drawing and the hit areas.

@@ -1,5 +1,4 @@
 import rinzu.list;
-import rinzu.option;
 
 // Compact immutable values. Strings are borrowed from constants or bounded input.
 // Color and Bool use n, Point uses x and y, Float uses x.
@@ -70,15 +69,6 @@ type Token = {
 
 fn fail(token: Token, code: String, detail: String) throws(Error) {
     throw error(1, f"{token.line}:{token.col}: RZV{code}: {detail}");
-}
-
-fn contains(names: List<String>, name: String) -> Bool {
-    for item in names {
-        if name == item {
-            return true;
-        }
-    }
-    return false;
 }
 
 type Signature = {
@@ -532,7 +522,7 @@ fn binary(op: String, left: String, right: String) -> String {
         if op == "<" {
             return "Bool";
         }
-        if contains(["+", "-", "*", "/"], op) {
+        if rinzu.list.contains(["+", "-", "*", "/"], op) {
             return left;
         }
     }
@@ -570,7 +560,6 @@ export real;
 export boolean;
 export Token;
 export fail;
-export contains;
 export Signature;
 export signature;
 export hooks;

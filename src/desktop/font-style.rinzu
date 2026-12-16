@@ -1,6 +1,8 @@
+import rinzu.float;
+import rinzu.int;
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.list;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 
 /// Device-pixel placement stays separate from CoreText's unrounded bearings.
@@ -24,11 +26,11 @@ fn shift(baseline: Int, row: Int) -> Int {
 }
 
 fn plan(width: Int, height: Int, baseline: Int, flags: Int, scale: Float) throws(Error) -> Plan {
-    if !util.between(width, 1, 4096)
-        || !util.between(height, 1, 4096)
-        || !util.between(baseline, -65535, 65535)
-        || !util.between(flags, 0, 3)
-        || !(scale >= 0.25 && scale <= 4.0) {
+    if !rinzu.int.between(width, 1, 4096)
+        || !rinzu.int.between(height, 1, 4096)
+        || !rinzu.int.between(baseline, -65535, 65535)
+        || !rinzu.int.between(flags, 0, 3)
+        || !(rinzu.float.between(scale, 0.25, 4.0)) {
         throw error(1, "invalid terminal font synthesis geometry");
     }
     var bold = 0;
@@ -58,19 +60,7 @@ fn plan(width: Int, height: Int, baseline: Int, flags: Int, scale: Float) throws
 }
 
 fn zeros(length: Int) -> ByteArray {
-    var block = rinzu.bytes.from(b"\x00");
-    var remaining = length;
-    var parts: List<ByteArray> = [];
-    while remaining > 0 {
-        if remaining % 2 == 1 {
-            parts = rinzu.list.append(parts, block);
-        }
-        remaining = remaining / 2;
-        if remaining > 0 {
-            block = rinzu.bytes.concat(block, block);
-        }
-    }
-    return rinzu.bytes.concatAll(parts);
+    return rinzu.bytes.repeat(rinzu.bytes.from(b"\x00"), length);
 }
 
 fn boldRow(source: ByteArray, amount: Int) throws(Error) -> ByteArray {
@@ -87,7 +77,7 @@ fn boldRow(source: ByteArray, amount: Int) throws(Error) -> ByteArray {
         while offset <= amount {
             let index = x - offset;
             if index >= 0 && index < width {
-                alpha = util.maximum(alpha, util.byte(source, index));
+                alpha = rinzu.int.maximum(alpha, rinzu.bytes.intAt(source, index));
             }
             offset = offset + 1;
         }
@@ -99,10 +89,10 @@ fn boldRow(source: ByteArray, amount: Int) throws(Error) -> ByteArray {
 
 /// White coverage only. Intrinsic RGBA/color glyphs retain their original pixels.
 fn raster(value: Plan, source: ByteArray) throws(Error) -> ByteArray {
-    if !util.between(value.sourceWidth, 1, 4096)
-        || !util.between(value.height, 1, 4096)
-        || !util.between(value.baseline, -65535, 65535)
-        || !util.between(value.bold, 0, 4) {
+    if !rinzu.int.between(value.sourceWidth, 1, 4096)
+        || !rinzu.int.between(value.height, 1, 4096)
+        || !rinzu.int.between(value.baseline, -65535, 65535)
+        || !rinzu.int.between(value.bold, 0, 4) {
         throw error(1, "invalid terminal font synthesis plan");
     }
     var low = 0;
@@ -125,7 +115,13 @@ fn raster(value: Plan, source: ByteArray) throws(Error) -> ByteArray {
     var rows: List<ByteArray> = [];
     var y = 0;
     while y < value.height {
-        let row = boldRow(util.bytes(source, y * value.sourceWidth, (y + 1) * value.sourceWidth), value.bold);
+        let row = boldRow(
+            rinzu.option.require(
+                rinzu.bytes.slice(source, y * value.sourceWidth, (y + 1) * value.sourceWidth),
+                "VT byte slice is out of range"
+            ),
+            value.bold
+        );
         var offset = -value.left;
         if value.italic {
             offset = shift(value.baseline, y) - value.left;
@@ -134,9 +130,12 @@ fn raster(value: Plan, source: ByteArray) throws(Error) -> ByteArray {
             rows,
             rinzu.bytes.concatAll(
                 [
-                    util.bytes(padding, 0, offset),
+                    rinzu.option.require(rinzu.bytes.slice(padding, 0, offset), "VT byte slice is out of range"),
                     row,
-                    util.bytes(padding, 0, value.width - offset - rinzu.bytes.length(row))
+                    rinzu.option.require(
+                        rinzu.bytes.slice(padding, 0, value.width - offset - rinzu.bytes.length(row)),
+                        "VT byte slice is out of range"
+                    )
                 ]
             )
         );

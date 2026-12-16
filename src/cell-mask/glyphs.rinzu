@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.float;
 import rinzu.list;
 import rinzu.number;
 import rinzu.bytes;
@@ -8,7 +10,7 @@ fn fraction(numerator: Int, denominator: Int, extent: Int) -> Int {
 }
 
 fn steps(canvas: draw.Canvas) -> Int {
-    return draw.maximum(8, draw.minimum(128, draw.maximum(canvas.width, canvas.height)));
+    return rinzu.int.maximum(8, rinzu.int.minimum(128, rinzu.int.maximum(canvas.width, canvas.height)));
 }
 
 fn powerline(canvas: draw.Canvas, scalar: Int) throws(Error) {
@@ -51,10 +53,10 @@ fn powerline(canvas: draw.Canvas, scalar: Int) throws(Error) {
         }
     }
     else if base == 0xe0b4 || base == 0xe0b5 {
-        let radius = draw.low(w, h / 2.0);
+        let radius = rinzu.float.minimum(w, h / 2.0);
         var inset = 0.0;
         if base == 0xe0b5 {
-            inset = draw.low(1.0, w);
+            inset = rinzu.float.minimum(1.0, w);
         }
         let k = 0.5522847498307936;
         let count = steps(canvas);
@@ -160,21 +162,21 @@ fn block(canvas: draw.Canvas, scalar: Int) throws(Error) {
     }
     else {
         let masks = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14];
-        let mask = draw.at(masks, scalar - 0x2596);
+        let mask = rinzu.list.at(masks, scalar - 0x2596);
         let left = w - fraction(1, 2, w);
         let right = fraction(1, 2, w);
         let top = h - fraction(1, 2, h);
         let bottom = fraction(1, 2, h);
-        if rinzu.number.bitAnd(mask, 1) != 0 {
+        if rinzu.int.hasAnyBits(mask, 1) {
             draw.rect(canvas, 0, 0, right, bottom, 255);
         }
-        if rinzu.number.bitAnd(mask, 2) != 0 {
+        if rinzu.int.hasAnyBits(mask, 2) {
             draw.rect(canvas, left, 0, w, bottom, 255);
         }
-        if rinzu.number.bitAnd(mask, 4) != 0 {
+        if rinzu.int.hasAnyBits(mask, 4) {
             draw.rect(canvas, 0, top, right, h, 255);
         }
-        if rinzu.number.bitAnd(mask, 8) != 0 {
+        if rinzu.int.hasAnyBits(mask, 8) {
             draw.rect(canvas, left, top, w, h, 255);
         }
     }
@@ -189,7 +191,7 @@ type BrailleLayout = {
 };
 
 fn brailleLayout(w: Int, h: Int) -> BrailleLayout {
-    var dot = draw.minimum(w / 4, h / 8);
+    var dot = rinzu.int.minimum(w / 4, h / 8);
     var xs = w / 4;
     var ys = h / 8;
     var xm = xs / 2;
@@ -244,8 +246,8 @@ fn braille(canvas: draw.Canvas, scalar: Int) throws(Error) {
     var index = 0;
     while index < 8 {
         if rinzu.number.bitAnd(scalar, rinzu.number.shiftLeft(1, index)) != 0 {
-            let x = layout.xm + draw.at(columns, index) * (layout.dot + layout.xs);
-            let y = layout.ym + draw.at(rows, index) * (layout.dot + layout.ys);
+            let x = layout.xm + rinzu.list.at(columns, index) * (layout.dot + layout.xs);
+            let y = layout.ym + rinzu.list.at(rows, index) * (layout.dot + layout.ys);
             draw.rect(canvas, x, y, x + layout.dot, y + layout.dot, 255);
         }
         index = index + 1;
@@ -277,13 +279,13 @@ fn brailleBytes(scalar: Int, width: Int, height: Int) throws(Error) -> ByteArray
     var index = 0;
     while index < 4 {
         var pattern = 0;
-        if rinzu.number.bitAnd(scalar, draw.at(left, index)) != 0 {
+        if rinzu.number.bitAnd(scalar, rinzu.list.at(left, index)) != 0 {
             pattern = pattern + 1;
         }
-        if rinzu.number.bitAnd(scalar, draw.at(right, index)) != 0 {
+        if rinzu.number.bitAnd(scalar, rinzu.list.at(right, index)) != 0 {
             pattern = pattern + 2;
         }
-        parts = rinzu.list.append(parts, draw.repeatBytes(draw.at(patterns, pattern), layout.dot));
+        parts = rinzu.list.append(parts, rinzu.bytes.repeat(rinzu.list.at(patterns, pattern), layout.dot));
         if index < 3 {
             parts = rinzu.list.append(parts, blankGap);
         }
@@ -433,17 +435,17 @@ fn boxLines(canvas: draw.Canvas, packed: Int) throws(Error) {
     let b = a * 2;
     let w = canvas.width;
     let h = canvas.height;
-    let ht = draw.maximum(0, h - a) / 2;
+    let ht = rinzu.int.maximum(0, h - a) / 2;
     let hb = ht + a;
-    let hht = draw.maximum(0, h - b) / 2;
+    let hht = rinzu.int.maximum(0, h - b) / 2;
     let hhb = hht + b;
-    let hdt = draw.maximum(0, ht - a);
+    let hdt = rinzu.int.maximum(0, ht - a);
     let hdb = hb + a;
-    let vl = draw.maximum(0, w - a) / 2;
+    let vl = rinzu.int.maximum(0, w - a) / 2;
     let vr = vl + a;
-    let vhl = draw.maximum(0, w - b) / 2;
+    let vhl = rinzu.int.maximum(0, w - b) / 2;
     let vhr = vhl + b;
-    let vdl = draw.maximum(0, vl - a);
+    let vdl = rinzu.int.maximum(0, vl - a);
     let vdr = vr + a;
     var ub = ht;
     if l == 2 || r == 2 {
@@ -578,16 +580,16 @@ fn dashes(canvas: draw.Canvas, horizontal: Bool, count: Int, thickness: Int, des
     }
     if extent < count * 2 {
         if horizontal {
-            let y = draw.maximum(0, canvas.height - canvas.thickness) / 2;
+            let y = rinzu.int.maximum(0, canvas.height - canvas.thickness) / 2;
             draw.rect(canvas, 0, y, canvas.width, y + canvas.thickness, 255);
         }
         else {
-            let x = draw.maximum(0, canvas.width - canvas.thickness) / 2;
+            let x = rinzu.int.maximum(0, canvas.width - canvas.thickness) / 2;
             draw.rect(canvas, x, 0, x + canvas.thickness, canvas.height, 255);
         }
         return;
     }
-    let gap = draw.minimum(desired, extent / (2 * count));
+    let gap = rinzu.int.minimum(desired, extent / (2 * count));
     let total = extent - count * gap;
     let size = total / count;
     var remaining = total % count;
@@ -597,7 +599,7 @@ fn dashes(canvas: draw.Canvas, horizontal: Bool, count: Int, thickness: Int, des
         at = gap / 2;
         crossExtent = canvas.height;
     }
-    let cross = draw.maximum(0, crossExtent - thickness) / 2;
+    let cross = rinzu.int.maximum(0, crossExtent - thickness) / 2;
     var index = 0;
     while index < count {
         var end = at + size;
@@ -618,9 +620,9 @@ fn dashes(canvas: draw.Canvas, horizontal: Bool, count: Int, thickness: Int, des
 
 fn arc(canvas: draw.Canvas, corner: Int) throws(Error) {
     let a = Float(canvas.thickness);
-    let x = Float(draw.maximum(0, canvas.width - canvas.thickness) / 2) + a / 2.0;
-    let y = Float(draw.maximum(0, canvas.height - canvas.thickness) / 2) + a / 2.0;
-    let radius = Float(draw.minimum(canvas.width, canvas.height)) / 2.0;
+    let x = Float(rinzu.int.maximum(0, canvas.width - canvas.thickness) / 2) + a / 2.0;
+    let y = Float(rinzu.int.maximum(0, canvas.height - canvas.thickness) / 2) + a / 2.0;
+    let radius = Float(rinzu.int.minimum(canvas.width, canvas.height)) / 2.0;
     let down = corner <= 1;
     let right = corner == 0 || corner == 3;
     let count = steps(canvas);
@@ -666,7 +668,7 @@ fn box(canvas: draw.Canvas, scalar: Int) throws(Error) {
         if scalar % 2 != 0 {
             thickness = thickness * 2;
         }
-        dashes(canvas, scalar % 2 == 0, count, thickness, draw.maximum(4, canvas.thickness));
+        dashes(canvas, scalar % 2 == 0, count, thickness, rinzu.int.maximum(4, canvas.thickness));
     }
     else if scalar >= 0x254c && scalar <= 0x254f {
         var doubleThickness = canvas.thickness;
@@ -705,7 +707,7 @@ fn box(canvas: draw.Canvas, scalar: Int) throws(Error) {
         }
     }
     else {
-        boxLines(canvas, draw.at(topologies, scalar - 0x2500));
+        boxLines(canvas, rinzu.list.at(topologies, scalar - 0x2500));
     }
 }
 

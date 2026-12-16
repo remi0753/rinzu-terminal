@@ -130,7 +130,7 @@ fn canonical(path: String) throws(Error) -> String {
 fn temporary() throws(Error) -> String {
     let root = rinzu.process.setting("TMPDIR", "/tmp");
     let path = f"{root}/rzui-{rinzu.process.identifier()}-{Int(randomWord())}";
-    if rinzu.string.get(root, 0) != Option<String>.Some(value: "/") || mkdir(path, CUInt16(448)) != 0 {
+    if !rinzu.string.startsWith(root, "/") || mkdir(path, CUInt16(448)) != 0 {
         throw error(1, "could not create a private RZUI directory");
     }
     return path;
@@ -151,7 +151,7 @@ async fn cleanup(path: String) throws(Error) {
 fn arguments(args: List<String>) throws(Error) -> ByteArray {
     var chunks: List<ByteArray> = [];
     for arg in args {
-        if rinzu.string.find(arg, "\u{0}", 0) != Option<Int>.None() {
+        if rinzu.string.contains(arg, "\u{0}") {
             throw error(1, "invalid command argument");
         }
         chunks = rinzu.list.append(chunks, rinzu.string.encodeUtf8(f"{arg}\u{0}"));

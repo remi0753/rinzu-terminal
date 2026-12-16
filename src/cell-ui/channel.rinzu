@@ -1,9 +1,9 @@
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.io;
 import rinzu.list;
 import rinzu.timer;
 import rinzu_terminal.pty as transport;
-import "../vt/support.rinzu" as util;
 import "protocol.rinzu" as protocol;
 
 let headerSize = 12;
@@ -46,7 +46,7 @@ class Channel {
                     await watch.readable(timeout);
                 }
                 case Option.None: {
-                    await rinzu.timer.sleep(util.minimum(3, timeout));
+                    await rinzu.timer.sleep(rinzu.int.minimum(3, timeout));
                 }
             }
         }
@@ -60,7 +60,7 @@ class Channel {
         if self.since != 0 && now - self.since >= 1500 {
             throw error(1, "partial cell UI record timed out");
         }
-        switch self.reader.read(util.minimum(16384, target - self.used)) {
+        switch self.reader.read(rinzu.int.minimum(16384, target - self.used)) {
             case transport.Read.Data(part): {
                 self.parts = rinzu.list.append(self.parts, part);
                 self.used = self.used + rinzu.bytes.length(part);
@@ -80,7 +80,7 @@ class Channel {
         let chunks = self.parts;
         self.parts = [];
         self.used = 0;
-        switch rinzu.list.get(chunks, 0) {
+        switch rinzu.list.first(chunks) {
             case Option.Some(first): {
                 if rinzu.list.length(chunks) == 1 {
                     return first;

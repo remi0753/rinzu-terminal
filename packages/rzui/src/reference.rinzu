@@ -15,30 +15,28 @@ fn topics() -> List<String> {
 
 // Accept an exact topic name. Never interpret a client string as a path.
 async fn describe(topic: String) throws(Error) -> json.Value {
-    for name in topics() {
-        if topic == name {
-            let cli = job.canonical(rinzu.process.setting("RINZU_RZUI_TOOL", ""));
-            let last = rinzu.string.length(cli);
-            if last <= 5 || source.part(cli, last - 5, last) != "/rzui" {
-                throw error(1, "missing installed CLI");
-            }
-            let root = source.part(cli, 0, last - 5);
-            var file = name;
-            if name == "control" {
-                file = "control.schema";
-            }
-            let data = await rinzu.io.readBytes(f"{root}/spec/{file}.json", 65536);
-            return json.parseWithLimits(
-                data,
-                {
-                    maxInputBytes = 65536,
-                    maxDepth = 32,
-                    maxNodes = 8192
-                }
-            );
-        }
+    if !rinzu.list.contains(topics(), topic) {
+        throw error(1, "unknown topic");
     }
-    throw error(1, "unknown topic");
+    let cli = job.canonical(rinzu.process.setting("RINZU_RZUI_TOOL", ""));
+    let last = rinzu.string.length(cli);
+    if last <= 5 || source.part(cli, last - 5, last) != "/rzui" {
+        throw error(1, "missing installed CLI");
+    }
+    let root = source.part(cli, 0, last - 5);
+    var file = topic;
+    if topic == "control" {
+        file = "control.schema";
+    }
+    let data = await rinzu.io.readBytes(f"{root}/spec/{file}.json", 65536);
+    return json.parseWithLimits(
+        data,
+        {
+            maxInputBytes = 65536,
+            maxDepth = 32,
+            maxNodes = 8192
+        }
+    );
 }
 
 fn invalid(reason: String) -> json.Value {
@@ -51,7 +49,7 @@ fn invalid(reason: String) -> json.Value {
 
 fn result(issues: List<json.Value>) -> json.Value {
     var status = "ok";
-    if rinzu.list.length(issues) > 0 {
+    if !rinzu.list.isEmpty(issues) {
         status = "invalid";
     }
     return json.object(
@@ -65,7 +63,7 @@ fn result(issues: List<json.Value>) -> json.Value {
 // never become suggestions.
 async fn hint(message: String, fields: api.Object) throws(Error) -> api.Object {
     let prefix = "unknown function ";
-    if rinzu.string.find(message, prefix, 0) != Option<Int>.Some(value: 0) {
+    if !rinzu.string.startsWith(message, prefix) {
         return fields;
     }
     let name = source.part(message, rinzu.string.length(prefix), rinzu.string.length(message));
@@ -78,8 +76,7 @@ async fn hint(message: String, fields: api.Object) throws(Error) -> api.Object {
         while i < json.arrayLength(functions) {
             let fnInfo = rinzu.option.require(json.at(functions, i), "invalid signature");
             let actual = api.identifier(fnInfo, "name");
-            if rinzu.string.length(actual) == rinzu.string.length(name) + 1
-                && rinzu.string.find(actual, name, 0) == Option<Int>.Some(value: 0) {
+            if rinzu.string.length(actual) == rinzu.string.length(name) + 1 && rinzu.string.startsWith(actual, name) {
                 if proposal != "" {
                     return fields;
                 }
@@ -119,7 +116,7 @@ async fn failure(detail: String, ui: Bool) -> json.Value {
         let column = json.asInt(json.parseString(source.part(detail, a + 1, b)));
         let code = source.part(detail, b + 2, c);
         let message = source.part(detail, c + 2, rinzu.string.length(detail));
-        if line > 0 && column > 0 && rinzu.string.find(code, "RZ", 0) == Option<Int>.Some(value: 0) {
+        if line > 0 && column > 0 && rinzu.string.startsWith(code, "RZ") {
             issue = {
                 "code": json.text(code), "line": json.intValue(line), "column": json.intValue(column), "message":
                     json.text(message), "topic": json.text(topic)

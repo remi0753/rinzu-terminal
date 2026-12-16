@@ -8,17 +8,13 @@ import rinzu.option;
 import rinzu.list;
 import rinzu.number;
 
-fn at<T>(items: List<T>, index: Int) -> T {
-    return rinzu.option.require(rinzu.list.get(items, index), "missing test value");
-}
-
 fn program(text: String) -> vm.Image {
     return vm.compile(rinzu.string.encodeUtf8(text));
 }
 
 fn invalid(base: vm.Block, parts: List<ByteArray>, values: List<vm.Value>) throws(Error) -> Bool {
     var source: List<vm.Token> = [];
-    let token = at(base.source, 0);
+    let token = rinzu.list.at(base.source, 0);
     for item in values {
         source = rinzu.list.append(source, { ...token, data = item });
     }
@@ -32,7 +28,7 @@ fn invalid(base: vm.Block, parts: List<ByteArray>, values: List<vm.Value>) throw
         vm.verify({ initial = [], blocks = [block] });
     }
     catch [problem: Error, ...rest] {
-        failed = rinzu.string.find(problem.message, "RZV12", 0) != Option<Int>.None();
+        failed = rinzu.string.contains(problem.message, "RZV12");
     }
     return failed;
 }
@@ -43,7 +39,7 @@ fn reject(base: vm.Block, parts: List<ByteArray>, values: List<vm.Value>) throws
 
 fn malformed() throws(Error) {
     let img = program("rzui 2; on draw() {}");
-    let block = at(img.blocks, 0);
+    let block = rinzu.list.at(img.blocks, 0);
     let v = vm.integer(1);
     let flag = vm.boolean(true);
     let end = vm.encode("end", 0);
@@ -83,7 +79,7 @@ fn malformed() throws(Error) {
             vm.verify({ ...img, initial = specs });
         }
         catch [issue: Error, ...others] {
-            rejected = rinzu.string.find(issue.message, "RZV12", 0) != Option<Int>.None();
+            rejected = rinzu.string.contains(issue.message, "RZV12");
         }
         test.assertTrue(rejected, "invalid grid declaration");
     }
@@ -123,7 +119,7 @@ fn malformed() throws(Error) {
 fn truncatedBlock() throws(Error) {
     let img = program("rzui 2; on draw() {}");
     let block = {
-        ...at(img.blocks, 0),
+        ...rinzu.list.at(img.blocks, 0),
         slots = ["Int"]
     };
     let value = vm.integer(1);
@@ -146,7 +142,7 @@ fn truncatedBlock() throws(Error) {
 
 fn instructionLimit() throws(Error) {
     let img = program("rzui 2; on draw() {}");
-    let block = at(img.blocks, 0);
+    let block = rinzu.list.at(img.blocks, 0);
     let push = vm.encode("const", 0);
     let negate = vm.encode("unary", 1);
     let store = vm.encode("let", 0);
@@ -196,14 +192,14 @@ async fn examples() throws(Error) {
     let orbit = vm.Machine.create(vm.compile(await rinzu.io.readBytes(f"{root}/examples/rzui-vm/orbit.rzui", 262144)));
     test.assertTrue(hello.count() == 0 && orbit.count() == 0 && seen.names == "", "check ran a hook");
     hello.invoke("draw", [], host);
-    let label = at(seen.args, 2);
-    let color = at(seen.args, 3);
+    let label = rinzu.list.at(seen.args, 2);
+    let color = rinzu.list.at(seen.args, 3);
     test.assertTrue(label.text == "Hello, 世界" && color.n == 0x75dbce, "hello");
     orbit.invoke("setup", [], host);
     orbit.invoke("data", [], host);
     orbit.invoke("update", [vm.real(0.0)], host);
     orbit.invoke("draw", [], host);
-    let center = at(seen.args, 0);
+    let center = rinzu.list.at(seen.args, 0);
     test.assertTrue(
         center.x == 122.0 && center.y == 90.0 && seen.names == "/text/number/fps/image/value/clear/circle",
         "orbit start"
@@ -211,7 +207,7 @@ async fn examples() throws(Error) {
     orbit.invoke("pointer", [vm.integer(8), vm.real(48.0), vm.real(64.0), vm.boolean(true), vm.value("String")], host);
     orbit.invoke("update", [vm.real(0.016667)], host);
     orbit.invoke("draw", [], host);
-    let moved = at(seen.args, 0);
+    let moved = rinzu.list.at(seen.args, 0);
     test.assertTrue(moved.x > 79.99 && moved.x < 80.0 && moved.y > 64.53 && moved.y < 64.54, "orbit moved");
 }
 
@@ -235,7 +231,7 @@ fn calculations() throws(Error) {
             machine.invoke("draw", [], effects);
         }
         catch [problem: Error, ...rest] {
-            rejected = rinzu.string.find(problem.message, "RZV11", 0) != Option<Int>.None();
+            rejected = rinzu.string.contains(problem.message, "RZV11");
         }
         test.assertTrue(rejected, term);
     }
@@ -254,7 +250,7 @@ fn calculations() throws(Error) {
         probe.invoke("update", [vm.real(rinzu.number.sqrt(-1.0))], effects);
     }
     catch [failure: Error, ...remaining] {
-        badInput = rinzu.string.find(failure.message, "RZV11", 0) != Option<Int>.None();
+        badInput = rinzu.string.contains(failure.message, "RZV11");
     }
     test.assertTrue(badInput, "NaN hook input");
 }

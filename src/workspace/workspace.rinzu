@@ -1,9 +1,10 @@
+import rinzu.int;
+import rinzu.float;
 import rinzu.bytes;
 import rinzu.io;
 import rinzu.list;
 import rinzu.map;
 import rinzu.macos as macos;
-import rinzu.number;
 import rinzu.process;
 import rinzu.string;
 import rinzu.timer;
@@ -63,10 +64,6 @@ async fn retireTabs(closing: List<tabs.Tab>) {
     }
 }
 
-fn flags(value: Int, flag: Int) -> Bool {
-    return rinzu.number.bitAnd(value, flag) != 0;
-}
-
 fn withoutTabs(ordered: List<tabs.Tab>, removed: List<tabs.Tab>) -> List<tabs.Tab> {
     var remaining: List<tabs.Tab> = [];
     for tab in ordered {
@@ -102,7 +99,7 @@ fn boundsForWindow(width: Int, height: Int, screens: List<state.Screen>) -> stat
         width = Float(width),
         height = Float(height) + 52.0
     };
-    switch rinzu.list.get(screens, 0) {
+    switch rinzu.list.first(screens) {
         case Option.Some(display): {
             let visible = display.visible;
             let centered: layout.Box = {
@@ -355,8 +352,11 @@ class Workspace {
         let grid = self.paneGrid;
         let area: layout.Box = {
             ...bounds,
-            width = layout.maximum(bounds.width, layout.maximum(132.0, 2.0 * grid.inset + grid.width)),
-            height = layout.maximum(bounds.height, layout.maximum(112.0, 2.0 * grid.verticalInset + grid.height))
+            width = rinzu.float.maximum(bounds.width, rinzu.float.maximum(132.0, 2.0 * grid.inset + grid.width)),
+            height = rinzu.float.maximum(
+                bounds.height,
+                rinzu.float.maximum(112.0, 2.0 * grid.verticalInset + grid.height)
+            )
         };
         let size = grid.fit(area.width, area.height);
         let planned = self.shellDefaults.plan(self.validatedCwd(cwd), self.config.shell, size.rows, size.columns);
@@ -510,7 +510,7 @@ class Workspace {
     private fn prepareWindow(self: Workspace, pane: terminal.Pane) -> Bool {
         switch self.tab(pane.scope.windowId) {
             case Option.Some(tab): {
-                if tab.closing || !tab.selected || flags(tab.window.state(), macos.windowFullScreen) {
+                if tab.closing || !tab.selected || rinzu.int.hasAnyBits(tab.window.state(), macos.windowFullScreen) {
                     return false;
                 }
                 let group = self.group(tab.group);
@@ -872,7 +872,7 @@ class Workspace {
         var a = bounds;
         var b = bounds;
         if columns {
-            let usable = layout.maximum(0.0, bounds.width - Float(layout.dividerPoints));
+            let usable = rinzu.float.maximum(0.0, bounds.width - Float(layout.dividerPoints));
             let left = usable * node.ratio;
             a = { ...a, width = left };
             b = {
@@ -882,7 +882,7 @@ class Workspace {
             };
         }
         else {
-            let vertical = layout.maximum(0.0, bounds.height - Float(layout.dividerPoints));
+            let vertical = rinzu.float.maximum(0.0, bounds.height - Float(layout.dividerPoints));
             let top = vertical * node.ratio;
             b = { ...b, height = vertical - top };
             a = {
@@ -903,7 +903,7 @@ class Workspace {
             throw error(1, "tab limit reached");
         }
         let frame = group.placement.frame;
-        let options = macos.WindowOptions.create(frame.width, layout.maximum(112.0, frame.height - 52.0));
+        let options = macos.WindowOptions.create(frame.width, rinzu.float.maximum(112.0, frame.height - 52.0));
         options.visible = false;
         let owner = macos.OwnedWindow.open(self.application.session, self.title, options);
         let tab = tabs.Tab.create(owner, group.id);
@@ -927,7 +927,7 @@ class Workspace {
             tab.metadata(saved.title, saved.color);
             tab.minimum(self.currentScreen(tab, group.placement.screen));
             tab.fit();
-            switch rinzu.list.get(group.tabs, rinzu.list.length(group.tabs) - 1) {
+            switch rinzu.list.last(group.tabs) {
                 case Option.Some(anchor): {
                     let attached = anchor.window.attachTab(tab.window);
                 }
@@ -1171,19 +1171,19 @@ class Workspace {
         }
         let group = self.group(target.group);
         let remaining = withoutTabs(group.tabs, closing);
-        let last = rinzu.list.length(remaining) == 0 && rinzu.map.length(self.groups) == 1;
+        let last = rinzu.list.isEmpty(remaining) && rinzu.map.length(self.groups) == 1;
         if last {
             self.previous = self.capture();
         }
         group.tabs = remaining;
-        if rinzu.list.length(remaining) == 0 {
+        if rinzu.list.isEmpty(remaining) {
             self.groups = rinzu.map.remove(self.groups, group.id);
         }
         for tab in closing {
             self.tabs = rinzu.map.remove(self.tabs, tab.id);
         }
         await retireTabs(closing);
-        if rinzu.list.length(remaining) != 0 && !self.hasTab(group.selected) {
+        if !rinzu.list.isEmpty(remaining) && !self.hasTab(group.selected) {
             self.activate(group, tabAt(remaining, 0));
         }
         else if !self.hasTab(self.active) {
@@ -1288,7 +1288,7 @@ class Workspace {
 
     private fn readPlacement(self: Workspace, tab: tabs.Tab, previous: state.Placement) -> state.Placement {
         let window = tab.window;
-        let full = flags(window.state(), macos.windowFullScreen);
+        let full = rinzu.int.hasAnyBits(window.state(), macos.windowFullScreen);
         if full {
             return { ...previous, fullscreen = true };
         }
@@ -1318,7 +1318,7 @@ class Workspace {
                 snapshots = rinzu.list.append(snapshots, tab.snapshot());
                 index = index + 1;
             }
-            if rinzu.list.length(snapshots) != 0 {
+            if !rinzu.list.isEmpty(snapshots) {
                 windows = rinzu.list.append(
                     windows,
                     {
@@ -1329,7 +1329,7 @@ class Workspace {
                 );
             }
         }
-        if rinzu.list.length(windows) == 0 {
+        if rinzu.list.isEmpty(windows) {
             return Option<state.Snapshot>.None();
         }
         return Option<state.Snapshot>.Some(value: { version = 1, windows = windows });
@@ -1345,7 +1345,7 @@ class Workspace {
                         throw error(1, "workspace directory unavailable");
                     }
                     let saved = await rinzu.io.replaceText(self.launch.statePath, state.encode(value));
-                    if rinzu.list.length(saved.cleanupErrors) != 0 {
+                    if !rinzu.list.isEmpty(saved.cleanupErrors) {
                         note("Workspace saved with a cleanup error.");
                     }
                 }
@@ -1364,10 +1364,11 @@ class Workspace {
                 case Option.Some(tab): {
                     let window = tab.window;
                     let status = window.state();
-                    if flags(status, macos.windowMinimized) {
+                    if rinzu.int.hasAnyBits(status, macos.windowMinimized) {
                         let restored = window.restore();
                     }
-                    if !flags(status, macos.windowVisible) || flags(status, macos.windowMinimized) {
+                    if !rinzu.int.hasAnyBits(status, macos.windowVisible)
+                        || rinzu.int.hasAnyBits(status, macos.windowMinimized) {
                         self.activate(group, tab);
                     }
                     return;
@@ -1377,7 +1378,7 @@ class Workspace {
         }
         switch self.previous {
             case Option.Some(snapshot): {
-                switch rinzu.list.get(snapshot.windows, 0) {
+                switch rinzu.list.first(snapshot.windows) {
                     case Option.Some(window): {
                         try {
                             let restored = await self.buildWindow(window);
@@ -1469,7 +1470,7 @@ class Workspace {
     }
 
     private fn environment(self: Workspace, reason: Int) throws(Error) {
-        if flags(reason, macos.environmentDisplays) {
+        if rinzu.int.hasAnyBits(reason, macos.environmentDisplays) {
             self.changedDisplays();
         }
         for entry in rinzu.map.entries(self.tabs) {
@@ -1509,7 +1510,7 @@ class Workspace {
                     case Option.None: {}
                 }
             }
-            if flags(tab.window.state(), macos.windowKey) {
+            if rinzu.int.hasAnyBits(tab.window.state(), macos.windowKey) {
                 self.active = tab.id;
             }
             for entry in rinzu.map.entries(tab.panes) {
@@ -1672,7 +1673,7 @@ class Workspace {
                         throw error(1, "settings directory unavailable");
                     }
                     let receipt = await rinzu.io.replaceText(self.launch.path, text);
-                    if rinzu.list.length(receipt.cleanupErrors) != 0 {
+                    if !rinzu.list.isEmpty(receipt.cleanupErrors) {
                         note("Settings saved with a cleanup error.");
                     }
                 }
@@ -1918,7 +1919,9 @@ class Workspace {
                     await self.closeSelection(tab, [tab], "Close Tab?");
                 }
                 else if action == actions.fullscreen {
-                    let requested = tab.window.setFullScreen(!flags(tab.window.state(), macos.windowFullScreen));
+                    let requested = tab.window.setFullScreen(
+                        !rinzu.int.hasAnyBits(tab.window.state(), macos.windowFullScreen)
+                    );
                 }
                 else if action == actions.detachTab {
                     self.detach(tab);
@@ -2007,7 +2010,7 @@ class Workspace {
             && !self.stopping
             && !self.application.primary.isStopping()
             && !self.draining
-            && rinzu.list.length(self.commands) != 0 {
+            && !rinzu.list.isEmpty(self.commands) {
             self.draining = true;
             let started = self.application.primary.start(
                 async fn (job: macos.UiJob) {
@@ -2024,16 +2027,9 @@ class Workspace {
 
     private async fn drain(self: Workspace, job: macos.UiJob) {
         while !self.stopping && !job.isStopping() {
-            switch rinzu.list.get(self.commands, 0) {
+            switch rinzu.list.first(self.commands) {
                 case Option.Some(command): {
-                    switch rinzu.list.remove(self.commands, 0) {
-                        case Option.Some(remaining): {
-                            self.commands = remaining;
-                        }
-                        case Option.None: {
-                            return;
-                        }
-                    }
+                    self.commands = rinzu.list.drop(self.commands, 1);
                     try {
                         await self.execute(command);
                     }
@@ -2056,7 +2052,7 @@ class Workspace {
     }
 
     fn idle(self: Workspace) -> Bool {
-        return !self.draining && rinzu.list.length(self.commands) == 0;
+        return !self.draining && rinzu.list.isEmpty(self.commands);
     }
 
     fn handle(self: Workspace, event: macos.UiEvent) throws(Error) {

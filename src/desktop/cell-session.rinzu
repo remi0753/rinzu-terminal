@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.io;
 import rinzu.macos as macos;
@@ -8,7 +9,6 @@ import "../cell-ui/channel.rinzu" as wire;
 import "../cell-ui/protocol.rinzu" as protocol;
 import "../cell-ui/trace.rinzu" as telemetry;
 import "../frame-scheduler/scheduler.rinzu" as admission;
-import "../vt/support.rinzu" as util;
 import "../vt/vt.rinzu" as vt;
 import "cell-panel.rinzu" as panel;
 import "desktop.rinzu" as desktop;
@@ -133,8 +133,8 @@ class CellSession {
         let clipped: protocol.Rect = {
             x = rect.x,
             y = rect.y,
-            columns = util.minimum(rect.columns, self.screen.columns - rect.x),
-            rows = util.minimum(rect.rows, self.screen.rows - rect.y)
+            columns = rinzu.int.minimum(rect.columns, self.screen.columns - rect.x),
+            rows = rinzu.int.minimum(rect.rows, self.screen.rows - rect.y)
         };
         if clipped.columns <= 0 || clipped.rows <= 0 || !self.fitsShell(clipped) {
             return self.outer;
@@ -609,7 +609,7 @@ class CellSession {
         }
         let sent = self.channel.send(protocol.input, message);
         if sent && telemetry.detailed(self.recorder) {
-            let kind = util.byte(message, 4);
+            let kind = rinzu.bytes.intAt(message, 4);
             telemetry.mark(self.recorder, self.lastOffer, f"panel-input-{kind}");
         }
     }

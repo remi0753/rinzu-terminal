@@ -3,10 +3,8 @@ import "../../../src/render-preferences/preferences.rinzu" as preferences;
 import "../../../src/render-color/color.rinzu" as color;
 import rinzu.bytes;
 import rinzu.list;
-import rinzu.number;
 import rinzu.string;
 import "../../../src/vt/vt.rinzu" as vt;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 import rinzu.testing;
 
@@ -20,23 +18,23 @@ fn searchOverlayProjectionWideWrapOverlapAndStale() throws(Error) {
         let frame = core.frame();
         let plan = state.plan(frame);
         rinzu.testing.assertEqual<ByteArray>(
-            util.get(plan.rows, 0),
+            rinzu.list.at(plan.rows, 0),
             rinzu.bytes.from(b"\x00\x01\x01\x03\x02\x02\x00\x00"),
             "overlapping ordinary and selected matches retain their paint order"
         );
-        let row = util.get(frame.rows, 0);
+        let row = rinzu.list.at(frame.rows, 0);
         rinzu.testing.assertEqual<Int>(
-            plan.background(0, util.get(row.cells, 1)),
+            plan.background(0, rinzu.list.at(row.cells, 1)),
             0x947a41,
             "normal fill over #203040"
         );
         rinzu.testing.assertEqual<Int>(
-            plan.background(0, util.get(row.cells, 4)),
+            plan.background(0, rinzu.list.at(row.cells, 4)),
             0xc27c2b,
             "selected fill over #203040"
         );
         rinzu.testing.assertEqual<Int>(
-            plan.background(0, util.get(row.cells, 3)),
+            plan.background(0, rinzu.list.at(row.cells, 3)),
             0xd6902b,
             "selected source-over normal overlap"
         );
@@ -50,7 +48,7 @@ fn searchOverlayProjectionWideWrapOverlapAndStale() throws(Error) {
         let republished = state.publish(2, Option<vt.SearchResult>.Some(value: wide), 0);
         let widePlan = state.plan(frame);
         rinzu.testing.assertEqual<ByteArray>(
-            util.get(widePlan.rows, 1),
+            rinzu.list.at(widePlan.rows, 1),
             rinzu.bytes.from(b"\x00\x02\x02\x00\x00\x00\x00\x00"),
             "a matched wide grapheme fills both columns"
         );
@@ -59,7 +57,7 @@ fn searchOverlayProjectionWideWrapOverlapAndStale() throws(Error) {
         let combinedPublished = state.publish(3, Option<vt.SearchResult>.Some(value: combining), -1);
         let combinedPlan = state.plan(frame);
         rinzu.testing.assertEqual<ByteArray>(
-            util.get(combinedPlan.rows, 1),
+            rinzu.list.at(combinedPlan.rows, 1),
             rinzu.bytes.from(b"\x00\x00\x00\x01\x00\x00\x00\x00"),
             "a byte match within a grapheme highlights its atomic cell"
         );
@@ -67,7 +65,7 @@ fn searchOverlayProjectionWideWrapOverlapAndStale() throws(Error) {
         let stale = state.plan(core.frame());
         rinzu.testing.assertTrue(stale.cells == 0, "stale result coordinates cannot paint new content");
         rinzu.testing.assertEqual<ByteArray>(
-            util.get(plan.rows, 0),
+            rinzu.list.at(plan.rows, 0),
             rinzu.bytes.from(b"\x00\x01\x01\x03\x02\x02\x00\x00"),
             "retained projection masks remain owned snapshots"
         );
@@ -100,12 +98,12 @@ fn searchOverlayProjectionWideWrapOverlapAndStale() throws(Error) {
         let wrapPublished = wrappedState.publish(1, Option<vt.SearchResult>.Some(value: wrapResult), 0);
         let wrapPlan = wrappedState.plan(wrapped.frame());
         rinzu.testing.assertEqual<ByteArray>(
-            util.get(wrapPlan.rows, 0),
+            rinzu.list.at(wrapPlan.rows, 0),
             rinzu.bytes.from(b"\x00\x00\x02\x02"),
             "soft-wrap start"
         );
         rinzu.testing.assertEqual<ByteArray>(
-            util.get(wrapPlan.rows, 1),
+            rinzu.list.at(wrapPlan.rows, 1),
             rinzu.bytes.from(b"\x02\x00\x00\x00"),
             "soft-wrap end"
         );
@@ -137,8 +135,8 @@ fn searchOverlayPublicationLimitsAndOwnedMasks() throws(Error) {
     let state = subject.SearchOverlay.create();
     try {
         let frame = core.frame();
-        let first = util.get(frame.rows, 0);
-        let last = util.get(frame.rows, 127);
+        let first = rinzu.list.at(frame.rows, 0);
+        let last = rinzu.list.at(frame.rows, 127);
         let match: vt.SearchMatch = {
             startRow = 0,
             startColumn = 0,
@@ -224,12 +222,9 @@ fn searchOverlayPublicationLimitsAndOwnedMasks() throws(Error) {
         rinzu.testing.assertTrue(invalidCount && state.generation == 1, "retained match count is bounded");
         let cleared = state.publish(2, Option<vt.SearchResult>.None(), -1);
         let empty = state.plan(frame);
-        rinzu.testing.assertTrue(
-            empty.cells == 0 && rinzu.list.length(empty.rows) == 0,
-            "clear retires projected masks"
-        );
+        rinzu.testing.assertTrue(empty.cells == 0 && rinzu.list.isEmpty(empty.rows), "clear retires projected masks");
         rinzu.testing.assertEqual<Int>(
-            util.byte(util.get(plan.rows, 127), 254),
+            rinzu.bytes.intAt(rinzu.list.at(plan.rows, 127), 254),
             2,
             "old masks remain valid after clear"
         );

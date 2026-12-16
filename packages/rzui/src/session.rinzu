@@ -5,7 +5,6 @@ import rinzu_terminal.rzui_runtime as runtime;
 import rinzu_terminal.rzui_drawing as draw;
 import rinzu.int;
 import rinzu.list;
-import rinzu.number;
 import rinzu.option;
 import rinzu.io;
 import rinzu.bytes;
@@ -253,7 +252,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                 }
                 case ui.Event.Input(value): {
                     if value.kind == ui.keyDown
-                        && (value.key == 53 || (value.key == 8 && rinzu.number.bitAnd(value.modifiers, 0x40000) != 0)) {
+                        && (value.key == 53 || (value.key == 8 && rinzu.int.hasAnyBits(value.modifiers, 0x40000))) {
                         switch owner {
                             case Option.Some(cancelled): {
                                 cancelled.state.complete = "cancelled";
@@ -417,7 +416,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
                     }
                 }
                 events = rest;
-                dirty = rinzu.list.length(events) > 0;
+                dirty = !rinzu.list.isEmpty(events);
                 let scheduled = permits.scheduled();
                 let issued = job.now() / 1000;
                 let request = permits.issue(

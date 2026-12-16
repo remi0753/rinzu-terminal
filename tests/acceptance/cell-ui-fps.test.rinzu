@@ -16,7 +16,6 @@ import "../../src/cell-ui/trace.rinzu" as telemetry;
 import "../../src/cell-ui/wire.rinzu" as wire;
 import "../../src/desktop/desktop.rinzu" as desktop;
 import "../../src/desktop/geometry.rinzu" as geometry;
-import "../../src/vt/support.rinzu" as util;
 import "../../src/workspace/state.rinzu" as windowState;
 import "../../src/workspace/workspace.rinzu" as workspace;
 
@@ -620,9 +619,12 @@ async fn checkPresentations(
         if id == 2 {
             let pixel = recorder.pixel;
             expect(rinzu.bytes.length(pixel) == 4, "missing empty cell texture");
-            let rgb = util.byte(pixel, 0) * 65536 + util.byte(pixel, 1) * 256 + util.byte(pixel, 2);
+            let rgb = rinzu.bytes.intAt(pixel, 0) * 65536 + rinzu.bytes.intAt(pixel, 1) * 256 + rinzu.bytes.intAt(
+                pixel,
+                2
+            );
             expect(
-                rgb == shell.background && util.byte(pixel, 3) == 255,
+                rgb == shell.background && rinzu.bytes.intAt(pixel, 3) == 255,
                 f"empty cell RGB {rgb}, expected {shell.background}"
             );
         }
@@ -680,9 +682,7 @@ fn checkShell(pane: desktop.Pane, mode: String, attached: Bool) throws(Error) {
         }
     }
     expect(
-        rinzu.string.find(text, f"cell_launcher.py' --example /usr/bin/env RINZU_UI_TRACKED_PANEL={mode}", 0) != Option<
-            Int
-        >.None(),
+        rinzu.string.contains(text, f"cell_launcher.py' --example /usr/bin/env RINZU_UI_TRACKED_PANEL={mode}"),
         "long shell command was split by a horizontal scroll marker"
     );
 }
@@ -822,9 +822,9 @@ async fn simulationCycle(app: workspace.Workspace, pane: desktop.Pane, recorder:
     var nonuniform = false;
     var i = 4;
     while i < 129600 && !nonuniform {
-        nonuniform = util.byte(pixels, i) != util.byte(pixels, 0)
-            || util.byte(pixels, i + 1) != util.byte(pixels, 1)
-            || util.byte(pixels, i + 2) != util.byte(pixels, 2);
+        nonuniform = rinzu.bytes.intAt(pixels, i) != rinzu.bytes.intAt(pixels, 0)
+            || rinzu.bytes.intAt(pixels, i + 1) != rinzu.bytes.intAt(pixels, 1)
+            || rinzu.bytes.intAt(pixels, i + 2) != rinzu.bytes.intAt(pixels, 2);
         i = i + 4;
     }
     expect(nonuniform, "blank panel while paused");
@@ -909,7 +909,7 @@ async fn playbackMeasure(
     let deadline = rinzu.io.monotonicMillis() + 6000;
     while true {
         let warmup = rinzu.string.decodeUtf8(await waitForFile(f"{directory}/metrics"));
-        if rinzu.string.find(warmup, "A 8 ", 0) != Option<Int>.None() {
+        if rinzu.string.contains(warmup, "A 8 ") {
             break;
         }
         expect(rinzu.io.monotonicMillis() < deadline, "missing fixed input warm-up");
@@ -1599,7 +1599,7 @@ fn orbitPoint(pixels: ByteArray) -> Int {
             var x = 52;
             while x < 129 {
                 let offset = (y * 180 + x) * 4;
-                if util.byte(pixels, offset + 1) > 160 {
+                if rinzu.bytes.intAt(pixels, offset + 1) > 160 {
                     return y * 180 + x;
                 }
                 x = x + 4;
@@ -1719,7 +1719,7 @@ async fn shellResult(pane: desktop.Pane, folder: String, label: String, command:
                     for cell in row.cells {
                         text = f"{text}{cell.text}";
                     }
-                    if rinzu.string.find(text, f"RZ-{token}>", 0) != Option<Int>.None() {
+                    if rinzu.string.contains(text, f"RZ-{token}>") {
                         return true;
                     }
                 }
@@ -1763,7 +1763,7 @@ async fn sameShell(app: workspace.Workspace, folder: String, name: String) throw
     );
     let initialSize = pane.size;
     let resizes = pane.viewportChanges();
-    expect(rinzu.string.find(before, f"rzui-{pid}", 0) != Option<Int>.None(), "missing shell variable");
+    expect(rinzu.string.contains(before, f"rzui-{pid}"), "missing shell variable");
     let checkout = rinzu.process.setting("RINZU_RZUI_TEST_ROOT", support.resourceRoot());
     let view = shellPath(f"{folder}/view.json");
     var command = f"rzui show --keep --ui {view}";
@@ -1816,7 +1816,7 @@ async fn sameShell(app: workspace.Workspace, folder: String, name: String) throw
             "window did not expand around the PTY"
         );
         if name != "orbit" {
-            expect(rinzu.string.find(recorder.text, expected, 0) != Option<Int>.None(), f"wrong text for {name}");
+            expect(rinzu.string.contains(recorder.text, expected), f"wrong text for {name}");
         }
         var managerPid = 0;
         switch pane.panelManager {
@@ -2495,10 +2495,7 @@ async fn retainedInput(app: workspace.Workspace, folder: String) throws(Error) {
                 let received = await waitForFile(f"{folder}/input");
                 expect(received == rinzu.bytes.from(b"ashell"), "shell delivery");
                 for mark in recorder.snapshot() {
-                    expect(
-                        rinzu.string.find(mark.phase, "panel-input-", 0) == Option<Int>.None(),
-                        "shell input reached VM"
-                    );
+                    expect(!rinzu.string.contains(mark.phase, "panel-input-"), "shell input reached VM");
                 }
                 await action(app, "new-tab");
                 await waitUntil(
@@ -2574,7 +2571,7 @@ async fn retainedInput(app: workspace.Workspace, folder: String) throws(Error) {
             let marks = recorder.stop();
             if mode == "focus" {
                 for mark in marks {
-                    if mark.phase == "press" || rinzu.string.find(mark.phase, "panel-input-", 0) != Option<Int>.None() {
+                    if mark.phase == "press" || rinzu.string.contains(mark.phase, "panel-input-") {
                         let delivered = rinzu.stdio.writeLine(f"KEEP-INPUT {mark.phase} frame={mark.frame}");
                     }
                 }

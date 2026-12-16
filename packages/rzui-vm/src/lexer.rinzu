@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu_terminal.rzui_runtime as runtime;
 import "model.rinzu" as m;
 import rinzu.bytes;
@@ -5,25 +6,8 @@ import rinzu.string;
 import rinzu.list;
 import rinzu.option;
 
-fn digit(c: Int) -> Bool {
-    return c >= 48 && c <= 57;
-}
-
 fn letter(c: Int) -> Bool {
-    return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-}
-
-fn hex(c: Int) -> Int {
-    if digit(c) {
-        return c - 48;
-    }
-    if c >= 65 && c <= 70 {
-        return c - 55;
-    }
-    if c >= 97 && c <= 102 {
-        return c - 87;
-    }
-    return -1;
+    return c == 95 || rinzu.int.isAsciiLetter(c);
 }
 
 class Scanner {
@@ -177,7 +161,7 @@ class Scanner {
         var divisor = 1;
         var fraction = false;
         var digits = 0;
-        while digit(self.peek(0)) {
+        while rinzu.int.isAsciiDigit(self.peek(0)) {
             digits = digits + 1;
             if digits > 15 {
                 m.fail(t, "03", "number exceeds 15 digits");
@@ -188,7 +172,7 @@ class Scanner {
             }
             self.step();
             if self.peek(0) == 46 && !fraction {
-                if !digit(self.peek(1)) {
+                if !rinzu.int.isAsciiDigit(self.peek(1)) {
                     m.fail(t, "03", "missing fraction");
                 }
                 fraction = true;
@@ -217,21 +201,21 @@ class Scanner {
         if c == 34 {
             return self.quoted(t);
         }
-        if digit(c) {
+        if rinzu.int.isAsciiDigit(c) {
             return self.number(t);
         }
         if c == 35 {
             self.step();
             var rgb = 0;
             while self.at - start <= 6 {
-                let h = hex(self.peek(0));
+                let h = rinzu.option.getOr(rinzu.int.hexDigit(self.peek(0)), -1);
                 if h < 0 {
                     m.fail(t, "03", "expected #RRGGBB");
                 }
                 rgb = rgb * 16 + h;
                 self.step();
             }
-            if hex(self.peek(0)) >= 0 {
+            if rinzu.option.getOr(rinzu.int.hexDigit(self.peek(0)), -1) >= 0 {
                 m.fail(t, "03", "expected #RRGGBB");
             }
             return {
@@ -241,7 +225,7 @@ class Scanner {
             };
         }
         if letter(c) {
-            while letter(self.peek(0)) || digit(self.peek(0)) {
+            while letter(self.peek(0)) || rinzu.int.isAsciiDigit(self.peek(0)) {
                 if self.at - start >= runtime.limits.identifierBytes {
                     m.fail(t, "10", "identifier exceeds 128 bytes");
                 }
@@ -265,13 +249,13 @@ class Scanner {
         self.step();
         if self.at < self.size && self.at == start + 1 && self.peek(0) < 128 {
             let pair = self.range(start, self.at + 1);
-            if m.contains(["&&", "||", "==", "->"], pair) {
+            if rinzu.list.contains(["&&", "||", "==", "->"], pair) {
                 self.step();
                 return { ...t, text = pair };
             }
         }
         let op = self.range(start, self.at);
-        if !m.contains(["(", ")", "{", "}", "[", "]", ";", ",", ":", "+", "-", "*", "/", "=", "<", "!"], op) {
+        if !rinzu.list.contains(["(", ")", "{", "}", "[", "]", ";", ",", ":", "+", "-", "*", "/", "=", "<", "!"], op) {
             m.fail(t, "03", "invalid character");
         }
         return { ...t, text = op };

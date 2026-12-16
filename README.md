@@ -7,7 +7,8 @@ across windows.
 ## Requirements
 
 - Apple Silicon Mac running macOS 14 or later, with Xcode.
-- A local Rinzu build with `rinzu.unicode`, `rinzu.int`, `rinzu.bytes.endian`, and `rinzu.option.require`.
+- A local Rinzu build with `rinzu.collections`, `rinzu.list.generate`,
+  `rinzu.string.utf16Length`, `rinzu.bytes.encodeBase64` and `rinzu.io.uptimeNanos`.
   [Build the local toolchain](examples/cell-ui/README.md#build-the-local-rinzu-toolchain)
 - A checkout of [rinzu.macos](https://github.com/remi0753/rinzu-macos) at
   `../../rinzuModules/rinzu-macos` with `View.setSurfaceStretching`. This API

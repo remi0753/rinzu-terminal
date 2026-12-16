@@ -98,7 +98,7 @@ class Parser {
 
     fn peek(self: Parser) throws(Error) -> m.Token {
         let t = rinzu.option.require(rinzu.list.get(self.tokens, self.pos), "unexpected end of input");
-        if t.kind == "name" && m.contains(unsupported, t.text) {
+        if t.kind == "name" && rinzu.list.contains(unsupported, t.text) {
             m.fail(t, "09", "external access and unbounded control flow are not supported");
         }
         return t;
@@ -129,9 +129,9 @@ class Parser {
         let declared = m.lookup(self.functions, name);
         let state = find(self.states, name);
         let local = find(self.locals, name);
-        if m.contains(reserved, name)
-            || m.contains(types, name)
-            || m.contains(pointers, name)
+        if rinzu.list.contains(reserved, name)
+            || rinzu.list.contains(types, name)
+            || rinzu.list.contains(pointers, name)
             || builtin.name != ""
             || declared.name != ""
             || state.index >= 0
@@ -145,7 +145,7 @@ class Parser {
 
     fn typeName(self: Parser) throws(Error) -> String {
         let t = self.peek();
-        if !m.contains(types, t.text) {
+        if !rinzu.list.contains(types, t.text) {
             m.fail(t, "07", "unknown type");
         }
         self.pos = self.pos + 1;
@@ -258,13 +258,12 @@ class Parser {
         if self.accept("(") {
             return self.call(t, false, depth);
         }
-        var id = 8;
-        for item in pointers {
-            if name == item {
-                let ptr = self.emit({ ...t, data = m.integer(id) }, "const", "Int", 0);
+        switch rinzu.list.indexOf(pointers, name) {
+            case Option.Some(index): {
+                let ptr = self.emit({ ...t, data = m.integer(index + 8) }, "const", "Int", 0);
                 return "Int";
             }
-            id = id + 1;
+            case Option.None: {}
         }
         let local = find(self.locals, name);
         if local.index >= 0 {
@@ -512,7 +511,7 @@ class Parser {
         while self.accept("on") {
             let hook = self.peek();
             let spec = m.lookup(m.hooks, hook.text);
-            if spec.name == "" || m.contains(self.hooks, hook.text) {
+            if spec.name == "" || rinzu.list.contains(self.hooks, hook.text) {
                 m.fail(hook, "08", "unknown or duplicate hook");
             }
             self.context = hook.text;
@@ -547,7 +546,7 @@ class Parser {
         if last.kind != "eof" {
             m.fail(self.peek(), "04", "expected hook or end of input");
         }
-        if !m.contains(self.hooks, "draw") {
+        if !rinzu.list.contains(self.hooks, "draw") {
             m.fail(self.peek(), "08", "draw is required");
         }
         return {

@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.io;
 import rinzu.option;
@@ -40,7 +41,7 @@ fn replay(name: String, scene: scenes.Scene, step: Int) throws(Error) {
         expect(pressed, "missed click");
     }
     let phase = step % 75;
-    if phase >= 7 && phase <= 31 && step < 110 {
+    if rinzu.int.between(phase, 7, 31) && step < 110 {
         let moved = scene.input(event(ui.mouseMove, phase - 2, 3 + phase / 2, 0), viewport);
         expect(moved, "lost drag");
     }

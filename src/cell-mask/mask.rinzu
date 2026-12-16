@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.string;
 import "canvas.rinzu" as draw;
@@ -49,10 +50,8 @@ fn scalar(text: String, columns: Int, preedit: Bool) -> Option<Int> {
 
 fn raster(scalar: Int, width: Int, height: Int, thickness: Int) throws(Error) -> Mask {
     if !supports(scalar)
-        || width < 1
-        || width > 4096
-        || height < 1
-        || height > 4096
+        || !rinzu.int.between(width, 1, 4096)
+        || !rinzu.int.between(height, 1, 4096)
         || thickness < 1
         || thickness > width
         || thickness > height {

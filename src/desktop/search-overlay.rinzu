@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.collections;
 import "../render-preferences/preferences.rinzu" as preferences;
 import "../render-color/color.rinzu" as color;
 import rinzu.bytes;
@@ -5,7 +7,6 @@ import rinzu.list;
 import rinzu.number;
 import rinzu.string;
 import "../vt/vt.rinzu" as vt;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 
 fn blend(source: Int, alpha: Int, destination: Int) -> Int {
@@ -43,8 +44,7 @@ class SearchPlan {
     }
 
     fn create(key: String, rows: List<ByteArray>, cells: Int, selectedCells: Int, background: Int) -> SearchPlan {
-        if cells < 1
-            || cells > 32640
+        if !rinzu.int.between(cells, 1, 32640)
             || selectedCells < 0
             || selectedCells > cells
             || rinzu.list.length(rows) < 1
@@ -61,7 +61,7 @@ class SearchPlan {
             if selectedCells != 0 {
                 var column = 0;
                 while column < rinzu.bytes.length(mask) {
-                    if util.byte(mask, column) >= 2 {
+                    if rinzu.bytes.intAt(mask, column) >= 2 {
                         if start == -1 {
                             start = column;
                         }
@@ -116,14 +116,14 @@ class SearchPlan {
         if self.cells == 0 {
             return 0;
         }
-        let mask = util.get(self.rows, row);
+        let mask = rinzu.list.at(self.rows, row);
         if cell.column < 0 || cell.columns < 1 || cell.column + cell.columns > rinzu.bytes.length(mask) {
             throw error(1, "search cell exceeds projected columns");
         }
         var flags = 0;
         var column = cell.column;
         while column < cell.column + cell.columns {
-            flags = rinzu.number.bitOr(flags, util.byte(mask, column));
+            flags = rinzu.number.bitOr(flags, rinzu.bytes.intAt(mask, column));
             column = column + 1;
         }
         return flags;
@@ -174,8 +174,7 @@ fn identity(result: Option<vt.SearchResult>, selected: Int) throws(Error) -> Str
             if source.generation < 0
                 || source.revision < 0
                 || source.rows < 1
-                || source.columns < 1
-                || source.columns > 1024
+                || !rinzu.int.between(source.columns, 1, 1024)
                 || count > 256
                 || selected < -1
                 || selected >= count {
@@ -223,7 +222,7 @@ class SearchOverlay {
     private cachedKey: String,
     private cached: SearchPlan,
     private closed: Bool,
-    private const events: util.Slots<Int>,
+    private const events: rinzu.collections.Slots<Int>,
     generation: Int,
     plans: Int,
     hits: Int
@@ -237,7 +236,7 @@ class SearchOverlay {
             cachedKey: "",
             cached: SearchPlan.empty(),
             closed: false,
-            events: util.Slots<Int>.create(
+            events: rinzu.collections.Slots<Int>.create(
                 geometry.maximumColumns + 1,
                 fn (index: Int) -> Int {
                     return 0;
@@ -295,7 +294,7 @@ class SearchOverlay {
                     && source.columns == frame.columns
                     && frame.firstRow >= 0
                     && frame.firstRow + rinzu.list.length(frame.rows) <= source.rows
-                    && rinzu.list.length(source.matches) != 0 {
+                    && !rinzu.list.isEmpty(source.matches) {
                     let key =
                         f"{self.paintRevision}:{frame.generation}:{frame.revision}:{frame.firstRow}:{rinzu.list.length(frame.rows)}:{frame.columns}:{frame.background}";
                     if key == self.cachedKey {
@@ -386,7 +385,7 @@ class SearchOverlay {
                 var cellFlags = 0;
                 var column = x;
                 while column < x + cell.columns {
-                    cellFlags = rinzu.number.bitOr(cellFlags, util.get(raw, column));
+                    cellFlags = rinzu.number.bitOr(cellFlags, rinzu.list.at(raw, column));
                     column = column + 1;
                 }
                 var offset = 0;

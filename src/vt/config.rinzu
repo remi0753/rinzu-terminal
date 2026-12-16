@@ -1,5 +1,5 @@
 import rinzu.error;
-import "support.rinzu" as bounds;
+import rinzu.int;
 
 class Config {
     const rows: Int,
@@ -45,28 +45,28 @@ class Config {
 
     fn validate(self: Config) {
         requireSize(self.rows, self.columns);
-        if !bounds.between(self.historyLines, 0, 10000)
-            || !bounds.between(self.historyBytes, 0, 67108864)
-            || !bounds.between(self.sequenceBytes, 4, 8192)
-            || !bounds.between(self.stringBytes, 1, 4096)
+        if !rinzu.int.between(self.historyLines, 0, 10000)
+            || !rinzu.int.between(self.historyBytes, 0, 67108864)
+            || !rinzu.int.between(self.sequenceBytes, 4, 8192)
+            || !rinzu.int.between(self.stringBytes, 1, 4096)
             || self.stringBytes >= self.sequenceBytes
-            || !bounds.between(self.apcBytes, 1, 4610)
-            || !bounds.between(self.parameters, 1, 32)
-            || !bounds.between(self.intermediates, 1, 8)
-            || !bounds.between(self.numericValue, 1, 2147483647) {
+            || !rinzu.int.between(self.apcBytes, 1, 4610)
+            || !rinzu.int.between(self.parameters, 1, 32)
+            || !rinzu.int.between(self.intermediates, 1, 8)
+            || !rinzu.int.between(self.numericValue, 1, 2147483647) {
             throw rinzu.error.create(1, "invalid VT limits");
         }
     }
 }
 
 fn requireSize(rows: Int, columns: Int) {
-    if !bounds.between(rows, 1, 1024) || !bounds.between(columns, 1, 1024) || rows * columns > 262144 {
+    if !rinzu.int.between(rows, 1, 1024) || !rinzu.int.between(columns, 1, 1024) || rows * columns > 262144 {
         throw rinzu.error.create(1, "invalid VT screen dimensions");
     }
 }
 
 fn requirePixels(width: Int, height: Int) {
-    if !bounds.between(width, 0, 65535) || !bounds.between(height, 0, 65535) {
+    if !rinzu.int.between(width, 0, 65535) || !rinzu.int.between(height, 0, 65535) {
         throw rinzu.error.create(1, "invalid VT pixel geometry");
     }
 }

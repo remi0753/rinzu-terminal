@@ -1,9 +1,10 @@
+import rinzu.int;
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.string;
 import "../text-input/input.rinzu" as editing;
 import "../vt/vt.rinzu" as vt;
-import "../vt/support.rinzu" as util;
 import "preedit.rinzu" as preedit;
 
 type Cluster = {
@@ -26,45 +27,21 @@ fn offset(row: vt.PaintRow, column: Int) -> Int {
     return result;
 }
 
-fn units(text: String) -> Int {
-    return byteUnits(rinzu.string.encodeUtf8(text));
-}
-
-fn byteUnits(bytes: ByteArray) -> Int {
-    let length = rinzu.bytes.length(bytes);
-    if length <= 1 {
-        return length;
-    }
-    var result = 0;
-    var index = 0;
-    while index < length {
-        let value = util.byte(bytes, index);
-        if value < 128 || value >= 192 {
-            result = result + 1;
-            if value >= 240 {
-                result = result + 1;
-            }
-        }
-        index = index + 1;
-    }
-    return result;
-}
-
-fn cellData(cell: vt.PaintCell) -> ByteArray {
-    if cell.text != "" && !util.has(cell.attrs, 256) {
-        return rinzu.string.encodeUtf8(cell.text);
+fn cellText(cell: vt.PaintCell) -> String {
+    if cell.text != "" && !rinzu.int.hasAnyBits(cell.attrs, 256) {
+        return cell.text;
     }
     if cell.columns == 2 {
-        return rinzu.bytes.from(b"  ");
+        return "  ";
     }
-    return rinzu.bytes.from(b" ");
+    return " ";
 }
 
 fn lineBreak(frame: vt.Frame, line: vt.PaintRow, row: Int) -> Bool {
     if row + 1 >= rinzu.list.length(frame.rows) {
         return false;
     }
-    let next = util.get(frame.rows, row + 1);
+    let next = rinzu.list.at(frame.rows, row + 1);
     return next.id != line.id || next.offset <= line.offset;
 }
 
@@ -111,9 +88,10 @@ class GridRow {
         var metrics: List<CUInt8> = [];
         var length = 0;
         for cell in source.cells {
-            let data = cellData(cell);
-            let count = byteUnits(data);
-            if count < 1 || count > 255 {
+            let text = cellText(cell);
+            let data = rinzu.string.encodeUtf8(text);
+            let count = rinzu.string.utf16Length(text);
+            if !rinzu.int.between(count, 1, 255) {
                 throw ProjectionLimit(message: "visible grid cluster length exceeds one byte");
             }
             parts = rinzu.list.append(parts, data);
@@ -136,8 +114,8 @@ class GridRow {
         var index = 0;
         let length = rinzu.bytes.length(self.metrics);
         while index < length {
-            let end = start + util.byte(self.metrics, index);
-            x = x + util.byte(self.metrics, index + 1);
+            let end = start + rinzu.bytes.intAt(self.metrics, index);
+            x = x + rinzu.bytes.intAt(self.metrics, index + 1);
             if column < x {
                 return { start = start, end = end };
             }
@@ -272,7 +250,7 @@ class GridCache {
                                 selectedEnd = length + last.end;
                             }
                             else {
-                                selectedEnd = length + row.length + util.bit(newline);
+                                selectedEnd = length + row.length + rinzu.int.fromBool(newline);
                             }
                         }
                     }
@@ -336,7 +314,7 @@ class Document {
     const frame: vt.Frame
 
     fn cellRange(self: Document, start: Int, length: Int) -> Option<vt.CellRange> {
-        if start < 0 || length <= 0 || start + length > units(self.text) {
+        if length <= 0 || !rinzu.int.validSpan(start, length, rinzu.string.utf16Length(self.text)) {
             return Option<vt.CellRange>.None();
         }
         var first = Option<Cluster>.None();
@@ -358,8 +336,8 @@ class Document {
             case Option.Some(a): {
                 switch last {
                     case Option.Some(b): {
-                        let firstRow = util.get(self.frame.rows, a.row);
-                        let lastRow = util.get(self.frame.rows, b.row);
+                        let firstRow = rinzu.list.at(self.frame.rows, a.row);
+                        let lastRow = rinzu.list.at(self.frame.rows, b.row);
                         return Option<vt.CellRange>.Some(
                             value: {
                                 startRow = self.frame.firstRow + a.row,
@@ -468,9 +446,10 @@ class Builder {
                 && (row > frame.cursor.row || cell.column + cell.columns > frame.cursor.column)
                 && (row < endRow || (row == endRow && cell.column < endColumn));
             if !covered {
-                let data = cellData(cell);
+                let text = cellText(cell);
+                let data = rinzu.string.encodeUtf8(text);
                 self.reserve(rinzu.bytes.length(data));
-                let length = byteUnits(data);
+                let length = rinzu.string.utf16Length(text);
                 let start = self.length;
                 parts = rinzu.list.append(parts, data);
                 clusters = rinzu.list.append(
@@ -550,7 +529,7 @@ fn markEnd(frame: vt.Frame, plan: preedit.PreeditPlan) -> { row: Int, column: In
             column = frame.columns
         };
     }
-    switch rinzu.list.get(plan.cells, rinzu.list.length(plan.cells) - 1) {
+    switch rinzu.list.last(plan.cells) {
         case Option.Some(cell): {
             return {
                 row = cell.row,
@@ -579,7 +558,16 @@ fn markedRows(frame: vt.Frame, composed: vt.Frame, plan: preedit.PreeditPlan, co
     var rows: List<List<Cluster>> = [];
     var row = frame.cursor.row;
     while row <= end.row {
-        let line = build.row(frame, util.get(composed.rows, row), row, plan, mark, end.row, end.column, noSelection);
+        let line = build.row(
+            frame,
+            rinzu.list.at(composed.rows, row),
+            row,
+            plan,
+            mark,
+            end.row,
+            end.column,
+            noSelection
+        );
         data = rinzu.list.append(data, line.data);
         rows = rinzu.list.append(rows, line.clusters);
         row = row + 1;
@@ -593,7 +581,7 @@ fn markedRows(frame: vt.Frame, composed: vt.Frame, plan: preedit.PreeditPlan, co
         var column = 0;
         var metrics: List<CUInt8> = [];
         while index < rinzu.list.length(clusters) {
-            let cluster = util.get(clusters, index);
+            let cluster = rinzu.list.at(clusters, index);
             if cluster.row != row {
                 break;
             }
@@ -770,7 +758,6 @@ fn bounded(
 export Document;
 export Cluster;
 export project;
-export units;
 export GridCache;
 export GridDocument;
 export bounded;
@@ -778,32 +765,6 @@ export limited;
 export Builder;
 export RowDocument;
 export ProjectionLimit;
-
-fn utf16Byte(data: ByteArray, target: Int) -> Int {
-    var index = 0;
-    var offset = 0;
-    while index < rinzu.bytes.length(data) && offset < target {
-        let first = util.byte(data, index);
-        if first < 128 {
-            index = index + 1;
-        }
-        else if first < 224 {
-            index = index + 2;
-        }
-        else if first < 240 {
-            index = index + 3;
-        }
-        else {
-            index = index + 4;
-            offset = offset + 1;
-        }
-        offset = offset + 1;
-    }
-    if offset != target {
-        throw error(1, "selection splits a UTF-16 scalar");
-    }
-    return index;
-}
 
 fn selectionText(doc: Document, selection: vt.SelectionSnapshot) -> Option<String> {
     let frame = doc.frame;
@@ -836,7 +797,11 @@ fn selectionText(doc: Document, selection: vt.SelectionSnapshot) -> Option<Strin
         return Option<String>.None();
     }
     let data = rinzu.string.encodeUtf8(doc.text);
-    switch rinzu.bytes.slice(data, utf16Byte(data, start), utf16Byte(data, end)) {
+    switch rinzu.bytes.slice(
+        data,
+        rinzu.option.require(rinzu.string.utf8OffsetAtUtf16(doc.text, start), "selection splits a UTF-16 scalar"),
+        rinzu.option.require(rinzu.string.utf8OffsetAtUtf16(doc.text, end), "selection splits a UTF-16 scalar")
+    ) {
         case Option.Some(value): {
             return Option<String>.Some(value: rinzu.string.decodeUtf8(value));
         }

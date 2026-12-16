@@ -5,14 +5,12 @@ import rinzu.option;
 // Use the system dynamic loader profile on the tested macOS version. A
 // missing profile, runtime or sandbox is a hard error.
 fn parent(path: String) throws(Error) -> String {
-    var i = rinzu.string.length(path) - 1;
-    while i > 0 {
-        if rinzu.string.get(path, i) == Option<String>.Some(value: "/") {
-            return rinzu.option.require(rinzu.string.slice(path, 0, i), "invalid path");
-        }
-        i = i - 1;
+    let tail = rinzu.string.afterLast(path, "/");
+    let i = rinzu.string.length(path) - rinzu.string.length(tail) - 1;
+    if i <= 0 {
+        throw error(1, "absolute executable path required");
     }
-    throw error(1, "absolute executable path required");
+    return rinzu.option.require(rinzu.string.slice(path, 0, i), "invalid path");
 }
 
 // No compiler, SDK sources, session directory or parent environment.

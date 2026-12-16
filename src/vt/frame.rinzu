@@ -1,7 +1,7 @@
+import rinzu.int;
 import rinzu.list;
 import "screen.rinzu" as grid;
 import "state.rinzu" as model;
-import "support.rinzu" as util;
 import "unicode.rinzu" as unicode;
 
 type PaintCell = {
@@ -87,8 +87,8 @@ fn color(state: model.State, token: Int) -> Int {
 }
 
 fn cellText(state: model.State, cell: grid.Cell) -> String {
-    if cell.scalar >= 32 && cell.scalar <= 126 && cell.cluster == Option<unicode.Cluster>.None() {
-        return util.get(state.ascii, cell.scalar - 32);
+    if rinzu.int.between(cell.scalar, 32, 126) && cell.cluster == Option<unicode.Cluster>.None() {
+        return rinzu.list.at(state.ascii, cell.scalar - 32);
     }
     return grid.cellText(cell);
 }
@@ -109,7 +109,7 @@ fn resolveRow(state: model.State, screen: grid.Screen, row: grid.Row, ink: Int, 
             if style.background != 0 {
                 background = color(state, style.background);
             }
-            if screen.reverse != (style.attrs != 0 && util.has(style.attrs, 128)) {
+            if screen.reverse != (style.attrs != 0 && rinzu.int.hasAnyBits(style.attrs, 128)) {
                 let previous = foreground;
                 foreground = background;
                 background = previous;
@@ -149,14 +149,14 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
     var history = 0;
     var viewport = 0;
     if screen.primary {
-        history = state.history.rows.count;
+        history = state.history.rows.length();
         viewport = state.history.viewport;
     }
     var rows: List<PaintRow> = [];
     var y = 0;
     while y < screen.rows {
         let index = history - viewport + y;
-        var row = screen.row(util.maximum(0, index - history));
+        var row = screen.row(rinzu.int.maximum(0, index - history));
         if index < history {
             row = state.history.rows.at(index);
         }
@@ -168,7 +168,7 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
                     && frame.columns == screen.columns
                     && oldIndex >= 0
                     && oldIndex < rinzu.list.length(frame.rows) {
-                    let old = util.get(frame.rows, oldIndex);
+                    let old = rinzu.list.at(frame.rows, oldIndex);
                     if old.id == row.id && old.offset == row.offset && old.revision == row.contentRevision {
                         ready = Option<PaintRow>.Some(value: old);
                     }

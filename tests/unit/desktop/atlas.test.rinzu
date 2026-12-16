@@ -1,8 +1,8 @@
+import rinzu.int;
+import rinzu.option;
 import "../../../src/desktop/atlas.rinzu" as subject;
 import rinzu.bytes;
-import rinzu.list;
 import rinzu.macos as macos;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 import rinzu.testing;
 
@@ -51,10 +51,10 @@ async fn atlasUploadUvReuseBudgetAndCleanup() {
                     [
                         subject.zeros(4),
                         subject.zeros(1),
-                        util.bytes(mask, 0, 2),
+                        rinzu.option.require(rinzu.bytes.slice(mask, 0, 2), "VT byte slice is out of range"),
                         subject.zeros(1),
                         subject.zeros(1),
-                        util.bytes(mask, 2, 4),
+                        rinzu.option.require(rinzu.bytes.slice(mask, 2, 4), "VT byte slice is out of range"),
                         subject.zeros(1),
                         subject.zeros(4)
                     ]
@@ -144,9 +144,12 @@ async fn atlasUploadUvReuseBudgetAndCleanup() {
                         );
                         var colorOffset = 0;
                         while colorOffset < rinzu.bytes.length(colorOracle) {
-                            let delta = util.byte(colorPixels, colorOffset) - util.byte(colorOracle, colorOffset);
+                            let delta = rinzu.bytes.intAt(colorPixels, colorOffset) - rinzu.bytes.intAt(
+                                colorOracle,
+                                colorOffset
+                            );
                             rinzu.testing.assertTrue(
-                                delta >= -1 && delta <= 1,
+                                rinzu.int.between(delta, -1, 1),
                                 "sRGB color decode and alpha agree with CPU within one channel"
                             );
                             colorOffset = colorOffset + 1;

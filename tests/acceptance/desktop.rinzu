@@ -88,7 +88,7 @@ fn rowText(row: terminal.PaintRow) -> String {
 
 fn contains(frame: terminal.Frame, needle: String) -> Bool {
     for row in frame.rows {
-        if rinzu.string.find(rowText(row), needle, 0) != Option<Int>.None() {
+        if rinzu.string.contains(rowText(row), needle) {
             return true;
         }
     }
@@ -151,8 +151,7 @@ async fn waitPrompt(pane: desktop.Pane) {
         let frame = pane.frame();
         switch rinzu.list.get(frame.rows, frame.cursor.row) {
             case Option.Some(row): {
-                if frame.cursor.column == 4
-                    && rinzu.string.find(rowText(row), "RZ> ", 0) == Option<Int>.Some(value: 0) {
+                if frame.cursor.column == 4 && rinzu.string.startsWith(rowText(row), "RZ> ") {
                     return;
                 }
             }
@@ -247,7 +246,7 @@ async fn searchOverlay(pane: desktop.Pane) {
 }
 
 fn firstSearchMatch(result: desktop.SearchResult) -> desktop.SearchMatch {
-    switch rinzu.list.get(result.matches, 0) {
+    switch rinzu.list.first(result.matches) {
         case Option.Some(match): {
             return match;
         }
@@ -678,7 +677,7 @@ async fn presentationScheduling(pane: desktop.Pane) {
 
 fn unicodeAndColor(frame: terminal.Frame) -> Bool {
     for row in frame.rows {
-        if rinzu.string.find(rowText(row), "PH3:日本語", 0) != Option<Int>.None() {
+        if rinzu.string.contains(rowText(row), "PH3:日本語") {
             for cell in row.cells {
                 if cell.text == "日" && cell.columns == 2 && cell.foreground == 0xcd0000 {
                     return true;
@@ -691,7 +690,7 @@ fn unicodeAndColor(frame: terminal.Frame) -> Bool {
 
 fn cellGeometry(frame: terminal.Frame) -> Bool {
     for row in frame.rows {
-        if rinzu.string.find(rowText(row), "PH4:CELLS:", 0) != Option<Int>.None() {
+        if rinzu.string.contains(rowText(row), "PH4:CELLS:") {
             var accepted = 0;
             for cell in row.cells {
                 if cell.text == "─"
@@ -713,7 +712,7 @@ fn cellGeometry(frame: terminal.Frame) -> Bool {
 
 fn decorationStyles(frame: terminal.Frame) -> Bool {
     for row in frame.rows {
-        if rinzu.string.find(rowText(row), "PH4:DECOR:SDCOH日", 0) != Option<Int>.None() {
+        if rinzu.string.contains(rowText(row), "PH4:DECOR:SDCOH日") {
             var accepted = 0;
             for cell in row.cells {
                 var style = 0;

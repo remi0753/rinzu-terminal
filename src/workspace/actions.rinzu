@@ -140,10 +140,8 @@ fn shortcut(binding: Binding) -> Shortcut {
     var modifiers = 0;
     var seen: List<String> = [];
     for name in binding.modifiers {
-        for item in seen {
-            if item == name {
-                throw error(1, f"duplicate shortcut modifier for {binding.action}");
-            }
+        if rinzu.list.contains(seen, name) {
+            throw error(1, f"duplicate shortcut modifier for {binding.action}");
         }
         seen = rinzu.list.append(seen, name);
         let flags: Map<String, Int> = {

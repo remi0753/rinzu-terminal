@@ -1,7 +1,6 @@
-import rinzu.bytes;
+import rinzu.int;
 import rinzu.list;
 import "../vt/vt.rinzu" as vt;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 import "decoration.rinzu" as decoration;
 import "search-overlay.rinzu" as searching;
@@ -272,8 +271,10 @@ fn contrast(background: Int) -> Int {
     if background < 0 || background > 0xffffff {
         throw error(1, "invalid search outline background");
     }
-    let luminance = 2126 * util.get(linear, background / 65536 % 256) + 7152 * util.get(linear, background / 256 % 256)
-        + 722 * util.get(linear, background % 256);
+    let luminance = 2126 * rinzu.list.at(linear, background / 65536 % 256) + 7152 * rinzu.list.at(
+        linear,
+        background / 256 % 256
+    ) + 722 * rinzu.list.at(linear, background % 256);
     if luminance > 179000000000000000 {
         return 0;
     }
@@ -294,7 +295,7 @@ fn plan(
     if search.selectedCells == 0 {
         return base;
     }
-    switch util.get(search.selectedSpans, row) {
+    switch rinzu.list.at(search.selectedSpans, row) {
         case Option.None: {
             return base;
         }
@@ -309,7 +310,11 @@ fn plan(
                     {
                         left = selected.x - area.x,
                         width = selected.width,
-                        thickness = util.clamp(geometry.pixel(scale), 1, util.minimum(selected.width, selected.height)),
+                        thickness = rinzu.int.clamp(
+                            geometry.pixel(scale),
+                            1,
+                            rinzu.int.minimum(selected.width, selected.height)
+                        ),
                         color = color
                     }
                 )

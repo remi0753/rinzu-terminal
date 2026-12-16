@@ -1,23 +1,13 @@
+import rinzu.int;
+import rinzu.collections;
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.macos as macos;
-import "../vt/support.rinzu" as util;
 import "geometry.rinzu" as geometry;
 
 fn zeros(length: Int) -> ByteArray {
-    var block = rinzu.bytes.from(b"\x00");
-    var remaining = length;
-    var parts: List<ByteArray> = [];
-    while remaining > 0 {
-        if remaining % 2 == 1 {
-            parts = rinzu.list.append(parts, block);
-        }
-        remaining = remaining / 2;
-        if remaining > 0 {
-            block = rinzu.bytes.concat(block, block);
-        }
-    }
-    return rinzu.bytes.concatAll(parts);
+    return rinzu.bytes.repeat(rinzu.bytes.from(b"\x00"), length);
 }
 
 fn components(colored: Bool) -> Int {
@@ -48,7 +38,7 @@ class AtlasPage {
     const slotWidth: Int,
     const slotHeight: Int,
     const colored: Bool,
-    private const released: util.Ring<Int>,
+    private const released: rinzu.collections.Ring<Int>,
     private next: Int,
     live: Int,
     closed: Bool
@@ -63,7 +53,7 @@ class AtlasPage {
             slotWidth: slotWidth,
             slotHeight: slotHeight,
             colored: colored,
-            released: util.Ring<Int>.create(width / slotWidth * (height / slotHeight)),
+            released: rinzu.collections.Ring<Int>.create(width / slotWidth * (height / slotHeight)),
             next: 0,
             live: 0,
             closed: false
@@ -75,7 +65,7 @@ class AtlasPage {
             throw error(1, "terminal atlas page is closed");
         }
         var slot = self.next;
-        if self.released.count > 0 {
+        if self.released.length() > 0 {
             slot = self.released.at(0);
             self.released.drop();
         }
@@ -188,7 +178,9 @@ class Atlas {
     reclaimed: Int
 
     fn create(device: macos.Device, pageSize: Int, budget: Int) -> Atlas {
-        if pageSize < 8 || pageSize > 1024 || bucket(pageSize, 1024) != pageSize || budget < 1 || budget > 67108864 {
+        if !rinzu.int.between(pageSize, 8, 1024)
+            || bucket(pageSize, 1024) != pageSize
+            || !rinzu.int.between(budget, 1, 67108864) {
             throw error(1, "invalid terminal atlas limits");
         }
         return Atlas(
@@ -212,7 +204,7 @@ class Atlas {
             || (colored && width * height * 4 > 4194304) {
             throw error(1, "terminal glyph raster exceeds atlas limits");
         }
-        return util.maximum(self.pageSize, bucket(width + 2, self.pageSize)) * util.maximum(
+        return rinzu.int.maximum(self.pageSize, bucket(width + 2, self.pageSize)) * rinzu.int.maximum(
             self.pageSize,
             bucket(height + 2, self.pageSize)
         ) * components(colored);
@@ -251,8 +243,8 @@ class Atlas {
         if self.bytes + needed > self.budget {
             return Option<AtlasRegion>.None();
         }
-        let pageWidth = util.maximum(self.pageSize, slotWidth);
-        let pageHeight = util.maximum(self.pageSize, slotHeight);
+        let pageWidth = rinzu.int.maximum(self.pageSize, slotWidth);
+        let pageHeight = rinzu.int.maximum(self.pageSize, slotHeight);
         var format = macos.pixelAlpha8;
         if colored {
             format = macos.pixelRGBA8Srgb;
@@ -299,7 +291,14 @@ class Atlas {
                         rows = rinzu.list.append(
                             rows,
                             rinzu.bytes.concatAll(
-                                [clear, util.bytes(pixels, y * width * stride, (y + 1) * width * stride), clear]
+                                [
+                                    clear,
+                                    rinzu.option.require(
+                                        rinzu.bytes.slice(pixels, y * width * stride, (y + 1) * width * stride),
+                                        "VT byte slice is out of range"
+                                    ),
+                                    clear
+                                ]
                             )
                         );
                         y = y + 1;

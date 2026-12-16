@@ -1,10 +1,9 @@
+import rinzu.int;
+import rinzu.option;
 import "../../../src/desktop/packed.rinzu" as subject;
 import rinzu.bytes;
-import rinzu.error as err;
 import rinzu.list;
 import rinzu.macos as macos;
-import rinzu.number;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 import "../../../src/desktop/atlas.rinzu" as atlas;
 import rinzu.testing;
@@ -57,7 +56,7 @@ fn packedWireByteOrderBoundsAndAlpha() throws(Error) {
         "legal extrema keep one 32-byte record"
     );
     rinzu.testing.assertEqual<ByteArray>(
-        util.bytes(boundary, 28, 32),
+        rinzu.option.require(rinzu.bytes.slice(boundary, 28, 32), "VT byte slice is out of range"),
         rinzu.bytes.from(b"\x00\x80\x00\x80"),
         "viewport halves retain their unsigned high bits"
     );
@@ -219,9 +218,9 @@ async fn packedGpuParityLeasesCapacityAndCleanup() throws(Error) {
                             let actual = target.read(macos.Scissor(x: 0, y: 0, width: 8, height: 8));
                             var offset = 0;
                             while offset < rinzu.bytes.length(actual) {
-                                let delta = util.byte(actual, offset) - util.byte(expected, offset);
+                                let delta = rinzu.bytes.intAt(actual, offset) - rinzu.bytes.intAt(expected, offset);
                                 rinzu.testing.assertTrue(
-                                    delta >= -1 && delta <= 1,
+                                    rinzu.int.between(delta, -1, 1),
                                     "RGBA/BGRA, R8/color, negative origin, clipping and overlap match legacy Metal within one channel"
                                 );
                                 offset = offset + 1;
@@ -344,7 +343,7 @@ async fn packedGpuParityLeasesCapacityAndCleanup() throws(Error) {
                             let backgroundDraw = await batch.renderTexture(source, clear);
                             let expected = source.read(region);
                             rinzu.testing.assertTrue(
-                                util.byte(expected, 3) == 128 && util.byte(expected, 7) == 255,
+                                rinzu.bytes.intAt(expected, 3) == 128 && rinzu.bytes.intAt(expected, 7) == 255,
                                 "clear pixels retain background alpha while an explicit fill is opaque"
                             );
                             batch.reset(2, 1);
@@ -510,7 +509,7 @@ async fn packedBlockBoundariesKeepOrderAndCoalescing() throws(Error) {
                         "all prefix snapshots survive later appends, block sealing and reset"
                     );
                     rinzu.testing.assertEqual<ByteArray>(
-                        util.bytes(savedFrame, 24, 28),
+                        rinzu.option.require(rinzu.bytes.slice(savedFrame, 24, 28), "VT byte slice is out of range"),
                         rinzu.bytes.from(b"\xff\x00\x00\x12"),
                         "prefix bytes remain immutable"
                     );

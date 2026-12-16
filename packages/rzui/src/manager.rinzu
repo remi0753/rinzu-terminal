@@ -22,11 +22,6 @@ import "job.rinzu" as job;
 import rinzu.timer;
 import rinzu_terminal.rzui_runtime as runtime;
 
-fn ends(name: String, suffix: String) -> Bool {
-    let offset = rinzu.string.length(name) - rinzu.string.length(suffix);
-    return offset >= 0 && rinzu.string.find(name, suffix, offset) == Option<Int>.Some(value: offset);
-}
-
 async fn report(work: String, path: String) throws(Error) {
     job.checkInterrupted();
     let diagnostic = await rinzu.io.readText(f"{work}/diagnostics", runtime.limits.diagnosticBytes);
@@ -34,7 +29,7 @@ async fn report(work: String, path: String) throws(Error) {
         if line != "" {
             var message = line;
             let entry = f"{work}/entry:";
-            if rinzu.string.find(line, entry, 0) == Option<Int>.Some(value: 0) {
+            if rinzu.string.startsWith(line, entry) {
                 let suffix = sourceApi.part(line, rinzu.string.length(entry), rinzu.string.length(line));
                 message = f"{path}:{suffix}";
             }
@@ -48,8 +43,7 @@ async fn diagnostic(work: String, summary: String) -> String {
         let report = await rinzu.io.readText(f"{work}/diagnostics", runtime.limits.diagnosticBytes);
         let prefix = f"{work}/entry:";
         for line in rinzu.string.split(report, "\n") {
-            if rinzu.string.find(line, prefix, 0) == Option<Int>.Some(value: 0)
-                && rinzu.string.utf8ByteLength(line) <= 2048 {
+            if rinzu.string.startsWith(line, prefix) && rinzu.string.utf8ByteLength(line) <= 2048 {
                 return sourceApi.part(line, rinzu.string.length(prefix), rinzu.string.length(line));
             }
         }
@@ -93,10 +87,10 @@ async fn ready(deadline: Int) throws(Error) {
 
 async fn scriptEntry(work: String, path: String, check: Bool, ui: Bool) throws(Error) -> Int {
     let started = job.now();
-    if ui && path != "-" && !ends(path, ".json") {
+    if ui && path != "-" && !rinzu.string.endsWith(path, ".json") {
         throw error(1, "expected a .json file or -");
     }
-    if !ui && path != "-" && !ends(path, ".rzui") {
+    if !ui && path != "-" && !rinzu.string.endsWith(path, ".rzui") {
         throw error(1, "expected a .rzui file or -");
     }
     let inputDeadline = started + runtime.limits.inputMs * 1000000;
@@ -120,7 +114,7 @@ async fn execute(
     owner: Option<control.Owner>
 ) throws(Error) -> Int {
     let cli = rinzu.process.setting("RINZU_RZUI_TOOL", "");
-    if !ends(cli, "/rzui") {
+    if !rinzu.string.endsWith(cli, "/rzui") {
         throw error(1, "missing RINZU_RZUI_TOOL");
     }
     let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
@@ -216,7 +210,8 @@ async fn inspect(original: ByteArray, ui: Bool) throws(Error) -> json.Value {
 }
 
 async fn inspectPath(path: String, ui: Bool) throws(Error) -> json.Value {
-    if path != "-" && ((ui && !ends(path, ".json")) || (!ui && !ends(path, ".rzui"))) {
+    if path != "-"
+        && ((ui && !rinzu.string.endsWith(path, ".json")) || (!ui && !rinzu.string.endsWith(path, ".rzui"))) {
         return spec.invalid("expected a .json or .rzui file");
     }
     try {
@@ -224,7 +219,7 @@ async fn inspectPath(path: String, ui: Bool) throws(Error) -> json.Value {
         return await inspect(data, ui);
     }
     catch [problem: Error, ...rest] {
-        if ends(problem.message, "RZV10: source exceeds 256 KiB") {
+        if rinzu.string.endsWith(problem.message, "RZV10: source exceeds 256 KiB") {
             return await spec.failure("1:1: RZV10: source exceeds 256 KiB", ui);
         }
         return spec.invalid("cannot read input");
@@ -233,7 +228,7 @@ async fn inspectPath(path: String, ui: Bool) throws(Error) -> json.Value {
 
 async fn launch(path: String, check: Bool, ui: Bool) throws(Error) -> Int {
     let tool = rinzu.process.setting("RINZU_CELL_UI_TOOL", "");
-    if !ends(tool, "/tool.sh") {
+    if !rinzu.string.endsWith(tool, "/tool.sh") {
         throw error(1, "launch rzui from a Rinzu Terminal pane");
     }
     if !ui && !check && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" {
@@ -279,7 +274,7 @@ async fn owned(owner: control.Owner) throws(Error) {
 // the agent starts. Its bytes must match on every show. This never grants
 // permission for generated scripts.
 async fn agent(args: List<String>, samplePath: String, scope: List<String>, ttl: Int) throws(Error) -> Int {
-    if ttl < 0 || ttl > policy.maxDelegation() || (ttl == 0) != (rinzu.list.length(scope) == 0) {
+    if ttl < 0 || ttl > policy.maxDelegation() || (ttl == 0) != (rinzu.list.isEmpty(scope)) {
         throw error(1, "delegate requires a scope and a lifetime of 1..3600000 ms");
     }
     for name in scope {
@@ -294,7 +289,7 @@ async fn agent(args: List<String>, samplePath: String, scope: List<String>, ttl:
     }
     var sample = rinzu.bytes.from(b"");
     if samplePath != "" {
-        if rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" || !ends(samplePath, ".rzui") {
+        if rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" || !rinzu.string.endsWith(samplePath, ".rzui") {
             throw error(1, "restricted development sample required");
         }
         sample = await sourceApi.read(samplePath, false, false, job.now() + runtime.limits.inputMs * 1000000);

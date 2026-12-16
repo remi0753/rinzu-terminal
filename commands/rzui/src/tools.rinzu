@@ -45,7 +45,7 @@ fn descriptor(name: String, detail: String, fields: Fields, required: List<Strin
             )
         );
     }
-    if rinzu.list.length(required) > 0 {
+    if !rinzu.list.isEmpty(required) {
         schema = rinzu.map.insert(schema, "required", names(required));
     }
     return json.object(

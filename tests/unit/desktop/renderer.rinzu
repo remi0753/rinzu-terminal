@@ -1,3 +1,6 @@
+import rinzu.float;
+import rinzu.int;
+import rinzu.option;
 import "../../../src/desktop/renderer.rinzu" as subject;
 import "../../../src/frame-scheduler/scheduler.rinzu" as admission;
 import "../../../src/render-preferences/preferences.rinzu" as preferences;
@@ -6,12 +9,10 @@ import rinzu.error;
 import rinzu.io;
 import rinzu.list;
 import rinzu.macos as macos;
-import rinzu.number;
 import rinzu.stdio;
 import rinzu.string;
 import "../../../src/terminal-session/session.rinzu" as terminal;
 import "../../../src/cell-mask/mask.rinzu" as cells;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/vt/vt.rinzu" as vt;
 import "../../../src/desktop/shaping.rinzu" as shaping;
 import "../../../src/desktop/geometry.rinzu" as geometry;
@@ -612,7 +613,7 @@ async fn damageGenerations(
     core.feed(rinzu.bytes.from(b"\x1b[?25l\x1b[2J\x1b[H\x1b[5mBLINK\x1b[25m"));
     let blinking = await damageFrame(renderer, oracle, core, images, batch, reference, target, fractionalScale);
     let beforeBlink = renderer.prepared;
-    let tick = util.maximum(renderer.presentationClock.nextDeadline(), oracle.presentationClock.nextDeadline());
+    let tick = rinzu.int.maximum(renderer.presentationClock.nextDeadline(), oracle.presentationClock.nextDeadline());
     rinzu.testing.assertTrue(tick > 0, "text-only blinking schedules a phase change");
     let advanced = renderer.presentationClock.advance(tick);
     let oracleAdvanced = oracle.presentationClock.advance(tick);
@@ -839,7 +840,7 @@ fn variableConfiguration(session: macos.Session) throws(Error) -> configuration.
                     );
                 }
             }
-            if rinzu.list.length(axes) != 0 {
+            if !rinzu.list.isEmpty(axes) {
                 return {
                     name = face.postscriptName,
                     size = 13.0,
@@ -935,7 +936,10 @@ async fn searchOverlayScene(session: macos.Session, device: macos.Device, scale:
                             pixel = rinzu.bytes.from(b"\xff\xff\xff\xff");
                         }
                         rinzu.testing.assertEqual<ByteArray>(
-                            util.bytes(actual, offset, offset + 4),
+                            rinzu.option.require(
+                                rinzu.bytes.slice(actual, offset, offset + 4),
+                                "VT byte slice is out of range"
+                            ),
                             pixel,
                             "blank search fill and selected outline match an independent byte oracle"
                         );
@@ -1091,7 +1095,10 @@ async fn selectionOverlayScene(session: macos.Session, device: macos.Device, sca
                 var offset = 0;
                 while offset < rinzu.bytes.length(actual) {
                     rinzu.testing.assertEqual<ByteArray>(
-                        util.bytes(actual, offset, offset + 4),
+                        rinzu.option.require(
+                            rinzu.bytes.slice(actual, offset, offset + 4),
+                            "VT byte slice is out of range"
+                        ),
                         rinzu.bytes.from(b"\x34\x62\x99\xff"),
                         "every blank selection pixel matches independent source-over bytes"
                     );
@@ -1121,7 +1128,10 @@ async fn selectionOverlayScene(session: macos.Session, device: macos.Device, sca
                             expectedPixel = rinzu.bytes.from(b"\xff\xff\xff\xff");
                         }
                         rinzu.testing.assertEqual<ByteArray>(
-                            util.bytes(pixels, pixel, pixel + 4),
+                            rinzu.option.require(
+                                rinzu.bytes.slice(pixels, pixel, pixel + 4),
+                                "VT byte slice is out of range"
+                            ),
                             expectedPixel,
                             "search fill paints above selection and the outline above both"
                         );
@@ -1309,7 +1319,10 @@ async fn searchOutlineScene(session: macos.Session, device: macos.Device, scale:
                                 if x < scale || x >= area.width - scale || y < scale || y >= area.height - scale {
                                     let offset = ((area.y + y) * 256 + area.x + x) * 4;
                                     rinzu.testing.assertEqual<ByteArray>(
-                                        util.bytes(pixels, offset, offset + 4),
+                                        rinzu.option.require(
+                                            rinzu.bytes.slice(pixels, offset, offset + 4),
+                                            "VT byte slice is out of range"
+                                        ),
                                         ink,
                                         "every wide/multiline outline pixel is opaque and above glyphs/SGR"
                                     );
@@ -1337,17 +1350,23 @@ async fn searchOutlineScene(session: macos.Session, device: macos.Device, scale:
                     let y = offset / 4 / 256;
                     var expected = rinzu.bytes.from(b"\x00\x00\x00\xff");
                     if x >= clip.x && x < clip.x + clip.width && y >= clip.y && y < clip.y + clip.height {
-                        expected = util.bytes(lightSelected, offset, offset + 4);
+                        expected = rinzu.option.require(
+                            rinzu.bytes.slice(lightSelected, offset, offset + 4),
+                            "VT byte slice is out of range"
+                        );
                     }
                     rinzu.testing.assertEqual<ByteArray>(
-                        util.bytes(clipped, offset, offset + 4),
+                        rinzu.option.require(
+                            rinzu.bytes.slice(clipped, offset, offset + 4),
+                            "VT byte slice is out of range"
+                        ),
                         expected,
                         "clipping crops the row without inventing new edges"
                     );
                     offset = offset + 4;
                 }
                 let currentFrame = core.frame();
-                let row = util.get(currentFrame.rows, 0);
+                let row = rinzu.list.at(currentFrame.rows, 0);
                 let book = renderer.fonts();
                 let regular = book.font(0);
                 let face = regular.metrics();
@@ -1451,7 +1470,7 @@ fn assertPreeditSpaces(renderer: subject.Renderer, target: macos.Texture, scale:
             let book = renderer.fonts();
             let regular = book.font(0);
             let metrics = regular.metrics();
-            let row = util.get(frame.rows, 0);
+            let row = rinzu.list.at(frame.rows, 0);
             switch decoration.plan(
                 grid,
                 0,
@@ -1481,7 +1500,10 @@ fn assertPreeditSpaces(renderer: subject.Renderer, target: macos.Texture, scale:
                                 expected = rinzu.bytes.from(b"\x11\x22\x33\xff");
                             }
                             rinzu.testing.assertEqual<ByteArray>(
-                                util.bytes(pixels, offset, offset + 4),
+                                rinzu.option.require(
+                                    rinzu.bytes.slice(pixels, offset, offset + 4),
+                                    "VT byte slice is out of range"
+                                ),
                                 expected,
                                 "every marked space pixel matches default/selected/underline bytes and hides search edges"
                             );
@@ -1498,7 +1520,7 @@ fn assertPreeditSpaces(renderer: subject.Renderer, target: macos.Texture, scale:
             var index = 0;
             while index < rinzu.bytes.length(ink) {
                 rinzu.testing.assertEqual<ByteArray>(
-                    util.bytes(ink, index, index + 4),
+                    rinzu.option.require(rinzu.bytes.slice(ink, index, index + 4), "VT byte slice is out of range"),
                     rinzu.bytes.from(b"\x11\x22\x33\xff"),
                     "steady caret uses default foreground instead of the terminal's custom cursor color"
                 );
@@ -1525,7 +1547,7 @@ fn preeditLease(
             let book = renderer.fonts();
             let regular = book.font(0);
             let metrics = regular.metrics();
-            let row = util.get(frame.rows, 0);
+            let row = rinzu.list.at(frame.rows, 0);
             let base = decoration.plan(
                 grid,
                 0,
@@ -1631,10 +1653,10 @@ async fn preeditScene(session: macos.Session, device: macos.Device, scale: Int) 
                 let plan = renderer.preeditPlan();
                 switch plan.frame {
                     case Option.Some(frame): {
-                        let row = util.get(frame.rows, 0);
+                        let row = rinzu.list.at(frame.rows, 0);
                         for span in shaping.spans(row.cells, frame.cursor, 0) {
-                            let first = util.get(span.cells, 0);
-                            if util.has(first.cell.attrs, preediting.marked) {
+                            let first = rinzu.list.at(span.cells, 0);
+                            if rinzu.int.hasAnyBits(first.cell.attrs, preediting.marked) {
                                 rinzu.testing.assertTrue(
                                     !span.synthetic,
                                     "even narrow preedit box drawing remains CoreText-owned"
@@ -1863,7 +1885,7 @@ async fn fontConfigurationScene(session: macos.Session, device: macos.Device, sc
                         for axis in info.axes {
                             if axis.identifier == wanted.identifier {
                                 let delta = axis.value - wanted.value;
-                                found = delta >= -0.00001 && delta <= 0.00001;
+                                found = rinzu.float.between(delta, -0.00001, 0.00001);
                             }
                         }
                         rinzu.testing.assertTrue(found, "every selected style preserves explicit variation values");
@@ -2013,7 +2035,7 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                         let face = regular.metrics();
                         var row = 0;
                         while row < 2 {
-                            let paintRow = util.get(frame.rows, row);
+                            let paintRow = rinzu.list.at(frame.rows, row);
                             switch decoration.plan(
                                 fontGrid,
                                 row,
@@ -2038,9 +2060,10 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                                         var channel = 0;
                                         while channel < 3 {
                                             let composite = colors.over(colors.word(pixels, offset), 0x000000ff, 255);
-                                            let expected = composite / util.get([16777216, 65536, 256], channel) % 256;
+                                            let expected = composite / rinzu.list.at([16777216, 65536, 256], channel)
+                                                % 256;
                                             rinzu.testing.assertEqual<Int>(
-                                                util.byte(readback, offset + channel),
+                                                rinzu.bytes.intAt(readback, offset + channel),
                                                 expected,
                                                 "decoration Metal pixels match the linear-light CPU row over black"
                                             );
@@ -2048,7 +2071,7 @@ async fn decorationScene(session: macos.Session, device: macos.Device, scale: In
                                             channel = channel + 1;
                                         }
                                         rinzu.testing.assertEqual<Int>(
-                                            util.byte(readback, offset + 3),
+                                            rinzu.bytes.intAt(readback, offset + 3),
                                             255,
                                             "opaque final target alpha"
                                         );
@@ -2149,8 +2172,8 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
             )
         );
         let frame = core.frame();
-        let firstRow = util.get(frame.rows, 0);
-        let firstCell = util.get(firstRow.cells, 0);
+        let firstRow = rinzu.list.at(frame.rows, 0);
+        let firstCell = rinzu.list.at(firstRow.cells, 0);
         rinzu.testing.assertTrue(
             frame.background == 0 && firstCell.foreground == 0xffffff,
             "CPU placement oracle uses white coverage over black"
@@ -2213,7 +2236,7 @@ async fn fontStyleScene(session: macos.Session, device: macos.Device, scale: Int
                                             let composite = colors.over(
                                                 0xffffffff,
                                                 0x000000ff,
-                                                util.byte(expected, coverageIndex)
+                                                rinzu.bytes.intAt(expected, coverageIndex)
                                             );
                                             encoded = rinzu.list.append(encoded, CUInt8(composite / 256 % 256));
                                             coverageIndex = coverageIndex + 1;
@@ -2363,8 +2386,8 @@ fn comparePacked(actual: ByteArray, expected: ByteArray) throws(Error) {
     rinzu.testing.assertEqual<Int>(rinzu.bytes.length(actual), rinzu.bytes.length(expected), "packed readback extent");
     var offset = 0;
     while offset < rinzu.bytes.length(actual) {
-        let delta = util.byte(actual, offset) - util.byte(expected, offset);
-        rinzu.testing.assertTrue(delta >= -1 && delta <= 1, "packed and legacy pixels agree within one channel");
+        let delta = rinzu.bytes.intAt(actual, offset) - rinzu.bytes.intAt(expected, offset);
+        rinzu.testing.assertTrue(rinzu.int.between(delta, -1, 1), "packed and legacy pixels agree within one channel");
         offset = offset + 1;
     }
 }

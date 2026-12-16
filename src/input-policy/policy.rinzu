@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.string;
@@ -105,106 +107,18 @@ class Authority {
     }
 }
 
-fn byte(data: ByteArray, index: Int) -> Int {
-    switch rinzu.bytes.get(data, index) {
-        case Option.Some(value): {
-            return Int(value);
-        }
-        case Option.None: {
-            throw error(1, "missing input policy byte");
-        }
-    }
-}
-
 fn base64(data: ByteArray) -> ByteArray {
     if rinzu.bytes.length(data) > 49140 {
         throw error(1, "clipboard reply exceeds one PTY frame");
     }
-    let table = rinzu.bytes.from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
-    var output: List<CUInt8> = [];
-    var index = 0;
-    let size = rinzu.bytes.length(data);
-    while index < size {
-        let a = byte(data, index);
-        var b = 0;
-        var c = 0;
-        if index + 1 < size {
-            b = byte(data, index + 1);
-        }
-        if index + 2 < size {
-            c = byte(data, index + 2);
-        }
-        output = rinzu.list.append(output, CUInt8(byte(table, a / 4)));
-        output = rinzu.list.append(output, CUInt8(byte(table, (a % 4) * 16 + b / 16)));
-        var third = 61;
-        var fourth = 61;
-        if index + 1 < size {
-            third = byte(table, (b % 16) * 4 + c / 64);
-        }
-        if index + 2 < size {
-            fourth = byte(table, c % 64);
-        }
-        output = rinzu.list.append(output, CUInt8(third));
-        output = rinzu.list.append(output, CUInt8(fourth));
-        index = index + 3;
-    }
-    return rinzu.bytes.from(output);
-}
-
-fn sextet(value: Int) -> Int {
-    if value >= 65 && value <= 90 {
-        return value - 65;
-    }
-    if value >= 97 && value <= 122 {
-        return value - 71;
-    }
-    if value >= 48 && value <= 57 {
-        return value + 4;
-    }
-    if value == 43 {
-        return 62;
-    }
-    if value == 47 {
-        return 63;
-    }
-    throw error(1, "invalid clipboard base64 alphabet");
+    return rinzu.bytes.encodeBase64(data);
 }
 
 fn unbase64(data: ByteArray) -> ByteArray {
-    let size = rinzu.bytes.length(data);
-    if size > 65536 || size % 4 != 0 {
+    if rinzu.bytes.length(data) > 65536 {
         throw error(1, "invalid clipboard base64 bound");
     }
-    var output: List<CUInt8> = [];
-    var index = 0;
-    while index < size {
-        let a = sextet(byte(data, index));
-        let b = sextet(byte(data, index + 1));
-        let third = byte(data, index + 2);
-        let fourth = byte(data, index + 3);
-        if third == 61 {
-            if fourth != 61 || index + 4 != size || b % 16 != 0 {
-                throw error(1, "invalid clipboard base64 padding");
-            }
-            output = rinzu.list.append(output, CUInt8(a * 4 + b / 16));
-        }
-        else {
-            let c = sextet(third);
-            output = rinzu.list.append(output, CUInt8(a * 4 + b / 16));
-            output = rinzu.list.append(output, CUInt8((b % 16) * 16 + c / 4));
-            if fourth == 61 {
-                if index + 4 != size || c % 4 != 0 {
-                    throw error(1, "invalid clipboard base64 padding");
-                }
-            }
-            else {
-                let d = sextet(fourth);
-                output = rinzu.list.append(output, CUInt8((c % 4) * 64 + d));
-            }
-        }
-        index = index + 4;
-    }
-    return rinzu.bytes.from(output);
+    return rinzu.option.require(rinzu.bytes.decodeBase64(data), "invalid clipboard base64");
 }
 
 class Clipboard {
@@ -215,35 +129,18 @@ class Clipboard {
 
 fn clipboard(payload: ByteArray) -> Clipboard {
     let size = rinzu.bytes.length(payload);
-    var separator = 0;
-    while separator < size && byte(payload, separator) != 59 {
-        separator = separator + 1;
-    }
+    let separator = rinzu.option.getOr(rinzu.bytes.findAny(payload, rinzu.bytes.from(b";"), 0), size);
     if separator >= size || separator > 12 {
         throw error(1, "invalid OSC 52 selection");
     }
-    var selection = "";
-    var encoded = rinzu.bytes.from(b"");
-    switch rinzu.bytes.slice(payload, 0, separator) {
-        case Option.Some(value): {
-            selection = rinzu.string.decodeUtf8(value);
-        }
-        case Option.None: {
-            throw error(1, "missing OSC 52 selection");
-        }
-    }
+    let selection = rinzu.string.decodeUtf8(
+        rinzu.option.require(rinzu.bytes.slice(payload, 0, separator), "missing OSC 52 selection")
+    );
     // The supported c/p selectors share the macOS system clipboard.
     if selection != "" && selection != "c" && selection != "p" && selection != "cp" {
         throw error(1, "unsupported OSC 52 selection");
     }
-    switch rinzu.bytes.slice(payload, separator + 1, size) {
-        case Option.Some(value): {
-            encoded = value;
-        }
-        case Option.None: {
-            throw error(1, "missing OSC 52 value");
-        }
-    }
+    let encoded = rinzu.option.require(rinzu.bytes.slice(payload, separator + 1, size), "missing OSC 52 value");
     let query = encoded == rinzu.bytes.from(b"?");
     var text = "";
     if !query {
@@ -268,30 +165,21 @@ fn clipboardReply(selection: String, text: String, st: Bool) -> ByteArray {
 fn allowedURL(text: String) -> Bool {
     let data = rinzu.string.encodeUtf8(text);
     let size = rinzu.bytes.length(data);
-    if size < 8 || size > 8192 {
+    if !rinzu.int.between(size, 8, 8192) {
         return false;
     }
-    var index = 0;
-    while index < size {
-        let value = byte(data, index);
-        if value <= 32 || value == 127 {
-            return false;
-        }
-        index = index + 1;
+    let controls = rinzu.bytes.from(
+        b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f \x7f"
+    );
+    if rinzu.bytes.containsAny(data, controls) {
+        return false;
     }
-    var scheme = "";
-    index = 0;
-    while index < size && byte(data, index) != 58 {
-        index = index + 1;
+    let index = rinzu.option.getOr(rinzu.bytes.findAny(data, rinzu.bytes.from(b":"), 0), size);
+    if index > 6 {
+        return false;
     }
-    switch rinzu.bytes.slice(data, 0, index) {
-        case Option.Some(prefix): {
-            scheme = rinzu.string.decodeUtf8(rinzu.bytes.lowerAscii(prefix));
-        }
-        case Option.None: {
-            return false;
-        }
-    }
+    let prefix = rinzu.option.require(rinzu.bytes.slice(data, 0, index), "invalid URL scheme");
+    let scheme = rinzu.string.lowerAscii(rinzu.string.decodeUtf8(prefix));
     if scheme != "http" && scheme != "https" && scheme != "mailto" {
         return false;
     }
@@ -299,11 +187,11 @@ fn allowedURL(text: String) -> Bool {
         return index + 1 < size;
     }
     return index + 3 < size
-        && byte(data, index + 1) == 47
-        && byte(data, index + 2) == 47
-        && byte(data, index + 3) != 47
-        && byte(data, index + 3) != 63
-        && byte(data, index + 3) != 35;
+        && rinzu.bytes.intAt(data, index + 1) == 47
+        && rinzu.bytes.intAt(data, index + 2) == 47
+        && rinzu.bytes.intAt(data, index + 3) != 47
+        && rinzu.bytes.intAt(data, index + 3) != 63
+        && rinzu.bytes.intAt(data, index + 3) != 35;
 }
 
 export Operation;
@@ -355,7 +243,7 @@ class Reports {
     }
 
     fn accepted(self: Reports) {
-        switch rinzu.list.get(self.frames, 0) {
+        switch rinzu.list.first(self.frames) {
             case Option.Some(first): {
                 self.bytes = self.bytes - rinzu.bytes.length(first.data);
             }
@@ -363,14 +251,7 @@ class Reports {
                 throw error(1, "permission report queue is empty");
             }
         }
-        switch rinzu.list.remove(self.frames, 0) {
-            case Option.Some(tail): {
-                self.frames = tail;
-            }
-            case Option.None: {
-                throw error(1, "permission report queue is invalid");
-            }
-        }
+        self.frames = rinzu.list.drop(self.frames, 1);
     }
 
     fn first(self: Reports, generation: Int) -> ByteArray {
@@ -385,8 +266,8 @@ class Reports {
     }
 
     fn head(self: Reports, generation: Int) -> Option<Report> {
-        while rinzu.list.length(self.frames) != 0 {
-            switch rinzu.list.get(self.frames, 0) {
+        while !rinzu.list.isEmpty(self.frames) {
+            switch rinzu.list.first(self.frames) {
                 case Option.Some(first): {
                     if first.generation == generation {
                         return Option<Report>.Some(value: first);

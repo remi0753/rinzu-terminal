@@ -1,5 +1,6 @@
+import rinzu.int;
+import rinzu.collections;
 import rinzu.bytes;
-import "support.rinzu" as util;
 import "screen.rinzu" as grid;
 
 type Anchor = {
@@ -31,7 +32,7 @@ fn boundary(screen: grid.Screen) -> Anchor {
 }
 
 class Semantic {
-    const completed: util.Ring<Range>,
+    const completed: rinzu.collections.Ring<Range>,
     open: Option<Range>,
     private nextCommand: Int,
     private command: Int,
@@ -41,7 +42,7 @@ class Semantic {
 
     fn create() -> Semantic {
         return Semantic(
-            completed: util.Ring<Range>.create(128),
+            completed: rinzu.collections.Ring<Range>.create(128),
             open: Option<Range>.None(),
             nextCommand: 0,
             command: 0,
@@ -67,7 +68,7 @@ class Semantic {
                 if end.alternate != range.start.alternate {
                     end = boundary(other);
                 }
-                if self.completed.count == self.completed.capacity {
+                if self.completed.length() == self.completed.capacity {
                     self.completed.drop();
                     self.evicted = self.evicted + 1;
                 }
@@ -107,20 +108,20 @@ class Semantic {
 
     fn apply(self: Semantic, data: ByteArray, screen: grid.Screen, other: grid.Screen, history: grid.History) -> Bool {
         let size = rinzu.bytes.length(data);
-        if size < 1 || size > 256 {
+        if !rinzu.int.between(size, 1, 256) {
             return false;
         }
-        let marker = util.byte(data, 0);
+        let marker = rinzu.bytes.intAt(data, 0);
         // A/B/C/D, I, L, N and P are the privacy-safe shell markers.
-        if !(util.between(marker, 65, 68) || marker == 73 || marker == 76 || marker == 78 || marker == 80) {
+        if !(rinzu.int.between(marker, 65, 68) || marker == 73 || marker == 76 || marker == 78 || marker == 80) {
             return false;
         }
-        if size > 1 && (util.byte(data, 1) != 59 || marker == 76) {
+        if size > 1 && (rinzu.bytes.intAt(data, 1) != 59 || marker == 76) {
             return false;
         }
         var index = 2;
         while index < size {
-            if !util.between(util.byte(data, index), 32, 126) {
+            if !rinzu.int.between(rinzu.bytes.intAt(data, index), 32, 126) {
                 return false;
             }
             index = index + 1;

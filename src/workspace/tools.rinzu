@@ -1,4 +1,3 @@
-import rinzu.bytes;
 import rinzu.list;
 import rinzu.macos as macos;
 import rinzu.string;
@@ -31,14 +30,14 @@ class Tool {
     fn filter(self: Tool, query: String) {
         switch self.controls {
             case Controls.Commands(field, buttons): {
-                let needle = lower(query);
+                let needle = rinzu.string.lowerAscii(query);
                 self.matches = [];
                 for item in self.registry {
                     if item.id != actions.palette
                         && (
                             needle == ""
-                                || rinzu.string.find(lower(item.title), needle, 0) != Option<Int>.None()
-                                || rinzu.string.find(item.name, needle, 0) != Option<Int>.None()
+                                || rinzu.string.contains(rinzu.string.lowerAscii(item.title), needle)
+                                || rinzu.string.contains(item.name, needle)
                         ) {
                         self.matches = rinzu.list.append(self.matches, item);
                     }
@@ -57,7 +56,7 @@ class Tool {
                     index = index + 1;
                 }
                 var label = "";
-                if rinzu.list.length(self.matches) == 0 {
+                if rinzu.list.isEmpty(self.matches) {
                     label = "No matching commands.";
                 }
                 else if rinzu.list.length(self.matches) > index {
@@ -78,10 +77,6 @@ class Tool {
         let changed = self.status.setText(message);
         let hint = self.status.view.setTooltip(message);
     }
-}
-
-fn lower(value: String) -> String {
-    return rinzu.string.decodeUtf8(rinzu.bytes.lowerAscii(rinzu.string.encodeUtf8(value)));
 }
 
 fn rect(x: Float, y: Float, width: Float, height: Float) -> macos.Rect {

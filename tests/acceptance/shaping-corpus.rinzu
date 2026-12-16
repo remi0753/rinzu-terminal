@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.macos as macos;
 import rinzu.process;
@@ -5,7 +6,6 @@ import rinzu.testing;
 import rinzu.string;
 import "../../src/desktop/desktop.rinzu" as desktop;
 import "../../src/vt/vt.rinzu" as vt;
-import "../../src/vt/support.rinzu" as util;
 
 async fn draw(renderer: desktop.Renderer, batch: macos.Batch2D, target: macos.Texture, scale: Int) throws(Error)
     -> ByteArray {
@@ -69,9 +69,12 @@ async fn scene(session: macos.Session, device: macos.Device, scale: Int) throws(
                             compact = pixels;
                             var packedOffset = 0;
                             while packedOffset < rinzu.bytes.length(pixels) {
-                                let delta = util.byte(pixels, packedOffset) - util.byte(cold, packedOffset);
+                                let delta = rinzu.bytes.intAt(pixels, packedOffset) - rinzu.bytes.intAt(
+                                    cold,
+                                    packedOffset
+                                );
                                 rinzu.testing.assertTrue(
-                                    delta >= -1 && delta <= 1,
+                                    rinzu.int.between(delta, -1, 1),
                                     "packed multilingual renderer matches the legacy Metal oracle within one channel"
                                 );
                                 packedOffset = packedOffset + 1;

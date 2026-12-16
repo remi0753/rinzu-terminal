@@ -22,12 +22,7 @@ fn only(obj: json.Value, names: List<String>, root: Bool) throws(Error) {
     var i = 0;
     while i < json.objectLength(obj) {
         let entry = rinzu.option.require(json.entryAt(obj, i), "missing UI entry");
-        var valid = root && entry.key == "version";
-        for key in names {
-            if key == entry.key {
-                valid = true;
-            }
-        }
+        let valid = (root && entry.key == "version") || rinzu.list.contains(names, entry.key);
         if !valid {
             throw error(1, "unexpected UI field");
         }

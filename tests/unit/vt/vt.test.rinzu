@@ -9,7 +9,6 @@ import "../../../src/vt/parser.rinzu" as parsing;
 import "../../../src/vt/reflow.rinzu" as reflow;
 import "../../../src/vt/screen.rinzu" as grid;
 import "../../../src/vt/state.rinzu" as model;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/vt/view.rinzu" as view;
 import rinzu.testing;
 
@@ -113,7 +112,7 @@ fn searchSnapshotRangesSourceAndViewport() throws(Error) {
         core.feed(rinzu.string.encodeUtf8("a日b"));
         let source = core.search(rinzu.string.encodeUtf8("日"));
         let frame = core.frame();
-        let first = util.get(source.matches, 0);
+        let first = rinzu.list.at(source.matches, 0);
         rinzu.testing.assertTrue(
             source.generation == frame.generation
                 && source.revision == frame.revision
@@ -280,10 +279,10 @@ fn frameDetachesWideCellsAndCursor() {
         terminal.feed(rinzu.string.encodeUtf8("日ae\u{301}\u{1b}[1;2H"));
         let frame = terminal.frame();
         rinzu.testing.assertEqual<Int>(frame.bell, 0, "initial immutable frame has no bell");
-        let row = util.get(frame.rows, 0);
-        let cell = util.get(row.cells, 0);
-        let ascii = util.get(row.cells, 1);
-        let combined = util.get(row.cells, 2);
+        let row = rinzu.list.at(frame.rows, 0);
+        let cell = rinzu.list.at(row.cells, 0);
+        let ascii = rinzu.list.at(row.cells, 1);
+        let combined = rinzu.list.at(row.cells, 2);
         rinzu.testing.assertTrue(cell.column == 0 && cell.columns == 2 && cell.text == "日", "wide frame cell");
         rinzu.testing.assertEqual<String>(ascii.text, "a", "printable ASCII frame cell");
         rinzu.testing.assertEqual<String>(combined.text, "e\u{301}", "ASCII base retains its grapheme");
@@ -294,7 +293,7 @@ fn frameDetachesWideCellsAndCursor() {
         rinzu.testing.assertEqual<Int>(ringing.bell, 2, "BEL controls advance presentation; OSC terminators do not");
         terminal.resize(3, 4);
         terminal.close();
-        let retained = util.get(row.cells, 0);
+        let retained = rinzu.list.at(row.cells, 0);
         rinzu.testing.assertEqual<String>(retained.text, "日", "retained frame changed after mutation and close");
         rinzu.testing.assertEqual<Int>(frame.columns, 5, "retained frame dimensions changed");
         rinzu.testing.assertEqual<Int>(frame.bell, 0, "retained frame bell generation changed");
@@ -310,10 +309,10 @@ fn frameResolvesPaletteDefaultsAndReverse() {
         let colors = "\u{1b}]4;1;#102030\u{7}\u{1b}]10;#112233\u{7}\u{1b}]11;#040506\u{7}";
         terminal.feed(rinzu.string.encodeUtf8(f"{colors}\u{1b}[38;2;1;2;3;48;5;1mA\u{1b}[7mB\u{1b}[0mC"));
         let frame = terminal.frame();
-        let row = util.get(frame.rows, 0);
-        let first = util.get(row.cells, 0);
-        let inverse = util.get(row.cells, 1);
-        let normal = util.get(row.cells, 2);
+        let row = rinzu.list.at(frame.rows, 0);
+        let first = rinzu.list.at(row.cells, 0);
+        let inverse = rinzu.list.at(row.cells, 1);
+        let normal = rinzu.list.at(row.cells, 2);
         rinzu.testing.assertEqual<Int>(frame.foreground, 0x112233, "overlay default foreground is resolved");
         rinzu.testing.assertTrue(
             first.foreground == 0x010203 && first.background == 0x102030,
@@ -329,9 +328,9 @@ fn frameResolvesPaletteDefaultsAndReverse() {
         );
         terminal.feed(rinzu.string.encodeUtf8("\u{1b}[?5h"));
         let reversed = terminal.frame();
-        let changed = util.get(reversed.rows, 0);
-        let changedFirst = util.get(changed.cells, 0);
-        let changedInverse = util.get(changed.cells, 1);
+        let changed = rinzu.list.at(reversed.rows, 0);
+        let changedFirst = rinzu.list.at(changed.cells, 0);
+        let changedInverse = rinzu.list.at(changed.cells, 1);
         rinzu.testing.assertEqual<Int>(
             reversed.generation,
             frame.generation + 1,
@@ -388,8 +387,8 @@ fn frameTracksViewportAndAlternateScreen() {
 }
 
 fn firstPaintText(frame: painting.Frame) -> String {
-    let row = util.get(frame.rows, 0);
-    let cell = util.get(row.cells, 0);
+    let row = rinzu.list.at(frame.rows, 0);
+    let cell = rinzu.list.at(row.cells, 0);
     return cell.text;
 }
 
@@ -412,7 +411,7 @@ fn assertFreshFrame(terminal: subject.Terminal, state: model.State) {
     );
     var index = 0;
     for row in cached.rows {
-        let expected: painting.PaintRow = util.get(fresh.rows, index);
+        let expected: painting.PaintRow = rinzu.list.at(fresh.rows, index);
         rinzu.testing.assertTrue(
             row.id == expected.id
                 && row.offset == expected.offset
@@ -436,7 +435,7 @@ fn cachedFrameMatchesFreshScrollMutationColorResizeAndReset() {
             assertFreshFrame(terminal, state);
         }
         let original = terminal.frame();
-        let originalRow = util.get(original.rows, 0);
+        let originalRow = rinzu.list.at(original.rows, 0);
         let originalCells = originalRow.cells;
         for back in [1, 2, 1, 0, 3, 0] {
             let moved = terminal.scrollViewport(back);
@@ -495,7 +494,7 @@ fn asciiRunsMatchBytewiseVtState() throws(Error) {
             grouped.feed(bytes);
             var index = 0;
             while index < rinzu.bytes.length(bytes) {
-                bytewise.feed(rinzu.bytes.from([CUInt8(util.byte(bytes, index))]));
+                bytewise.feed(rinzu.bytes.from([CUInt8(rinzu.bytes.intAt(bytes, index))]));
                 index = index + 1;
             }
             grouped.finish();
@@ -514,10 +513,10 @@ fn fullWidthScrollPreservesPaintRevisionAndMarksWireDamage() throws(Error) {
     let parser = parsing.Parser.create(state);
     parser.feed(rinzu.bytes.from(b"one\r\ntwo\r\nthree"));
     let before = painting.snapshot(state);
-    let moved = util.get(before.rows, 1);
+    let moved = rinzu.list.at(before.rows, 1);
     parser.feed(rinzu.bytes.from(b"\r\n"));
     let after = painting.cachedSnapshot(state, Option<painting.Frame>.Some(value: before));
-    let first = util.get(after.rows, 0);
+    let first = rinzu.list.at(after.rows, 0);
     let screen = state.screen();
     let firstStorage = screen.row(0);
     rinzu.testing.assertTrue(
@@ -603,15 +602,15 @@ fn logicalAnchorOffsetsFollowErasedSoftWrappedCells() throws(Error) {
     try {
         core.feed(rinzu.bytes.from(b"ABCDE"));
         let before = core.frame();
-        let beforeRow = util.get(before.rows, 1);
+        let beforeRow = rinzu.list.at(before.rows, 1);
         rinzu.testing.assertEqual<Int>(beforeRow.offset, 4, "wrapped row begins after four cells");
         core.feed(rinzu.bytes.from(b"\x1b[H\x1b[J"));
         let cleared = core.frame();
-        let clearedRow = util.get(cleared.rows, 1);
+        let clearedRow = rinzu.list.at(cleared.rows, 1);
         rinzu.testing.assertEqual<Int>(clearedRow.offset, 1, "erased cells no longer extend the logical line");
         core.feed(rinzu.bytes.from(b"\x1b[2;1H\n"));
         let scrolled = core.frame();
-        let scrolledRow = util.get(scrolled.rows, 0);
+        let scrolledRow = rinzu.list.at(scrolled.rows, 0);
         rinzu.testing.assertEqual<Int>(scrolledRow.offset, 1, "history capture retains the logical offset at eviction");
     }
     finally {

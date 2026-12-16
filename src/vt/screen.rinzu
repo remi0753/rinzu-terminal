@@ -1,9 +1,10 @@
+import rinzu.int;
+import rinzu.collections;
 import rinzu.list;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.number;
 import rinzu.string;
-import "support.rinzu" as util;
 import "unicode.rinzu" as unicode;
 
 let continuation = 0;
@@ -390,7 +391,7 @@ class Row {
         var column = first;
         var index = start;
         while column < end {
-            let group = util.get(groups, column / 8);
+            let group = rinzu.list.at(groups, column / 8);
             group.first = asciiCell(data, index, cluster, flags, style, link);
             group.second = asciiCell(data, index + 1, cluster, flags, style, link);
             group.third = asciiCell(data, index + 2, cluster, flags, style, link);
@@ -561,7 +562,7 @@ class Row {
         }
         while x < limit {
             let cell = self.at(x);
-            if !selective || !util.has(cell.flags, protected) {
+            if !selective || !rinzu.int.hasAnyBits(cell.flags, protected) {
                 self.put(x, fill);
             }
             x = x + 1;
@@ -604,14 +605,20 @@ fn rowBytes(columns: Int) -> Int {
 }
 
 class History {
-    const rows: util.Ring<Row>,
+    const rows: rinzu.collections.Ring<Row>,
     const budget: Int,
     const clusters: unicode.Clusters,
     private used: Int,
     viewport: Int
 
     fn create(capacity: Int, budget: Int, clusters: unicode.Clusters) -> History {
-        return History(rows: util.Ring<Row>.create(capacity), budget: budget, clusters: clusters, used: 0, viewport: 0);
+        return History(
+            rows: rinzu.collections.Ring<Row>.create(capacity),
+            budget: budget,
+            clusters: clusters,
+            used: 0,
+            viewport: 0
+        );
     }
 
     fn add(self: History, row: Row) {
@@ -635,13 +642,14 @@ class History {
                     }
                     case Option.None: {}
                 }
-                column = column + util.maximum(1, width(cell));
+                column = column + rinzu.int.maximum(1, width(cell));
             }
         }
         if amount > self.budget {
             return;
         }
-        while self.rows.count != 0 && (self.rows.count == self.rows.capacity || amount > self.budget - self.used) {
+        while self.rows.length() != 0
+            && (self.rows.length() == self.rows.capacity || amount > self.budget - self.used) {
             let oldest = self.rows.at(0);
             self.used = self.used - oldest.historyCharge;
             self.rows.drop();
@@ -651,7 +659,7 @@ class History {
             self.used = self.used + amount;
         }
         if self.viewport != 0 {
-            self.viewport = util.minimum(self.viewport + 1, self.rows.count);
+            self.viewport = rinzu.int.minimum(self.viewport + 1, self.rows.length());
         }
     }
 }
@@ -693,11 +701,11 @@ let graphics: List<Int> = [
 class Screen {
     const clock: Clock,
     const primary: Bool,
-    private const lines: util.Slots<Row>,
+    private const lines: rinzu.collections.Slots<Row>,
     private firstLine: Int,
     const rows: Int,
     const columns: Int,
-    const tabs: util.Slots<Bool>,
+    const tabs: rinzu.collections.Slots<Bool>,
     cursor: Cursor,
     saved: Cursor,
     top: Int,
@@ -723,8 +731,8 @@ class Screen {
     private asciiDefaults: List<Cell>
 
     fn create(clock: Clock, primary: Bool, rows: Int, columns: Int, initial: fn (Int) -> Row, nextLine: Int) -> Screen {
-        let lines = util.Slots<Row>.create(rows, initial);
-        let tabs = util.Slots<Bool>.create(
+        let lines = rinzu.collections.Slots<Row>.create(rows, initial);
+        let tabs = rinzu.collections.Slots<Bool>.create(
             columns,
             fn (x: Int) -> Bool {
                 return x > 0 && x % 8 == 0;
@@ -776,7 +784,7 @@ class Screen {
 
     private fn defaultAsciiCells(self: Screen) -> List<Cell> {
         // Immutable cells can be shared by every row using the default rendition.
-        if rinzu.list.length(self.asciiDefaults) == 0 {
+        if rinzu.list.isEmpty(self.asciiDefaults) {
             let cluster = Option<unicode.Cluster>.None();
             var cells: List<Cell> = [];
             var scalar = 32;
@@ -877,13 +885,13 @@ class Screen {
         while y < self.rows {
             let current = self.row(y);
             var offset = 0;
-            if util.has(previous.flags, soft) && previous.id == current.id {
+            if rinzu.int.hasAnyBits(previous.flags, soft) && previous.id == current.id {
                 var extent = previous.extent();
                 if self.cursor.y == y - 1 {
-                    extent = util.maximum(extent, self.cursor.x + 1);
+                    extent = rinzu.int.maximum(extent, self.cursor.x + 1);
                 }
                 if self.saved.y == y - 1 {
-                    extent = util.maximum(extent, self.saved.x + 1);
+                    extent = rinzu.int.maximum(extent, self.saved.x + 1);
                 }
                 offset = previous.logicalOffset(extent);
             }
@@ -894,22 +902,22 @@ class Screen {
     }
 
     fn lower(self: Screen) -> Int {
-        if self.horizontal && util.between(self.cursor.x, self.left, self.right) {
+        if self.horizontal && rinzu.int.between(self.cursor.x, self.left, self.right) {
             return self.left;
         }
         return 0;
     }
 
     fn upper(self: Screen) -> Int {
-        if self.horizontal && util.between(self.cursor.x, self.left, self.right) {
+        if self.horizontal && rinzu.int.between(self.cursor.x, self.left, self.right) {
             return self.right;
         }
         return self.columns - 1;
     }
 
     fn move(self: Screen, y: Int, x: Int) {
-        self.cursor.y = util.clamp(y, 0, self.rows - 1);
-        self.cursor.x = util.clamp(x, 0, self.columns - 1);
+        self.cursor.y = rinzu.int.clamp(y, 0, self.rows - 1);
+        self.cursor.x = rinzu.int.clamp(x, 0, self.columns - 1);
         self.wrap = false;
     }
 
@@ -921,7 +929,7 @@ class Screen {
                 left = self.left;
                 right = self.right;
             }
-            self.move(util.clamp(y + self.top, self.top, self.bottom), util.clamp(x + left, left, right));
+            self.move(rinzu.int.clamp(y + self.top, self.top, self.bottom), rinzu.int.clamp(x + left, left, right));
         }
         else {
             self.move(y, x);
@@ -960,7 +968,7 @@ class Screen {
         let row = self.row(self.cursor.y);
         let first = self.cursor.x;
         let last = self.upper();
-        let count = util.minimum(requested, last - first + 1);
+        let count = rinzu.int.minimum(requested, last - first + 1);
         let fill = self.eraseCell();
         var x = last;
         if insert {
@@ -991,7 +999,7 @@ class Screen {
             count = -amount;
             step = -1;
         }
-        count = util.clamp(count, 1, bottom - top + 1);
+        count = rinzu.int.clamp(count, 1, bottom - top + 1);
         self.wrap = false;
         let wholeRows = left == 0 && right == self.columns - 1;
         if wholeRows {
@@ -1003,11 +1011,11 @@ class Screen {
             if !up {
                 y = bottom;
             }
-            while util.between(y, top, bottom) {
+            while rinzu.int.between(y, top, bottom) {
                 let target = self.row(y);
                 let from = y + step * count;
                 target.erase(left, right + 1, fill, false);
-                if util.between(from, top, bottom) {
+                if rinzu.int.between(from, top, bottom) {
                     let source = self.row(from);
                     var x = left;
                     while x <= right {
@@ -1083,7 +1091,7 @@ class Screen {
         let y = self.cursor.y;
         if hardBreak {
             let row = self.row(y);
-            row.flags = util.flag(util.flag(row.flags, soft, false), hard, true);
+            row.flags = rinzu.int.withBits(rinzu.int.withBits(row.flags, soft, false), hard, true);
             row.touch(self.clock);
         }
         var edge = self.bottom;
@@ -1109,8 +1117,8 @@ class Screen {
     fn mark(self: Screen, flag: Int) {
         if flag != 0 {
             let row = self.row(self.cursor.y);
-            if !util.has(row.flags, flag) {
-                row.flags = util.flag(row.flags, flag, true);
+            if !rinzu.int.hasAnyBits(row.flags, flag) {
+                row.flags = rinzu.int.withBits(row.flags, flag, true);
                 row.touch(self.clock);
             }
         }
@@ -1119,13 +1127,13 @@ class Screen {
     private fn nextWrap(self: Screen, history: History) {
         self.refreshOffsets();
         let previous = self.row(self.cursor.y);
-        var extent = util.maximum(previous.extent(), self.cursor.x + 1);
+        var extent = rinzu.int.maximum(previous.extent(), self.cursor.x + 1);
         if self.saved.y == self.cursor.y {
-            extent = util.maximum(extent, self.saved.x + 1);
+            extent = rinzu.int.maximum(extent, self.saved.x + 1);
         }
         let offset = previous.logicalOffset(extent);
         let id = previous.id;
-        previous.flags = util.flag(util.flag(previous.flags, hard, false), soft, true);
+        previous.flags = rinzu.int.withBits(rinzu.int.withBits(previous.flags, hard, false), soft, true);
         previous.touch(self.clock);
         self.cursor.x = self.lower();
         self.index(history, false, false);
@@ -1164,7 +1172,7 @@ class Screen {
         row.touch(self.clock);
         self.lastRow = y;
         self.lastColumn = x;
-        self.cursor.x = util.minimum(end, right);
+        self.cursor.x = rinzu.int.minimum(end, right);
         self.wrap = end > right && self.autowrap;
     }
 
@@ -1241,12 +1249,12 @@ class Screen {
             if phase != 0 {
                 self.mark(phase);
             }
-            self.print(history, clusters, util.byte(data, index), link);
+            self.print(history, clusters, rinzu.bytes.intAt(data, index), link);
             if phase != 0 {
                 self.mark(phase);
             }
             index = index + 1;
-            let count = util.minimum(end - index, self.upper() - self.cursor.x + 1);
+            let count = rinzu.int.minimum(end - index, self.upper() - self.cursor.x + 1);
             if count > 0 && !self.wrap {
                 self.writeAscii(data, index, count, link);
                 index = index + count;
@@ -1303,7 +1311,7 @@ class Screen {
                     row.put(
                         x,
                         {
-                            scalar = util.byte(data, index),
+                            scalar = rinzu.bytes.intAt(data, index),
                             cluster = cluster,
                             flags = flags,
                             style = style,
@@ -1321,15 +1329,15 @@ class Screen {
         row.contentRevision = self.clock.revision;
         self.lastRow = self.cursor.y;
         self.lastColumn = end - 1;
-        self.cursor.x = util.minimum(end, right);
+        self.cursor.x = rinzu.int.minimum(end, right);
         self.wrap = end > right && self.autowrap;
     }
 
     fn print(self: Screen, history: History, clusters: unicode.Clusters, value: Int, link: Int) {
         var scalar = value;
         let selected = (self.cursor.gl && self.cursor.g1) || (!self.cursor.gl && self.cursor.g0);
-        if selected && util.between(scalar, 0x60, 0x7e) {
-            scalar = util.get(graphics, scalar - 0x60);
+        if selected && rinzu.int.between(scalar, 0x60, 0x7e) {
+            scalar = rinzu.list.at(graphics, scalar - 0x60);
         }
         let properties = clusters.tables.get(scalar);
         if self.breaker.add(properties) {
@@ -1351,7 +1359,7 @@ class Screen {
             return;
         }
         var cluster = Option<unicode.Cluster>.None();
-        if rinzu.list.length(self.pending) != 0 {
+        if !rinzu.list.isEmpty(self.pending) {
             cluster = clusters.intern(rinzu.list.append(self.pending, scalar));
             self.pending = [];
             switch cluster {

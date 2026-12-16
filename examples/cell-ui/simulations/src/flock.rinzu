@@ -46,16 +46,9 @@ fn advance(fish: Fish, others: List<Fish>, count: Int, x: Int, y: Int) throws(Er
     let turnY = (dy * 3 + dx) / 800 + ay / (nearby + 1) + repelY / 4;
     let u = fish.u + rinzu.int.clamp(turnX, -12, 12);
     let v = fish.v + rinzu.int.clamp(turnY, -12, 12);
-    let scale = rinzu.int.maximum(100, rinzu.int.maximum(abs(u), abs(v)));
+    let scale = rinzu.int.maximum(100, rinzu.int.maximum(rinzu.int.abs(u), rinzu.int.abs(v)));
     fish.du = u * 100 / scale;
     fish.dv = v * 100 / scale;
-}
-
-fn abs(x: Int) -> Int {
-    if x < 0 {
-        return -x;
-    }
-    return x;
 }
 
 class Flock {
@@ -136,8 +129,8 @@ class Flock {
             if i == self.count {
                 break;
             }
-            if abs(fish.u) > 100
-                || abs(fish.v) > 100
+            if rinzu.int.abs(fish.u) > 100
+                || rinzu.int.abs(fish.v) > 100
                 || !rinzu.int.between(fish.x, 0, 179 * 64)
                 || !rinzu.int.between(fish.y, 0, 179 * 64) {
                 throw error(1, "flock escaped its simulation bounds");

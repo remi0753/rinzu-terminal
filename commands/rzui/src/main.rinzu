@@ -24,7 +24,7 @@ fn output(result: json.Value) throws(Error) -> Int {
 }
 
 async fn command(args: List<String>) throws(Error) -> Int {
-    if rinzu.list.length(args) > 0 {
+    if !rinzu.list.isEmpty(args) {
         let action = argument(args, 0);
         let size = rinzu.list.length(args);
         if action == "--terminal-owner" && size == 3 {
@@ -69,7 +69,7 @@ async fn command(args: List<String>) throws(Error) -> Int {
             && argument(args, 5) == "--" {
             let scope = rinzu.string.split(argument(args, 2), ",");
             let ttl = json.asInt(json.parseString(argument(args, 4)));
-            if ttl < 1 || rinzu.list.length(scope) == 0 {
+            if ttl < 1 || rinzu.list.isEmpty(scope) {
                 throw error(1, "expected a positive lifetime and at least one operation");
             }
             var child = args;

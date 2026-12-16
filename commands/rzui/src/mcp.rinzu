@@ -13,7 +13,7 @@ fn send(value: json.Value) throws(Error) {
     // only be whitespace in valid JSON. Escaped newlines in strings survive.
     var line = json.stringify(value);
     for newline in ["\r", "\n"] {
-        if rinzu.string.find(line, newline, 0) != Option<Int>.None() {
+        if rinzu.string.contains(line, newline) {
             var pieces: List<ByteArray> = [];
             for part in rinzu.string.split(line, newline) {
                 pieces = rinzu.list.append(pieces, rinzu.string.encodeUtf8(part));

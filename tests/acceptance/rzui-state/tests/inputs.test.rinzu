@@ -87,7 +87,7 @@ fn accepts(entry: String, data: ByteArray, base: vm.Image, block: vm.Block) -> B
 fn corpus() throws(Error) {
     let source = rinzu.string.encodeUtf8(controlSource);
     let base = vm.compile(source);
-    let block = rinzu.option.require(rinzu.list.get(base.blocks, 0), "empty program");
+    let block = rinzu.option.require(rinzu.list.first(base.blocks), "empty program");
     let view = rinzu.string.encodeUtf8(r#"{"version":1,"type":"text","text":"Hello, 世界"}"#);
     let edit = rinzu.string.encodeUtf8(
         r#"{"version":1,"op":"update","requestId":"a","id":"b","ifRevision":1,"data":{"text":"two"}}"#
@@ -208,22 +208,6 @@ fn targetPair(second: ByteArray) -> ByteArray {
     );
 }
 
-fn repeated(chunk: String, count: Int) -> String {
-    var text = "";
-    var step = chunk;
-    var n = count;
-    while n > 0 {
-        if n % 2 == 1 {
-            text = f"{text}{step}";
-        }
-        n = n / 2;
-        if n > 0 {
-            step = f"{step}{step}";
-        }
-    }
-    return text;
-}
-
 // Keep the statement names distinct so the parser reaches the count check.
 fn declarations(prefix: String, suffix: String, limit: Int) -> String {
     var result = "";
@@ -236,17 +220,17 @@ fn declarations(prefix: String, suffix: String, limit: Int) -> String {
 }
 
 fn targeted() throws(Error) {
-    let tokens = repeated(";", runtime.limits.tokens);
+    let tokens = rinzu.string.repeat(";", runtime.limits.tokens);
     let locals = declarations("let v", " = 1;", runtime.limits.locals);
     let states = declarations("state v", " = 1;", runtime.limits.states);
     let functions = declarations("fn f", "(x: Int) -> Int = x;", runtime.limits.functions);
-    let negate = repeated("!", runtime.limits.expressionDepth);
-    let nested = repeated("if true {", runtime.limits.blockDepth);
-    let ends = repeated("}", runtime.limits.blockDepth);
-    let literal = repeated("x", runtime.limits.literalBytes + 1);
-    let excessive = repeated("x", runtime.limits.sourceBytes + 1);
+    let negate = rinzu.string.repeat("!", runtime.limits.expressionDepth);
+    let nested = rinzu.string.repeat("if true {", runtime.limits.blockDepth);
+    let ends = rinzu.string.repeat("}", runtime.limits.blockDepth);
+    let literal = rinzu.string.repeat("x", runtime.limits.literalBytes + 1);
+    let excessive = rinzu.string.repeat("x", runtime.limits.sourceBytes + 1);
     let base = vm.compile(rinzu.string.encodeUtf8(controlSource));
-    let block = rinzu.option.require(rinzu.list.get(base.blocks, 0), "empty program");
+    let block = rinzu.option.require(rinzu.list.first(base.blocks), "empty program");
     let rest = part(block.code, 3, rinzu.bytes.length(block.code));
     var invalid: List<ByteArray> = [];
     for op in ["jump", "counter", "state", "call", "next", "let", "end", "if"] {
@@ -276,7 +260,7 @@ fn targeted() throws(Error) {
                     f"rzui 2; on draw()\{{locals}\}",
                     f"rzui 2; on draw()\{let flag = {negate}true;\}",
                     f"rzui 2; on draw()\{{nested}{ends}\}",
-                    repeated("x", runtime.limits.identifierBytes + 1),
+                    rinzu.string.repeat("x", runtime.limits.identifierBytes + 1),
                     f"rzui 2; state msg = \"{literal}\"; on draw()\{\}",
                     "rzui 2; state g = grid(512,513); on draw(){}",
                     "rzui 2; state n = true; on draw(){n = 1;}",
@@ -379,7 +363,7 @@ fn targeted() throws(Error) {
                 )
             ],
             invalid = [
-                rinzu.string.encodeUtf8(repeated("x", runtime.maxBytes + 1)),
+                rinzu.string.encodeUtf8(rinzu.string.repeat("x", runtime.maxBytes + 1)),
                 targetPair(rinzu.bytes.from(b"x")),
                 runtime.words([1, 1, 1, 0, 0, 100, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0]),
                 runtime.words([1, 1, 1, 0, 0, 1000000000, 0, 0, 0, 0, 0]),

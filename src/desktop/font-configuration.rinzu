@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.float;
 import rinzu.json;
 import rinzu.list;
 import rinzu.process;
@@ -25,20 +27,18 @@ fn defaults() -> FontConfiguration {
 fn validate(value: FontConfiguration) throws(Error) {
     if value.name == ""
         || rinzu.string.utf8ByteLength(value.name) > 1024
-        || rinzu.string.find(value.name, "\u{0}", 0) != Option<Int>.None()
-        || !(value.size >= 1.0 && value.size <= 512.0)
+        || rinzu.string.contains(value.name, "\u{0}")
+        || !rinzu.float.between(value.size, 1.0, 512.0)
         || rinzu.list.length(value.axes) > 64 {
         throw error(1, "invalid terminal font configuration");
     }
     var seen: List<Int> = [];
     for axis in value.axes {
-        if axis.identifier < 0 || axis.identifier > 4294967295 || !(axis.value - axis.value == 0.0) {
+        if !rinzu.int.between(axis.identifier, 0, 4294967295) || !rinzu.float.isFinite(axis.value) {
             throw error(1, "invalid terminal font axis");
         }
-        for identifier in seen {
-            if axis.identifier == identifier {
-                throw error(1, "duplicate terminal font axis");
-            }
+        if rinzu.list.contains(seen, axis.identifier) {
+            throw error(1, "duplicate terminal font axis");
         }
         seen = rinzu.list.append(seen, axis.identifier);
     }

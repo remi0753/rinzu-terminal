@@ -1,3 +1,6 @@
+import rinzu.option;
+import rinzu.int;
+import rinzu.float;
 import rinzu.bytes;
 import rinzu.list;
 import "transfer.rinzu" as transfer;
@@ -9,28 +12,6 @@ enum Space {
     DisplayP3
 }
 
-fn byte(bytes: ByteArray, offset: Int) -> Int {
-    switch rinzu.bytes.get(bytes, offset) {
-        case Option.Some(value): {
-            return Int(value);
-        }
-        case Option.None: {
-            throw error(1, "invalid color byte offset");
-        }
-    }
-}
-
-fn at(values: List<Int>, index: Int) -> Int {
-    switch rinzu.list.get(values, index) {
-        case Option.Some(value): {
-            return value;
-        }
-        case Option.None: {
-            throw error(1, "invalid color transfer index");
-        }
-    }
-}
-
 fn validate(value: Int) {
     if value < 0 || value > 0xffffffff {
         throw error(1, "invalid straight RGBA8 color");
@@ -38,7 +19,7 @@ fn validate(value: Int) {
 }
 
 fn linear(component: Int) -> Int {
-    return at(transfer.linear, component);
+    return rinzu.list.at(transfer.linear, component);
 }
 
 /// Round in encoded space, rather than interpolating neighboring linear bytes.
@@ -50,7 +31,7 @@ fn encode(numerator: Int, denominator: Int) -> Int {
     var high = 255;
     while low < high {
         let middle = (low + high) / 2;
-        if numerator >= at(transfer.thresholds, middle) * denominator {
+        if numerator >= rinzu.list.at(transfer.thresholds, middle) * denominator {
             low = middle + 1;
         }
         else {
@@ -61,7 +42,7 @@ fn encode(numerator: Int, denominator: Int) -> Int {
 }
 
 fn encodeFloat(value: Float) -> Int {
-    if !(value >= -8.0 && value <= 8.0) {
+    if !(rinzu.float.between(value, -8.0, 8.0)) {
         throw error(1, "invalid linear color");
     }
     if value <= 0.0 {
@@ -74,7 +55,7 @@ fn encodeFloat(value: Float) -> Int {
     var high = 255;
     while low < high {
         let middle = (low + high) / 2;
-        if value >= Float(at(transfer.thresholds, middle)) / Float(transfer.scale) {
+        if value >= Float(rinzu.list.at(transfer.thresholds, middle)) / Float(transfer.scale) {
             low = middle + 1;
         }
         else {
@@ -107,7 +88,7 @@ fn canonical(rgba: Int, space: Space) -> Int {
 fn over(source: Int, destination: Int, coverage: Int) -> Int {
     validate(source);
     validate(destination);
-    if coverage < 0 || coverage > 255 {
+    if !rinzu.int.between(coverage, 0, 255) {
         throw error(1, "invalid color coverage");
     }
     let alpha = source % 256;
@@ -129,7 +110,11 @@ fn over(source: Int, destination: Int, coverage: Int) -> Int {
 }
 
 fn blend(source: Int, alpha: Int, destination: Int) -> Int {
-    if source < 0 || source > 0xffffff || destination < 0 || destination > 0xffffff || alpha < 0 || alpha > 255 {
+    if source < 0
+        || source > 0xffffff
+        || destination < 0
+        || destination > 0xffffff
+        || !rinzu.int.between(alpha, 0, 255) {
         throw error(1, "invalid opaque color blend");
     }
     return over(source * 256 + alpha, destination * 256 + 255, 255) / 256;
@@ -163,17 +148,12 @@ fn straight(rgba: Int) -> Int {
 }
 
 fn word(bytes: ByteArray, offset: Int) -> Int {
-    return byte(bytes, offset) * 16777216 + byte(bytes, offset + 1) * 65536 + byte(bytes, offset + 2) * 256 + byte(
-        bytes,
-        offset + 3
-    );
+    return rinzu.option.require(rinzu.bytes.readUIntBE(bytes, offset, 4), "invalid RGBA offset");
 }
 
 fn bytes(rgba: Int) -> ByteArray {
     validate(rgba);
-    return rinzu.bytes.from(
-        [CUInt8(rgba / 16777216), CUInt8(rgba / 65536 % 256), CUInt8(rgba / 256 % 256), CUInt8(rgba % 256)]
-    );
+    return rinzu.option.require(rinzu.bytes.packUInt32BE([rgba]), "invalid RGBA pixel");
 }
 
 /// A validated immutable bitmap. Padding is retained without color conversion.
@@ -186,10 +166,8 @@ class Image {
 
     fn admit(width: Int, height: Int, stride: Int, rgba: ByteArray, space: Space, premultiplied: Bool) -> Image {
         let length = rinzu.bytes.length(rgba);
-        if width < 1
-            || width > 8192
-            || height < 1
-            || height > 8192
+        if !rinzu.int.between(width, 1, 8192)
+            || !rinzu.int.between(height, 1, 8192)
             || stride < width * 4
             || stride > maximumBytes
             || length > maximumBytes
@@ -199,41 +177,29 @@ class Image {
         var result = rgba;
         if premultiplied || space != Space.Srgb() {
             var blocks: List<ByteArray> = [];
-            var pending: List<ByteArray> = [];
             var y = 0;
             while y < height {
-                var x = 0;
-                while x < width {
-                    let offset = y * stride + x * 4;
-                    var value = word(rgba, offset);
-                    if premultiplied {
-                        value = straight(value);
+                let base = y * stride;
+                let pixels = rinzu.list.generate(
+                    width,
+                    fn (x: Int) -> Int {
+                        var value = word(rgba, base + x * 4);
+                        if premultiplied {
+                            value = straight(value);
+                        }
+                        return canonical(value, space);
                     }
-                    pending = rinzu.list.append(pending, bytes(canonical(value, space)));
-                    if rinzu.list.length(pending) == 64 {
-                        blocks = rinzu.list.append(blocks, rinzu.bytes.concatAll(pending));
-                        pending = [];
-                    }
-                    x = x + 1;
-                }
+                );
+                let row = rinzu.option.require(rinzu.bytes.packUInt32BE(pixels), "invalid RGBA row");
+                blocks = rinzu.list.append(blocks, row);
                 if stride > width * 4 {
-                    switch rinzu.bytes.slice(rgba, y * stride + width * 4, (y + 1) * stride) {
-                        case Option.Some(padding): {
-                            pending = rinzu.list.append(pending, padding);
-                        }
-                        case Option.None: {
-                            throw error(1, "invalid bitmap padding");
-                        }
-                    }
-                    if rinzu.list.length(pending) == 64 {
-                        blocks = rinzu.list.append(blocks, rinzu.bytes.concatAll(pending));
-                        pending = [];
-                    }
+                    let padding = rinzu.option.require(
+                        rinzu.bytes.slice(rgba, base + width * 4, base + stride),
+                        "invalid bitmap padding"
+                    );
+                    blocks = rinzu.list.append(blocks, padding);
                 }
                 y = y + 1;
-            }
-            if rinzu.list.length(pending) != 0 {
-                blocks = rinzu.list.append(blocks, rinzu.bytes.concatAll(pending));
             }
             result = rinzu.bytes.concatAll(blocks);
         }

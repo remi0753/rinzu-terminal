@@ -1,4 +1,3 @@
-import rinzu.bytes;
 import rinzu.stdio;
 import rinzu.string;
 import rinzu.testing;
@@ -55,12 +54,7 @@ fn contracts() {
         split = true;
     }
     rinzu.testing.assertTrue(split, "UTF-16 surrogate boundary is rejected in either backend");
-    var text = "a";
-    var index = 0;
-    while index < 16 {
-        text = f"{text}{text}";
-        index = index + 1;
-    }
+    let text = rinzu.string.repeat("a", 65536);
     var oversized = false;
     try {
         let invalidCommit = authority.route(
@@ -100,7 +94,7 @@ fn scenario() {
             case input.Event.Commit(text): {
                 rinzu.testing.assertEqual<String>(text, "日😀", "one exact owned commit");
                 counts.commits = counts.commits + 1;
-                counts.bytes = counts.bytes + rinzu.bytes.length(rinzu.string.encodeUtf8(text));
+                counts.bytes = counts.bytes + Int(rinzu.string.utf8ByteLength(text));
             }
             case input.Event.Cancel: {
                 counts.clears = counts.clears + 1;

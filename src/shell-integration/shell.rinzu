@@ -138,7 +138,7 @@ fn put(environment: Environment, name: String, text: String) -> Environment {
 }
 
 fn absolute(path: String) -> Bool {
-    if rinzu.string.get(path, 0) != Option<String>.Some(value: "/") || rinzu.string.utf8ByteLength(path) > 4096 {
+    if !rinzu.string.startsWith(path, "/") || rinzu.string.utf8ByteLength(path) > 4096 {
         return false;
     }
     let bytes = rinzu.string.encodeUtf8(path);
@@ -250,11 +250,7 @@ class Plan {
 fn plan(environment: Environment, root: String, cwd: String, rows: Int, columns: Int, verified: Bool) -> Plan {
     var entries = environment;
     let executable = value(entries, "SHELL", "/bin/zsh");
-    let components = rinzu.string.split(executable, "/");
-    var basename = "";
-    for component in components {
-        basename = component;
-    }
+    let basename = rinzu.string.afterLast(executable, "/");
     var arguments: List<String> = ["-i"];
     var integrated = false;
     if verified && absolute(root) {
@@ -277,7 +273,7 @@ fn plan(environment: Environment, root: String, cwd: String, rows: Int, columns:
             arguments = ["--posix", "-i"];
             integrated = true;
         }
-        if basename == "fish" && rinzu.string.find(root, ":", 0) == Option<Int>.None() {
+        if basename == "fish" && !rinzu.string.contains(root, ":") {
             if has(entries, "XDG_DATA_DIRS") {
                 entries = put(entries, "RINZU_TERMINAL_XDG_DATA_DIRS_SET", "1");
                 entries = put(entries, "RINZU_TERMINAL_XDG_DATA_DIRS", value(entries, "XDG_DATA_DIRS", ""));
@@ -329,7 +325,7 @@ async fn verifiedResources(root: String, home: String) throws(Error) -> Bool {
     for item in resources.inventory {
         switch rinzu.list.get(lines, position) {
             case Option.Some(line): {
-                if rinzu.string.find(line, f"{item.sha256}  ", 0) != Option<Int>.Some(value: 0) {
+                if !rinzu.string.startsWith(line, f"{item.sha256}  ") {
                     return false;
                 }
             }
@@ -410,13 +406,13 @@ class LaunchDefaults {
         let tool = value(self.environment, "RINZU_CELL_UI_TOOL", "");
         let suffix = "/assets/cell-ui/tool.sh";
         let offset = rinzu.string.length(tool) - rinzu.string.length(suffix);
-        if offset < 0 || rinzu.string.find(tool, suffix, offset) != Option<Int>.Some(value: offset) {
+        if !rinzu.string.endsWith(tool, suffix) {
             return self;
         }
         // Check the enclosing signature before executing even the installer.
         let bundleTail = f"/Contents/Resources/app{suffix}";
         let boundary = rinzu.string.length(tool) - rinzu.string.length(bundleTail);
-        if boundary > 0 && rinzu.string.find(tool, bundleTail, boundary) == Option<Int>.Some(value: boundary) {
+        if boundary > 0 && rinzu.string.endsWith(tool, bundleTail) {
             switch rinzu.string.slice(tool, 0, boundary) {
                 case Option.Some(app): {
                     let signature = await command("/usr/bin/codesign", ["--verify", "--strict", app], self.home);
@@ -460,7 +456,7 @@ class LaunchDefaults {
         let offset = rinzu.string.length(tool) - rinzu.string.length(suffix);
         // Use the tree verified by withRzui, even if a shell replaces its
         // private PATH entry. A source checkout uses its build output.
-        if installed != "" && offset > 0 && rinzu.string.find(tool, suffix, offset) == Option<Int>.Some(value: offset) {
+        if installed != "" && offset > 0 && rinzu.string.endsWith(tool, suffix) {
             switch rinzu.string.slice(tool, 0, offset) {
                 case Option.Some(root): {
                     return f"{root}/assets/cell-ui/rzui-tools/rzui";

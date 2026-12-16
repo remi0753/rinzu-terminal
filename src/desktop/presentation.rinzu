@@ -1,8 +1,6 @@
 import rinzu.list;
 import "../terminal-session/session.rinzu" as terminal;
 import "../vt/vt.rinzu" as vt;
-import rinzu.bytes;
-import "../vt/support.rinzu" as util;
 
 fn same(a: terminal.Frame, b: terminal.Frame) -> Bool {
     if a.generation != b.generation
@@ -17,7 +15,7 @@ fn same(a: terminal.Frame, b: terminal.Frame) -> Bool {
     }
     var index = 0;
     for row in a.rows {
-        let previous = util.get(b.rows, index);
+        let previous = rinzu.list.at(b.rows, index);
         if row.id != previous.id || row.offset != previous.offset || row.revision != previous.revision {
             return false;
         }

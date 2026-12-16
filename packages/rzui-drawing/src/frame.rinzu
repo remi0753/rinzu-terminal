@@ -50,7 +50,7 @@ fn compose(content: Content, runs: List<Run>, textBytes: Int, targets: List<Targ
         }
         case Content.Image(w, h, data): {
             pixels.imageSize(w, h);
-            if rinzu.bytes.length(data) != w * h * 4 || (!layered && (rinzu.list.length(runs) != 0 || textBytes != 0)) {
+            if rinzu.bytes.length(data) != w * h * 4 || (!layered && (!rinzu.list.isEmpty(runs) || textBytes != 0)) {
                 throw error(1, "expected a single complete image without cells");
             }
             size = 16 + w * h * 4;

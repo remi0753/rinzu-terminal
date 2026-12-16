@@ -4,7 +4,6 @@ import rinzu_terminal.rzui_drawing as draw;
 import rinzu.testing;
 import rinzu.list;
 import rinzu.option;
-import rinzu.string;
 
 let screen: draw.Viewport = {
     generation = 1,
@@ -87,7 +86,7 @@ fn snapshot() throws(Error) {
     canvas.text(13, 1, "界", 0);
     canvas.target("hit", 2, 2, 1, 1);
     let frame = canvas.finish();
-    let first = rinzu.option.require(rinzu.list.get(frame.runs, 0), "missing A");
+    let first = rinzu.option.require(rinzu.list.first(frame.runs), "missing A");
     let last = rinzu.option.require(rinzu.list.get(frame.runs, 1), "missing B");
     rinzu.testing.assertTrue(
         rinzu.list.length(frame.runs) == 2 && first.row == 1 && last.column == 2,

@@ -1,9 +1,9 @@
+import rinzu.int;
 import rinzu.list;
 import rinzu.map;
 import rinzu.number;
 import "screen.rinzu" as grid;
 import "state.rinzu" as model;
-import "support.rinzu" as util;
 
 let underline = 56;
 
@@ -95,10 +95,10 @@ fn apply(state: model.State, screen: grid.Screen, header: model.Header) {
                 }
                 index = groupEnd;
             }
-            if util.between(variant, 0, 5) {
+            if rinzu.int.between(variant, 0, 5) {
                 style = {
                     ...style,
-                    attrs = util.flag(style.attrs, underline, false) + variant * 8
+                    attrs = rinzu.int.withBits(style.attrs, underline, false) + variant * 8
                 };
             }
             else {
@@ -115,10 +115,10 @@ fn apply(state: model.State, screen: grid.Screen, header: model.Header) {
                     end = endOfGroup(header, index);
                 }
                 else if mode.value == 2 {
-                    end = util.minimum(count, index + 4);
+                    end = rinzu.int.minimum(count, index + 4);
                 }
                 else if mode.value == 5 {
-                    end = util.minimum(count, index + 2);
+                    end = rinzu.int.minimum(count, index + 2);
                 }
                 else {
                     end = index + 1;
@@ -158,23 +158,23 @@ fn simple(state: model.State, style: grid.Style, code: Int) -> grid.Style {
     if code == 59 {
         return { ...style, underline = 0 };
     }
-    if util.between(code, 30, 37) {
+    if rinzu.int.between(code, 30, 37) {
         return { ...style, foreground = code - 29 };
     }
-    if util.between(code, 40, 47) {
+    if rinzu.int.between(code, 40, 47) {
         return { ...style, background = code - 39 };
     }
-    if util.between(code, 90, 97) {
+    if rinzu.int.between(code, 90, 97) {
         return { ...style, foreground = code - 81 };
     }
-    if util.between(code, 100, 107) {
+    if rinzu.int.between(code, 100, 107) {
         return { ...style, background = code - 91 };
     }
     switch rinzu.map.get(enable, code) {
         case Option.Some(bit): {
             return {
                 ...style,
-                attrs = util.flag(style.attrs, bit, true)
+                attrs = rinzu.int.withBits(style.attrs, bit, true)
             };
         }
         case Option.None: {}
@@ -183,7 +183,7 @@ fn simple(state: model.State, style: grid.Style, code: Int) -> grid.Style {
         case Option.Some(bit): {
             return {
                 ...style,
-                attrs = util.flag(style.attrs, bit, false)
+                attrs = rinzu.int.withBits(style.attrs, bit, false)
             };
         }
         case Option.None: {}
@@ -222,8 +222,8 @@ fn report(state: model.State) {
     var response = "\u{1b}P1$r0";
     var index = 0;
     for flag in reportFlags {
-        if util.has(style.attrs, flag) {
-            let code = util.get(reportCodes, index);
+        if rinzu.int.hasAnyBits(style.attrs, flag) {
+            let code = rinzu.list.at(reportCodes, index);
             let variant = rinzu.number.bitAnd(style.attrs, underline) / 8;
             if flag == underline && variant > 1 {
                 response = f"{response};4:{variant}";

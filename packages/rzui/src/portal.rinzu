@@ -253,12 +253,7 @@ class Portal {
         if self.expires == 0 {
             return true;
         }
-        for name in self.scope {
-            if name == op {
-                return job.now() < self.expires;
-            }
-        }
-        return false;
+        return rinzu.list.contains(self.scope, op) && job.now() < self.expires;
     }
 
     fn valid(self: Portal) -> Bool {
@@ -293,7 +288,7 @@ class Portal {
     }
 
     fn delay(self: Portal) -> Int {
-        if rinzu.list.length(self.pending) > 0 {
+        if !rinzu.list.isEmpty(self.pending) {
             return 4;
         }
         return 40;
@@ -389,7 +384,7 @@ class Portal {
 fn open(data: ByteArray, timeout: Int) throws(Error) -> Peer {
     let path = rinzu.process.setting("RINZU_RZUI_OWNER", "");
     let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
-    if pane == "" || rinzu.string.find(path, f"{pane}.agent-", 0) != Option<Int>.Some(value: 0) {
+    if pane == "" || !rinzu.string.startsWith(path, f"{pane}.agent-") {
         throw error(1, "no owner for this pane");
     }
     let fd = connect(path);

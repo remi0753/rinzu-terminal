@@ -1,3 +1,4 @@
+import rinzu.int;
 import "limits.rinzu" as policy;
 import rinzu.bytes;
 import rinzu.list;
@@ -18,7 +19,7 @@ fn imageSize(width: Int, height: Int) throws(Error) {
 }
 
 fn packed(rgb: Int, alpha: Int) throws(Error) -> Int {
-    if rgb < 0 || rgb > 0xffffff || alpha < 0 || alpha > 255 {
+    if rgb < 0 || rgb > 0xffffff || !rinzu.int.between(alpha, 0, 255) {
         throw error(1, "expected RGB and straight alpha");
     }
     return alpha * 16777216 + rgb / 65536 + rgb % 65536 / 256 * 256 + (rgb % 256) * 65536;
@@ -45,12 +46,12 @@ class PixelBuffer {
 
     fn create(width: Int, height: Int) throws(Error) -> PixelBuffer {
         imageSize(width, height);
-        var pairs: List<Pair> = [];
-        var remaining = (width * height + 1) / 2;
-        while remaining > 0 {
-            pairs = rinzu.list.append(pairs, Pair(low: 0, high: 0));
-            remaining = remaining - 1;
-        }
+        let pairs = rinzu.list.generate(
+            (width * height + 1) / 2,
+            fn (index: Int) -> Pair {
+                return Pair(low: 0, high: 0);
+            }
+        );
         return PixelBuffer(width: width, height: height, pairs: pairs);
     }
 

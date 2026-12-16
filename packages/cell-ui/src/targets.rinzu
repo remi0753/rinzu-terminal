@@ -1,5 +1,4 @@
 import rinzu_terminal.rzui_drawing as drawing;
-import rinzu.bytes;
 import rinzu.list;
 import rinzu.option;
 import rinzu.string;
@@ -27,7 +26,7 @@ class Targets {
 
     fn add(self: Targets, id: String, x: Int, y: Int, width: Int, height: Int) throws(Error) {
         if id == ""
-            || rinzu.bytes.length(rinzu.string.encodeUtf8(id)) > 128
+            || Int(rinzu.string.utf8ByteLength(id)) > 128
             || rinzu.list.length(self.items) >= 256
             || x < 0
             || y < 0
@@ -181,7 +180,7 @@ class TargetHistory {
     fn offer(self: TargetHistory, targets: Targets, screen: ui.Viewport, frame: Int) {
         let snapshot = targets.snapshot(screen, frame);
         // Even a blank accepted frame ages an earlier list of targets.
-        if rinzu.list.length(snapshot.items) == 0 && rinzu.list.length(self.frames) == 0 {
+        if rinzu.list.isEmpty(snapshot.items) && rinzu.list.isEmpty(self.frames) {
             self.pending = Option<TargetSnapshot>.None();
             return;
         }

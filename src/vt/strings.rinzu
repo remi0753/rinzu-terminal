@@ -1,54 +1,19 @@
+import rinzu.int;
+import rinzu.option;
+import rinzu.number;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.string;
 import "rendition.rinzu" as rendition;
 import "state.rinzu" as model;
-import "support.rinzu" as util;
 import rinzu.unicode as unicode;
 
 fn find(data: ByteArray, set: ByteArray, start: Int) -> Int {
-    switch rinzu.bytes.findAny(data, set, start) {
-        case Option.Some(index): {
-            return index;
-        }
-        case Option.None: {
-            return rinzu.bytes.length(data);
-        }
-    }
+    return rinzu.option.getOr(rinzu.bytes.findAny(data, set, start), rinzu.bytes.length(data));
 }
 
 fn decimal(data: ByteArray, maximum: Int) -> Int {
-    let size = rinzu.bytes.length(data);
-    if size == 0 {
-        return -1;
-    }
-    var index = 0;
-    var value = 0;
-    while index < size {
-        let digit = util.byte(data, index) - 48;
-        if !util.between(digit, 0, 9) {
-            return -1;
-        }
-        value = value * 10 + digit;
-        if value > maximum {
-            return -1;
-        }
-        index = index + 1;
-    }
-    return value;
-}
-
-fn hexDigit(code: Int) -> Int {
-    if util.between(code, 48, 57) {
-        return code - 48;
-    }
-    if util.between(code, 65, 70) {
-        return code - 55;
-    }
-    if util.between(code, 97, 102) {
-        return code - 87;
-    }
-    return -1;
+    return rinzu.option.getOr(rinzu.bytes.parseUInt(data, 10, maximum), -1);
 }
 
 fn rgbComponent(data: ByteArray, start: Int, end: Int) -> Int {
@@ -59,7 +24,7 @@ fn rgbComponent(data: ByteArray, start: Int, end: Int) -> Int {
     var value = 0;
     var base = 1;
     while index < end {
-        let digit = hexDigit(util.byte(data, index));
+        let digit = rinzu.option.getOr(rinzu.int.hexDigit(rinzu.bytes.intAt(data, index)), -1);
         if digit < 0 {
             return -1;
         }
@@ -80,12 +45,15 @@ fn parseColor(data: ByteArray) -> Int {
     var second = 0;
     var third = 0;
     var separator = 0;
-    if util.byte(data, 0) == 35 && end % 3 == 1 {
+    if rinzu.bytes.intAt(data, 0) == 35 && end % 3 == 1 {
         first = 1;
         second = 1 + (end - 1) / 3;
         third = 1 + (end - 1) / 3 * 2;
     }
-    else if end > 4 && util.bytes(data, 0, 4) == rinzu.bytes.from(b"rgb:") {
+    else if end > 4
+        && rinzu.option.require(rinzu.bytes.slice(data, 0, 4), "VT byte slice is out of range") == rinzu.bytes.from(
+            b"rgb:"
+        ) {
         first = 4;
         let slash = rinzu.bytes.from(b"/");
         second = find(data, slash, first) + 1;
@@ -110,23 +78,10 @@ fn parseColor(data: ByteArray) -> Int {
     return r * 65536 + g * 256 + b;
 }
 
-fn hex4(value: Int) -> String {
-    let digits = rinzu.bytes.from(b"0123456789abcdef");
-    let bytes = rinzu.bytes.from(
-        [
-            CUInt8(util.byte(digits, value / 4096)),
-            CUInt8(util.byte(digits, value / 256 % 16)),
-            CUInt8(util.byte(digits, value / 16 % 16)),
-            CUInt8(util.byte(digits, value % 16))
-        ]
-    );
-    return rinzu.string.decodeUtf8(bytes);
-}
-
 fn colorReply(state: model.State, command: Int, index: Int, color: Int, end: String) {
-    let r = hex4(color / 65536 % 256 * 257);
-    let g = hex4(color / 256 % 256 * 257);
-    let b = hex4(color % 256 * 257);
+    let r = rinzu.number.formatHex(color / 65536 % 256 * 257, 4);
+    let g = rinzu.number.formatHex(color / 256 % 256 * 257, 4);
+    let b = rinzu.number.formatHex(color % 256 * 257, 4);
     if command == 4 {
         state.emit(f"\u{1b}]4;{index};rgb:{r}/{g}/{b}{end}");
     }
@@ -159,7 +114,10 @@ fn palette(state: model.State, data: ByteArray, end: String, reset: Bool) -> Boo
             return false;
         }
         let stop = find(data, delimiter, offset);
-        let index = decimal(util.bytes(data, offset, stop), 255);
+        let index = decimal(
+            rinzu.option.require(rinzu.bytes.slice(data, offset, stop), "VT byte slice is out of range"),
+            255
+        );
         if index < 0 {
             return false;
         }
@@ -170,7 +128,7 @@ fn palette(state: model.State, data: ByteArray, end: String, reset: Bool) -> Boo
                 return false;
             }
             let finish = find(data, delimiter, offset);
-            let part = util.bytes(data, offset, finish);
+            let part = rinzu.option.require(rinzu.bytes.slice(data, offset, finish), "VT byte slice is out of range");
             if part != rinzu.bytes.from(b"?") {
                 color = parseColor(part);
                 if color < 0 {
@@ -207,19 +165,19 @@ fn palette(state: model.State, data: ByteArray, end: String, reset: Bool) -> Boo
 }
 
 fn unsafe(scalar: Int, uri: Bool) -> Bool {
-    if scalar < 0x20 || util.between(scalar, 0x7f, 0x9f) || util.between(scalar, 0x2028, 0x202e) {
+    if scalar < 0x20 || rinzu.int.between(scalar, 0x7f, 0x9f) || rinzu.int.between(scalar, 0x2028, 0x202e) {
         return true;
     }
     if uri {
         return scalar == 0x20
             || scalar == 0xa0
             || scalar == 0x1680
-            || util.between(scalar, 0x2000, 0x200f)
-            || util.between(scalar, 0x205f, 0x206f)
+            || rinzu.int.between(scalar, 0x2000, 0x200f)
+            || rinzu.int.between(scalar, 0x205f, 0x206f)
             || scalar == 0x3000
             || scalar == 0xfeff;
     }
-    return scalar == 0x061c || scalar == 0x200e || scalar == 0x200f || util.between(scalar, 0x2066, 0x2069);
+    return scalar == 0x061c || scalar == 0x200e || scalar == 0x200f || rinzu.int.between(scalar, 0x2066, 0x2069);
 }
 
 fn safe(data: ByteArray, uri: Bool) -> Bool {
@@ -227,7 +185,7 @@ fn safe(data: ByteArray, uri: Bool) -> Bool {
     let size = rinzu.bytes.length(data);
     var index = 0;
     while index < size {
-        let scalar = decoder.add(util.byte(data, index));
+        let scalar = decoder.add(rinzu.bytes.intAt(data, index));
         if scalar == unicode.invalid || scalar == unicode.interrupted || (scalar >= 0 && unsafe(scalar, uri)) {
             return false;
         }
@@ -254,22 +212,24 @@ fn cwd(state: model.State, data: ByteArray) -> Bool {
     let size = rinzu.bytes.length(data);
     if size <= 7
         || size > 4096
-        || util.bytes(data, 0, 7) != rinzu.bytes.from(b"file://")
+        || rinzu.option.require(rinzu.bytes.slice(data, 0, 7), "VT byte slice is out of range") != rinzu.bytes.from(
+            b"file://"
+        )
         || !safe(data, false)
         || rinzu.bytes.containsAny(data, rinzu.bytes.from(b"?#")) {
         return false;
     }
     var index = 7;
     while index < size {
-        let code = util.byte(data, index);
+        let code = rinzu.bytes.intAt(data, index);
         if code == 47 {
             state.cwd = Option<String>.Some(value: rinzu.string.decodeUtf8(data));
             return true;
         }
         if !(
-            util.between(code, 48, 57)
-                || util.between(code, 65, 90)
-                || util.between(code, 97, 122)
+            rinzu.int.between(code, 48, 57)
+                || rinzu.int.between(code, 65, 90)
+                || rinzu.int.between(code, 97, 122)
                 || code == 45
                 || code == 46
         ) {
@@ -293,7 +253,7 @@ fn linkId(data: ByteArray) -> LinkId {
         length = 0
     };
     let size = rinzu.bytes.length(data);
-    if size > 0 && util.byte(data, size - 1) == 58 {
+    if size > 0 && rinzu.bytes.intAt(data, size - 1) == 58 {
         return invalid;
     }
     let colon = rinzu.bytes.from(b":");
@@ -309,11 +269,11 @@ fn linkId(data: ByteArray) -> LinkId {
         }
         var i = start;
         while i < middle {
-            let code = util.byte(data, i);
+            let code = rinzu.bytes.intAt(data, i);
             if !(
-                util.between(code, 48, 57)
-                    || util.between(code, 65, 90)
-                    || util.between(code, 97, 122)
+                rinzu.int.between(code, 48, 57)
+                    || rinzu.int.between(code, 65, 90)
+                    || rinzu.int.between(code, 97, 122)
                     || code == 45
                     || code == 95
             ) {
@@ -323,17 +283,22 @@ fn linkId(data: ByteArray) -> LinkId {
         }
         i = middle + 1;
         while i < end {
-            if !util.between(util.byte(data, i), 33, 126) {
+            if !rinzu.int.between(rinzu.bytes.intAt(data, i), 33, 126) {
                 return invalid;
             }
             i = i + 1;
         }
-        if util.bytes(data, start, middle) == rinzu.bytes.from(b"id") {
+        if rinzu.option.require(rinzu.bytes.slice(data, start, middle), "VT byte slice is out of range")
+            == rinzu.bytes.from(b"id") {
             if name != Option<String>.None() || end - middle - 1 > 1024 {
                 return invalid;
             }
             length = end - middle - 1;
-            name = Option<String>.Some(value: rinzu.string.decodeUtf8(util.bytes(data, middle + 1, end)));
+            name = Option<String>.Some(
+                value: rinzu.string.decodeUtf8(
+                    rinzu.option.require(rinzu.bytes.slice(data, middle + 1, end), "VT byte slice is out of range")
+                )
+            );
         }
         start = end + 1;
     }
@@ -351,11 +316,11 @@ fn hyperlink(state: model.State, data: ByteArray) {
     if delimiter + 1 >= size {
         return;
     }
-    let uriData = util.bytes(data, delimiter + 1, size);
+    let uriData = rinzu.option.require(rinzu.bytes.slice(data, delimiter + 1, size), "VT byte slice is out of range");
     if !safe(uriData, true) {
         return;
     }
-    let id = linkId(util.bytes(data, 0, delimiter));
+    let id = linkId(rinzu.option.require(rinzu.bytes.slice(data, 0, delimiter), "VT byte slice is out of range"));
     if !id.valid {
         return;
     }
@@ -385,11 +350,12 @@ fn clipboard(state: model.State, data: ByteArray, end: String, st: Bool) -> Bool
     if separator == size || separator > 12 {
         return false;
     }
-    let selection = util.bytes(data, 0, separator);
+    let selection = rinzu.option.require(rinzu.bytes.slice(data, 0, separator), "VT byte slice is out of range");
     if !rinzu.bytes.allIn(selection, rinzu.bytes.from(b"cpqs01234567")) {
         return false;
     }
-    let read = util.bytes(data, separator + 1, size) == rinzu.bytes.from(b"?");
+    let read = rinzu.option.require(rinzu.bytes.slice(data, separator + 1, size), "VT byte slice is out of range")
+        == rinzu.bytes.from(b"?");
     if state.captureClipboard {
         state.request(model.oscFamily, 0, 52, data, st);
         return true;
@@ -399,7 +365,16 @@ fn clipboard(state: model.State, data: ByteArray, end: String, st: Bool) -> Bool
         let name = rinzu.string.decodeUtf8(selection);
         state.emit(f"\u{1b}]52;{name};{end}");
     }
-    state.request(model.oscFamily, 0, 52, util.bytes(data, 0, separator + 1 + util.bit(read)), st);
+    state.request(
+        model.oscFamily,
+        0,
+        52,
+        rinzu.option.require(
+            rinzu.bytes.slice(data, 0, separator + 1 + rinzu.int.fromBool(read)),
+            "VT byte slice is out of range"
+        ),
+        st
+    );
     return true;
 }
 
@@ -407,36 +382,45 @@ fn clipboard(state: model.State, data: ByteArray, end: String, st: Bool) -> Bool
 // Progress presentation remains an application responsibility in phase 7.
 fn validProgress(data: ByteArray) -> Bool {
     let size = rinzu.bytes.length(data);
-    if size < 2 || util.byte(data, 0) != 52 || util.byte(data, 1) != 59 {
+    if size < 2 || rinzu.bytes.intAt(data, 0) != 52 || rinzu.bytes.intAt(data, 1) != 59 {
         return true;
     }
-    let state = util.byte(data, 2) - 48;
-    if size < 3 || !util.between(state, 0, 4) {
+    let state = rinzu.bytes.intAt(data, 2) - 48;
+    if size < 3 || !rinzu.int.between(state, 0, 4) {
         return false;
     }
     if size == 3 {
         return true;
     }
-    if util.byte(data, 3) != 59 {
+    if rinzu.bytes.intAt(data, 3) != 59 {
         return false;
     }
     if size == 4 {
         return true;
     }
-    return state != 0 && state != 3 && size <= 7 && decimal(util.bytes(data, 4, size), 999) >= 0;
+    return state != 0
+        && state != 3
+        && size <= 7
+        && decimal(rinzu.option.require(rinzu.bytes.slice(data, 4, size), "VT byte slice is out of range"), 999) >= 0;
 }
 
 fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
     let size = rinzu.bytes.length(data);
     let separator = find(data, rinzu.bytes.from(b";"), 0);
-    let command = decimal(util.bytes(data, 0, separator), 999);
+    let command = decimal(
+        rinzu.option.require(rinzu.bytes.slice(data, 0, separator), "VT byte slice is out of range"),
+        999
+    );
     let hasPayload = separator != size;
-    let payload = util.bytes(data, separator + util.bit(hasPayload), size);
+    let payload = rinzu.option.require(
+        rinzu.bytes.slice(data, separator + rinzu.int.fromBool(hasPayload), size),
+        "VT byte slice is out of range"
+    );
     var end = "\u{7}";
     if st {
         end = "\u{1b}\\";
     }
-    if util.between(command, 0, 2) {
+    if rinzu.int.between(command, 0, 2) {
         return hasPayload && title(state, command, payload);
     }
     if command == 4 {
@@ -459,7 +443,7 @@ fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
         state.request(model.oscFamily, 0, command, payload, st);
         return true;
     }
-    if util.between(command, 10, 12) {
+    if rinzu.int.between(command, 10, 12) {
         if payload == rinzu.bytes.from(b"?") {
             colorReply(state, command, 0, state.colors.at(command - 10), end);
             return true;
@@ -478,7 +462,7 @@ fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
     if command == 104 {
         return palette(state, payload, end, true);
     }
-    if util.between(command, 110, 112) && rinzu.bytes.length(payload) == 0 {
+    if rinzu.int.between(command, 110, 112) && rinzu.bytes.length(payload) == 0 {
         state.setDynamicColor(command - 110, -1);
         state.clock.generation = state.clock.generation + 1;
         return true;
@@ -496,13 +480,13 @@ fn dcs(state: model.State, header: model.Header, data: ByteArray) -> Bool {
         || header.finalByte != 113 {
         return false;
     }
-    let selector = util.get(header.intermediates, 0);
+    let selector = rinzu.list.at(header.intermediates, 0);
     if selector == 36 && data == rinzu.bytes.from(b"m") {
         rendition.report(state);
         return true;
     }
     let size = rinzu.bytes.length(data);
-    if selector != 43 || size < 2 || util.byte(data, size - 1) == 59 {
+    if selector != 43 || size < 2 || rinzu.bytes.intAt(data, size - 1) == 59 {
         return false;
     }
     let delimiter = rinzu.bytes.from(b";");
@@ -513,7 +497,7 @@ fn dcs(state: model.State, header: model.Header, data: ByteArray) -> Bool {
             return false;
         }
         while i < end {
-            if hexDigit(util.byte(data, i)) < 0 {
+            if rinzu.option.getOr(rinzu.int.hexDigit(rinzu.bytes.intAt(data, i)), -1) < 0 {
                 return false;
             }
             i = i + 1;
@@ -534,7 +518,7 @@ fn dispatch(state: model.State, family: Int, header: model.Header, payload: Byte
     else if family == model.dcsFamily {
         accepted = dcs(state, header, payload);
     }
-    else if family == model.apcFamily && rinzu.bytes.length(payload) > 1 && util.byte(payload, 0) == 71 {
+    else if family == model.apcFamily && rinzu.bytes.length(payload) > 1 && rinzu.bytes.intAt(payload, 0) == 71 {
         state.request(model.apcFamily, 0, 71, payload, st);
         accepted = true;
     }

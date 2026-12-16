@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.string;
 
@@ -31,35 +33,18 @@ class Composition {
     private const validated: Bool
 
     fn create(text: String, location: Int, length: Int) -> Composition {
-        let data = rinzu.string.encodeUtf8(text);
-        let bytes = rinzu.bytes.length(data);
-        if bytes > maximumBytes || location < 0 || length < 0 || location > maximumBytes || length > maximumBytes {
+        if rinzu.string.utf8ByteLength(text) > 65536
+            || !rinzu.int.between(location, 0, maximumBytes)
+            || !rinzu.int.between(length, 0, maximumBytes) {
             throw error(1, "invalid text-input composition bounds");
         }
-        var units = 0;
-        var index = 0;
-        while index < bytes {
-            switch rinzu.bytes.get(data, index) {
-                case Option.Some(value): {
-                    let byte = Int(value);
-                    if byte < 128 || byte >= 192 {
-                        if byte >= 240 {
-                            if location == units + 1 || location + length == units + 1 {
-                                throw error(1, "text-input selection splits a surrogate pair");
-                            }
-                            units = units + 1;
-                        }
-                        units = units + 1;
-                    }
-                }
-                case Option.None: {
-                    throw error(1, "missing text-input byte");
-                }
-            }
-            index = index + 1;
-        }
-        if location > units || length > units - location {
+        let units = rinzu.string.utf16Length(text);
+        if !rinzu.int.validSpan(location, length, units) {
             throw error(1, "text-input selection exceeds its UTF-16 text");
+        }
+        if rinzu.string.utf8OffsetAtUtf16(text, location) == Option<Int>.None()
+            || rinzu.string.utf8OffsetAtUtf16(text, location + length) == Option<Int>.None() {
+            throw error(1, "text-input selection splits a surrogate pair");
         }
         return Composition(
             text: text,
@@ -79,65 +64,26 @@ enum Event {
     Overflow
 }
 
-fn byteBoundary(data: ByteArray, units: Int) -> Int {
-    var index = 0;
-    var offset = 0;
-    while offset < units {
-        switch rinzu.bytes.get(data, index) {
-            case Option.Some(value): {
-                let byte = Int(value);
-                if byte < 128 {
-                    index = index + 1;
-                }
-                else if byte < 224 {
-                    index = index + 2;
-                }
-                else if byte < 240 {
-                    index = index + 3;
-                }
-                else {
-                    index = index + 4;
-                    offset = offset + 1;
-                }
-                offset = offset + 1;
-            }
-            case Option.None: {
-                throw error(1, "UTF-16 boundary exceeds text");
-            }
-        }
-    }
-    if offset != units {
-        throw error(1, "UTF-16 boundary splits a surrogate pair");
-    }
-    return index;
-}
-
 /// Replacement is restricted to owned composition storage. It never edits a VT
 /// document or generates deletion bytes for already committed terminal text.
 fn replaceComposition(original: String, location: Int, length: Int, replacement: String) -> String {
-    let validated = Composition.create(original, location, length);
-    let data = rinzu.string.encodeUtf8(original);
-    let first = byteBoundary(data, location);
-    let last = byteBoundary(data, location + length);
-    let inserted = rinzu.string.encodeUtf8(replacement);
-    if rinzu.bytes.length(data) - (last - first) + rinzu.bytes.length(inserted) > maximumBytes {
+    if rinzu.string.utf8ByteLength(original) > 65536 || !rinzu.int.validSpan(location, length, maximumBytes) {
+        throw error(1, "invalid text-input composition bounds");
+    }
+    let first = rinzu.option.require(rinzu.string.utf8OffsetAtUtf16(original, location), "invalid UTF-16 start");
+    let last = rinzu.option.require(rinzu.string.utf8OffsetAtUtf16(original, location + length), "invalid UTF-16 end");
+    if Int(rinzu.string.utf8ByteLength(replacement)) > maximumBytes - (
+        Int(rinzu.string.utf8ByteLength(original)) - (last - first)
+    ) {
         throw error(1, "text replacement exceeds the input frame budget");
     }
-    switch rinzu.bytes.slice(data, 0, first) {
-        case Option.Some(prefix): {
-            switch rinzu.bytes.slice(data, last, rinzu.bytes.length(data)) {
-                case Option.Some(suffix): {
-                    return rinzu.string.decodeUtf8(rinzu.bytes.concatAll([prefix, inserted, suffix]));
-                }
-                case Option.None: {
-                    throw error(1, "invalid replacement suffix");
-                }
-            }
-        }
-        case Option.None: {
-            throw error(1, "invalid replacement prefix");
-        }
-    }
+    let data = rinzu.string.encodeUtf8(original);
+    let prefix = rinzu.option.require(rinzu.bytes.slice(data, 0, first), "invalid replacement prefix");
+    let suffix = rinzu.option.require(
+        rinzu.bytes.slice(data, last, rinzu.bytes.length(data)),
+        "invalid replacement suffix"
+    );
+    return rinzu.string.decodeUtf8(rinzu.bytes.concatAll([prefix, rinzu.string.encodeUtf8(replacement), suffix]));
 }
 
 enum Disposition {
@@ -265,10 +211,9 @@ class Authority {
         var reset = false;
         switch event {
             case Event.Key(key): {
-                if key.code < 0
-                    || key.code > 65535
+                if !rinzu.int.between(key.code, 0, 65535)
                     || key.modifiers < 0
-                    || rinzu.bytes.length(rinzu.string.encodeUtf8(key.text)) > maximumBytes {
+                    || Int(rinzu.string.utf8ByteLength(key.text)) > maximumBytes {
                     throw error(1, "invalid text-input key bounds");
                 }
                 if key.owner == KeyOwner.Menu() {
@@ -290,7 +235,7 @@ class Authority {
                 composing = true;
             }
             case Event.Commit(text): {
-                if rinzu.bytes.length(rinzu.string.encodeUtf8(text)) > maximumBytes {
+                if Int(rinzu.string.utf8ByteLength(text)) > maximumBytes {
                     throw error(1, "text-input commit exceeds the input frame budget");
                 }
                 result = Disposition.Committed();

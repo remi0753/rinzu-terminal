@@ -1,8 +1,8 @@
+import rinzu.int;
+import rinzu.collections;
 import rinzu.bytes;
 import rinzu.map;
-import rinzu.number;
 import rinzu.string;
-import "../vt/support.rinzu" as util;
 
 let shift = 0x20000;
 
@@ -26,13 +26,13 @@ let functions: Map<Int, String> = {
 
 fn parameter(modifiers: Int) -> Int {
     var value = 1;
-    if util.has(modifiers, shift) {
+    if rinzu.int.hasAnyBits(modifiers, shift) {
         value = value + 1;
     }
-    if util.has(modifiers, option) {
+    if rinzu.int.hasAnyBits(modifiers, option) {
         value = value + 2;
     }
-    if util.has(modifiers, control) {
+    if rinzu.int.hasAnyBits(modifiers, control) {
         value = value + 4;
     }
     return value;
@@ -41,7 +41,7 @@ fn parameter(modifiers: Int) -> Int {
 /// Initial legacy encoding. AppKit owns Command shortcuts; IME and extended
 /// keyboard protocols are added by the later input-routing phase.
 fn encode(code: Int, text: String, modifiers: Int, applicationCursor: Bool) -> ByteArray {
-    if util.has(modifiers, command) {
+    if rinzu.int.hasAnyBits(modifiers, command) {
         return rinzu.bytes.from(b"");
     }
     let modifier = parameter(modifiers);
@@ -55,7 +55,7 @@ fn encode(code: Int, text: String, modifiers: Int, applicationCursor: Bool) -> B
         return rinzu.bytes.from(b"\x1b");
     }
     if code == 48 {
-        if util.has(modifiers, shift) {
+        if rinzu.int.hasAnyBits(modifiers, shift) {
             return rinzu.bytes.from(b"\x1b[Z");
         }
         return rinzu.bytes.from(b"\t");
@@ -91,7 +91,9 @@ fn encode(code: Int, text: String, modifiers: Int, applicationCursor: Bool) -> B
         case Option.None: {}
     }
     let data = rinzu.string.encodeUtf8(text);
-    if rinzu.bytes.length(data) == 3 && util.byte(data, 0) == 0xef && util.between(util.byte(data, 1), 0x9c, 0xa3) {
+    if rinzu.bytes.length(data) == 3
+        && rinzu.bytes.intAt(data, 0) == 0xef
+        && rinzu.int.between(rinzu.bytes.intAt(data, 1), 0x9c, 0xa3) {
         // Unhandled NSEvent function-key characters must not become PTY text.
         return rinzu.bytes.from(b"");
     }
@@ -100,7 +102,7 @@ fn encode(code: Int, text: String, modifiers: Int, applicationCursor: Bool) -> B
 
 /// Retain unaccepted key frames until the PTY can accept them in FIFO order.
 class Queue {
-    private const frames: util.Ring<ByteArray>,
+    private const frames: rinzu.collections.Ring<ByteArray>,
     private const budget: Int,
     private used: Int,
     private stopped: Bool
@@ -110,14 +112,19 @@ class Queue {
     }
 
     fn bounded(capacity: Int, bytes: Int) -> Queue {
-        if capacity < 1 || capacity > 256 || bytes < 1 || bytes > 65536 {
+        if !rinzu.int.between(capacity, 1, 256) || !rinzu.int.between(bytes, 1, 65536) {
             throw error(1, "invalid desktop input queue bound");
         }
-        return Queue(frames: util.Ring<ByteArray>.create(capacity), budget: bytes, used: 0, stopped: false);
+        return Queue(
+            frames: rinzu.collections.Ring<ByteArray>.create(capacity),
+            budget: bytes,
+            used: 0,
+            stopped: false
+        );
     }
 
     fn count(self: Queue) -> Int {
-        return self.frames.count;
+        return self.frames.length();
     }
 
     fn bytes(self: Queue) -> Int {
@@ -137,7 +144,7 @@ class Queue {
     }
 
     fn first(self: Queue) -> ByteArray {
-        if self.frames.count == 0 {
+        if self.frames.length() == 0 {
             throw error(1, "desktop input queue is empty");
         }
         return self.frames.at(0);

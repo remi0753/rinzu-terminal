@@ -7,7 +7,6 @@ import "../../src/cell-ui/protocol.rinzu" as protocol;
 import "../../src/desktop/packed.rinzu" as packing;
 import "../../src/desktop/renderer.rinzu" as painting;
 import "../../src/desktop/pointer.rinzu" as pointer;
-import "../../src/vt/support.rinzu" as util;
 import "../../src/vt/vt.rinzu" as vt;
 
 fn glyph(x: Int, text: String) -> vt.PaintCell {
@@ -154,7 +153,7 @@ async fn compare(
             var different = 0;
             var n = 0;
             while n < rinzu.bytes.length(reference) {
-                if util.byte(reference, n) != util.byte(low, n) {
+                if rinzu.bytes.intAt(reference, n) != rinzu.bytes.intAt(low, n) {
                     different = different + 1;
                 }
                 n = n + 4;

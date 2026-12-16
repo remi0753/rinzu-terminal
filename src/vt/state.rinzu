@@ -1,3 +1,5 @@
+import rinzu.int;
+import rinzu.collections;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.map;
@@ -6,7 +8,6 @@ import rinzu.string;
 import "config.rinzu" as settings;
 import "screen.rinzu" as grid;
 import "semantic.rinzu" as marks;
-import "support.rinzu" as util;
 import "unicode.rinzu" as unicode;
 
 let oscFamily = 1;
@@ -40,7 +41,7 @@ class Header {
     }
 
     fn part(self: Header, i: Int) -> Parameter {
-        return util.get(self.parameters, i);
+        return rinzu.list.at(self.parameters, i);
     }
 
     fn parameter(self: Header, i: Int, otherwise: Int) -> Int {
@@ -75,24 +76,24 @@ class ProtocolRequest {
 
 class Titles {
     value: Option<String>,
-    const stack: util.Ring<Option<String>>
+    const stack: rinzu.collections.Ring<Option<String>>
 
     fn create() -> Titles {
-        return Titles(value: Option<String>.None(), stack: util.Ring<Option<String>>.create(10));
+        return Titles(value: Option<String>.None(), stack: rinzu.collections.Ring<Option<String>>.create(10));
     }
 
     fn push(self: Titles) {
-        if self.stack.count == self.stack.capacity {
+        if self.stack.length() == self.stack.capacity {
             self.stack.drop();
         }
         let added = self.stack.push(self.value);
     }
 
     fn pop(self: Titles) {
-        if self.stack.count == 0 {
+        if self.stack.length() == 0 {
             return;
         }
-        let index = self.stack.count - 1;
+        let index = self.stack.length() - 1;
         self.value = self.stack.at(index);
         // Title stacks are at most ten entries. Keep the saved order.
         var kept: List<Option<String>> = [];
@@ -123,12 +124,7 @@ class Keyboard {
 
     fn push(self: Keyboard, flags: Int) {
         if rinzu.list.length(self.stack) == 16 {
-            switch rinzu.list.remove(self.stack, 0) {
-                case Option.Some(rest): {
-                    self.stack = rest;
-                }
-                case Option.None: {}
-            }
+            self.stack = rinzu.list.drop(self.stack, 1);
         }
         self.stack = rinzu.list.append(self.stack, self.flags);
         self.flags = rinzu.number.bitAnd(flags, 31);
@@ -142,11 +138,11 @@ class Keyboard {
             return;
         }
         let kept = depth - count;
-        self.flags = util.get(self.stack, kept);
+        self.flags = rinzu.list.at(self.stack, kept);
         var stack: List<Int> = [];
         var index = 0;
         while index < kept {
-            stack = rinzu.list.append(stack, util.get(self.stack, index));
+            stack = rinzu.list.append(stack, rinzu.list.at(self.stack, index));
             index = index + 1;
         }
         self.stack = stack;
@@ -187,13 +183,18 @@ fn defaultColor(command: Int) -> Int {
 
 fn paletteColor(index: Int) -> Int {
     if index < 16 {
-        return rgb(util.get(ansi, index));
+        return rgb(rinzu.list.at(ansi, index));
     }
     if index >= 232 {
         return rgb((index - 232) * 10 * 0x010101 + 0x080808);
     }
     let cube = index - 16;
-    return rgb(util.get(levels, cube / 36) * 65536 + util.get(levels, cube / 6 % 6) * 256 + util.get(levels, cube % 6));
+    return rgb(
+        rinzu.list.at(levels, cube / 36) * 65536 + rinzu.list.at(levels, cube / 6 % 6) * 256 + rinzu.list.at(
+            levels,
+            cube % 6
+        )
+    );
 }
 
 type ColorScheme = {
@@ -214,13 +215,13 @@ fn defaultScheme() -> ColorScheme {
 
 fn schemePalette(scheme: ColorScheme, index: Int) -> Int {
     if index < 16 {
-        return rgb(util.get(scheme.ansi, index));
+        return rgb(rinzu.list.at(scheme.ansi, index));
     }
     return paletteColor(index);
 }
 
 fn schemeColor(scheme: ColorScheme, index: Int) -> Int {
-    return rgb(util.get([scheme.foreground, scheme.background, scheme.cursor], index));
+    return rgb(rinzu.list.at([scheme.foreground, scheme.background, scheme.cursor], index));
 }
 
 let decModes: List<Int> = [
@@ -257,13 +258,12 @@ let mouseTracking: List<Int> = [9, 1000, 1002, 1003];
 let mouseEncoding: List<Int> = [1005, 1006, 1016, 1015];
 
 fn printableAscii() -> List<String> {
-    var values: List<String> = [];
-    var scalar = 32;
-    while scalar <= 126 {
-        values = rinzu.list.append(values, rinzu.string.decodeUtf8(unicode.encode(scalar)));
-        scalar = scalar + 1;
-    }
-    return values;
+    return rinzu.list.generate(
+        95,
+        fn (index: Int) -> String {
+            return rinzu.string.decodeUtf8(unicode.encode(index + 32));
+        }
+    );
 }
 
 class State {
@@ -288,10 +288,10 @@ class State {
     height: Int,
     bell: Int,
     scheme: ColorScheme,
-    const paletteOverrides: util.Slots<Bool>,
-    const colorOverrides: util.Slots<Bool>,
-    const colors: util.Slots<Int>,
-    const palette: util.Slots<Int>,
+    const paletteOverrides: rinzu.collections.Slots<Bool>,
+    const colorOverrides: rinzu.collections.Slots<Bool>,
+    const colors: rinzu.collections.Slots<Int>,
+    const palette: rinzu.collections.Slots<Int>,
     iconTitle: Titles,
     windowTitle: Titles,
     cwd: Option<String>,
@@ -299,8 +299,8 @@ class State {
     linkBytes: Int,
     hyperlink: Int,
     const semantic: marks.Semantic,
-    const replies: util.Ring<ByteArray>,
-    const requests: util.Ring<ProtocolRequest>
+    const replies: rinzu.collections.Ring<ByteArray>,
+    const requests: rinzu.collections.Ring<ProtocolRequest>
 
     fn create(config: settings.Config) -> State {
         let clock = grid.Clock(generation: 1, revision: 0);
@@ -327,25 +327,25 @@ class State {
             height: 0,
             bell: 0,
             scheme: defaultScheme(),
-            paletteOverrides: util.Slots<Bool>.create(
+            paletteOverrides: rinzu.collections.Slots<Bool>.create(
                 256,
                 fn (index: Int) -> Bool {
                     return false;
                 }
             ),
-            colorOverrides: util.Slots<Bool>.create(
+            colorOverrides: rinzu.collections.Slots<Bool>.create(
                 3,
                 fn (index: Int) -> Bool {
                     return false;
                 }
             ),
-            colors: util.Slots<Int>.create(
+            colors: rinzu.collections.Slots<Int>.create(
                 3,
                 fn (index: Int) -> Int {
                     return defaultColor(10 + index);
                 }
             ),
-            palette: util.Slots<Int>.create(256, paletteColor),
+            palette: rinzu.collections.Slots<Int>.create(256, paletteColor),
             iconTitle: Titles.create(),
             windowTitle: Titles.create(),
             cwd: Option<String>.None(),
@@ -353,8 +353,8 @@ class State {
             linkBytes: 0,
             hyperlink: 0,
             semantic: marks.Semantic.create(),
-            replies: util.Ring<ByteArray>.create(128),
-            requests: util.Ring<ProtocolRequest>.create(16)
+            replies: rinzu.collections.Ring<ByteArray>.create(128),
+            requests: rinzu.collections.Ring<ProtocolRequest>.create(16)
         );
     }
 
@@ -518,7 +518,7 @@ class State {
     }
 
     fn request(self: State, family: Int, marker: Int, finalByte: Int, payload: ByteArray, st: Bool) {
-        if self.requests.count == self.requests.capacity {
+        if self.requests.length() == self.requests.capacity {
             self.counters.requestsDropped = self.counters.requestsDropped + 1;
             return;
         }
@@ -530,7 +530,7 @@ class State {
             kind = Family.Apc();
         }
         let header = rinzu.bytes.from(
-            [CUInt8(1), CUInt8(family), CUInt8(util.bit(st)), CUInt8(marker), CUInt8(finalByte)]
+            [CUInt8(1), CUInt8(family), CUInt8(rinzu.int.fromBool(st)), CUInt8(marker), CUInt8(finalByte)]
         );
         let added = self.requests.push(
             ProtocolRequest(

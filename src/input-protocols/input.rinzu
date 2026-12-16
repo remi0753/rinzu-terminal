@@ -1,11 +1,11 @@
+import rinzu.float;
+import rinzu.int;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.map;
-import rinzu.number;
 import rinzu.string;
 import "../vt/vt.rinzu" as vt;
 import rinzu.unicode as unicode;
-import "../vt/support.rinzu" as util;
 
 type Modes = vt.InputModes;
 
@@ -233,19 +233,19 @@ let modifierCodes: Map<Int, Int> = {
 
 fn modifiers(flags: Int, locks: Bool) -> Int {
     var result = 1;
-    if util.has(flags, 0x20000) {
+    if rinzu.int.hasAnyBits(flags, 0x20000) {
         result = result + 1;
     }
-    if util.has(flags, 0x80000) {
+    if rinzu.int.hasAnyBits(flags, 0x80000) {
         result = result + 2;
     }
-    if util.has(flags, 0x40000) {
+    if rinzu.int.hasAnyBits(flags, 0x40000) {
         result = result + 4;
     }
-    if util.has(flags, 0x100000) {
+    if rinzu.int.hasAnyBits(flags, 0x100000) {
         result = result + 8;
     }
-    if locks && util.has(flags, 0x10000) {
+    if locks && rinzu.int.hasAnyBits(flags, 0x10000) {
         result = result + 64;
     }
     return result;
@@ -254,11 +254,11 @@ fn modifiers(flags: Int, locks: Bool) -> Int {
 fn logical(key: Key) -> Int {
     let values = unicode.scalars(key.unmodified);
     if rinzu.list.length(values) == 1 {
-        var value = util.get(values, 0);
-        if util.between(value, 65, 90) {
+        var value = rinzu.list.at(values, 0);
+        if rinzu.int.between(value, 65, 90) {
             value = value + 32;
         }
-        if value >= 32 && !util.between(value, 0xf700, 0xf8ff) {
+        if value >= 32 && !rinzu.int.between(value, 0xf700, 0xf8ff) {
             return value;
         }
     }
@@ -270,8 +270,8 @@ fn logical(key: Key) -> Int {
     }
     let actual = unicode.scalars(key.text);
     if rinzu.list.length(actual) == 1 {
-        let scalar = util.get(actual, 0);
-        if scalar >= 32 && !util.between(scalar, 0xf700, 0xf8ff) {
+        let scalar = rinzu.list.at(actual, 0);
+        if scalar >= 32 && !rinzu.int.between(scalar, 0xf700, 0xf8ff) {
             return scalar;
         }
     }
@@ -279,7 +279,7 @@ fn logical(key: Key) -> Int {
 }
 
 fn ctrl(value: Int) -> Int {
-    if util.between(value, 97, 122) {
+    if rinzu.int.between(value, 97, 122) {
         return value - 96;
     }
     if value == 32 || value == 50 || value == 64 {
@@ -307,20 +307,17 @@ fn ctrl(value: Int) -> Int {
 }
 
 fn encode(key: Key, mode: Modes) -> ByteArray {
-    if key.code < 0
-        || key.code > 65535
+    if !rinzu.int.between(key.code, 0, 65535)
         || key.modifiers < 0
-        || mode.kitty < 0
-        || mode.kitty > 31
-        || mode.modifyOtherKeys < 0
-        || mode.modifyOtherKeys > 3
+        || !rinzu.int.between(mode.kitty, 0, 31)
+        || !rinzu.int.between(mode.modifyOtherKeys, 0, 3)
         || rinzu.string.utf8ByteLength(key.text) > 256
         || rinzu.string.utf8ByteLength(key.unmodified) > 256 {
         throw error(1, "invalid keyboard protocol event");
     }
-    let all = util.has(mode.kitty, 8);
-    let events = util.has(mode.kitty, 2);
-    let disambiguate = util.has(mode.kitty, 1) || all;
+    let all = rinzu.int.hasAnyBits(mode.kitty, 8);
+    let events = rinzu.int.hasAnyBits(mode.kitty, 2);
+    let disambiguate = rinzu.int.hasAnyBits(mode.kitty, 1) || all;
     let enhanced = disambiguate || events;
     let modifier = modifiers(key.modifiers, all);
     var parameter = f"{modifier}";
@@ -462,9 +459,9 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
         }
     }
     let protected = basic && !all;
-    let shortcut = util.has(key.modifiers, 0x40000)
-        || util.has(key.modifiers, 0x80000)
-        || util.has(key.modifiers, 0x100000);
+    let shortcut = rinzu.int.hasAnyBits(key.modifiers, 0x40000)
+        || rinzu.int.hasAnyBits(key.modifiers, 0x80000)
+        || rinzu.int.hasAnyBits(key.modifiers, 0x100000);
     let extended = !protected && enhanced && (all || functional || (disambiguate && shortcut));
     if key.released && !extended {
         return rinzu.bytes.from(b"");
@@ -474,10 +471,10 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
             return rinzu.bytes.from(b"");
         }
         var code = f"{number}";
-        if !functional && util.has(mode.kitty, 4) {
+        if !functional && rinzu.int.hasAnyBits(mode.kitty, 4) {
             let shifted = unicode.scalars(key.text);
-            if util.has(key.modifiers, 0x20000) && rinzu.list.length(shifted) == 1 {
-                code = f"{code}:{util.get(shifted,0)}";
+            if rinzu.int.hasAnyBits(key.modifiers, 0x20000) && rinzu.list.length(shifted) == 1 {
+                code = f"{code}:{rinzu.list.at(shifted,0)}";
             }
             else {
                 code = f"{code}:";
@@ -490,9 +487,9 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
             }
         }
         var associated = "";
-        if all && util.has(mode.kitty, 16) && !key.released {
+        if all && rinzu.int.hasAnyBits(mode.kitty, 16) && !key.released {
             for value in unicode.scalars(key.text) {
-                if value >= 32 && !util.between(value, 127, 159) && !util.between(value, 0xf700, 0xf8ff) {
+                if value >= 32 && !rinzu.int.between(value, 127, 159) && !rinzu.int.between(value, 0xf700, 0xf8ff) {
                     if associated != "" {
                         associated = f"{associated}:";
                     }
@@ -510,7 +507,7 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
         && (
             mode.modifyOtherKeys == 3
                 || (mode.modifyOtherKeys == 2 && modifier != 1)
-                || (mode.modifyOtherKeys == 1 && util.has(key.modifiers, 0x80000))
+                || (mode.modifyOtherKeys == 1 && rinzu.int.hasAnyBits(key.modifiers, 0x80000))
         ) {
         if !functional && modifier == 2 {
             // XTerm uses the shifted character from the active keyboard layout.
@@ -518,10 +515,10 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
             if rinzu.list.length(shiftedScalars) != 1 {
                 return rinzu.string.encodeUtf8(key.text);
             }
-            let scalar = util.get(shiftedScalars, 0);
-            if scalar >= 32 && !util.between(scalar, 127, 159) && !util.between(scalar, 0xf700, 0xf8ff) {
+            let scalar = rinzu.list.at(shiftedScalars, 0);
+            if scalar >= 32 && !rinzu.int.between(scalar, 127, 159) && !rinzu.int.between(scalar, 0xf700, 0xf8ff) {
                 // Level 2 encodes Shift alone for Space and ASCII 0x40–0x7e.
-                if mode.modifyOtherKeys == 2 && scalar != 32 && !util.between(scalar, 0x40, 0x7e) {
+                if mode.modifyOtherKeys == 2 && scalar != 32 && !rinzu.int.between(scalar, 0x40, 0x7e) {
                     return rinzu.string.encodeUtf8(key.text);
                 }
                 number = scalar;
@@ -542,20 +539,20 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
             return rinzu.string.encodeUtf8(f"\u{1b}[{number};{modifier}{final}");
         }
         if basic || key.code == 53 {
-            if key.code == 51 && util.has(key.modifiers, 0x40000) {
+            if key.code == 51 && rinzu.int.hasAnyBits(key.modifiers, 0x40000) {
                 number = 8;
             }
-            if key.code == 48 && util.has(key.modifiers, 0x20000) {
+            if key.code == 48 && rinzu.int.hasAnyBits(key.modifiers, 0x20000) {
                 return rinzu.bytes.from(b"\x1b[Z");
             }
             let bytes = unicode.encode(number);
-            if util.has(key.modifiers, 0x80000) {
+            if rinzu.int.hasAnyBits(key.modifiers, 0x80000) {
                 return rinzu.bytes.concat(rinzu.bytes.from(b"\x1b"), bytes);
             }
             return bytes;
         }
     }
-    if util.has(key.modifiers, 0x40000) && number >= 0 {
+    if rinzu.int.hasAnyBits(key.modifiers, 0x40000) && number >= 0 {
         return unicode.encode(ctrl(number));
     }
     if number < 0 {
@@ -589,7 +586,7 @@ fn mouse(event: Pointer, mode: Modes) -> ByteArray {
     }
     let moving = event.kind == 10;
     let release = event.kind == 9;
-    let wheel = event.button >= 64 && event.button <= 67;
+    let wheel = rinzu.int.between(event.button, 64, 67);
     if mode.mouse == 9 && (release || moving || wheel) {
         return rinzu.bytes.from(b"");
     }
@@ -599,13 +596,13 @@ fn mouse(event: Pointer, mode: Modes) -> ByteArray {
     var button = event.button;
     if moving {
         button = 3;
-        if util.has(event.buttons, 1) {
+        if rinzu.int.hasAnyBits(event.buttons, 1) {
             button = 0;
         }
-        else if util.has(event.buttons, 4) {
+        else if rinzu.int.hasAnyBits(event.buttons, 4) {
             button = 2;
         }
-        else if util.has(event.buttons, 2) {
+        else if rinzu.int.hasAnyBits(event.buttons, 2) {
             button = 1;
         }
     }
@@ -620,7 +617,7 @@ fn mouse(event: Pointer, mode: Modes) -> ByteArray {
             button = 128 + button - 3;
         }
     }
-    if button < 0 || button > 255 {
+    if !rinzu.int.between(button, 0, 255) {
         return rinzu.bytes.from(b"");
     }
     if release && mode.mouseEncoding != 1006 && mode.mouseEncoding != 1016 {
@@ -630,13 +627,13 @@ fn mouse(event: Pointer, mode: Modes) -> ByteArray {
         button = button + 32;
     }
     if mode.mouse != 9 {
-        if util.has(event.modifiers, 0x20000) {
+        if rinzu.int.hasAnyBits(event.modifiers, 0x20000) {
             button = button + 4;
         }
-        if util.has(event.modifiers, 0x80000) {
+        if rinzu.int.hasAnyBits(event.modifiers, 0x80000) {
             button = button + 8;
         }
-        if util.has(event.modifiers, 0x40000) {
+        if rinzu.int.hasAnyBits(event.modifiers, 0x40000) {
             button = button + 16;
         }
     }
@@ -719,22 +716,18 @@ class Scroll {
         momentum: Int
     ) throws(Error) -> { x: Int, y: Int } {
         if !(
-            x >= -8192.0
-                && x <= 8192.0
-                && y >= -8192.0
-                && y <= 8192.0
-                && width >= 1.0
-                && width <= 512.0
-                && height >= 1.0
-                && height <= 1024.0
+            rinzu.float.between(x, -8192.0, 8192.0)
+                && rinzu.float.between(y, -8192.0, 8192.0)
+                && rinzu.float.between(width, 1.0, 512.0)
+                && rinzu.float.between(height, 1.0, 1024.0)
         ) {
             self.reset();
             throw error(1, "invalid scroll geometry");
         }
-        if util.has(phase, 16) || (util.has(phase, 1) && momentum == 0) {
+        if rinzu.int.hasAnyBits(phase, 16) || (rinzu.int.hasAnyBits(phase, 1) && momentum == 0) {
             self.reset();
         }
-        if util.has(phase, 16) {
+        if rinzu.int.hasAnyBits(phase, 16) {
             return { x = 0, y = 0 };
         }
         if precise {
@@ -785,21 +778,21 @@ class Paste {
         }
         // The framing belongs to the terminal. Clipboard text cannot introduce
         // a control sequence inside a bracketed paste, even after confirmation.
-        if bracketed
-            && (
-                rinzu.string.find(text, "\u{1b}", 0) != Option<Int>.None()
-                    || rinzu.string.find(text, "\u{9b}", 0) != Option<Int>.None()
-            ) {
+        if bracketed && (rinzu.string.containsAny(text, "\u{1b}\u{9b}")) {
             throw error(1, "bracketed paste contains a terminal escape character");
         }
         let data = rinzu.string.encodeUtf8(text);
         var risky = length > 8192;
         var index = 0;
         while !risky && index < length {
-            let value = util.byte(data, index);
+            let value = rinzu.bytes.intAt(data, index);
             risky = (value < 32 && value != 9)
                 || value == 127
-                || (value == 194 && index + 1 < length && util.between(util.byte(data, index + 1), 128, 159));
+                || (
+                    value == 194
+                        && index + 1 < length
+                        && rinzu.int.between(rinzu.bytes.intAt(data, index + 1), 128, 159)
+                );
             index = index + 1;
         }
         var stage = 1;
@@ -864,7 +857,7 @@ class Paste {
         if self.stage == 3 {
             return rinzu.bytes.from(b"");
         }
-        let end = util.minimum(self.offset + 16384, self.length);
+        let end = rinzu.int.minimum(self.offset + 16384, self.length);
         switch rinzu.bytes.slice(self.data, self.offset, end) {
             case Option.Some(bytes): {
                 return bytes;
@@ -880,7 +873,7 @@ class Paste {
             self.stage = 1;
         }
         else if self.stage == 1 {
-            self.offset = util.minimum(self.offset + 16384, self.length);
+            self.offset = rinzu.int.minimum(self.offset + 16384, self.length);
             if self.offset == self.length {
                 self.stage = 3;
                 if self.bracketed {
@@ -929,7 +922,7 @@ class Keyboard {
 
     fn prepare(self: Keyboard, key: Key, mode: Modes, epoch: Int) throws(Error) -> ByteArray {
         self.synchronize(mode, epoch);
-        if key.released || (key.repeated && util.has(mode.kitty, 2)) {
+        if key.released || (key.repeated && rinzu.int.hasAnyBits(mode.kitty, 2)) {
             switch rinzu.map.get(self.pressed, key.code) {
                 case Option.Some(original): {
                     if original.source != key.source {
@@ -958,7 +951,7 @@ class Keyboard {
         if key.released {
             self.pressed = rinzu.map.remove(self.pressed, key.code);
         }
-        else if !key.repeated && util.has(mode.kitty, 2) {
+        else if !key.repeated && rinzu.int.hasAnyBits(mode.kitty, 2) {
             if rinzu.map.length(self.pressed) >= 256 {
                 self.pressed = {};
             }
@@ -976,12 +969,12 @@ fn committed(text: String, mode: Modes) -> ByteArray {
     if rinzu.bytes.length(data) > 65536 {
         throw error(1, "committed text exceeds its bound");
     }
-    if !util.has(mode.kitty, 8) || !util.has(mode.kitty, 16) {
+    if !rinzu.int.hasAnyBits(mode.kitty, 8) || !rinzu.int.hasAnyBits(mode.kitty, 16) {
         return data;
     }
     let values = unicode.scalars(text);
     for value in values {
-        if value < 32 || util.between(value, 127, 159) {
+        if value < 32 || rinzu.int.between(value, 127, 159) {
             return data;
         }
     }

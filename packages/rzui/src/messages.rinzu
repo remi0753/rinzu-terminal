@@ -2,7 +2,6 @@ import "portal.rinzu" as portal;
 import rinzu_terminal.rzui_runtime as runtime;
 import rinzu.bytes;
 import rinzu.json as json;
-import rinzu.list;
 import rinzu.map;
 import rinzu.option;
 import rinzu.string;
@@ -26,9 +25,7 @@ fn field(obj: json.Value, key: String) throws(Error) -> json.Value {
 
 fn identifier(obj: json.Value, key: String) throws(Error) -> String {
     let name = json.asString(field(obj, key));
-    if name == ""
-        || rinzu.string.utf8ByteLength(name) > 128
-        || rinzu.string.find(name, "\u{0}", 0) != Option<Int>.None() {
+    if name == "" || rinzu.string.utf8ByteLength(name) > 128 || rinzu.string.contains(name, "\u{0}") {
         throw error(1, "invalid control identifier");
     }
     return name;

@@ -5,7 +5,6 @@ import rinzu.list;
 import rinzu.string;
 import "../../../src/vt/vt.rinzu" as vt;
 import "../../../src/vt/unicode.rinzu" as unicode;
-import "../../../src/vt/support.rinzu" as util;
 import "../../../src/desktop/geometry.rinzu" as geometry;
 import rinzu.testing;
 
@@ -15,7 +14,7 @@ fn preeditTextUtf16ClustersControlsAndLimits() {
         value.utf16Length == 13 && rinzu.list.length(value.clusters) == 5,
         "Unicode 17 graphemes retain raw UTF-16 ranges"
     );
-    let emoji = util.get(value.clusters, 3);
+    let emoji = rinzu.list.at(value.clusters, 3);
     rinzu.testing.assertTrue(emoji.start == 4 && emoji.end == 9 && emoji.columns == 2, "ZWJ emoji is atomic");
     for location in [5, 8] {
         var rejected = false;
@@ -28,12 +27,12 @@ fn preeditTextUtf16ClustersControlsAndLimits() {
         rinzu.testing.assertTrue(rejected, "surrogate interiors are rejected");
     }
     let controls = subject.PreeditText.create("\u{301}\u{1b}\n\u{2028}", 0, 0);
-    let leading = util.get(controls.clusters, 0);
+    let leading = rinzu.list.at(controls.clusters, 0);
     rinzu.testing.assertTrue(
         leading.text == "◌\u{301}" && leading.columns == 1,
         "zero-width leading marks receive a dotted circle"
     );
-    let escaped = util.get(controls.clusters, 1);
+    let escaped = rinzu.list.at(controls.clusters, 1);
     rinzu.testing.assertEqual<String>(escaped.text, "�", "control text is displayed, never parsed as VT commands");
     var clusterText = "e";
     var count = 0;
@@ -43,10 +42,7 @@ fn preeditTextUtf16ClustersControlsAndLimits() {
     }
     let bounded = subject.PreeditText.create(clusterText, 65, 0);
     rinzu.testing.assertEqual<Int>(rinzu.list.length(bounded.clusters), 2, "source clusters split at 64 scalars");
-    var large = "a";
-    while rinzu.bytes.length(rinzu.string.encodeUtf8(large)) < 65536 {
-        large = f"{large}{large}";
-    }
+    let large = rinzu.string.repeat("a", 65536);
     let maximum = subject.PreeditText.create(large, 65536, 0);
     rinzu.testing.assertTrue(
         maximum.utf16Length == 65536 && rinzu.list.length(maximum.clusters) == 65536,
@@ -76,9 +72,9 @@ fn preeditProjectionWideWrapClippingAndOwnedFrames() {
             published && rinzu.list.length(plan.cells) == 4 && plan.caretRow == 0 && plan.caretColumn == 3,
             "partial grapheme selection places caret after the wide cell"
         );
-        let first = util.get(plan.cells, 0);
-        let wide = util.get(plan.cells, 1);
-        let wrapped = util.get(plan.cells, 3);
+        let first = rinzu.list.at(plan.cells, 0);
+        let wide = rinzu.list.at(plan.cells, 1);
+        let wrapped = rinzu.list.at(plan.cells, 3);
         rinzu.testing.assertTrue(
             first.row == 0
                 && first.cell.column == 0

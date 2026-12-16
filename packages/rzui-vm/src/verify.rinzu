@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu_terminal.rzui_runtime as runtime;
 import "bytecode.rinzu" as bc;
 import "model.rinzu" as m;
@@ -8,11 +9,11 @@ import rinzu.option;
 import rinzu.string;
 
 fn valid(kind: String) -> Bool {
-    return m.contains(["Int", "Bool", "Float", "String", "Color", "Point"], kind);
+    return rinzu.list.contains(["Int", "Bool", "Float", "String", "Color", "Point"], kind);
 }
 
 fn literal(v: m.Value) throws(Error) {
-    bc.guard(valid(v.kind) && v.kind != "Point" && v.n >= -2147483648 && v.n <= 2147483647);
+    bc.guard(valid(v.kind) && v.kind != "Point" && rinzu.int.between(v.n, -2147483648, 2147483647));
     bc.guard(
         v.x >= -1.0e100 && v.x <= 1.0e100 && rinzu.string.utf8ByteLength(v.text) <= CUInt64(runtime.limits.literalBytes)
     );
@@ -202,29 +203,27 @@ class Check {
                         && inst.token.data.n >= 0
                         && inst.token.data.n <= runtime.limits.repeatCount
                 );
-                bc.guard(
-                    rinzu.list.length(self.stack) == 0 && rinzu.list.length(self.loops) < runtime.limits.blockDepth
-                );
+                bc.guard(rinzu.list.isEmpty(self.stack) && rinzu.list.length(self.loops) < runtime.limits.blockDepth);
                 self.edge(pc, arg);
                 self.loops = rinzu.list.append(self.loops, pc);
             }
             else if op == "counter" {
-                bc.guard(arg == 0 && rinzu.list.length(self.loops) > 0);
+                bc.guard(arg == 0 && !rinzu.list.isEmpty(self.loops));
                 self.push("Int");
             }
             else if op == "next" {
                 let last = rinzu.list.length(self.loops) - 1;
-                bc.guard(bc.at(self.loops, last) == arg && rinzu.list.length(self.stack) == 0);
+                bc.guard(bc.at(self.loops, last) == arg && rinzu.list.isEmpty(self.stack));
                 let loop = bc.read(block, arg);
                 bc.guard(loop.arg == pc + 3);
                 self.loops = rinzu.option.require(rinzu.list.remove(self.loops, last), "1:1: RZV12: invalid loop");
             }
             else {
-                bc.guard(op == "end" && arg == 0 && pc + 3 == self.size && rinzu.list.length(self.loops) == 0);
+                bc.guard(op == "end" && arg == 0 && pc + 3 == self.size && rinzu.list.isEmpty(self.loops));
                 if pure {
                     bc.guard(self.pop() == block.sig.result);
                 }
-                bc.guard(rinzu.list.length(self.stack) == 0);
+                bc.guard(rinzu.list.isEmpty(self.stack));
             }
             bc.guard(pc + 3 < self.size || op == "end");
             let after = rinzu.list.length(self.stack);
@@ -307,7 +306,7 @@ fn verify(image: bc.Image) throws(Error) -> List<VerifiedBlock> {
         total = total + size;
         bc.guard(total <= 3 * runtime.limits.instructions && rinzu.list.length(block.slots) <= runtime.limits.locals);
         if block.sig.context == "hook" {
-            bc.guard(!m.contains(hooks, block.sig.name));
+            bc.guard(!rinzu.list.contains(hooks, block.sig.name));
             hooks = rinzu.list.append(hooks, block.sig.name);
         }
         let joins: Map<Int, Flow> = {};
@@ -321,7 +320,7 @@ fn verify(image: bc.Image) throws(Error) -> List<VerifiedBlock> {
         verified = rinzu.list.append(verified, routine);
         index = index + 1;
     }
-    bc.guard(m.contains(hooks, "draw"));
+    bc.guard(rinzu.list.contains(hooks, "draw"));
     return verified;
 }
 

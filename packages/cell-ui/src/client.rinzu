@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu_terminal.rzui_drawing as drawing;
 import rinzu.bytes;
 import rinzu.native as bridge;
@@ -180,7 +181,7 @@ class Client {
     }
 
     fn connectPanel(edge: Int, cells: Int) throws(Error) -> Client {
-        if (edge != right && edge != bottom) || cells < 1 || cells > 255 {
+        if (edge != right && edge != bottom) || !rinzu.int.between(cells, 1, 255) {
             throw error(1, "invalid panel edge or extent");
         }
         return Client.start(edge, cells);
@@ -227,7 +228,7 @@ class Client {
     }
 
     fn hidden(self: Client) -> Bool {
-        return rinzu.number.bitAnd(self.flags, 2) != 0;
+        return rinzu.int.hasAnyBits(self.flags, 2);
     }
 
     fn ready(self: Client) -> Bool {
@@ -297,7 +298,7 @@ class Client {
     }
 
     fn supportsPixels(self: Client) -> Bool {
-        return rinzu.number.bitAnd(self.flags, 1) != 0;
+        return rinzu.int.hasAnyBits(self.flags, 1);
     }
 
     fn maxFrameBytes(self: Client) -> Int {

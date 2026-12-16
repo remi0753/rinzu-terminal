@@ -1,3 +1,4 @@
+import rinzu.int;
 import "../support.rinzu" as support;
 import "../../src/shell-integration/shell.rinzu" as shell;
 import "../../src/workspace/state.rinzu" as saved;
@@ -5,7 +6,6 @@ import rinzu.bytes;
 import rinzu.io;
 import rinzu.list;
 import rinzu.macos as macos;
-import rinzu.number;
 import rinzu.stdio;
 import rinzu.string;
 import rinzu.timer;
@@ -39,7 +39,7 @@ fn inject(operation: Int, value: Int, modifiers: Int, text: String) -> Int {
 }
 
 fn isSet(value: Int, flag: Int) -> Bool {
-    return rinzu.number.bitAnd(value, flag) != 0;
+    return rinzu.int.hasAnyBits(value, flag);
 }
 
 fn textIn(frame: terminal.Frame, marker: String) -> Bool {
@@ -48,7 +48,7 @@ fn textIn(frame: terminal.Frame, marker: String) -> Bool {
         for cell in row.cells {
             text = f"{text}{cell.text}";
         }
-        if rinzu.string.find(text, marker, 0) != Option<Int>.None() {
+        if rinzu.string.contains(text, marker) {
             return true;
         }
     }

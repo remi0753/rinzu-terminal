@@ -42,27 +42,28 @@ def build_probe(work):
     code = replace(
         main.read_text(),
         "let input = await source(path);",
-        "let entered = clock.timestamp(); let input = await source(path);",
+        "let entered = rinzu.io.uptimeNanos(); let input = await source(path);",
     )
     code = replace(
         code,
         "let program = vm.compile(input);",
         """
-        let loaded = clock.timestamp();
+        let loaded = rinzu.io.uptimeNanos();
         let checked = vm.check(input);
-        let parsed = clock.timestamp();
+        let parsed = rinzu.io.uptimeNanos();
         let program = vm.lower(checked);
-        let lowered = clock.timestamp();
+        let lowered = rinzu.io.uptimeNanos();
         vm.verify(program);
-        let verified = clock.timestamp();
+        let verified = rinzu.io.uptimeNanos();
     """,
     )
     code = replace(
         code,
-        "await runtime.play(model, clock.timestamp);",
+        "await play(vm.open(vm.Machine.create(program)));",
         """
-        let initialized = clock.timestamp();
-        await runtime.play(model, clock.timestamp);
+        let model = vm.open(vm.Machine.create(program));
+        let initialized = rinzu.io.uptimeNanos();
+        await play(model);
         let note = rinzu.process.writeErrorLine(f"PROBE {entered} {loaded} {parsed} {lowered} {verified} {initialized}");
     """,
     )

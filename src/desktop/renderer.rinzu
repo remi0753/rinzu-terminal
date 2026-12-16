@@ -1,3 +1,5 @@
+import rinzu.float;
+import rinzu.int;
 import "../frame-scheduler/scheduler.rinzu" as admission;
 import "../render-preferences/preferences.rinzu" as preferences;
 import rinzu.bytes;
@@ -7,11 +9,9 @@ import rinzu.list;
 import rinzu.macos as macos;
 import rinzu.number;
 import rinzu.stdio;
-import rinzu.string;
 import "../terminal-session/session.rinzu" as terminal;
 import "../cell-mask/mask.rinzu" as cells;
 import "../cell-ui/wire.rinzu" as wire;
-import "../vt/support.rinzu" as util;
 import "../vt/vt.rinzu" as vt;
 import "shaping.rinzu" as shaping;
 import "geometry.rinzu" as geometry;
@@ -388,7 +388,7 @@ class Renderer {
     }
 
     fn setStyle(self: Renderer, opacity: Float, syntheticStyle: Bool) -> Bool {
-        if !(opacity >= 0.0 && opacity <= 1.0) {
+        if !(rinzu.float.between(opacity, 0.0, 1.0)) {
             throw error(1, "terminal background opacity must be between 0 and 1");
         }
         if self.closed || (self.backgroundOpacity == opacity && self.syntheticStyle == syntheticStyle) {
@@ -442,12 +442,12 @@ class Renderer {
         if selection.cells == 0 || !preferences.selectionEdges(self.preferences) {
             return outlined;
         }
-        let mask = util.get(selection.rows, row);
+        let mask = rinzu.list.at(selection.rows, row);
         var left = -1;
         var right = 0;
         var column = 0;
         while column < rinzu.bytes.length(mask) {
-            if util.byte(mask, column) != 0 {
+            if rinzu.bytes.intAt(mask, column) != 0 {
                 if left == -1 {
                     left = column;
                 }
@@ -468,7 +468,11 @@ class Renderer {
                 {
                     left = selected.x - full.x,
                     width = selected.width,
-                    thickness = util.clamp(geometry.ceiling(scale), 1, util.minimum(selected.width, full.height)),
+                    thickness = rinzu.int.clamp(
+                        geometry.ceiling(scale),
+                        1,
+                        rinzu.int.minimum(selected.width, full.height)
+                    ),
                     color = color
                 }
             )
@@ -479,7 +483,7 @@ class Renderer {
         if !self.preferences.increaseContrast {
             return frame.cursor.color;
         }
-        let paintRow = util.get(frame.rows, row);
+        let paintRow = rinzu.list.at(frame.rows, row);
         let search = self.searchProjection(frame);
         let selection = self.selectionProjection(frame);
         var background = frame.background;
@@ -521,7 +525,7 @@ class Renderer {
             return;
         }
         let color = outlining.contrast(frame.background);
-        let stroke = util.clamp(geometry.ceiling(scale) * 2, 1, util.minimum(width, height));
+        let stroke = rinzu.int.clamp(geometry.ceiling(scale) * 2, 1, rinzu.int.minimum(width, height));
         paint.fill(
             {
                 x = 0,
@@ -1094,15 +1098,15 @@ class Renderer {
         switch cells.scalar(cell.text, cell.columns, false) {
             case Option.Some(scalar): {
                 let pixels = self.resources.grid.cell(row, cell.column, cell.columns, scale);
-                let thickness = util.clamp(
+                let thickness = rinzu.int.clamp(
                     geometry.ceiling(self.resources.lineThickness * scale),
                     1,
-                    util.minimum(pixels.width, pixels.height)
+                    rinzu.int.minimum(pixels.width, pixels.height)
                 );
                 return self.resources.cache.cell(scalar, pixels.width, pixels.height, thickness);
             }
             case Option.None: {
-                return self.resources.cache.get(cell.text, rinzu.number.bitAnd(cell.attrs, 1) != 0);
+                return self.resources.cache.get(cell.text, rinzu.int.hasAnyBits(cell.attrs, 1));
             }
         }
     }
@@ -1146,7 +1150,7 @@ class Renderer {
         var y = 0;
         for row in frame.rows {
             for cell in row.cells {
-                if rinzu.number.bitAnd(cell.attrs, preediting.marked) != 0 {
+                if rinzu.int.hasAnyBits(cell.attrs, preediting.marked) {
                     continue;
                 }
                 var background = cell.background;
@@ -1217,7 +1221,7 @@ class Renderer {
                 case Option.Some(layer): {
                     var composedLayer = layer;
                     if preeditActive {
-                        switch util.get(preedit.regions, y) {
+                        switch rinzu.list.at(preedit.regions, y) {
                             case Option.Some(region): {
                                 let area = self.resources.grid.cell(y, 0, frame.columns, scale);
                                 let covered = self.resources.grid.cell(
@@ -1262,11 +1266,11 @@ class Renderer {
         marked: Bool
     ) {
         for span in shaping.spans(row.cells, cursor, y) {
-            let first = util.get(span.cells, 0);
+            let first = rinzu.list.at(span.cells, 0);
             let cell = first.cell;
-            if (rinzu.number.bitAnd(cell.attrs, preediting.marked) != 0) == marked
-                && rinzu.number.bitAnd(cell.attrs, 256) == 0
-                && (rinzu.number.bitAnd(cell.attrs, 64) == 0 || self.presentationClock.textDrawn()) {
+            if (rinzu.int.hasAnyBits(cell.attrs, preediting.marked)) == marked
+                && !rinzu.int.hasAnyBits(cell.attrs, 256)
+                && (!rinzu.int.hasAnyBits(cell.attrs, 64) || self.presentationClock.textDrawn()) {
                 if span.synthetic {
                     self.paintRaster(batch, self.glyph(cell, y, scale), cell, cursor, cursorDrawn, y, scale);
                 }
@@ -1311,7 +1315,7 @@ class Renderer {
         let metrics = raster.metrics;
         var foreground = cell.foreground;
         var alpha = 1.0;
-        if rinzu.number.bitAnd(cell.attrs, 2) != 0 {
+        if rinzu.int.hasAnyBits(cell.attrs, 2) {
             alpha = 0.5;
         }
         if cursorDrawn
@@ -1376,7 +1380,7 @@ class Renderer {
         for cell in row.cells {
             if cell.attrs != 0 {
                 attributes = rinzu.number.bitOr(attributes, cell.attrs);
-                if rinzu.number.bitAnd(cell.attrs, preediting.marked) != 0 {
+                if rinzu.int.hasAnyBits(cell.attrs, preediting.marked) {
                     let markedArea = self.resources.grid.cell(y, cell.column, cell.columns, scale);
                     markedPaint.fill(markedArea, cell.background, 1.0);
                     continue;
@@ -1395,12 +1399,12 @@ class Renderer {
             }
         }
         self.paintRow(painting.Paint.recording(glyphs), row, frame.cursor, cursorDrawn, y, scale, false);
-        if util.has(attributes, preediting.marked) {
+        if rinzu.int.hasAnyBits(attributes, preediting.marked) {
             self.paintRow(painting.Paint.recording(markedGlyphs), row, frame.cursor, cursorDrawn, y, scale, true);
         }
         var decorated = Option<decoration.Layer>.None();
         // Underline style, strike and overline are the only SGR decorations.
-        if rinzu.number.bitAnd(attributes, 0x638) != 0 {
+        if rinzu.int.hasAnyBits(attributes, 0x638) {
             decorated = decoration.plan(
                 self.resources.grid,
                 y,
@@ -1418,7 +1422,7 @@ class Renderer {
             case Option.Some(layer): {
                 var composedLayer = layer;
                 if preedit.active() {
-                    switch util.get(preedit.regions, y) {
+                    switch rinzu.list.at(preedit.regions, y) {
                         case Option.Some(region): {
                             let area = self.resources.grid.cell(y, 0, frame.columns, scale);
                             let covered = self.resources.grid.cell(y, region.start, region.end - region.start, scale);
@@ -1441,7 +1445,7 @@ class Renderer {
             preedit: preeditKey,
             cursor: cursorKey,
             textOn: self.presentationClock.textDrawn(),
-            hasBlink: rinzu.number.bitAnd(attributes, 64) != 0,
+            hasBlink: rinzu.int.hasAnyBits(attributes, 64),
             area: self.resources.grid.cell(y, 0, frame.columns, scale),
             backgrounds: backgrounds,
             glyphs: glyphs,
@@ -1475,15 +1479,15 @@ class Renderer {
         for row in frame.rows {
             var searchMask = empty;
             if search.cells != 0 {
-                searchMask = util.get(search.rows, y);
+                searchMask = rinzu.list.at(search.rows, y);
             }
             var selectionMask = empty;
             if selection.cells != 0 {
-                selectionMask = util.get(selection.rows, y);
+                selectionMask = rinzu.list.at(selection.rows, y);
             }
             var preeditKey = "clear";
             if preeditActive {
-                switch util.get(preedit.regions, y) {
+                switch rinzu.list.at(preedit.regions, y) {
                     case Option.Some(region): {
                         preeditKey = preedit.key;
                     }
@@ -1502,7 +1506,7 @@ class Renderer {
             if sameGeometry {
                 let previousIndex = y + frame.firstRow - self.preparedFirstRow;
                 if previousIndex >= 0 && previousIndex < rinzu.list.length(self.preparedRows) {
-                    let old = util.get(self.preparedRows, previousIndex);
+                    let old = rinzu.list.at(self.preparedRows, previousIndex);
                     if old.matches(
                         row,
                         searchMask,
@@ -1541,7 +1545,7 @@ class Renderer {
         self.buildingRows = [];
         y = 0;
         for row in frame.rows {
-            switch util.get(candidates, y) {
+            switch rinzu.list.at(candidates, y) {
                 case Option.Some(value): {
                     self.buildingRows = rinzu.list.append(self.buildingRows, value);
                     self.reused = self.reused + 1;
@@ -1555,10 +1559,10 @@ class Renderer {
                         search,
                         selection,
                         preedit,
-                        util.get(searchMasks, y),
-                        util.get(selectionMasks, y),
-                        util.get(preeditKeys, y),
-                        util.get(cursorKeys, y),
+                        rinzu.list.at(searchMasks, y),
+                        rinzu.list.at(selectionMasks, y),
+                        rinzu.list.at(preeditKeys, y),
+                        rinzu.list.at(cursorKeys, y),
                         cursorDrawn
                     );
                     ready.include(changed);
@@ -1713,7 +1717,7 @@ class Renderer {
         let search = self.searchProjection(source);
         let selection = self.selectionProjection(source);
         let rowCount = rinzu.list.length(frame.rows);
-        if !util.between(rowCount, 1, maximumRows) || !util.between(frame.columns, 1, maximumColumns) {
+        if !rinzu.int.between(rowCount, 1, maximumRows) || !rinzu.int.between(frame.columns, 1, maximumColumns) {
             throw error(1, "terminal prepared rows exceed the viewport limit");
         }
         let key =

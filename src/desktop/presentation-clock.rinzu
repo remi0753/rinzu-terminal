@@ -1,5 +1,5 @@
+import rinzu.int;
 import rinzu.number;
-import rinzu.bytes;
 import "../terminal-session/session.rinzu" as terminal;
 import "../vt/vt.rinzu" as vt;
 
@@ -26,7 +26,7 @@ fn blinking(frame: terminal.Frame) -> Bool {
     for row in frame.rows {
         for cell in row.cells {
             if rinzu.number.bitAnd(cell.attrs, 320) == 64
-                && ((cell.text != "" && cell.text != " ") || rinzu.number.bitAnd(cell.attrs, 1592) != 0) {
+                && ((cell.text != "" && cell.text != " ") || rinzu.int.hasAnyBits(cell.attrs, 1592)) {
                 return true;
             }
         }

@@ -1,3 +1,4 @@
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.io;
 import rinzu.json;
@@ -77,56 +78,27 @@ fn plain(value: String, maximum: Int) -> Bool {
     if rinzu.bytes.length(data) > maximum || rinzu.bytes.containsAny(data, controls) {
         return false;
     }
-    for mark in [
-        "\u{061c}",
-        "\u{200e}",
-        "\u{200f}",
-        "\u{2028}",
-        "\u{2029}",
-        "\u{202a}",
-        "\u{202b}",
-        "\u{202c}",
-        "\u{202d}",
-        "\u{202e}",
-        "\u{2066}",
-        "\u{2067}",
-        "\u{2068}",
-        "\u{2069}"
-    ] {
-        if rinzu.string.find(value, mark, 0) != Option<Int>.None() {
-            return false;
-        }
-    }
-    return true;
+    return !rinzu.string.containsAny(
+        value,
+        "\u{061c}\u{200e}\u{200f}\u{2028}\u{2029}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}"
+    );
 }
 
 fn absolute(value: String) -> Bool {
-    return rinzu.string.get(value, 0) == Option<String>.Some(value: "/") && plain(value, 4096);
+    return rinzu.string.startsWith(value, "/") && plain(value, 4096);
 }
 
 fn directoryOf(path: String) -> String {
-    let parts = rinzu.string.split(path, "/");
-    var parent = "";
-    var index = 1;
-    while index + 1 < rinzu.list.length(parts) {
-        parent = f"{parent}/{part(parts, index)}";
-        index = index + 1;
-    }
-    if parent == "" {
+    let name = rinzu.string.afterLast(path, "/");
+    let end = rinzu.string.length(path) - rinzu.string.length(name) - 1;
+    if end <= 0 {
         return "/";
     }
-    return parent;
+    return rinzu.option.require(rinzu.string.slice(path, 0, end), "invalid parent directory");
 }
 
 fn part(values: List<String>, index: Int) -> String {
-    switch rinzu.list.get(values, index) {
-        case Option.Some(value): {
-            return value;
-        }
-        case Option.None: {
-            throw error(1, "missing command-line value");
-        }
-    }
+    return rinzu.option.require(rinzu.list.get(values, index), "missing command-line value");
 }
 
 fn normalized(path: String, directory: String) -> String {
@@ -143,25 +115,13 @@ fn normalized(path: String, directory: String) -> String {
     var parts: List<String> = [];
     for value in rinzu.string.split(combined, "/") {
         if value == ".." {
-            switch rinzu.list.remove(parts, rinzu.list.length(parts) - 1) {
-                case Option.Some(remaining): {
-                    parts = remaining;
-                }
-                case Option.None: {}
-            }
+            parts = rinzu.list.take(parts, rinzu.list.length(parts) - 1);
         }
         else if value != "" && value != "." {
             parts = rinzu.list.append(parts, value);
         }
     }
-    var result = "";
-    for value in parts {
-        result = f"{result}/{value}";
-    }
-    if result == "" {
-        return "/";
-    }
-    return result;
+    return f"/{rinzu.string.join(parts, "/")}";
 }
 
 fn startup(arguments: List<String>) throws(Error) -> Launch {
@@ -283,51 +243,18 @@ fn parse(source: String) throws(Error) -> rinzu.json.Value {
 }
 
 fn color(text: String) -> Int {
-    if rinzu.string.length(text) != 7 || rinzu.string.get(text, 0) != Option<String>.Some(value: "#") {
+    if rinzu.string.utf8ByteLength(text) != 7 || !rinzu.string.startsWith(text, "#") {
         throw error(1, "expected an RGB color in #rrggbb form");
     }
-    let lower = rinzu.string.decodeUtf8(rinzu.bytes.lowerAscii(rinzu.string.encodeUtf8(text)));
-    var result = 0;
-    var index = 1;
-    while index < 7 {
-        switch rinzu.string.get(lower, index) {
-            case Option.Some(digit): {
-                switch rinzu.string.find("0123456789abcdef", digit, 0) {
-                    case Option.Some(value): {
-                        result = result * 16 + value;
-                    }
-                    case Option.None: {
-                        throw error(1, "invalid hexadecimal color");
-                    }
-                }
-            }
-            case Option.None: {
-                throw error(1, "incomplete RGB color");
-            }
-        }
-        index = index + 1;
-    }
-    return result;
+    let digits = rinzu.option.require(rinzu.string.stripPrefix(text, "#"), "incomplete RGB color");
+    return rinzu.option.require(
+        rinzu.bytes.parseUInt(rinzu.string.encodeUtf8(digits), 16, 0xffffff),
+        "invalid hexadecimal color"
+    );
 }
 
 fn colorText(rgb: Int) -> String {
-    let digits = "0123456789abcdef";
-    var number = rgb;
-    var result = "";
-    var index = 0;
-    while index < 6 {
-        switch rinzu.string.get(digits, number % 16) {
-            case Option.Some(digit): {
-                result = f"{digit}{result}";
-            }
-            case Option.None: {
-                throw error(1, "invalid tab color");
-            }
-        }
-        number = number / 16;
-        index = index + 1;
-    }
-    return f"#{result}";
+    return rinzu.number.formatHex(rgb, 6);
 }
 
 fn colors(base: vt.ColorScheme, value: rinzu.json.Value) throws(Error) -> vt.ColorScheme {
@@ -493,13 +420,6 @@ fn mergeLegacy(base: Settings, document: rinzu.json.Value, file: Bool) throws(Er
     return result;
 }
 
-fn suffix(key: String, prefix: String) -> Option<String> {
-    if rinzu.string.find(key, prefix, 0) == Option<Int>.Some(value: 0) {
-        return rinzu.string.slice(key, rinzu.string.length(prefix), rinzu.string.length(key));
-    }
-    return Option<String>.None();
-}
-
 fn paletteEntry(base: vt.ColorScheme, key: String, rgb: Int) -> vt.ColorScheme {
     if key == "foreground" {
         return { ...base, foreground = rgb };
@@ -547,7 +467,7 @@ fn intSetting(value: String, minimum: Int, maximum: Int, key: String) -> Int {
 fn floatSetting(value: String, minimum: Float, maximum: Float, key: String) -> Float {
     var number = 0.0;
     var decimal = value;
-    if rinzu.string.get(value, 0) == Option<String>.Some(value: ".") {
+    if rinzu.string.startsWith(value, ".") {
         decimal = f"0{value}";
     }
     try {
@@ -652,7 +572,7 @@ fn apply(base: Settings, key: String, value: String) -> Settings {
             restore = boolean(value, key)
         };
     }
-    switch suffix(key, "palette-") {
+    switch rinzu.string.stripPrefix(key, "palette-") {
         case Option.Some(entry): {
             let rgb = color(value);
             return {
@@ -663,7 +583,7 @@ fn apply(base: Settings, key: String, value: String) -> Settings {
         }
         case Option.None: {}
     }
-    switch suffix(key, "light-palette-") {
+    switch rinzu.string.stripPrefix(key, "light-palette-") {
         case Option.Some(entry): {
             return {
                 ...base,
@@ -672,7 +592,7 @@ fn apply(base: Settings, key: String, value: String) -> Settings {
         }
         case Option.None: {}
     }
-    switch suffix(key, "dark-palette-") {
+    switch rinzu.string.stripPrefix(key, "dark-palette-") {
         case Option.Some(entry): {
             return {
                 ...base,
@@ -748,10 +668,8 @@ async fn loadFile(base: Settings, path: String, text: String, parents: List<Stri
     if rinzu.list.length(parents) >= 8 || budget.count >= 24 {
         throw error(1, "settings include file limit");
     }
-    for parent in parents {
-        if parent == path {
-            throw error(1, "settings include cycle");
-        }
+    if rinzu.list.contains(parents, path) {
+        throw error(1, "settings include cycle");
     }
     budget.count = budget.count + 1;
     budget.bytes = budget.bytes + Int(rinzu.string.utf8ByteLength(text));
@@ -816,7 +734,7 @@ async fn load(launch: Launch, edited: Option<String>) throws(Error) -> Settings 
         }
         else {
             let entries = configText.assignments(overlay, "--set");
-            switch rinzu.list.get(entries, 0) {
+            switch rinzu.list.first(entries) {
                 case Option.Some(entry): {
                     if rinzu.list.length(entries) != 1 {
                         throw error(1, "--set expects one key = value assignment");
