@@ -385,9 +385,35 @@ class Portal {
     }
 }
 
+// The query and control sockets use the same OS error mapping. Never
+// look up a different terminal when the inherited endpoint has expired.
+fn connectionReason(code: CInt) -> String {
+    if code == -4 {
+        return "permission-denied";
+    }
+    if code == -5 {
+        return "stale-socket";
+    }
+    return "unreachable";
+}
+
+fn terminalFailure(code: CInt) -> String {
+    if code == -3 {
+        return "window cannot expand on the current screen";
+    }
+    let reason = connectionReason(code);
+    if reason == "permission-denied" {
+        return "permission denied connecting to the terminal socket";
+    }
+    if reason == "stale-socket" {
+        return "stale terminal socket, start a fresh foreground session in this pane";
+    }
+    return "no authorized foreground owner";
+}
+
 fn framed(fd: CInt, data: ByteArray, timeout: Int) throws(Error) -> Peer {
     if fd < 0 {
-        throw error(1, "terminal owner unavailable");
+        throw error(1, terminalFailure(fd));
     }
     let peer = Peer.create(fd, 0, timeout);
     if !peer.request(data) {
@@ -460,6 +486,8 @@ async fn response(peer: Peer) throws(Error) -> ByteArray {
     throw error(1, "no control response");
 }
 
+export connectionReason;
+export terminalFailure;
 export framed;
 export managed;
 export terminalConnection;

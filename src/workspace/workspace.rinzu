@@ -183,6 +183,9 @@ class Workspace {
             catch errors {
                 note("Cell UI capability query unavailable");
             }
+            if !broker.guard(query) {
+                note("Cell UI socket cleanup after abnormal exit unavailable");
+            }
             try {
                 defaults = await shellDefaults.withRzui(broker.path);
             }

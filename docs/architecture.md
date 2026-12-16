@@ -49,6 +49,21 @@ The [manager](../packages/rzui/native/owner.c) checks the process start time,
 session, controlling terminal and foreground group again during use. Losing
 the foreground or exiting ends the application's display.
 
+Each terminal instance creates fresh socket addresses. Normal shutdown
+removes both private directories. One helper waits on a private channel for
+the terminal's lifetime. If the terminal dies abruptly, the helper checks
+the original socket identities before removing the sockets and any empty
+directories. It never searches for other sessions. The CLI reports
+`stale-socket` when a listener refuses the connection and `unreachable`
+when the path is missing.
+
+A shared server may outlive a terminal and keep its old environment. Even
+with a current address, its worker cannot identify which foreground client
+requested the operation. An application using a shared server can route
+the request back to its foreground client and run the CLI or a dedicated
+stdio MCP process there. The terminal never rewrites another process's
+environment or redirects a failed connection to a different pane.
+
 Explicit `rzui agent` and `rzui delegate` sessions keep their own control
 channel and limits. Only the separate `--keep` mode passes a display to
 successive foreground jobs in the same pane.

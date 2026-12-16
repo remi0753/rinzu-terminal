@@ -45,6 +45,8 @@ native {
 
     fn listen() -> ListenerHandle symbol "rinzu_cell_ui_listen";
 
+    fn guardSockets(listener: ListenerHandle, query: ListenerHandle) -> CBool symbol "rinzu_cell_ui_guard";
+
     fn path(handle: ListenerHandle) -> ByteArray symbol "rinzu_cell_ui_path";
 
     fn unlisten(handle: ListenerHandle) -> Unit symbol "rinzu_cell_ui_unlisten";
@@ -278,6 +280,18 @@ class Listener {
     fn queries() -> Listener {
         let handle = listenQuery();
         return Listener(handle: handle, path: rinzu.string.decodeUtf8(path(handle)));
+    }
+
+    // The broker outlives the optional query socket.
+    fn guard(self: Listener, query: Option<Listener>) -> Bool {
+        switch query {
+            case Option.Some(other): {
+                return guardSockets(self.handle, other.handle);
+            }
+            case Option.None: {
+                return guardSockets(self.handle, self.handle);
+            }
+        }
     }
 
     fn watch(self: Listener) -> ReadWatch {

@@ -9,6 +9,8 @@ Start with `ui_capabilities` or run `rzui capabilities --json` from the applicat
 
 If the OS reports `permission-denied`, use the application's normal approval flow for local RZUI socket access when the user requested a panel. Retry only after approval. Never change the sandbox or grant yourself access. If permission or the service is unavailable, continue in text. `script.run` controls script execution separately from JSON components.
 
+For `stale-socket`, `unreachable` or `denied`, report the reason and any `hint`. A shared server can retain an earlier terminal's addresses or lack a link to the current pane. Suggest a fresh foreground session in this pane. Do not search for other sockets, change the addresses or request broader permissions for these failures.
+
 Read an advertised topic with `ui_describe` or `rzui describe examples --json`. Prefer version 1 component data for choices, tables, graphs and controls. See `components` for the input schema. Use stable, unique row IDs and retain the mapping to the original items across sorting and updates.
 
 - For a single choice use `ui_ask` with `ui` or pipe JSON to `rzui ask --ui -`. Only a `confirmed` answer from `user` selects an `itemId`. Return to the conversation with that item. On Esc, cancellation, timeout or disconnect, report no selection. The question closes itself.

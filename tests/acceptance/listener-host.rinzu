@@ -1,0 +1,45 @@
+import rinzu.io;
+import rinzu.process;
+import rinzu.timer;
+import rinzu_terminal.pty as pty;
+
+// A minimal terminal process for the abrupt-exit test. Publish both
+// addresses atomically so the parent can stop this process at any point.
+async fn host() throws(Error) {
+    let attach = pty.Listener.create();
+    try {
+        let query = pty.Listener.queries();
+        try {
+            if !attach.guard(Option<pty.Listener>.Some(value: query)) {
+                throw error(1, "could not watch the listener lifetime");
+            }
+            let ready = rinzu.process.setting("RZUI_LISTENERS_READY", "");
+            let written = await rinzu.io.replaceText(ready, f"{attach.path}\n{query.path}\n");
+            if rinzu.process.setting("RZUI_LISTENERS_EXIT", "") == "1" {
+                await rinzu.timer.sleep(500);
+            }
+            else {
+                await rinzu.timer.sleep(15000);
+            }
+        }
+        finally {
+            query.close();
+        }
+    }
+    finally {
+        attach.close();
+    }
+}
+
+async fn main() {
+    try {
+        await host();
+    }
+    catch [problem: Error, ...rest] {
+        let failed = rinzu.process.setExitStatus(1);
+        try {
+            let reported = rinzu.process.writeErrorLine(problem.message);
+        }
+        catch errors {}
+    }
+}

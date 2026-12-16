@@ -87,6 +87,22 @@ class Discovery(unittest.TestCase):
             for key in ("session", "panel", "input", "id", "pid", "directory"):
                 self.assertNotIn(key, report)
 
+    def test_stale_query(self):
+        # A killed terminal leaves a socket inode but no listener. A live
+        # attach socket must not be used for discovery or as a fallback.
+        path = self.broker / "query"
+        self.env["RINZU_CELL_UI_QUERY"] = str(path)
+        with socket.socket(socket.AF_UNIX) as query:
+            query.bind(str(path))
+            query.listen()
+        report = self.caps()
+        self.assertEqual(report["reason"], "stale-socket")
+        self.assertFalse(report["available"])
+        self.assertNotIn("session", report)
+        self.assertIn("foreground", report["hint"])
+        self.assertNotIn(str(self.broker), json.dumps(report))
+        self.assertTrue(path.is_socket())
+
     def test_socket_permission(self):
         path = str(self.broker / "query")
         self.env["RINZU_CELL_UI_QUERY"] = path
@@ -110,6 +126,7 @@ class Discovery(unittest.TestCase):
             )
             info = json.loads(result.stdout)
             self.assertEqual(info["reason"], "permission-denied")
+            self.assertIn("approval", info["hint"])
             self.assertFalse(info["available"])
             self.assertNotIn("session", info)
 

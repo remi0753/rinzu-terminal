@@ -165,9 +165,17 @@ tools and sockets. Each application controls its own sandbox and permission
 prompts. Allow access to both local sockets for queries and drawing.
 Rinzu Terminal never changes the application's settings.
 
+If the application sends tool calls to a shared background server, that
+server may still have the environment of an earlier terminal. A socket
+approval cannot refresh its environment or identify the calling pane.
+Run the tools in a child of the current foreground client. For example,
+[Codex CLI](https://developers.openai.com/codex/cli/reference/) supports
+`codex --no-daemon` for a fresh session. No RZUI wrapper is required.
+
 | Discovery result            | Next step                                                                                             |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `permission-denied`         | Use the application's normal approval flow for this operation.                                        |
+| `stale-socket`              | The socket refused the connection. Start a fresh foreground session in the current pane.              |
 | `no-query` or `unreachable` | Check the inherited environment and that the terminal session is still open.                          |
 | `denied`                    | Run the tool from the foreground application in this pane. An unrelated daemon cannot claim the pane. |
 | `session.busy`              | Leave the current panel in place.                                                                     |

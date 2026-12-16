@@ -100,11 +100,8 @@ class Inquiry {
             return Inquiry.missing("invalid-query");
         }
         let fd = connectQuery(address);
-        if fd == -4 {
-            return Inquiry.missing("permission-denied");
-        }
         if fd < 0 {
-            return Inquiry.missing("unreachable");
+            return Inquiry.missing(portal.connectionReason(fd));
         }
         let peer = portal.Peer.create(fd, 0, 600);
         if !peer.write(probe(), 5) {
@@ -191,6 +188,24 @@ async fn currentAccess() throws(Error) -> Access {
     return unavailable("query-failed");
 }
 
+fn guidance(reason: String) -> String {
+    if reason == "permission-denied" {
+        return
+            "Use the application's approval flow for this command's local socket access. Drawing may require separate approval.";
+    }
+    if reason == "stale-socket" || reason == "unreachable" {
+        return
+            "Check that the terminal is open. Start a fresh foreground session in this pane without reusing a background server.";
+    }
+    if reason == "denied" || reason == "no-owner" {
+        return "Run the tool as a child of the foreground application in this pane. A shared server cannot claim it.";
+    }
+    if reason == "no-query" {
+        return "Pass this pane's RINZU_CELL_UI_QUERY and RINZU_UI_SOCKET to the tool.";
+    }
+    return "";
+}
+
 fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> String {
     let limits = json.object(
         {
@@ -264,6 +279,10 @@ fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> 
             }
         )
     };
+    let hint = guidance(access.reason);
+    if hint != "" {
+        result = rinzu.map.insert(result, "hint", json.text(hint));
+    }
     let rpc = rpcBounds();
     result = rinzu.map.insert(
         result,

@@ -28,6 +28,7 @@
 
 struct Listener {
   int fd;
+  struct RzCellUiManager cleanup;
   char directory[64];
   struct sockaddr_un address;
   rinzu_native_byte_array_t path;
@@ -91,6 +92,17 @@ void rinzu_cell_ui_unlisten(void *opaque) {
   // The listener's private mkdtemp directory also owns any prepared commands.
   // removefile walks physical entries and does not follow symbolic links.
   removefile(listener->directory, NULL, REMOVEFILE_RECURSIVE);
+  if (listener->cleanup.pid > 0) {
+    pid_t pid = (pid_t)listener->cleanup.pid;
+    // Normal shutdown has already removed the sockets. Disarm the helper.
+    int channel = (int)listener->cleanup.channel;
+    write(channel, "\n", 1);
+    close(channel);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+      }
+    });
+  }
   free(listener);
 }
 
@@ -325,6 +337,83 @@ bool rinzu_cell_ui_forward(void *opaque, int32_t channel, int32_t fd) {
   return true;
 }
 
+// Both helpers receive only a private channel on fd 3. Only the cleanup
+// helper needs a blocking read to sleep until the terminal exits.
+static int spawn_channel(char *const args[], char *const env[], bool blocking,
+                         struct RzCellUiManager *out) {
+  posix_spawn_file_actions_t actions;
+  posix_spawnattr_t attr;
+  int e = posix_spawn_file_actions_init(&actions);
+  if (e)
+    return -e;
+  if ((e = posix_spawnattr_init(&attr))) {
+    posix_spawn_file_actions_destroy(&actions);
+    return -e;
+  }
+  int pair[2] = {-1, -1};
+  rz_pty_lock_descriptors();
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
+    e = errno;
+  else if (rzui_prepare_descriptor(pair[0], true) < 0 || rzui_prepare_descriptor(pair[1], true) < 0)
+    e = errno;
+  if (!e && blocking && fcntl(pair[1], F_SETFL, 0) < 0)
+    e = errno;
+  rz_pty_unlock_descriptors();
+  if (!e)
+    e = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID);
+  if (!e)
+    e = posix_spawn_file_actions_adddup2(&actions, pair[1], 3);
+  for (int fd = 0; !e && fd <= 2; ++fd)
+    e = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
+  pid_t pid;
+  if (!e)
+    e = posix_spawn(&pid, args[0], &actions, &attr, args, env);
+  posix_spawnattr_destroy(&attr);
+  posix_spawn_file_actions_destroy(&actions);
+  if (pair[1] >= 0)
+    close(pair[1]);
+  if (e) {
+    if (pair[0] >= 0)
+      close(pair[0]);
+    return -e;
+  }
+  *out = (struct RzCellUiManager){pid, pair[0]};
+  return 0;
+}
+
+// The terminal cannot run a finalizer after SIGKILL. One idle child watches
+// the lifetime of the private channel, without inheriting either listener.
+// Pass only paths from listener_at and the identity of each original socket.
+// No scan of /tmp, recursive removal or caller-supplied path on this route.
+bool rinzu_cell_ui_guard(void *opaque, void *query) {
+  struct Listener *broker = opaque, *listeners[] = {broker, query};
+  if (broker->cleanup.pid > 0)
+    return false;
+  char script[] =
+      "IFS= read -r done <&3 && exit 0\n"
+      "while [ \"$#\" -ge 2 ]; do\n"
+      "  dir=${1%/*}\n"
+      "  if [ ! -L \"$dir\" ] && [ -O \"$dir\" ] && [ ! -L \"$1\" ] && [ -S \"$1\" ] &&\n"
+      "     [ \"$(/usr/bin/stat -f '%d:%i' \"$1\")\" = \"$2\" ]; then\n"
+      "    /bin/rm -f -- \"$1\" && /bin/rmdir -- \"$dir\"\n"
+      "  fi\n"
+      "  shift 2\n"
+      "done\n";
+  char ids[2][64];
+  char *args[9] = {"/bin/sh", "-c", script, "rinzu-ui-cleanup"};
+  char *const env[] = {"PATH=/usr/bin:/bin", NULL};
+  for (int i = 0; i < (opaque == query ? 1 : 2); ++i) {
+    struct stat st;
+    char *path = listeners[i]->address.sun_path;
+    if (lstat(path, &st) || !S_ISSOCK(st.st_mode) || st.st_uid != geteuid())
+      return false;
+    snprintf(ids[i], sizeof(ids[i]), "%d:%llu", st.st_dev, (unsigned long long)st.st_ino);
+    args[4 + 2 * i] = path;
+    args[5 + 2 * i] = ids[i];
+  }
+  return spawn_channel(args, env, true, &broker->cleanup) == 0;
+}
+
 static int start_manager(const char *tool, const char *path, int64_t sid, int64_t group,
                          const char *sample, const char *dir,
                          struct RzCellUiManager *out) {
@@ -341,42 +430,7 @@ static int start_manager(const char *tool, const char *path, int64_t sid, int64_
   char *const args[] = {(char *)tool, group ? "--application-owner" : "--terminal-owner",
                         session, group ? host : (char *)sample, NULL};
   char *const env[] = {binary, socket_name, tmp, "RINZU_EVIDENCE_OUTPUT=/dev/null", NULL};
-  posix_spawn_file_actions_t actions;
-  posix_spawnattr_t attr;
-  int e = posix_spawn_file_actions_init(&actions);
-  if (e)
-    return -e;
-  if ((e = posix_spawnattr_init(&attr))) {
-    posix_spawn_file_actions_destroy(&actions);
-    return -e;
-  }
-  int pair[2] = {-1, -1};
-  rz_pty_lock_descriptors();
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
-    e = errno;
-  else if (rzui_prepare_descriptor(pair[0], true) < 0 || rzui_prepare_descriptor(pair[1], true) < 0)
-    e = errno;
-  rz_pty_unlock_descriptors();
-  if (!e)
-    e = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID);
-  if (!e)
-    e = posix_spawn_file_actions_adddup2(&actions, pair[1], 3);
-  for (int fd = 0; !e && fd <= 2; ++fd)
-    e = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
-  pid_t pid;
-  if (!e)
-    e = posix_spawn(&pid, tool, &actions, &attr, args, env);
-  posix_spawnattr_destroy(&attr);
-  posix_spawn_file_actions_destroy(&actions);
-  if (pair[1] >= 0)
-    close(pair[1]);
-  if (e) {
-    if (pair[0] >= 0)
-      close(pair[0]);
-    return -e;
-  }
-  *out = (struct RzCellUiManager){pid, pair[0]};
-  return 0;
+  return spawn_channel(args, env, false, out);
 }
 
 // The terminal owns the parent of the VM staging directory so a killed

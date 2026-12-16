@@ -417,6 +417,10 @@ async fn cancelAsk(req: String) {
     catch errors {}
 }
 
+fn unavailable(req: String, reason: String) throws(Error) -> json.Value {
+    return api.envelope(api.encode(req, api.status("", "unavailable", reason)));
+}
+
 fn refusal(req: String, malformed: Bool) throws(Error) -> json.Value {
     var reason = api.status("", "unavailable", "no authorized foreground owner");
     if malformed {
@@ -486,6 +490,7 @@ export inspectPath;
 export inspect;
 export prepare;
 export refusal;
+export unavailable;
 export cancelAsk;
 export ops.remote;
 export api.decode;

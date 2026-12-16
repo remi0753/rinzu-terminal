@@ -200,8 +200,8 @@ class Server {
                     }
                 );
             }
-            catch errors {
-                answer(id, manager.refusal(cmd.request, false));
+            catch [problem: Error, ...rest] {
+                answer(id, manager.unavailable(cmd.request, problem.message));
             }
         }
         else {

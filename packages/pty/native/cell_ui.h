@@ -26,6 +26,7 @@ void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid,
 bool rinzu_cell_ui_reap(void *manager, bool stop);
 void *rinzu_cell_ui_listen(void);
 void *rinzu_cell_ui_query(void);
+bool rinzu_cell_ui_guard(void *listener, void *query);
 bool rinzu_cell_ui_query_live(int64_t pid, int64_t birth, int64_t micros,
                               int64_t session, int64_t group, int64_t tty);
 const rinzu_native_byte_array_t *rinzu_cell_ui_path(void *listener);

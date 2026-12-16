@@ -190,6 +190,33 @@ class Stdio(unittest.TestCase):
                 value(self, row, i)["status"], "ok", (examples[i - 3], row)
             )
 
+    def test_stale_terminal(self):
+        # Simulate a long-lived application keeping a previous terminal's
+        # environment. Both CLI and MCP must fail without a new reservation.
+        for name, key in (
+            ("attach", "RINZU_UI_SOCKET"),
+            ("query", "RINZU_CELL_UI_QUERY"),
+        ):
+            path = str(Path(self.env["HOME"]) / name)
+            self.env[key] = path
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(path)
+                listener.listen()
+        caps, show, ask = self.exchange(
+            call("capabilities"), call("show", 3, ui=VIEW), call("ask", 4, ui=VIEW)
+        )
+        direct = json.loads(invoke("capabilities", "--json", env=self.env).stdout)
+        self.assertEqual(direct, value(self, caps))
+        self.assertEqual(direct["reason"], "stale-socket")
+        for num, row in enumerate([show, ask], 3):
+            reply = value(self, row, num)
+            self.assertEqual(reply["status"], "unavailable")
+            self.assertIn("stale", reply["reason"])
+        for args in (["status", "stale-id"], ["show", "--ui", "-"]):
+            result = invoke(*args, data=json.dumps(VIEW).encode(), env=self.env)
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("stale", json.loads(result.stdout)["reason"])
+
     def test_unavailable(self):
         caps, status, run, ask = self.exchange(
             call("capabilities"),

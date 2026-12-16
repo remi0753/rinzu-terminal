@@ -99,17 +99,8 @@ async fn send(data: ByteArray, keep: Bool) throws(Error) -> ByteArray {
             if fd == -2 {
                 return api.encode(cmd.request, api.status("", "busy", "panel in use"));
             }
-            if fd == -4 {
-                return api.encode(
-                    cmd.request,
-                    api.status("", "unavailable", "permission denied connecting to the terminal socket")
-                );
-            }
-            if fd == -3 {
-                return api.encode(
-                    cmd.request,
-                    api.status("", "unavailable", "window cannot expand on the current screen")
-                );
+            if fd < 0 {
+                return api.encode(cmd.request, api.status("", "unavailable", portal.terminalFailure(fd)));
             }
             reply = await portal.response(portal.framed(fd, data, timeout));
         }

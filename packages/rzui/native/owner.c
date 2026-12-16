@@ -226,7 +226,12 @@ int64_t rz_owner_peer(int32_t fd, int32_t agent) {
 
 // Distinguish an OS refusal from a stale socket or an incompatible host.
 // Preserve the error before closing the stream.
-static int connection_error(void) { return errno == EPERM || errno == EACCES ? -4 : -1; }
+static int connection_error(void) {
+  if (errno == EPERM || errno == EACCES)
+    return -4;
+  // A dead listener can leave its socket inode behind after an abrupt exit.
+  return errno == ECONNREFUSED ? -5 : -1;
+}
 
 int32_t rz_query_connect(const char *address) {
   struct sockaddr_un un = {0};
