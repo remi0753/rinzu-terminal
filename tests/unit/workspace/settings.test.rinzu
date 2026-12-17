@@ -1,6 +1,7 @@
 import "../../../src/workspace/settings.rinzu" as subject;
 import rinzu.io;
 import rinzu.list;
+import rinzu.map;
 import rinzu.macos as macos;
 import rinzu.process;
 import rinzu.string;
@@ -53,6 +54,28 @@ window-padding-vertical = 9.5
     );
 }
 
+fn shellEnvironment() throws(Error) {
+    let path = "variables.conf";
+    let source = r##"shell-env = TOOL_HOME=~/old
+shell-env = "TOOL_HOME=~/A #2"
+shell-env = _MODE2=x=y
+shell-env = EMPTY=
+"##;
+    var config = subject.defaults();
+    rinzu.testing.assertTrue(rinzu.map.length(config.shellEnvironment) == 0, "no implicit tool profile");
+    for entry in configText.assignments(source, path) {
+        config = subject.applyLine(config, entry, path);
+    }
+    let variables = config.shellEnvironment;
+    rinzu.testing.assertTrue(
+        rinzu.map.length(variables) == 3
+            && rinzu.map.get(variables, "TOOL_HOME") == Option<String>.Some(value: "~/A #2")
+            && rinzu.map.get(variables, "_MODE2") == Option<String>.Some(value: "x=y")
+            && rinzu.map.get(variables, "EMPTY") == Option<String>.Some(value: ""),
+        "shell-env keeps literal values and replaces only matching names"
+    );
+}
+
 fn settingsTextErrorsReportTheLine() throws(Error) {
     let base = subject.defaults();
     for value in [
@@ -61,6 +84,16 @@ fn settingsTextErrorsReportTheLine() throws(Error) {
         "palette-16 = #123456",
         "font-size = nope",
         "restore = yes",
+        "shell-env = NAME",
+        "shell-env = =unset",
+        "shell-env = 1VAR=x",
+        "shell-env = no-dashes=x",
+        "shell-env = \"VAR=bad\\nvalue\"",
+        "shell-env = RINZU_RZUI_TOOL=/untrusted",
+        "shell-env = RINZU_RZUI_OWNER=/tmp/owner",
+        "shell-env = RINZU_UI_SOCKET=/tmp/attach",
+        "shell-env = PATH=.",
+        "shell-env = HOME=/tmp",
         "theme dark",
         "font-family = \"missing end quote",
         "unknown-setting = true"
@@ -80,5 +113,6 @@ fn settingsTextErrorsReportTheLine() throws(Error) {
 
 fn main() {
     rinzu.testing.runCase("settings text appearance and comments", settingsTextAppearanceAndComments);
+    rinzu.testing.runCase("shell environment settings", shellEnvironment);
     rinzu.testing.runCase("settings text errors report the line", settingsTextErrorsReportTheLine);
 }

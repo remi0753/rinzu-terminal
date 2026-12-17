@@ -120,6 +120,18 @@ class Stdio(unittest.TestCase):
             rows[2]["result"]["capabilities"], {"tools": {"listChanged": False}}
         )
         self.assertEqual(rows[2]["result"]["protocolVersion"], "2025-11-25")
+        instructions = rows[2]["result"]["instructions"]
+        self.assertLessEqual(len(instructions), 512)
+        for step in (
+            "ui_capabilities",
+            "ui_describe",
+            "guide",
+            "ui_check",
+            "ui_ask",
+            "ui_show",
+            "ui_status",
+        ):
+            self.assertIn(step, instructions)
         self.assertEqual(
             self.execute(stream(initialize("2025-06-18")))[0]["result"][
                 "protocolVersion"
@@ -147,6 +159,14 @@ class Stdio(unittest.TestCase):
         self.assertEqual(
             set(tools["ui_describe"]["inputSchema"]["properties"]["topic"]["enum"]),
             TOPICS,
+        )
+        self.assertEqual(
+            {
+                name
+                for name, tool in tools.items()
+                if tool["annotations"]["readOnlyHint"]
+            },
+            {"ui_capabilities", "ui_describe", "ui_status", "ui_events"},
         )
         if os.environ.get("RZUI_TEST_SCHEMA"):
             from jsonschema import Draft202012Validator
@@ -255,8 +275,9 @@ class Stdio(unittest.TestCase):
             {k: v for k, v in item.items() if k != "name"}
             for item in topic("examples")["examples"]
         ]
+        samples.append(dict(script=invalid["fixed"]))
+        first_invalid_id = 2 + len(samples)
         samples += [
-            dict(script=invalid["fixed"]),
             dict(script=invalid["invalid"]),
             dict(ui=dict(VIEW, version=2)),
             dict(script="rzui 1;\n"),
@@ -279,7 +300,9 @@ class Stdio(unittest.TestCase):
             )
             checked = value(self, row, i)
             self.assertEqual(checked, json.loads(cli.stdout))
-            self.assertEqual(checked["status"], "ok" if i < 7 else "invalid")
+            self.assertEqual(
+                checked["status"], "ok" if i < first_invalid_id else "invalid"
+            )
             self.assertNotIn(self.env["TMPDIR"], str(checked))
 
     def test_framing(self):

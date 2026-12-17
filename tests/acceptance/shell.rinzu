@@ -194,13 +194,46 @@ async fn realZshStartup() throws(Error) {
         await write(f"{home}/.zshrc", rc);
         let entries = rinzu.list.append(environment(home, "/bin/zsh"), pty.EnvEntry(name: "ZDOTDIR", value: home));
         let defaults = await shell.prepareFor(support.resourceRoot(), entries);
-        let plan = defaults.plan(home, Option<String>.None(), 24, 80);
+        let plan = defaults.configuredPlan(
+            home,
+            Option<String>.None(),
+            24,
+            80,
+            {
+                "TOOL_HOME": "~/Tool Profile", "TOOL_VALUE": "$(echo no)=literal"
+            }
+        );
         rinzu.testing.assertTrue(plan.integrated, "zsh startup resources selected");
+        rinzu.testing.assertTrue(
+            setting(defaults.environment, "TOOL_HOME") == Option<String>.None(),
+            "new shell settings leave the launch defaults unchanged"
+        );
         let transcript = await interact(
             plan,
-            "printf '\\nSHELL:%s:%s:%s:%s:%s\\n' \"$RINZU_TERMINAL_SHELL_INTEGRATION_VERSION\" \"$RINZU_TERMINAL_SHELL_INTEGRATION_SHELL\" \"$USER_PROFILE_COUNT\" \"$USER_ENV_COUNT\" \"$ENV\"; false",
+            "printf '\\nSHELL:%s:%s:%s:%s:%s\\n' \"$RINZU_TERMINAL_SHELL_INTEGRATION_VERSION\" \"$RINZU_TERMINAL_SHELL_INTEGRATION_SHELL\" \"$USER_PROFILE_COUNT\" \"$USER_ENV_COUNT\" \"$ENV\"; printf 'PROFILE:%s:%s\\n' \"$TOOL_HOME\" \"$TOOL_VALUE\"; false",
             "SHELL:2:zsh:1:1:original-env",
             "\u{1b}]133;D;1\u{7}"
+        );
+        rinzu.testing.assertTrue(
+            includes(transcript, f"PROFILE:{home}/Tool Profile:$(echo no)=literal", 0),
+            "a shell receives its profile path without evaluating substitutions"
+        );
+        let directory = f"{home}/Library/Application Support/Rinzu Terminal";
+        let created = await support.command("/bin/mkdir", ["-p", directory], home);
+        await write(f"{home}/.zlogin", "typeset USER_LOGIN=ready\n");
+        await write(
+            f"{directory}/init.zsh",
+            "typeset INIT_COUNT=$(( ${INIT_COUNT:-0} + 1 ))\ntypeset LOGIN_AT_INIT=$USER_LOGIN\nfunction pane_tool { print -r -- \"INIT:$INIT_COUNT:$LOGIN_AT_INIT:$USER_TYPED:$ZDOTDIR\" }\n"
+        );
+        let initialized = await interact(
+            plan,
+            "pane_tool; /bin/zsh -lic 'print -r -- NESTED:${INIT_COUNT:-0}'; false",
+            "NESTED:0",
+            "\u{1b}]133;D;1\u{7}"
+        );
+        rinzu.testing.assertTrue(
+            includes(initialized, f"INIT:1:ready:kept:{home}", 0),
+            "pane init runs once at top level after login and restores the user's startup directory"
         );
         for history in [".zsh_history", "custom-history"] {
             if history == "custom-history" {

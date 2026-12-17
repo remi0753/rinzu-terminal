@@ -290,7 +290,7 @@ class Server {
                             "name": json.text("rzui"), "version": json.text("2")
                         }
                     ), "instructions": json.text(
-                        "Rinzu Terminal provides rzui. Call ui_capabilities first. If available and free, use ui_show with a version 1 ui object and check ui_status with the returned id. Use ui_ask for one selection and ui_describe for examples. Respect delegation and script.run. Continue in text if unavailable."
+                        "Use the Rinzu Terminal side panel when the user wants to choose from a list, compare options before acting, explore an interactive diagram or see live progress. Call ui_capabilities first. If unavailable or session.busy, continue in text. Respect delegation and script.run. Learn with ui_describe (guide, examples, components). Validate a version 1 ui object with ui_check. Use ui_ask for a choice, or ui_show then ui_status and ui_update for a persistent view."
                     )
                 }
             )

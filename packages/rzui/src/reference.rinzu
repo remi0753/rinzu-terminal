@@ -9,7 +9,7 @@ import "messages.rinzu" as api;
 import "source.rinzu" as source;
 
 fn topics() -> List<String> {
-    return ["script", "canvas", "components", "events", "examples", "control", "diagnostics"];
+    return ["guide", "examples", "components", "control", "script", "canvas", "events", "diagnostics"];
 }
 
 // Accept an exact topic name. Never interpret a client string as a path.
@@ -23,6 +23,15 @@ async fn describe(topic: String) throws(Error) -> json.Value {
         throw error(1, "missing installed CLI");
     }
     let root = source.part(cli, 0, last - 5);
+    if topic == "guide" {
+        // Keep the offline CLI and MCP guide in sync with the installed skill.
+        let markdown = await rinzu.io.readText(f"{root}/skills/rzui-panel/SKILL.md", 65536);
+        return json.object(
+            {
+                "version": json.intValue(1), "topic": json.text(topic), "markdown": json.text(markdown)
+            }
+        );
+    }
     var file = topic;
     if topic == "control" {
         file = "control.schema";

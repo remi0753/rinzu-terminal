@@ -142,15 +142,80 @@ operations keep their existing lifetime and scope.
 
 ## Keep a panel open during a conversation
 
-Start your application normally in a Rinzu Terminal pane. For example, run
-`codex` and give the agent this first prompt.
+### How an agent learns RZUI
 
-> This terminal provides the rzui command. Run `rzui capabilities --json`.
-> Request permission for the local socket if access is blocked. When available
-> and session.application are true and session.busy is false, pipe
-> `{"version":1,"type":"text","text":"Hello from my agent"}` to
-> `rzui show --ui -`. Check `rzui status ID` with the returned id until
-> active or failed. Report acceptedFrame and leave the panel open.
+Configure an MCP client to run `rzui mcp` over stdio. Start the agent
+directly from a shell in Rinzu Terminal. The agent launches
+the server, which advertises nine tools and a short workflow. The model can
+discover the panel without a tool name in the prompt. Try asking it to
+list failing tests and let you choose which one to fix. Tool calls may
+require approval.
+
+The terminal puts `rzui` on the shell's `PATH`. A client with only shell
+access can use the [panel skill](commands/rzui/skills/rzui-panel/SKILL.md)
+or read `rzui --help` once it knows about the command. The terminal does
+not edit client profiles, shell startup files or project instructions.
+**Shared background servers are unsupported.** A shared process can belong
+to a different pane even when its query succeeds.
+
+### Example setup for Codex CLI
+
+Keep your usual Codex settings, login and history. Leave `CODEX_HOME` unchanged.
+Add the following to [Rinzu Terminal's zsh startup file](docs/user-guide.md#zsh-startup)
+at `~/Library/Application Support/Rinzu Terminal/init.zsh` once. You can leave
+`~/.zshrc`, `~/.codex/config.toml` and project files untouched.
+
+```zsh
+if (( ! $+aliases[codex] && ! $+functions[codex] )); then
+  function codex {
+    local tool=${RINZU_RZUI_TOOL-}
+    if [[ ${1-} == --no-daemon && -x $tool ]]; then
+      tool=${tool//\\/\\\\}
+      tool=${tool//\"/\\\"}
+      set -- -c "mcp_servers.rzui={command=\"$tool\",args=[\"mcp\"],tool_timeout_sec=135}" "$@"
+    fi
+    command codex "$@"
+  }
+fi
+```
+
+Open a new Rinzu Terminal pane and run [Codex in the foreground](https://developers.openai.com/codex/cli/reference/)
+from any project. Put `--no-daemon` first.
+
+```sh
+codex --no-daemon
+```
+
+Check `/mcp` for `rzui`. The example preserves existing `codex` aliases and
+functions. If you have one, merge the condition into it.
+The function passes the executable supplied by the
+terminal as a [one-off configuration override](https://developers.openai.com/codex/config-advanced/#one-off-overrides-from-the-cli).
+The [tool timeout](https://developers.openai.com/codex/mcp/) allows up to
+120 seconds to answer a question. Other terminals and launches without
+`--no-daemon` keep their usual MCP configuration. To bypass the function
+for a single launch, run `command codex --no-daemon`.
+
+RZUI marks capabilities, descriptions, status and event queries with the
+[MCP read-only hint](https://modelcontextprotocol.io/specification/2025-11-25/schema#toolannotations).
+The client controls approvals. Validation starts a restricted worker, so it
+stays outside that group.
+
+### Panel operations
+
+| Goal                   | MCP tool                                         | CLI equivalent                       |
+| ---------------------- | ------------------------------------------------ | ------------------------------------ |
+| Check the current pane | `ui_capabilities`                                | `rzui capabilities --json`           |
+| Learn the workflow     | `ui_describe` with topic `guide`                 | `rzui describe guide --json`         |
+| Find a view to adapt   | `ui_describe` with `examples` or `components`    | `rzui describe examples --json`      |
+| Validate a view        | `ui_check` with `ui`                             | `rzui check --ui - --json`           |
+| Get one answer         | `ui_ask` with `ui`                               | `rzui ask --ui -`                    |
+| Keep a view open       | `ui_show`, then `ui_status` with the returned ID | `rzui show --ui -`, `rzui status ID` |
+
+The [guide](commands/rzui/skills/rzui-panel/SKILL.md), examples and schemas
+work offline. Look for `available` and `session.application` to be true and
+`session.busy` to be false before opening a new application panel. Check
+for `active` after `starting`. For one choice, accept only an `itemId` with
+`status` set to `confirmed` and `source` set to `user`.
 
 The terminal verifies that each request comes from a descendant of the
 pane's foreground application. Shell tools and stdio servers may run in
@@ -167,13 +232,9 @@ are ignored. Restart the terminal and use matching client binaries when
 upgrading. Query and drawing use separate sockets and may need separate
 permissions.
 
-A shared background server can detect a running terminal after a restart.
 If the terminal cannot associate the request with a foreground application,
 `capabilities` reports `denied`. A socket permission alone cannot identify
 the pane. The terminal does not select a pane based on focus or recency.
-Run the tools in a child of the current foreground client. For example,
-[Codex CLI](https://developers.openai.com/codex/cli/reference/) supports
-`codex --no-daemon` for a fresh session. No RZUI wrapper is required.
 
 | Discovery result            | Next step                                                                                             |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -184,16 +245,13 @@ Run the tools in a child of the current foreground client. For example,
 | `session.busy`              | Leave the current panel in place.                                                                     |
 | `script.run: false`         | Use a [JSON component](commands/rzui/spec/components.json) with `--ui`.                               |
 
-Use `rzui update ID --if-revision N --data -` to apply JSON changes and
-`rzui events ID --after 0` to read selections. A one-time `rzui ask --ui -`
-closes the panel after an answer, cancellation or timeout.
-Automatic script execution stays disabled.
+Use `ui_update` or `rzui update ID --if-revision N --data -` to apply JSON
+changes and `ui_events` or `rzui events ID --after 0` to read selections.
+Close your panel with `ui_close` or `rzui close ID`. A one-time question
+closes after an answer, cancellation or timeout. Automatic script execution
+stays disabled.
 
-Read the [panel skill](commands/rzui/skills/rzui-panel/SKILL.md) or run
-`rzui describe examples --json`. Use `rzui check - --json` for structured
-diagnostics. The [stdio MCP server](commands/rzui/src/mcp.rinzu)
-can be configured in any supporting application as `rzui mcp`. Pass the
-same environment through to the server. Start with `ui_capabilities`.
+### Explicit grants
 
 `rzui agent -- PROGRAM ARGS...` remains available for explicit ownership
 within one foreground job. An expired or missing explicit grant never

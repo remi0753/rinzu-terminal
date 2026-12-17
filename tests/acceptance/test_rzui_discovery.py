@@ -16,6 +16,7 @@ from cell_broker import ROOT, registered_directory
 TOOLS = Path(os.environ.get("RZUI_VM_TOOLS", ROOT / "build/commands"))
 CLI = TOOLS / "rzui"
 TOPICS = {
+    "guide",
     "events",
     "components",
     "script",
@@ -33,6 +34,12 @@ def invoke(*args, data=b"", env=None):
 
 
 def topic(name):
+    if name == "guide":
+        return {
+            "version": 1,
+            "topic": "guide",
+            "markdown": (TOOLS / "skills/rzui-panel/SKILL.md").read_text(),
+        }
     return json.loads((TOOLS / "spec" / f"{name}.json").read_text())
 
 
@@ -241,16 +248,38 @@ with socket.socket(socket.AF_UNIX) as server:
             self.assertEqual(response.stderr, b"")
 
     def test_reference_without_environment(self):
-        response = invoke("describe", "script", "--json", env={})
-        self.assertEqual((response.returncode, response.stderr), (0, b""))
-        self.assertEqual(json.loads(response.stdout), topic("script"))
+        for name in ("script", "guide"):
+            response = invoke("describe", name, "--json", env={})
+            self.assertEqual((response.returncode, response.stderr), (0, b""))
+            self.assertEqual(json.loads(response.stdout), topic(name))
+
+    def test_help_and_guide(self):
+        help_text = invoke("--help", env={})
+        self.assertEqual((help_text.returncode, help_text.stderr), (0, b""))
+        for command in (
+            "rzui mcp",
+            "rzui capabilities --json",
+            "rzui describe guide --json",
+        ):
+            self.assertIn(command, help_text.stdout.decode())
+        guide = topic("guide")["markdown"]
+        for step in (
+            "ui_capabilities",
+            "ui_describe",
+            "ui_check",
+            "ui_show",
+            "ui_status",
+            "ui_ask",
+            "ui_close",
+        ):
+            self.assertIn(step, guide)
 
     def test_reference(self):
         self.assertEqual(
             {p.name for p in (TOOLS / "spec").iterdir()},
             {
                 f"{'control.schema' if name == 'control' else name}.json"
-                for name in TOPICS
+                for name in TOPICS - {"guide"}
             },
         )
         actual = []

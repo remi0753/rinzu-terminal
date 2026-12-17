@@ -48,9 +48,17 @@ fn descriptor(name: String, detail: String, fields: Fields, required: List<Strin
     if !rinzu.list.isEmpty(required) {
         schema = rinzu.map.insert(schema, "required", names(required));
     }
+    // Only queries that neither start a worker nor change a panel are read-only.
+    let readOnly = rinzu.list.contains(["ui_capabilities", "ui_describe", "ui_status", "ui_events"], name);
     return json.object(
         {
-            "name": json.text(name), "description": json.text(detail), "inputSchema": json.object(schema)
+            "name": json.text(name), "description": json.text(detail), "inputSchema": json.object(
+                schema
+            ), "annotations": json.object(
+                {
+                    "readOnlyHint": json.boolean(readOnly)
+                }
+            )
         }
     );
 }
@@ -82,13 +90,13 @@ fn catalog() -> json.Value {
     let values: List<json.Value> = [
         descriptor(
             "ui_capabilities",
-            "Discover interactive panels, foreground access, limits and topics before opening a view.",
+            "Check Rinzu Terminal before opening an interactive table, choice, graph or progress panel. Read ui_describe with topic guide for the workflow.",
             {},
             []
         ),
         descriptor(
             "ui_describe",
-            "Read installed types, examples, diagnostics or control schema.",
+            "Learn RZUI offline. Start with guide for the workflow, examples for valid views or components for the JSON input schema.",
             {
                 "topic": json.object(
                     {

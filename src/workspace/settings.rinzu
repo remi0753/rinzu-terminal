@@ -3,6 +3,7 @@ import rinzu.bytes;
 import rinzu.io;
 import rinzu.json;
 import rinzu.list;
+import rinzu.map;
 import rinzu.macos as macos;
 import rinzu.number;
 import rinzu.process;
@@ -36,6 +37,7 @@ let emptyDocument = r#"# Rinzu Terminal settings
 
 # history-lines = 10000
 # shell = /bin/zsh
+# shell-env = TOOL_HOME=~/.my-tool     # Repeat for additional variables
 # restore = true
 # include = "shared theme.conf"
 "#;
@@ -47,6 +49,7 @@ type Settings = {
     dark: vt.ColorScheme,
     history: Int,
     shell: Option<String>,
+    shellEnvironment: Map<String, String>,
     width: Int,
     height: Int,
     paddingX: Float,
@@ -209,6 +212,7 @@ fn defaults() -> Settings {
         dark = dark,
         history = 10000,
         shell = Option<String>.None(),
+        shellEnvironment = {},
         width = 720,
         height = 468,
         paddingX = 6.0,
@@ -331,6 +335,41 @@ fn shellPath(value: String) -> Option<String> {
         throw error(1, "shell must be an absolute path");
     }
     return Option<String>.Some(value: value);
+}
+
+fn shellVariable(base: Settings, assignment: String) -> Settings {
+    let invalid = "shell-env expects NAME=value";
+    let end = rinzu.option.require(rinzu.string.find(assignment, "=", 0), invalid);
+    let name = rinzu.option.require(rinzu.string.slice(assignment, 0, end), invalid);
+    let bytes = rinzu.string.encodeUtf8(name);
+    if end == 0
+        || !rinzu.bytes.allIn(
+            bytes,
+            rinzu.bytes.from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789")
+        )
+        || rinzu.bytes.findAny(bytes, rinzu.bytes.from(b"0123456789"), 0) == Option<Int>.Some(value: 0)
+        || !plain(assignment, 4096) {
+        throw error(1, invalid);
+    }
+    // Preserve shell startup, the verified tool path and the pane's grant boundary.
+    if rinzu.string.startsWith(name, "RINZU_")
+        || rinzu.list.contains(["HOME", "SHELL", "PATH", "ZDOTDIR", "ENV", "BASH_ENV"], name) {
+        throw error(1, f"shell-env cannot set {name}");
+    }
+    let value = rinzu.option.require(rinzu.string.stripPrefix(assignment, f"{name}="), invalid);
+    let variables = rinzu.map.insert(base.shellEnvironment, name, value);
+    // Leave space in the bounded PTY launch packet for the inherited environment.
+    var total = 0;
+    for entry in rinzu.map.entries(variables) {
+        total = total + Int(rinzu.string.utf8ByteLength(entry.key)) + Int(rinzu.string.utf8ByteLength(entry.value)) + 2;
+    }
+    if rinzu.map.length(variables) > 32 || total > 16384 {
+        throw error(1, "shell-env exceeds 32 variables or 16 KiB");
+    }
+    return {
+        ...base,
+        shellEnvironment = variables
+    };
 }
 
 fn mergeLegacy(base: Settings, document: rinzu.json.Value, file: Bool) throws(Error) -> Settings {
@@ -529,6 +568,9 @@ fn apply(base: Settings, key: String, value: String) -> Settings {
     }
     if key == "shell" {
         return { ...base, shell = shellPath(value) };
+    }
+    if key == "shell-env" {
+        return shellVariable(base, value);
     }
     if key == "history-lines" {
         return {

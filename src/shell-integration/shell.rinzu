@@ -2,6 +2,7 @@ import rinzu.bytes;
 import rinzu.io;
 import rinzu.json;
 import rinzu.list;
+import rinzu.map;
 import rinzu.process;
 import rinzu.string;
 import rinzu.timer;
@@ -486,7 +487,28 @@ class LaunchDefaults {
     }
 
     fn plan(self: LaunchDefaults, cwd: String, shell: Option<String>, rows: Int, columns: Int) -> Plan {
+        return self.configuredPlan(cwd, shell, rows, columns, {});
+    }
+
+    fn configuredPlan(
+        self: LaunchDefaults,
+        cwd: String,
+        shell: Option<String>,
+        rows: Int,
+        columns: Int,
+        variables: Map<String, String>
+    ) -> Plan {
         var entries = self.environment;
+        for entry in rinzu.map.entries(variables) {
+            var text = entry.value;
+            switch rinzu.string.stripPrefix(text, "~/") {
+                case Option.Some(relative): {
+                    text = f"{self.home}/{relative}";
+                }
+                case Option.None: {}
+            }
+            entries = put(entries, entry.key, text);
+        }
         switch shell {
             case Option.Some(executable): {
                 entries = put(entries, "SHELL", executable);

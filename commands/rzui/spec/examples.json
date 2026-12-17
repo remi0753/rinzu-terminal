@@ -40,6 +40,26 @@
       }
     },
     {
+      "name": "steps",
+      "ui": {
+        "version": 1,
+        "type": "column",
+        "children": [
+          { "type": "text", "text": "Use ↑ and ↓ to explore each step." },
+          {
+            "type": "table",
+            "selection": "single",
+            "columns": ["Step", "Queue", "Output"],
+            "rows": [
+              { "id": "start", "cells": ["Start", "A B C", "—"] },
+              { "id": "first", "cells": ["Remove A", "B C", "A"] },
+              { "id": "second", "cells": ["Remove B", "C", "A B"] }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "hello",
       "script": "rzui 2;\non draw() { text(0, 0, \"Hello\", #ffffff); }"
     },

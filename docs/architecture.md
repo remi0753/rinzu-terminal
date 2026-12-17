@@ -16,7 +16,9 @@ pseudo-terminal and shell process for each pane.
 
 Shell integration uses bundled startup hooks to report prompt boundaries and
 command status. The app validates the working directory before using it for a
-new shell. [Shell integration](../src/shell-integration/shell.rinzu)
+new shell. The zsh login hook reads the optional [terminal startup file](user-guide.md#zsh-startup)
+at top level after restoring the user's `ZDOTDIR`.
+[Shell integration](../src/shell-integration/shell.rinzu)
 
 Settings control how the terminal looks and starts. Workspace state records the
 layout and pane directories so a later launch can recreate the workspace with
@@ -26,8 +28,18 @@ fresh shells. [User guide](user-guide.md)
 
 An application can start normally in a pane and run `rzui` commands or a
 stdio `rzui mcp` server as child processes. The terminal has no per-application
-configuration. The [first-use example](../README.md#keep-a-panel-open-during-a-conversation)
-works with either kind of client.
+configuration. The generic [`shell-env` setting](user-guide.md#settings)
+passes user-selected variables to new shells. The [agent guide](../README.md#how-an-agent-learns-rzui)
+describes both interfaces.
+
+The stdio server advertises a short workflow and the same topics as the
+CLI. The `guide` topic reads the installed
+[panel skill](../commands/rzui/skills/rzui-panel/SKILL.md). Discovery and
+reference lookups do not open a panel.
+
+Shared servers are unsupported. Parentage can identify the client that
+started a server even when another pane sent the request. Do not rely on a
+successful query to distinguish those two clients.
 
 - **Rinzu Terminal** provides the CLI and registers its two local sockets.
   The [workspace](../src/workspace/workspace.rinzu) identifies the

@@ -56,6 +56,22 @@ new windows, padding applies to new panes, and `shell` and `history-lines` apply
 to new sessions. By default the app uses the shell in `$SHELL` and falls back to
 `/bin/zsh` when it is unset.
 
+Use `shell-env` for tools that select their configuration through an environment
+variable. Each new shell and its children receive these values. Existing
+shells keep their environment.
+
+```ini
+shell-env = TOOL_HOME=~/.my-tool
+shell-env = "TOOL_LABEL=Work #2"
+```
+
+Use one `NAME=value` per line. A later assignment to the same name wins.
+Only a leading `~/` expands to the user's home directory. Other characters,
+including dollar signs and additional equals signs, remain literal. Shell
+startup files can still change a variable. The terminal reserves `HOME`,
+`SHELL`, `PATH`, `ZDOTDIR`, `ENV`, `BASH_ENV` and names starting with `RINZU_`.
+Use up to 32 variables, 4096 bytes per assignment and 16 KiB in total.
+
 Use `palette-cursor` and `palette-0` through `palette-15` for cursor and ANSI
 colors. Prefix a palette setting with `light-` or `dark-` to target a specific
 appearance. Use `include = "shared theme.conf"` to load a file relative to the
@@ -69,6 +85,17 @@ override one setting for that launch. Command-line overrides apply last.
 ```sh
 rinzu run . -- --config ./my-config --set 'theme = dark'
 ```
+
+### Zsh startup
+
+To customize just the interactive zsh login shells opened by Rinzu Terminal,
+create `~/Library/Application Support/Rinzu Terminal/init.zsh`. Each new pane
+with shell integration reads this file once after your usual login files.
+It must be a readable regular file you own. Only put trusted shell commands
+in it. Removing the file disables these customizations for new panes.
+
+The terminal supplies the path to `rzui` in `RINZU_RZUI_TOOL` when available.
+Use it in this file to [enable panel tools for an agent](../README.md#example-setup-for-codex-cli).
 
 ## Workspace restoration
 

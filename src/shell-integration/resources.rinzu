@@ -23,8 +23,8 @@ let inventory: List<
     },
     {
         path = "shell-integration/zsh/.zlogin",
-        bytes = 248,
-        sha256 = "cadb45e12f0f8858783cfa06f63e445f346c34bb765d84b29a4495ae6b2839a5"
+        bytes = 645,
+        sha256 = "140875713d8c53bfc3039948f751949094681f7fd0816b82b47361158e94c7b8"
     },
     {
         path = "shell-integration/zsh/rinzu-terminal.zsh",

@@ -347,6 +347,10 @@ class Workspace {
         return "/";
     }
 
+    private fn shellPlan(self: Workspace, cwd: String, rows: Int, columns: Int) -> shell.Plan {
+        return self.shellDefaults.configuredPlan(cwd, self.config.shell, rows, columns, self.config.shellEnvironment);
+    }
+
     private async fn openPane(self: Workspace, tab: tabs.Tab, bounds: layout.Box, cwd: String) -> terminal.Pane {
         let scheduled = self.scheduler.statistics();
         if scheduled.registered >= state.paneLimit {
@@ -362,7 +366,7 @@ class Workspace {
             )
         };
         let size = grid.fit(area.width, area.height);
-        let planned = self.shellDefaults.plan(self.validatedCwd(cwd), self.config.shell, size.rows, size.columns);
+        let planned = self.shellPlan(self.validatedCwd(cwd), size.rows, size.columns);
         let spec = planned.spec;
         let options = terminal.PaneOptions(
             frame: state.nativeRect(area),
@@ -741,7 +745,7 @@ class Workspace {
                 return;
             }
         }
-        let planned = self.shellDefaults.plan(cwd, self.config.shell, pane.size.rows, pane.size.columns);
+        let planned = self.shellPlan(cwd, pane.size.rows, pane.size.columns);
         let pipes = socket.handoff();
         let session = cells.CellSession.create(
             pane,
