@@ -234,12 +234,14 @@ class Manager(unittest.TestCase):
 
     def test_mixed_precision(self):
         source = self.cwd / "precision.rzui"
-        source.write_text("""rzui 2;
+        source.write_text(
+            """rzui 2;
         state px=0;
         state py=0;
         on setup(){layers(180,180);}
         on pointer(k,x,y,inside,id){ if inside {px=integer(x);py=integer(y);} }
-        on draw(){clear(#000000);pixel(px,py,#ff00ff);}""")
+        on draw(){clear(#000000);pixel(px,py,#ff00ff);}"""
+        )
         with self.launch(source) as peer:
             peer.open(panel=True, flags=5)
             peer.layers()
@@ -293,7 +295,7 @@ class Manager(unittest.TestCase):
                 "startupMs": 5000,
                 "viewportMs": 4000,
                 "responseMs": 2000,
-                "workerRssBytes": 256 * 1024 * 1024,
+                "workerRssBytes": 128 * 1024 * 1024,
                 "cpuSeconds": 120,
                 "fileKiB": 128,
                 "diagnosticBytes": 65536,
@@ -685,9 +687,11 @@ class Manager(unittest.TestCase):
                             else:
                                 peer.frame(
                                     pixels=name in ("pixels", "circles", "image-width"),
-                                    dimensions=(8192 + delta, 1)
-                                    if name == "image-width"
-                                    else (510, 514),
+                                    dimensions=(
+                                        (8192 + delta, 1)
+                                        if name == "image-width"
+                                        else (510, 514)
+                                    ),
                                 )
                                 # Queue the Result and Escape together so an
                                 # animating worker cannot race the next frame.
@@ -744,7 +748,7 @@ class Manager(unittest.TestCase):
                         )
                     }
                     self.assertEqual(stats[worker][0], parent)
-                    self.assertLessEqual(stats[worker][1] * 1024, 256 * 1024 * 1024)
+                    self.assertLessEqual(stats[worker][1] * 1024, 128 * 1024 * 1024)
                     samples.append((stats[parent][1], stats[worker][1]))
                 if n < 96:
                     peer.key(0)

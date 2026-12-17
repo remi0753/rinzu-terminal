@@ -73,7 +73,12 @@
     "Declare state before pure functions and hooks. Only state is assignable. Use literals for initial values and repeat counts.",
     "Declare draw exactly once. Other hooks are optional and unique. Inputs and updates are serial. Times are seconds.",
     "Use Int or Float consistently. Use < with reversed operands for a greater-than comparison. No implicit conversions.",
-    "Call check before any approved run. Do not run generated code if script.run is false."
+    "When script.run is true, call ui_check and ui_show with the same single argument {\"script\":\"rzui 2; ...\"}. The id is assigned by ui_show. Pass that id to ui_status. See examples for a working interactive drawing.",
+    "Write on key(code, modifiers, chars) for keyboard input. Left 123, right 124, down 125, up 126, Space 49, Return 36. Esc and Ctrl-C close the panel. Click the panel to focus it.",
+    "Use on pointer(kind, x, y, inside, id) with kind == down && inside for a click. Image coordinates are Float pixels. Use on update(dt) for animation and on draw() to paint.",
+    "In on setup() choose layers(240, 180) for pixels plus text or image(240, 180) for pixels only. Use fps(0) for input-driven drawing or fps(30) for motion. In draw, clear(#101722) then circle(point(42.0, 60.0), 8.0, #ffc857). text(0, 0, \"Ready\", #ffffff) uses cell coordinates.",
+    "Use #RRGGBB for colors. There is no string concatenation or numeric interpolation. Use literal labels with if/else. Use float(i) or integer(x) for numeric conversion. Only the listed operators exist. Write !(a == b) for inequality. Use separate if statements or else { if ... }.",
+    "Only the builtins in the referenced topics exist. No files, external calls, signal or emit functions. Use a separate data-only ui_ask for a user choice."
   ],
   "builtins": ["canvas", "events", "components"]
 }

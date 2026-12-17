@@ -4,6 +4,13 @@
 開発、配布、試験のすべてでこの VM を使う。ファイルと標準入力の規則は同じ。
 [試験入力](../../tests/acceptance/rzui_language.py) は正常例、拒否例、診断を出す位置を含む。
 
+## 描画専用の実行
+
+`script.run` が true ならシェルから `rzui run` で単発の描画ができる。`session.application` も true の場合は `ui_check` と `ui_show` の `script` に同じ本文を渡す。CLI なら `rzui check - --json` と `rzui show --script -` を使う。
+キーとポインターはパネル内の状態と描画にだけ使える。パネルをクリックしてフォーカスすると、左右キーは 123 と 124、空白は 49 として届く。Esc と Ctrl-C は管理側が処理する。
+`signal` と `emit` 系の呼び出しは実行前に RZV09 で拒否する。動的な ID、選択、フレーム番号、実行時診断は呼び出し元に渡さない。
+更新は宣言したデータに限る。回答が必要なときは描画を閉じ、独立した JSON の選択肢を `ui_ask` に渡す。端末が確定した ID だけを回答として使う。
+
 ## 版と字句
 
 先頭の宣言は `rzui 2;`。UTF-8、BOM なし。行・列は 1 起点、列は Unicode スカラー数で、タブも 1。
@@ -56,28 +63,28 @@ literal = integer | decimal | "true" | "false" | string | color
 | draw()                            | 最新状態を描画                                                                                                            |
 | dispose()                         | 通常終了時に 1 回                                                                                                         |
 
-| 呼出し                              | 場所と結果                                                                            |
-| ----------------------------------- | ------------------------------------------------------------------------------------- |
-| number(String, Float, Float, Float) | setup。名前、初期値、最小、最大。重複不可                                             |
-| layers(Int, Int)                    | setup。画像とセルを一緒に描く。image と合わせて 1 回だけ                              |
-| image(Int, Int)                     | setup。幅、高さ。最大 8192、積は 262140 まで。1 回だけ                                |
-| fps(Int)                            | フック内。0〜60。0 は変更時のみ（既定）                                               |
-| value(String)                       | data 専用。宣言した値を Float で返す                                                  |
-| text(Int, Int, String, Color)       | draw。セル x、y、文字列、前景色。右端の不完全な文字は描かない                         |
-| target(String, Int, Int, Int, Int)  | draw。空でない ID、セル x、y、幅、高さ。画面内、重複不可                              |
-| selection(String, Int)              | draw。登録した対象の選択 ID・版を 1 回指定する                                        |
-| selectByKey(String, String, Int)    | key。矢印による移動前に元の ID、次の ID、版を渡す                                     |
-| confirm(String, Int)                | key。Enter の参照元と ID・版が一致し、未消費なら true。結果は Bool                    |
+| 呼出し                              | 場所と結果                                                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| number(String, Float, Float, Float) | setup。名前、初期値、最小、最大。重複不可                                                               |
+| layers(Int, Int)                    | setup。画像とセルを一緒に描く。image と合わせて 1 回だけ                                                |
+| image(Int, Int)                     | setup。幅、高さ。最大 8192、積は 262140 まで。1 回だけ                                                  |
+| fps(Int)                            | フック内。0〜60。0 は変更時のみ（既定）                                                                 |
+| value(String)                       | data 専用。宣言した値を Float で返す                                                                    |
+| text(Int, Int, String, Color)       | draw。セル x、y、文字列、前景色。右端の不完全な文字は描かない                                           |
+| target(String, Int, Int, Int, Int)  | draw。空でない ID、セル x、y、幅、高さ。画面内、重複不可                                                |
+| selection(String, Int)              | draw。登録した対象の選択 ID・版を 1 回指定する                                                          |
+| selectByKey(String, String, Int)    | key。矢印による移動前に元の ID、次の ID、版を渡す                                                       |
+| confirm(String, Int)                | key。Enter の参照元と ID・版が一致し、未消費なら true。結果は Bool                                      |
 | components(String)                  | setup。1 回だけ。[部品の定義](../../commands/rzui/spec/components.json)に沿った JSON リテラルを指定する |
-| isSelected(String)                  | フック内。フォーカスがこの ID にあるかを Bool で返す                                  |
-| activated(String)                   | フック内。部品の直近の確定 ID と一致すれば true。描画完了で消える                     |
-| controlValue(String)                | フック内。スライダーまたは進捗の値を Int で返す                                       |
-| setControl(String, Int)             | フック内。スライダーまたは進捗に 0〜100 を設定する                                    |
-| clear(Color)                        | draw。画像を指定色で塗る                                                              |
-| circle(Point, Float, Color)         | draw。中心、半径、色。画像外は切り取る                                                |
-| point(Float, Float)                 | 純粋。Point を返す                                                                    |
-| float(Int)                          | 純粋。Float に変換する                                                                |
-| sin(Float), cos(Float)              | 純粋。ラジアンを受け取り Float を返す。絶対値 1e9 まで                                |
+| isSelected(String)                  | フック内。フォーカスがこの ID にあるかを Bool で返す                                                    |
+| activated(String)                   | フック内。部品の直近の確定 ID と一致すれば true。描画完了で消える                                       |
+| controlValue(String)                | フック内。スライダーまたは進捗の値を Int で返す                                                         |
+| setControl(String, Int)             | フック内。スライダーまたは進捗に 0〜100 を設定する                                                      |
+| clear(Color)                        | draw。画像を指定色で塗る                                                                                |
+| circle(Point, Float, Color)         | draw。中心、半径、色。画像外は切り取る                                                                  |
+| point(Float, Float)                 | 純粋。Point を返す                                                                                      |
+| float(Int)                          | 純粋。Float に変換する                                                                                  |
+| sin(Float), cos(Float)              | 純粋。ラジアンを受け取り Float を返す。絶対値 1e9 まで                                                  |
 
 文として呼べるのは戻り値なしの組み込みだけ。image での text と部品、セルモードでの clear / circle は描画時に拒否する。
 [混在表示](../../examples/rzui-vm/layers.rzui)の `layers` は画像の上にセル背景・文字・部品を重ねる。
@@ -100,17 +107,17 @@ on draw() {
 ### 更新と通知
 
 [前景ジョブの制御](../../README.md#keep-a-panel-open-during-a-conversation)からの更新には、[宣言と制限](../rzui-runtime/src/parameters.rinzu)を使う。
-[動作例](../../tests/acceptance/rzui-input/data.rzui)は既知の入力を使う開発試験用。自動実行は無効。
+[動作例](../../tests/acceptance/rzui-input/data.rzui)は既知の入力を使う開発試験用。この例の `signal` と `emit` 系の関数は開発用サンプルに限定する。
 
-| 関数 | フックと内容 |
-| --- | --- |
-| `number(String, Float, Float, Float)` / `value(String)` | 数値の初期値と範囲を setup で宣言し、data で読み取る。 |
-| `parameter(String, String, String)` | setup で名前、型定義の JSON、初期値の JSON を宣言する。 |
-| `dataBool(String)`、`dataNumber(String)`、`dataString(String)` | data で値を Bool、Float、String として読み取る。 |
-| `dataLength(String)` | data で配列の要素数を Int で返す。 |
-| `signal(String, String)` | setup で通知名と値の型定義を宣言する。最大 16 名。 |
-| `emit(String, String)` | 名前と JSON 文字列で通知する。文字列はデータとしてのみ解析する。 |
-| `emitBool(String, Bool)`、`emitNumber(String, Float)`、`emitString(String, String)` | 各型の値を通知する。 |
+| 関数                                                                                | フックと内容                                                     |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `number(String, Float, Float, Float)` / `value(String)`                             | 数値の初期値と範囲を setup で宣言し、data で読み取る。           |
+| `parameter(String, String, String)`                                                 | setup で名前、型定義の JSON、初期値の JSON を宣言する。          |
+| `dataBool(String)`、`dataNumber(String)`、`dataString(String)`                      | data で値を Bool、Float、String として読み取る。                 |
+| `dataLength(String)`                                                                | data で配列の要素数を Int で返す。                               |
+| `signal(String, String)`                                                            | setup で通知名と値の型定義を宣言する。最大 16 名。               |
+| `emit(String, String)`                                                              | 名前と JSON 文字列で通知する。文字列はデータとしてのみ解析する。 |
+| `emitBool(String, Bool)`、`emitNumber(String, Float)`、`emitString(String, String)` | 各型の値を通知する。                                             |
 
 型定義は `{"type":"boolean"}`、`{"type":"string","maxBytes":32}`、`{"type":"number","minimum":0,"maximum":4}`、
 `{"type":"array","maxItems":2,"items":{"type":"boolean"}}`、`{"type":"object","properties":{"enabled":{"type":"boolean"}}}` の形式。
@@ -119,7 +126,7 @@ on draw() {
 
 更新は最上位キー単位で置き換え、合計 65536 バイト、深さ 16、4096 ノードを再検査する。
 すべての検証が通ると同じ VM の `on data()` を 1 回呼ぶ。例外時はシーンを停止し、新版や未確定の通知を返さない。
-初期化・更新・各描画の通知は 1 バッチに最大 16 件、8192 バイト。管理側が `source` を `script` に固定する。
+開発用サンプルの初期化・更新・各描画の通知は 1 バッチに最大 16 件、8192 バイト。管理側が `source` を `script` に固定する。
 宣言は実行時に検査する。静的な `check` は関数の引数、型、フックを検査し、setup を実行しない。
 
 ### 数値配列と画素
@@ -186,7 +193,7 @@ splat と impulse の半径と間隔は 1〜8192。中心付近の走査範囲�
 
 ## 実行と上限
 
-macOS でリポジトリのルートから `scripts/build-rzui-vm.sh` を実行すると、`build/commands` に管理側と実行器を作る。標準配布版と同じ実行器と vm.sb を配置する。開発時に確認済みの例だけを単発で起動する。公開する `script.run` は false のまま。
+macOS でリポジトリのルートから `scripts/build-rzui-vm.sh` を実行すると、`build/commands` に管理側と実行器を作る。標準配布版と同じ実行器と vm.sb を配置する。前景アプリケーションで `script.run` が true なら、端末内で生成した RZUI 2 を描画専用で実行できる。
 
 ```sh
 export RZUI_VM="$PWD/build/commands/rzui-vm"
@@ -207,13 +214,13 @@ export RINZU_RZUI_TEST_ROOT="$PWD"
 | 画像         | 各辺 8192、面積 262140 画素、clear とクリップ後の円の外接矩形の累計 1048576 画素 / 枚                                     |
 | セル         | 上書き込みで 8192 区間、描画する文字列の累計 1 MiB、重なり処理の走査 1048576 区間 / 枚                                    |
 | 入出力       | 操作対象 256、入力 64 件 / 要求、待機 256 件、本文 1 MiB、子の返信 1114112 バイト                                         |
-| 監視         | 読込、検査・起動は各 5 秒、最初の表示領域を待つ時間 4 秒、描画要求 2 秒。観測した子の RSS が 256 MiB を超えると停止する   |
+| 監視         | 読込、検査・起動は各 5 秒、最初の表示領域を待つ時間 4 秒、描画要求 2 秒。観測した子の RSS が 128 MiB を超えると停止する   |
 | OS の制限    | 子の CPU 時間 120 秒、出力ファイル 1 個につき 128 KiB。診断の読み込みは 64 KiB                                            |
 
 `rzui capabilities --json` の `available` と `reason` で[前景ペインの利用可否](../rzui/src/capabilities.rinzu)を確認する。
 照合できたときだけ `session.busy`・`panel`・`input` が付く。`topics` の仕様は CLI と同じマニフェストで検証する [spec](../../commands/rzui/spec) にある。
 
-`rzui capabilities --json` は[管理側と VM の上限](../rzui-runtime/src/limits.rinzu)、[描画の上限](../rzui-drawing/src/limits.rinzu)、[送受信する本文の上限](../rzui-runtime/src/protocol.rinzu)を `limits` に整数で返す。`requestBytes` は許可と入力 64 件を含む 84776 バイト、`replyBytes` は画像と操作対象を含む 1114112 バイト。`frameBytes` は端末に提出する本文だけに適用する。`maxFps` はシーンが指定できる更新頻度で、入力やリサイズによる更新は別途発生する。`script.run` は開発用の明示実行中も `false`。自動実行の公開判定は 4C と承認後に行う。
+`rzui capabilities --json` は[管理側と VM の上限](../rzui-runtime/src/limits.rinzu)、[描画の上限](../rzui-drawing/src/limits.rinzu)、[送受信する本文の上限](../rzui-runtime/src/protocol.rinzu)を `limits` に整数で返す。`requestBytes` は許可と入力 64 件を含む 84776 バイト、`replyBytes` は画像と操作対象を含む 1114112 バイト。`frameBytes` は端末に提出する本文だけに適用する。`maxFps` はシーンが指定できる更新頻度で、入力やリサイズによる更新は別途発生する。`script.run` は前景アプリケーションに対する端末の描画対応を示す。開発用環境変数では変わらない。
 
 [管理側の試験](../../tests/acceptance/test_rzui_vm_manager.py)で OS の実効値、無応答時の終了、取消から回収まで 250 ms 以内、連続 97 枚の最大サイズの描画と PTY 復帰を確認する。`LIMIT` 行は入口、負荷名、上限からの差、起動から終了までの実測 ms。負荷の生成方法は[境界入力](../../tests/acceptance/test_rzui_vm_limits.py)にある。
 

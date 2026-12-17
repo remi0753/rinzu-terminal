@@ -108,7 +108,9 @@ class Check {
         }
     }
 
-    fn check(self: Check, image: bc.Image, index: Int, block: bc.Block) throws(Error) -> List<Step> {
+    fn check(self: Check, image: bc.Image, index: Int, block: bc.Block, locals: List<Slot>) throws(Error) -> List<
+        Step
+    > {
         var steps: List<Step> = [];
         let pure = block.sig.context == "pure";
         if pure {
@@ -238,6 +240,12 @@ class Check {
             if before > 0 {
                 rhs = bc.at(cells, before - 1);
             }
+            if op == "let" {
+                dst = bc.at(locals, arg);
+            }
+            else if op == "local" {
+                rhs = bc.at(locals, arg);
+            }
             var inputs: List<Slot> = [];
             while consumed > 0 {
                 inputs = rinzu.list.append(inputs, bc.at(cells, before - consumed));
@@ -260,7 +268,7 @@ class Check {
 
 type VerifiedBlock = {
     sig: m.Signature,
-    slots: List<String>,
+    slots: List<Slot>,
     steps: List<Step>
 };
 
@@ -311,10 +319,16 @@ fn verify(image: bc.Image) throws(Error) -> List<VerifiedBlock> {
         }
         let joins: Map<Int, Flow> = {};
         let check = Check(stack: [], loops: [], joins: joins, live: true, size: size);
-        let steps = check.check(image, index, block);
+        let locals = rinzu.list.map(
+            block.slots,
+            fn (kind: String) -> Slot {
+                return Slot(data: m.value(""));
+            }
+        );
+        let steps = check.check(image, index, block, locals);
         let routine: VerifiedBlock = {
             sig = block.sig,
-            slots = block.slots,
+            slots = locals,
             steps = steps
         };
         verified = rinzu.list.append(verified, routine);

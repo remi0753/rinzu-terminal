@@ -1,4 +1,5 @@
 import rinzu.list;
+import rinzu.number;
 
 // Compact immutable values. Strings are borrowed from constants or bounded input.
 // Color and Bool use n, Point uses x and y, Float uses x.
@@ -20,28 +21,12 @@ fn value(kind: String) -> Value {
     };
 }
 
-// Host Int(Float) rejects fractional operands. Callers check the signed
-// 32-bit range first, then search the magnitude with a fixed upper bound.
+// Callers check the range before rounding toward zero.
 fn truncate(x: Float) -> Int {
-    var magnitude = x;
     if x < 0.0 {
-        magnitude = -x;
+        return Int(rinzu.number.ceil(x));
     }
-    var low = 0;
-    var high = 2147483649;
-    while low + 1 < high {
-        let mid = (low + high) / 2;
-        if Float(mid) <= magnitude {
-            low = mid;
-        }
-        else {
-            high = mid;
-        }
-    }
-    if x < 0.0 {
-        return -low;
-    }
-    return low;
+    return Int(rinzu.number.floor(x));
 }
 
 fn integer(n: Int) -> Value {

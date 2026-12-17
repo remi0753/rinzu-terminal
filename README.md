@@ -92,17 +92,17 @@ For a table or interactive controls, save one `ui` object from the
 accept `-` for standard input. The worker accepts data only in this mode.
 
 `rzui check` accepts a UTF-8 script file or standard input up to 256 KiB.
-Automatic script execution stays disabled. Use the restricted worker only
-with reviewed development examples. Inside the packaged app, try
+When `script.run` is true, use `rzui run` to draw directly from the shell.
+Inside the packaged app, try
 [Hello](examples/rzui-vm/hello.rzui) through a pipe and
 [Orbit](examples/rzui-vm/orbit.rzui) from a file. Press Esc to close each example.
 
 ```sh
 samples="${RINZU_CELL_UI_TOOL%/*}/../rzui"
 rzui check - < "$samples/hello.rzui"
-cat "$samples/hello.rzui" | RINZU_RZUI_DEVELOPMENT=1 rzui run -
+cat "$samples/hello.rzui" | rzui run -
 rzui check "$samples/orbit.rzui"
-RINZU_RZUI_DEVELOPMENT=1 rzui run "$samples/orbit.rzui"
+rzui run "$samples/orbit.rzui"
 ```
 
 The same commands work with [Flock](examples/rzui-vm/flock.rzui) and
@@ -248,8 +248,26 @@ the pane. The terminal does not select a pane based on focus or recency.
 Use `ui_update` or `rzui update ID --if-revision N --data -` to apply JSON
 changes and `ui_events` or `rzui events ID --after 0` to read selections.
 Close your panel with `ui_close` or `rzui close ID`. A one-time question
-closes after an answer, cancellation or timeout. Automatic script execution
-stays disabled.
+closes after an answer, cancellation or timeout.
+
+### Interactive drawings
+
+When `session.application` and `script.run` are true, agents can write RZUI 2 directly. See the
+[interactive example](commands/rzui/spec/examples.json) and the `script`,
+`canvas` and `events` topics. Validate source with `ui_check` and send the
+same string to `ui_show` as `script`. The CLI equivalents are
+`rzui check - --json` and `rzui show --script -`. The terminal enforces
+the same drawing limits on both paths, including when a client skips the check.
+
+Click the panel to focus it. The drawing handles keys, clicks and animation
+locally. Esc and Ctrl-C close it. Only the manager reports lifecycle and
+revision information. A drawing cannot send notifications or return the
+contents of its panel. To ask for a decision, close the drawing and use a
+separate `ui_ask` with fixed choices. Keep confidential input out of drawings.
+A script can still change what it displays, when it stops and how long it runs.
+
+Generated drawings require a foreground application manager. A retained
+shell panel, an explicit grant and a delegated session do not enable them.
 
 ### Explicit grants
 
@@ -270,7 +288,7 @@ Create a new directory in a pane of the packaged terminal.
 ```sh
 /bin/sh "$RINZU_CELL_UI_TOOL" init ./my-pane
 rzui check ./my-pane/main.rzui
-RINZU_RZUI_DEVELOPMENT=1 rzui run ./my-pane/main.rzui
+rzui run ./my-pane/main.rzui
 ```
 
 Press Esc to return to the shell. Edit `on draw()` in

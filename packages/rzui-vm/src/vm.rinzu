@@ -21,6 +21,14 @@ fn compile(source: ByteArray) throws(Error) -> bc.Image {
 
 export compile;
 
+// The worker can discard the parse tree and bytecode after binding verified
+// instructions. Machine.create is the single verification point on this path.
+fn prepare(source: ByteArray, drawing: Bool) throws(Error) -> executor.Machine {
+    return executor.Machine.create(bc.lower(parser.parse(source, drawing)));
+}
+
+export prepare;
+
 fn verify(image: bc.Image) throws(Error) {
     let verified = validator.verify(image);
 }

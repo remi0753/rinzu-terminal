@@ -45,13 +45,24 @@ successful query to distinguish those two clients.
   The [workspace](../src/workspace/workspace.rinzu) identifies the
   pane from the OS credentials of the connected process. A read-only query
   never reserves the pane. The first `show` or `ask` starts the manager.
-- **RZUI** validates requests, renders JSON components in an isolated worker
+- **RZUI** validates requests, runs drawings or JSON components in an isolated worker
   and tracks the display ID, revision and events. The CLI and MCP share the
   [same control operations](../packages/rzui/src/operations.rinzu).
 - **The application** supplies instructions or tools to the model, launches
   the executable and handles any approval required by its sandbox. The user
   can decline. A successful query does not grant permission to connect to the
   drawing socket or to run scripts.
+
+The query advertises local drawing support (bit 32) to a direct foreground
+job or an application owner. A direct job uses synchronous `run`. Persistent
+drawings also require an application owner (bit 16).
+The owner chooses the worker mode independently of
+the client. Both inspection and execution parse the drawing source, reject
+notification functions and verify the bytecode. The manager also rejects VM
+notification packets and suppresses frame metadata, including dynamic targets.
+The VM can receive typed data and focused panel input. Only the manager's
+independent JSON controls can confirm a user selection. Pinned development
+fixtures use a separate path and do not enable generated scripts.
 
 The [PTY bridge](../packages/pty/native/cell_ui.c) follows same-user parent
 links from the socket peer to the foreground process group leader in a live

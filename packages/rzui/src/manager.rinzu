@@ -65,9 +65,9 @@ async fn trace(start: Int, input: Int, prepared: Int) throws(Error) {
 
 // Wait for a typed, linked worker before connecting to a panel. A diagnostic
 // must not create an empty panel. The normal frame deadline starts separately.
-async fn ready(deadline: Int) throws(Error) {
+async fn ready(deadline: Int, check: Bool) throws(Error) {
     while job.remaining(job.now(), deadline) > 0 {
-        let status = job.receive();
+        let status = job.receive(check);
         if status < 0 {
             throw error(1, "restricted script did not start");
         }
@@ -100,7 +100,8 @@ async fn scriptEntry(work: String, path: String, check: Bool, ui: Bool) throws(E
     if job.remaining(input, inputDeadline) == 0 {
         throw error(1, "script input deadline exceeded");
     }
-    return await execute(work, path, check, ui, original, started, input, Option<control.Owner>.None());
+    let drawing = !ui && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1";
+    return await execute(work, path, check, ui, drawing, original, started, input, Option<control.Owner>.None());
 }
 
 async fn execute(
@@ -108,6 +109,7 @@ async fn execute(
     path: String,
     check: Bool,
     ui: Bool,
+    drawing: Bool,
     original: ByteArray,
     started: Int,
     input: Int,
@@ -120,7 +122,7 @@ async fn execute(
     let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
     let log = f"{work}/diagnostics";
     let raw = await rinzu.io.replaceBytes(f"{work}/entry", original);
-    let args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check, ui);
+    let args = isolation.vm(job.canonical(f"{directory}/rzui-vm"), work, check, ui, drawing);
     let prepared = job.now();
     let child = job.startJob(args, work, log);
     if child <= 0 {
@@ -131,7 +133,7 @@ async fn execute(
     var grace = 1;
     try {
         try {
-            await ready(prepared + runtime.limits.startupMs * 1000000);
+            await ready(prepared + runtime.limits.startupMs * 1000000, check);
             await trace(started, input, prepared);
             if !check {
                 switch owner {
@@ -162,6 +164,9 @@ async fn execute(
     catch [problem: Error, ...rest] {
         switch owner {
             case Option.Some(managed): {
+                if managed.state.drawing {
+                    throw error(1, "drawing failed");
+                }
                 let detail = await diagnostic(work, problem.message);
                 throw error(1, detail);
             }
@@ -193,6 +198,7 @@ async fn inspect(original: ByteArray, ui: Bool) throws(Error) -> json.Value {
                 "",
                 true,
                 ui,
+                !ui,
                 original,
                 begin,
                 begin,
@@ -228,7 +234,10 @@ async fn inspectPath(path: String, ui: Bool) throws(Error) -> json.Value {
 
 async fn launch(path: String, check: Bool, ui: Bool) throws(Error) -> Int {
     if !ui && !check && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" {
-        throw error(1, "script.run unavailable: restricted development samples only");
+        let access = await policy.currentAccess();
+        if !access.drawing || portal.managed() {
+            throw error(1, "script.run unavailable: foreground drawing support required");
+        }
     }
     let work = job.temporary();
     try {
@@ -250,6 +259,7 @@ async fn owned(owner: control.Owner) throws(Error) {
                 "-",
                 false,
                 owner.state.ui,
+                owner.state.drawing,
                 owner.state.initial(),
                 begin,
                 begin,

@@ -1,4 +1,5 @@
 import rinzu.float;
+import rinzu.number;
 import "limits.rinzu" as policy;
 import "pixels.rinzu" as raster;
 import "frame.rinzu" as output;
@@ -14,18 +15,7 @@ fn coordinate(value: Float) throws(Error) -> Int {
     if !(rinzu.float.between(value, -65535.0, 65535.0)) {
         throw error(1, "invalid coordinate");
     }
-    var low = -65535;
-    var high = 65536;
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        if Float(middle) <= value {
-            low = middle;
-        }
-        else {
-            high = middle;
-        }
-    }
-    return low;
+    return Int(rinzu.number.floor(value));
 }
 
 // Optional per-frame limits for interpreted drawing. Count work before the
@@ -171,15 +161,30 @@ class Canvas {
             return;
         }
         self.charge((right - left + 1) * (bottom - y + 1));
+        let ink = raster.packed(color, 255);
+        let square = radius * radius;
         while y <= bottom {
-            var x = left;
-            while x <= right {
-                let dx = Float(x) - cx;
-                let dy = Float(y) - cy;
-                if dx * dx + dy * dy <= radius * radius {
-                    buffer.pixel(x, y, color);
+            // The intersection with a row is contiguous. Test both ends
+            // with the same squared distance as the individual samples.
+            let dy = Float(y) - cy;
+            var first = left;
+            var last = right;
+            while first <= last {
+                let dx = Float(first) - cx;
+                if dx * dx + dy * dy <= square {
+                    break;
                 }
-                x = x + 1;
+                first = first + 1;
+            }
+            while last > first {
+                let distance = Float(last) - cx;
+                if distance * distance + dy * dy <= square {
+                    break;
+                }
+                last = last - 1;
+            }
+            if first <= last {
+                buffer.span(y * self.width + first, y * self.width + last + 1, ink);
             }
             y = y + 1;
         }

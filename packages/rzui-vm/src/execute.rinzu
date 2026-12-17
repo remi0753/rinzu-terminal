@@ -74,11 +74,13 @@ fn binary(t: m.Token, op: String, a: m.Value, b: m.Value) throws(Error) -> m.Val
     return floatResult(t, a.x / b.x);
 }
 
-fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch) throws(Error) -> m.Value {
+fn builtin(t: m.Token, api: m.Signature, args: List<validator.Slot>, dispatch: Dispatch) throws(Error) -> m.Value {
     let name = api.name;
-    let a = bc.at(args, 0);
+    let aSlot = rinzu.list.at(args, 0);
+    let a = aSlot.data;
     if name == "point" {
-        let b = bc.at(args, 1);
+        let bSlot = rinzu.list.at(args, 1);
+        let b = bSlot.data;
         return {
             ...m.value("Point"),
             x = a.x,
@@ -104,7 +106,8 @@ fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch
         return { ...m.value("Color"), n = a.n };
     }
     if name == "min" || name == "max" || name == "mod" || name == "clamp" {
-        let rightArg = bc.at(args, 1);
+        let rightArgSlot = rinzu.list.at(args, 1);
+        let rightArg = rightArgSlot.data;
         if name == "mod" {
             if rightArg.n == 0 {
                 m.fail(t, "11", "division by zero");
@@ -117,7 +120,8 @@ fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch
         if name == "max" {
             return m.integer(rinzu.int.maximum(a.n, rightArg.n));
         }
-        let c = bc.at(args, 2);
+        let cSlot = rinzu.list.at(args, 2);
+        let c = cSlot.data;
         if rightArg.n > c.n {
             m.fail(t, "11", "inverted bounds");
         }
@@ -136,7 +140,15 @@ fn builtin(t: m.Token, api: m.Signature, args: List<m.Value>, dispatch: Dispatch
         return m.real(draw.cos(a.x));
     }
     try {
-        let v = dispatch(name, args);
+        // Arithmetic uses verified operands directly. Materialize values
+        // only for a call that crosses the host dispatch boundary.
+        let values = rinzu.list.map(
+            args,
+            fn (operand: validator.Slot) -> m.Value {
+                return operand.data;
+            }
+        );
+        let v = dispatch(name, values);
         bc.guard(v.kind == api.result);
         if v.kind == "Float" {
             return floatResult(t, v.x);
@@ -162,7 +174,7 @@ class Counter {
 class Machine {
     private const blocks: List<validator.VerifiedBlock>,
     private const initial: List<m.Value>,
-    private states: List<m.Value>,
+    private const states: List<validator.Slot>,
     private fuel: Int,
     private failed: Bool,
     private calls: Int
@@ -172,7 +184,12 @@ class Machine {
         return Machine(
             blocks: verified,
             initial: image.initial,
-            states: image.initial,
+            states: rinzu.list.map(
+                image.initial,
+                fn (value: m.Value) -> validator.Slot {
+                    return validator.Slot(data: value);
+                }
+            ),
             fuel: 0,
             failed: false,
             calls: 0
@@ -192,7 +209,8 @@ class Machine {
     }
 
     fn state(self: Machine, index: Int) throws(Error) -> m.Value {
-        return bc.at(self.states, index);
+        let slot = bc.at(self.states, index);
+        return slot.data;
     }
 
     private fn execute(
@@ -202,14 +220,22 @@ class Machine {
         dispatch: Dispatch,
         depth: Int
     ) throws(Error) -> m.Value {
-        var slots = args;
-        while rinzu.list.length(slots) < rinzu.list.length(block.slots) {
-            slots = rinzu.list.append(slots, m.value(""));
+        // No recursion or reentry. Reset even uninitialized locals so a
+        // branch cannot read a value from an earlier invocation.
+        var index = 0;
+        for slot in block.slots {
+            if index < rinzu.list.length(args) {
+                slot.data = rinzu.list.at(args, index);
+            }
+            else {
+                slot.data = m.value("");
+            }
+            index = index + 1;
         }
         var loops: List<Counter> = [];
         var pc = 0;
         while true {
-            let inst = bc.at(block.steps, pc / 3);
+            let inst = rinzu.list.at(block.steps, pc / 3);
             let t = inst.token;
             let dst = inst.dst;
             let rhs = inst.rhs;
@@ -224,21 +250,19 @@ class Machine {
                 dst.data = t.data;
             }
             else if op == "state" {
-                dst.data = bc.at(self.states, arg);
+                let read = rinzu.list.at(self.states, arg);
+                dst.data = read.data;
             }
             else if op == "set" {
-                self.states = rinzu.option.require(
-                    rinzu.list.set(self.states, arg, rhs.data),
-                    "1:1: RZV12: invalid state"
-                );
+                let stateSlot = rinzu.list.at(self.states, arg);
+                stateSlot.data = rhs.data;
             }
             else if op == "local" {
-                let local = bc.at(slots, arg);
-                bc.guard(local.kind != "");
-                dst.data = local;
+                bc.guard(rhs.data.kind != "");
+                dst.data = rhs.data;
             }
             else if op == "let" {
-                slots = rinzu.option.require(rinzu.list.set(slots, arg, rhs.data), "1:1: RZV12: invalid local");
+                dst.data = rhs.data;
             }
             else if op == "unary" {
                 let v = rhs.data;
@@ -257,17 +281,13 @@ class Machine {
                 let left = dst.data;
                 var operator = "index";
                 if op == "binary" {
-                    operator = bc.at(bc.operators, arg);
+                    operator = rinzu.list.at(bc.operators, arg);
                 }
                 dst.data = binary(t, operator, left, right);
             }
             else if op == "builtin" {
-                let api = bc.at(m.builtins, arg);
-                var inputs: List<m.Value> = [];
-                for slot in inst.inputs {
-                    inputs = rinzu.list.append(inputs, slot.data);
-                }
-                let result = builtin(t, api, inputs, dispatch);
+                let api = rinzu.list.at(m.builtins, arg);
+                let result = builtin(t, api, inst.inputs, dispatch);
                 if result.kind != "Unit" {
                     dst.data = result;
                 }
@@ -276,7 +296,7 @@ class Machine {
                 if depth >= runtime.limits.callDepth {
                     m.fail(t, "10", "call depth exceeded");
                 }
-                let target = bc.at(self.blocks, arg);
+                let target = rinzu.list.at(self.blocks, arg);
                 let param = rhs.data;
                 dst.data = self.execute(target, [param], dispatch, depth + 1);
             }
@@ -304,12 +324,12 @@ class Machine {
                 }
             }
             else if op == "counter" {
-                let counterValue = bc.at(loops, rinzu.list.length(loops) - 1);
+                let counterValue = rinzu.list.at(loops, rinzu.list.length(loops) - 1);
                 dst.data = m.integer(counterValue.index);
             }
             else if op == "next" {
                 let last = rinzu.list.length(loops) - 1;
-                let loop = bc.at(loops, last);
+                let loop = rinzu.list.at(loops, last);
                 loop.index = loop.index + 1;
                 loop.left = loop.left - 1;
                 if loop.left > 0 {

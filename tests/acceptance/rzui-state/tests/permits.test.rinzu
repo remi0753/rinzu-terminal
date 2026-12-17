@@ -157,7 +157,7 @@ fn boundaries() throws(Error) {
         rinzu.testing.assertTrue(manager.remaining(deadline + 1, deadline) == 0, "past deadline");
     }
     for delta in [-1, 0, 1] {
-        rinzu.testing.assertTrue(manager.overMemory(268435456 + delta) == (delta > 0), "RSS bytes");
+        rinzu.testing.assertTrue(manager.overMemory(134217728 + delta) == (delta > 0), "RSS bytes");
         rinzu.testing.assertTrue(manager.cpuExpired(120000000000 + delta) == (delta >= 0), "cumulative CPU ns");
         var body = true;
         try {

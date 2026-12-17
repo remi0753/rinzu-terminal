@@ -19,6 +19,7 @@ type Access = {
     busy: Bool,
     keep: Bool,
     application: Bool,
+    drawing: Bool,
     reason: String
 };
 
@@ -28,6 +29,7 @@ fn unavailable(reason: String) -> Access {
         busy = false,
         keep = false,
         application = false,
+        drawing = false,
         reason = reason
     };
 }
@@ -63,8 +65,9 @@ fn parseReply(response: ByteArray) throws(Error) -> Access {
     let state = Int(rinzu.option.require(rinzu.bytes.get(response, 5), "missing query state"));
     let flags = Int(rinzu.option.require(rinzu.bytes.get(response, 6), "missing query flags"));
     // The base capabilities (5) may be combined with --keep (8) and
-    // foreground application control (16). Fail closed on unknown flags.
-    if state > 1 || !rinzu.list.contains([5, 13, 21, 29], flags) {
+    // foreground application control (16). Drawing (32) needs a direct
+    // foreground job or an application owner. Reject unknown combinations.
+    if state > 1 || !rinzu.list.contains([5, 13, 21, 29, 45, 53, 61], flags) {
         return unavailable("incompatible");
     }
     return {
@@ -72,6 +75,7 @@ fn parseReply(response: ByteArray) throws(Error) -> Access {
         busy = state == 1,
         keep = rinzu.int.hasAnyBits(flags, 8),
         application = rinzu.int.hasAnyBits(flags, 16),
+        drawing = rinzu.int.hasAnyBits(flags, 32),
         reason = ""
     };
 }
@@ -257,7 +261,8 @@ fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> 
             }
         ), "script": json.object(
             {
-                "run": json.boolean(false), "version": json.intValue(2)
+                "run": json.boolean(access.available && access.drawing && expires == 0 && !portal.managed()), "version":
+                    json.intValue(2)
             }
         ), "limits": limits, "ui": json.object(
             {

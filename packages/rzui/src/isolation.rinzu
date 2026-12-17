@@ -14,13 +14,16 @@ fn parent(path: String) throws(Error) -> String {
 }
 
 // No compiler, SDK sources, session directory or parent environment.
-fn vm(scene: String, work: String, check: Bool, ui: Bool) throws(Error) -> List<String> {
+fn vm(scene: String, work: String, check: Bool, ui: Bool, drawing: Bool) throws(Error) -> List<String> {
     var mode = "run";
     if check {
         mode = "inspect";
     }
     if ui {
         mode = f"{mode}-ui";
+    }
+    else if drawing {
+        mode = f"{mode}-drawing";
     }
     return [
         "/usr/bin/env",

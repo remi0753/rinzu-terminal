@@ -82,6 +82,7 @@ fn find(items: List<Binding>, name: String) -> Binding {
 
 class Parser {
     const tokens: List<m.Token>,
+    const drawing: Bool,
     pos: Int,
     expressions: Int,
     instructions: Int,
@@ -181,6 +182,9 @@ class Parser {
 
     fn call(self: Parser, token: m.Token, statement: Bool, depth: Int) throws(Error) -> String {
         let name = token.text;
+        if self.drawing && rinzu.list.contains(["signal", "emit", "emitBool", "emitString", "emitNumber"], name) {
+            m.fail(token, "09", "drawing scripts cannot send notifications");
+        }
         if self.function == name {
             m.fail(token, "09", "recursion is not allowed");
         }
@@ -556,9 +560,10 @@ class Parser {
     }
 }
 
-fn check(source: ByteArray) throws(Error) -> m.Program {
+fn parse(source: ByteArray, drawing: Bool) throws(Error) -> m.Program {
     let p = Parser(
         tokens: lexer.tokens(source),
+        drawing: drawing,
         pos: 0,
         expressions: 0,
         instructions: 0,
@@ -576,6 +581,11 @@ fn check(source: ByteArray) throws(Error) -> m.Program {
     return p.parse();
 }
 
+fn check(source: ByteArray) throws(Error) -> m.Program {
+    return parse(source, false);
+}
+
+export parse;
 export check;
 export m.Program;
 export m.Routine;

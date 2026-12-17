@@ -320,7 +320,7 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
             delay = (deadline - now + 999999) / 1000000;
         }
         if extra >= 0 {
-            let status = job.receive();
+            let status = job.receive(false);
             if status < 0 {
                 throw error(1, "script stopped or sent an invalid drawing packet");
             }

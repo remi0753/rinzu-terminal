@@ -50,7 +50,7 @@ def capabilities(busy):
     info = call("capabilities", "--json")
     assert info["available"] and info["session"]["busy"] is busy, info
     assert info["session"]["slots"] == 1 and info["session"]["keep"] is True
-    assert info["script"] == {"version": 2, "run": False}
+    assert info["script"] == {"version": 2, "run": "RINZU_RZUI_OWNER" not in os.environ}
     assert info["panel"]["modes"] == ["cells", "rgba", "layers"]
     assert not ({"id", "pid", "cwd", "fd", "peer", "path"} & info.keys())
     return info
@@ -60,7 +60,7 @@ def probes():
     assert "RINZU_CELL_UI_QUERY" not in os.environ
     assert "RINZU_UI_SOCKET" not in os.environ
     for message, expected in [
-        (b"RZUQ\x01", b"RZUQ\x01\x00\x0d"),
+        (b"RZUQ\x01", b"RZUQ\x01\x00\x2d"),
         (b"RZUQ\x02", b""),
         (b"RZUI\x01", b""),
         (b"RZUQ\x01" * 2, b""),
@@ -154,6 +154,7 @@ def mcp(busy, session=None, delegate=False, isolated=False):
         assert info["session"]["application"] and not info["session"]["keep"], info
     if delegate:
         assert info["delegation"]["operations"] == ["status"], info
+        assert not info["script"]["run"], info
         assert not info["session"]["keep"], info
     if session:
         state = replies[2]["result"]["structuredContent"]
@@ -188,7 +189,7 @@ def application():
     assert (ROOT / "expired").read_text() == "ok"
     info = call("capabilities", "--json", env={}, detach=True)
     assert info["available"] and info["session"]["application"], info
-    assert not info["session"]["keep"] and not info["script"]["run"]
+    assert not info["session"]["keep"] and info["script"]["run"]
     view = {
         "version": 1,
         "type": "table",
@@ -232,6 +233,29 @@ def application():
     assert applied["status"] == "applied" and applied["revision"] == 2, applied
     assert "events" in call("events", key, "--after", "0", detach=True)
     assert call("close", key, detach=True)["status"] == "closed"
+    released()
+    # A generated drawing uses the same foreground control channel. Its
+    # selection is for local navigation and never a reply to the caller.
+    source = b"""rzui 2;
+    on setup() { number("speed", 1.0, 0.0, 2.0); }
+    on draw() {
+        text(0,0,"drawing",#ffffff);
+        target("local",0,0,3,1);
+        selection("local",1);
+    }
+    """
+    shown = call("show", "--script", "-", data=source, env={}, detach=True)
+    assert shown["status"] == "starting"
+    drawing = shown["id"]
+    for _ in range(80):
+        state = call("status", drawing, env={}, detach=True)
+        if state["status"] != "starting":
+            break
+        time.sleep(0.03)
+    assert state["status"] == "active" and state["acceptedRevision"] == 1, state
+    assert not {"selection", "inputs", "schema", "acceptedFrame"} & state.keys()
+    assert call("events", drawing, "--after", "0", detach=True)["events"] == []
+    assert call("close", drawing, detach=True)["status"] == "closed"
     released()
     timed = call(
         "ask", "--ui", "-", "--timeout-ms", "650", data=data, detach=True, status=6

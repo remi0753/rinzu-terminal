@@ -80,15 +80,22 @@ fn cpuExpired(nanos: Int) -> Bool {
     return nanos >= runtime.limits.cpuSeconds * 1000000000;
 }
 
-fn receive() throws(Error) -> Int {
+fn receive(inspecting: Bool) throws(Error) -> Int {
     let sample = Usage(residentBytes: 0, cpuNs: 0);
-    if usage(sample) {
-        if overMemory(sample.residentBytes) {
-            throw error(1, "script memory limit exceeded");
+    if !usage(sample) {
+        // An inspection can exit after writing its only response. A live
+        // scene must stay measurable, even while waiting for input.
+        if inspecting && readPacket() == 1 {
+            return 1;
         }
-        if cpuExpired(sample.cpuNs) {
-            throw error(1, "script CPU limit exceeded");
-        }
+        // Handle an exiting worker and a truncated reply just like EOF.
+        return -1;
+    }
+    if overMemory(sample.residentBytes) {
+        throw error(1, "script memory limit exceeded");
+    }
+    if cpuExpired(sample.cpuNs) {
+        throw error(1, "script CPU limit exceeded");
     }
     return Int(readPacket());
 }

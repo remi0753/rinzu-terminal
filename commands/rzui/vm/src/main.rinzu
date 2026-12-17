@@ -52,7 +52,8 @@ async fn main() nothrow {
         let mode = rinzu.option.require(rinzu.list.first(args), "missing mode");
         path = rinzu.option.require(rinzu.list.get(args, 1), "missing script");
         let ui = mode == "inspect-ui" || mode == "run-ui";
-        if rinzu.list.length(args) != 2 || (!ui && mode != "check" && mode != "inspect" && mode != "run") {
+        let drawing = mode == "inspect-drawing" || mode == "run-drawing";
+        if rinzu.list.length(args) != 2 || (!ui && !drawing && mode != "check" && mode != "inspect" && mode != "run") {
             throw error(1, "invalid worker arguments");
         }
         let input = await source(path);
@@ -64,9 +65,18 @@ async fn main() nothrow {
             }
         }
         else {
-            let program = vm.compile(input);
+            let machine = vm.prepare(input, drawing);
+            if mode == "run-drawing" {
+                try {
+                    await play(vm.open(machine));
+                }
+                catch errors {
+                    throw error(1, "drawing failed");
+                }
+                return;
+            }
             if mode == "run" {
-                await play(vm.open(vm.Machine.create(program)));
+                await play(vm.open(machine));
                 return;
             }
         }

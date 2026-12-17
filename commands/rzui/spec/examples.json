@@ -3,6 +3,10 @@
   "topic": "examples",
   "examples": [
     {
+      "name": "interactive",
+      "script": "rzui 2;\nstate x = 80.0;\nstate y = 80.0;\nstate lit = true;\non setup() { layers(192, 160); fps(0); }\non key(code, mods, chars) {\n    if code == 123 && 20.0 < x { x = x - 8.0; }\n    if code == 124 && x < 172.0 { x = x + 8.0; }\n    if code == 49 { lit = !lit; }\n}\non pointer(kind, px, py, inside, id) {\n    if kind == down && inside { x = px; y = py; }\n}\non draw() {\n    clear(#101722);\n    if lit { circle(point(x, y), 12.0, #73e2c3); }\n    else { circle(point(x, y), 12.0, #52617d); }\n    text(0, 0, \"Click / arrows / Space\", #ffffff);\n}"
+    },
+    {
       "name": "selection",
       "ui": {
         "version": 1,
@@ -45,15 +49,27 @@
         "version": 1,
         "type": "column",
         "children": [
-          { "type": "text", "text": "Use ↑ and ↓ to explore each step." },
+          {
+            "type": "text",
+            "text": "Use ↑ and ↓ to explore each step."
+          },
           {
             "type": "table",
             "selection": "single",
             "columns": ["Step", "Queue", "Output"],
             "rows": [
-              { "id": "start", "cells": ["Start", "A B C", "—"] },
-              { "id": "first", "cells": ["Remove A", "B C", "A"] },
-              { "id": "second", "cells": ["Remove B", "C", "A B"] }
+              {
+                "id": "start",
+                "cells": ["Start", "A B C", "—"]
+              },
+              {
+                "id": "first",
+                "cells": ["Remove A", "B C", "A"]
+              },
+              {
+                "id": "second",
+                "cells": ["Remove B", "C", "A B"]
+              }
             ]
           }
         ]

@@ -9,12 +9,6 @@
       "context": "setup"
     },
     {
-      "name": "signal",
-      "args": ["String", "String"],
-      "result": "Unit",
-      "context": "setup"
-    },
-    {
       "name": "dataString",
       "args": ["String"],
       "result": "String",
@@ -37,30 +31,6 @@
       "args": ["String"],
       "result": "Int",
       "context": "data"
-    },
-    {
-      "name": "emit",
-      "args": ["String", "String"],
-      "result": "Unit",
-      "context": "any"
-    },
-    {
-      "name": "emitString",
-      "args": ["String", "String"],
-      "result": "Unit",
-      "context": "any"
-    },
-    {
-      "name": "emitNumber",
-      "args": ["String", "Float"],
-      "result": "Unit",
-      "context": "any"
-    },
-    {
-      "name": "emitBool",
-      "args": ["String", "Bool"],
-      "result": "Unit",
-      "context": "any"
     },
     {
       "name": "number",
@@ -103,7 +73,40 @@
     "pointer(kind,x,y,inside,id) reports coordinates, a hit-tested ID and one of down, up, move, cancel, scrollUp or scrollDown. A wheel step targets the selected slider.",
     "number(name,default,min,max) declares a numeric parameter. Read it with value(name) in data.",
     "parameter(name,schemaJSON,initialJSON) supports boolean, string with maxBytes, number with minimum and maximum, array with items and maxItems, and object with properties. All record fields are required. Read paths such as rows/0/name in data.",
-    "Declare signal(name,schemaJSON) in setup. emit accepts a JSON string. Typed emit functions accept the indicated primitive.",
-    "Script notifications have source script. Only a confirmed answer to a data-only ask is a user selection. Poll events with the returned next cursor, and check dropped."
+    "The key hook receives (code, modifiers, chars). Left 123, right 124, down 125, up 126, Space 49, Return 36. Focus the panel by clicking it. Esc and Ctrl-C close it.",
+    "For drawing scripts, inputs, hit targets and selections are local. No script notifications. Status contains lifecycle, ID, revision, acceptedRevision and a fixed failure reason. Use ui_ask with JSON for a user decision.",
+    "The development-only functions below require a separately pinned test sample. Drawing scripts reject them at check and run time."
+  ],
+  "developmentOnly": [
+    {
+      "name": "signal",
+      "args": ["String", "String"],
+      "result": "Unit",
+      "context": "setup"
+    },
+    {
+      "name": "emit",
+      "args": ["String", "String"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "emitString",
+      "args": ["String", "String"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "emitNumber",
+      "args": ["String", "Float"],
+      "result": "Unit",
+      "context": "any"
+    },
+    {
+      "name": "emitBool",
+      "args": ["String", "Bool"],
+      "result": "Unit",
+      "context": "any"
+    }
   ]
 }

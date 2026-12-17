@@ -200,6 +200,10 @@ with socket.socket(socket.AF_UNIX) as server:
                 (b"RZUQ\x01\x01\x15", True),
                 (b"RZUQ\x01\x00\x1d", False),
                 (b"RZUQ\x01\x01\x1d", True),
+                (b"RZUQ\x01\x00\x2d", False),
+                (b"RZUQ\x01\x00\x35", False),
+                (b"RZUQ\x01\x01\x3d", True),
+                (b"RZUQ\x01\x00\x25", None),
                 (b"RZUQ\x01\x00\x1f", None),
                 (b"RZUQ\x02\x00\x05", None),
                 (b"RZUQ\x01\x02\x00", None),
@@ -223,6 +227,10 @@ with socket.socket(socket.AF_UNIX) as server:
                     result = json.loads(out)
                     self.assertEqual(result["available"], busy is not None)
                     self.assertEqual(result.get("session", {}).get("busy"), busy)
+                    self.assertEqual(
+                        result["script"]["run"],
+                        busy is not None and bool(reply[-1] & 32),
+                    )
                     if busy is not None:
                         self.assertEqual(result["session"]["keep"], bool(reply[-1] & 8))
                         self.assertEqual(
@@ -287,6 +295,7 @@ with socket.socket(socket.AF_UNIX) as server:
             entry = topic(name)
             self.assertEqual((entry["topic"], entry["version"]), (name, 1))
             actual += entry.get("hooks", []) + entry.get("functions", [])
+            actual += entry.get("developmentOnly", [])
         expected = signatures()
         self.assertEqual(len(actual), len(expected))
         self.assertGreater(len(expected), 60)

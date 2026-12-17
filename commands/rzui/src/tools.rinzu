@@ -80,7 +80,7 @@ fn catalog() -> json.Value {
     let script = json.object(
         {
             "type": json.text("string"), "maxLength": json.intValue(262144), "description": json.text(
-                "RZUI 2 source text, at most 256 KiB. No path."
+                "RZUI 2 drawing source up to 256 KiB. See ui_describe examples. Input stays in the panel."
             )
         }
     );
@@ -90,13 +90,13 @@ fn catalog() -> json.Value {
     let values: List<json.Value> = [
         descriptor(
             "ui_capabilities",
-            "Check Rinzu Terminal before opening an interactive table, choice, graph or progress panel. Read ui_describe with topic guide for the workflow.",
+            "Check the terminal side panel for custom interactive drawings, animation, charts, choices and progress. Read script.run for local drawing support.",
             {},
             []
         ),
         descriptor(
             "ui_describe",
-            "Learn RZUI offline. Start with guide for the workflow, examples for valid views or components for the JSON input schema.",
+            "Learn the panel format offline. See guide for workflow, examples for working scripts and JSON views, script for grammar, canvas for drawing and events for keys or pointers.",
             {
                 "topic": json.object(
                     {
@@ -108,7 +108,7 @@ fn catalog() -> json.Value {
         ),
         descriptor(
             "ui_check",
-            "Validate a view or script without opening it. Diagnostic positions are one-based Unicode scalars.",
+            "Validate without opening a panel. Pass exactly one argument, script or ui. Only ui_show assigns an id. Diagnostic positions are one-based Unicode scalars.",
             {
                 "ui": view, "script": script
             },
@@ -116,13 +116,18 @@ fn catalog() -> json.Value {
         ),
         descriptor(
             "ui_show",
-            "Start one persistent panel. Prefer a declarative view. Only submit executable source if script.run is enabled.",
+            "Display one persistent side panel. Pass only script for custom interactive graphics when script.run is true, or ui for data-only controls. The terminal assigns and returns the id.",
             {
                 "ui": view, "script": script, "requestId": token
             },
             []
         ),
-        descriptor("ui_status", "Read state, accepted frames and revision for your scene.", subject, ["id"]),
+        descriptor(
+            "ui_status",
+            "Read lifecycle and revision. Drawing scripts keep input and frame details local.",
+            subject,
+            ["id"]
+        ),
         descriptor(
             "ui_update",
             "Apply data to the same scene if the revision still matches.",

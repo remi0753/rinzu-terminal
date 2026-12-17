@@ -495,11 +495,17 @@ class Workspace {
                                 busy = 1;
                             }
                             var flags = 5;
-                            if keep && directSession == peer.session {
+                            let direct = keep && directSession == peer.session;
+                            if direct {
                                 flags = flags + 8;
                             }
                             if application {
                                 flags = flags + 16;
+                            }
+                            // A direct CLI can run a drawing synchronously. Only
+                            // an application owner can host a persistent script.
+                            if direct || application {
+                                flags = flags + 32;
                             }
                             reply = rinzu.bytes.concat(
                                 rinzu.bytes.from(b"RZUQ\x01"),

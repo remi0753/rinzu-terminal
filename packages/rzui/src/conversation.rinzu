@@ -183,7 +183,10 @@ class Owner {
             return;
         }
         if cmd.op == "show" || cmd.op == "ask" {
-            if !cmd.ui && (rinzu.bytes.length(self.sample) == 0 || self.sample != cmd.body) {
+            // Only the terminal can establish a foreground application owner.
+            // Explicit owners may still pin one development fixture by value.
+            let drawing = !cmd.ui && self.endpoint.application;
+            if !cmd.ui && !drawing && (rinzu.bytes.length(self.sample) == 0 || self.sample != cmd.body) {
                 self.respond(call, api.status("", "unavailable", "script.run disabled"), true);
                 return;
             }
@@ -193,7 +196,7 @@ class Owner {
             }
             // A retained show acknowledges the bounded body before VM startup.
             // Keep the synchronous validation contract for existing owners.
-            let next = live.State.pendingScene(portal.nonce(), cmd.ui, cmd.body);
+            let next = live.State.pendingScene(portal.nonce(), cmd.ui, cmd.body, drawing);
             if !self.endpoint.kept() || self.endpoint.application {
                 next.prepareControls();
             }

@@ -32,53 +32,100 @@ fn trim(data: ByteArray, count: Int) throws(Error) -> ByteArray {
     return rinzu.option.require(rinzu.bytes.slice(data, 0, count * 4), "invalid pixel byte length");
 }
 
-// Mutate the two half words in place. No persistent List.set or byte-array
-// concatenation per pixel. Only a frozen ByteArray crosses the client boundary.
-class Pair {
-    low: Int,
-    high: Int
+// Keep complete runs in their final RGBA format. A solid background can
+// share a single strip. A partial write replaces at most 512 bytes, even
+// on a maximum-size image, and cannot mutate an earlier snapshot.
+let stripSize: Int = 128;
+
+fn slice(data: ByteArray, start: Int, end: Int) throws(Error) -> ByteArray {
+    return rinzu.option.require(rinzu.bytes.slice(data, start, end), "invalid strip bounds");
+}
+
+fn solidBytes(color: Int) -> ByteArray {
+    let both = rinzu.number.bitOr(color, rinzu.number.shiftLeft(color, 32));
+    var data = rinzu.bytes.packInt64LE([both]);
+    while rinzu.bytes.length(data) < stripSize * 4 {
+        data = rinzu.bytes.concat(data, data);
+    }
+    return data;
+}
+
+class Strip {
+    const size: Int,
+    data: ByteArray
+
+    fn paint(self: Strip, offset: Int, length: Int, ink: ByteArray) throws(Error) {
+        if length == stripSize {
+            self.data = ink;
+            return;
+        }
+        let start = offset * 4;
+        let end = start + length * 4;
+        self.data = rinzu.bytes.concatAll(
+            [slice(self.data, 0, start), slice(ink, 0, length * 4), slice(self.data, end, self.size * 4)]
+        );
+    }
 }
 
 class PixelBuffer {
     const width: Int,
     const height: Int,
-    private const pairs: List<Pair>
+    private const strips: List<Strip>,
+    private lastColor: Int,
+    private lastInk: ByteArray
 
     fn create(width: Int, height: Int) throws(Error) -> PixelBuffer {
         imageSize(width, height);
-        let pairs = rinzu.list.generate(
-            (width * height + 1) / 2,
-            fn (index: Int) -> Pair {
-                return Pair(low: 0, high: 0);
+        let count = width * height;
+        let blank = solidBytes(0);
+        let strips = rinzu.list.generate(
+            (count + stripSize - 1) / stripSize,
+            fn (index: Int) -> Strip {
+                return Strip(size: rinzu.int.minimum(stripSize, count - index * stripSize), data: blank);
             }
         );
-        return PixelBuffer(width: width, height: height, pairs: pairs);
+        return PixelBuffer(width: width, height: height, strips: strips, lastColor: 0, lastInk: blank);
     }
 
-    // A full image can stay packed until a later primitive paints over it.
     fn restore(self: PixelBuffer, data: ByteArray) throws(Error) {
-        let count = self.width * self.height;
-        if rinzu.bytes.length(data) != count * 4 {
+        if rinzu.bytes.length(data) != self.width * self.height * 4 {
             throw error(1, "invalid background");
         }
-        var bytes = data;
-        if count % 2 != 0 {
-            bytes = rinzu.bytes.concat(data, rinzu.bytes.from(b"\x00\x00\x00\x00"));
+        var offset = 0;
+        for strip in self.strips {
+            let end = offset + strip.size * 4;
+            strip.data = slice(data, offset, end);
+            offset = end;
         }
-        var i = 0;
-        for pair in self.pairs {
-            let word = rinzu.option.require(rinzu.bytes.readInt64LE(bytes, i), "short background");
-            pair.low = rinzu.number.bitAnd(word, 4294967295);
-            pair.high = rinzu.number.bitAnd(rinzu.number.shiftRight(word, 32), 4294967295);
-            i = i + 8;
+    }
+
+    private fn ink(self: PixelBuffer, color: Int) -> ByteArray {
+        if self.lastColor != color {
+            self.lastColor = color;
+            self.lastInk = solidBytes(color);
         }
+        return self.lastInk;
     }
 
     fn clear(self: PixelBuffer, rgb: Int) throws(Error) {
-        let color = packed(rgb, 255);
-        for pair in self.pairs {
-            pair.low = color;
-            pair.high = color;
+        let background = self.ink(packed(rgb, 255));
+        for strip in self.strips {
+            strip.data = background;
+        }
+    }
+
+    fn span(self: PixelBuffer, start: Int, end: Int, color: Int) throws(Error) {
+        if start < 0 || end > self.width * self.height || end < start {
+            throw error(1, "invalid pixel span");
+        }
+        let paint = self.ink(color);
+        var i = start;
+        while i < end {
+            let strip = rinzu.option.require(rinzu.list.get(self.strips, i / stripSize), "pixel outside buffer");
+            let offset = i % stripSize;
+            let size = rinzu.int.minimum(stripSize - offset, end - i);
+            strip.paint(offset, size, paint);
+            i = i + size;
         }
     }
 
@@ -87,20 +134,7 @@ class PixelBuffer {
             return;
         }
         let offset = y * self.width + x;
-        switch rinzu.list.get(self.pairs, offset / 2) {
-            case Option.Some(pair): {
-                let color = packed(rgb, alpha);
-                if offset % 2 == 0 {
-                    pair.low = color;
-                }
-                else {
-                    pair.high = color;
-                }
-            }
-            case Option.None: {
-                throw error(1, "pixel outside buffer");
-            }
-        }
+        self.span(offset, offset + 1, packed(rgb, alpha));
     }
 
     fn pixel(self: PixelBuffer, x: Int, y: Int, rgb: Int) throws(Error) {
@@ -109,26 +143,33 @@ class PixelBuffer {
 
     fn shade(self: PixelBuffer, colorAt: fn (Int, Int) -> Int) throws(Error) {
         let width = self.width;
-        let size = width * self.height;
-        var i = 0;
-        for pair in self.pairs {
-            pair.low = packed(colorAt(i % width, i / width), 255);
-            i = i + 1;
-            if i < size {
-                pair.high = packed(colorAt(i % width, i / width), 255);
-                i = i + 1;
-            }
+        var offset = 0;
+        for strip in self.strips {
+            let base = offset;
+            let values = rinzu.list.generate(
+                strip.size,
+                fn (index: Int) -> Int {
+                    let i = base + index;
+                    return packed(colorAt(i % width, i / width), 255);
+                }
+            );
+            strip.data = rinzu.option.require(rinzu.bytes.packUInt32LE(values), "invalid shade");
+            offset = offset + strip.size;
         }
     }
 
     fn snapshot(self: PixelBuffer) throws(Error) -> ByteArray {
-        let words = rinzu.list.map(
-            self.pairs,
-            fn (pair: Pair) -> Int {
-                return rinzu.number.bitOr(pair.low, rinzu.number.shiftLeft(pair.high, 32));
-            }
+        return rinzu.bytes.concatAll(
+            rinzu.list.map(
+                self.strips,
+                fn (strip: Strip) -> ByteArray {
+                    if strip.size < stripSize {
+                        return slice(strip.data, 0, strip.size * 4);
+                    }
+                    return strip.data;
+                }
+            )
         );
-        return trim(rinzu.bytes.packInt64LE(words), self.width * self.height);
     }
 }
 

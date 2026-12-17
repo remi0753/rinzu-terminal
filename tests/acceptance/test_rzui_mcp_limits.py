@@ -106,9 +106,11 @@ class Limits(ToolCase):
                                     peer.frame(
                                         pixels=name
                                         in ("pixels", "circles", "image-width"),
-                                        dimensions=(8192 + delta, 1)
-                                        if name == "image-width"
-                                        else (510, 514),
+                                        dimensions=(
+                                            (8192 + delta, 1)
+                                            if name == "image-width"
+                                            else (510, 514)
+                                        ),
                                     )
                                     end = peer.packet(6, peer.id, 0) + peer.packet(
                                         7, peer.id, 6, 53, 0, 0, 0
@@ -307,7 +309,7 @@ class Limits(ToolCase):
                     memory = dict(
                         tuple(map(int, line.split())) for line in rows.splitlines()
                     )
-                    self.assertLessEqual(memory[worker] * 1024, 268435456)
+                    self.assertLessEqual(memory[worker] * 1024, 134217728)
                     stats.append([memory[self.owner.pid], memory[worker]])
                 if n < 96:
                     peer.key(0)

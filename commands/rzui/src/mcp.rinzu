@@ -85,7 +85,7 @@ fn fieldOrEmpty(data: json.Value, name: String) throws(Error) -> json.Value {
 
 async fn check(args: json.Value) throws(Error) -> json.Value {
     if json.objectLength(args) != 1 {
-        return manager.invalid("expected ui or script");
+        return manager.invalid("Pass only ui or script. The terminal assigns an id when ui_show opens the panel.");
     }
     switch json.field(args, "ui") {
         case Option.Some(view): {
@@ -290,7 +290,7 @@ class Server {
                             "name": json.text("rzui"), "version": json.text("2")
                         }
                     ), "instructions": json.text(
-                        "Use the Rinzu Terminal side panel when the user wants to choose from a list, compare options before acting, explore an interactive diagram or see live progress. Call ui_capabilities first. If unavailable or session.busy, continue in text. Respect delegation and script.run. Learn with ui_describe (guide, examples, components). Validate a version 1 ui object with ui_check. Use ui_ask for a choice, or ui_show then ui_status and ui_update for a persistent view."
+                        "Use the Rinzu Terminal side panel for interactive diagrams, animation, choices, comparisons and live progress. Call ui_capabilities first. Respect delegation and busy panes. For custom visuals, keys or clicks when script.run is true, learn from ui_describe (examples, script, canvas, events) and write a local RZUI 2 script. Use JSON ui for tables or progress. See guide. Validate with ui_check, then ui_show and ui_status. Use ui_ask for a user decision. Fall back to text if unavailable."
                     )
                 }
             )

@@ -1,4 +1,7 @@
 import rinzu_terminal.rzui_vm as vm;
+import rinzu.bytes;
+import rinzu.json as json;
+import rinzu.option;
 import rinzu.string;
 import rinzu_terminal.rzui as manager;
 import rinzu_terminal.rzui_runtime as runtime;
@@ -199,7 +202,112 @@ on draw() { target("speed",1,1,4,1); }
     paused.close();
 }
 
+fn drawingOnly() throws(Error) {
+    for source in [
+        r#"on setup() { signal("answer", "{}"); } on draw() {}"#,
+        r#"on setup() { emit("answer", "true"); } on draw() {}"#,
+        r#"on key(k,m,s) { emitString("key", s); } on draw() {}"#,
+        r#"on draw() { if false { emitNumber("answer", 1.0); } }"#,
+        r#"on draw() {} on dispose() { emitBool("answer", true); }"#
+    ] {
+        var rejected = false;
+        try {
+            let unused = vm.prepare(rinzu.string.encodeUtf8(f"rzui 2; {source}"), true);
+        }
+        catch [problem: Error, ...rest] {
+            rejected = rinzu.string.contains(problem.message, "RZV09");
+        }
+        rinzu.testing.assertTrue(rejected, "drawing accepted a notification");
+    }
+    let body = rinzu.string.encodeUtf8(
+        r#"rzui 2;
+state label = "start";
+on key(code,mods,chars) { label = chars; }
+on draw() { text(1,1,label,#ffffff); target(label,1,1,4,1); selection(label,1); }
+"#
+    );
+    let machine = vm.prepare(body, true);
+    let scene = vm.open(machine);
+    let state = manager.State.create("drawing", false, body);
+    let queue = manager.Permits.create();
+    let view: draw.Viewport = {
+        generation = 1,
+        columns = 80,
+        rows = 24
+    };
+    let key = { ...input(6), text = "private" };
+    let request = queue.issue(view, 1, false, 1048576, 100, [key]);
+    state.issue(request);
+    let reply = scene.render(request);
+    rinzu.testing.assertTrue(reply.selection.id == "private", "panel did not handle input");
+    queue.validate(reply, request.permit);
+    state.offered(reply);
+    state.acceptedFrame(1);
+    let status = json.object(state.describe("active"));
+    rinzu.testing.assertTrue(json.objectLength(status) == 5, "unexpected drawing status fields");
+    rinzu.testing.assertTrue(!rinzu.string.contains(json.stringify(status), "private"), "selection leaked");
+    let events = json.object(state.events(0));
+    rinzu.testing.assertTrue(json.arrayLength(manager.field(events, "events")) == 0, "unexpected script response");
+    var blocked = false;
+    try {
+        let accepted = state.notification(
+            rinzu.bytes.concat(runtime.words([0, request.permit.ticket, 2]), rinzu.bytes.from(b"[]"))
+        );
+    }
+    catch errors {
+        blocked = true;
+    }
+    rinzu.testing.assertTrue(blocked, "unsolicited notification packet");
+    state.finish("private failure");
+    let ended = json.stringify(json.object(state.events(0)));
+    rinzu.testing.assertTrue(
+        state.reason == "drawing failed" && !rinzu.string.contains(ended, "private"),
+        "diagnostic leaked"
+    );
+    scene.close();
+}
+
+fn strips() throws(Error) {
+    let pixels = draw.PixelBuffer.create(129, 3);
+    pixels.clear(0x112233);
+    pixels.span(1, 386, draw.packed(0x445566, 255));
+    pixels.set(127, 0, 0xaabbcc, 20);
+    pixels.pixel(128, 0, 0xff00ff);
+    let original = pixels.snapshot();
+    rinzu.testing.assertTrue(rinzu.bytes.length(original) == 1548, "odd strip tail");
+    let copy = draw.PixelBuffer.create(129, 3);
+    copy.restore(original);
+    rinzu.testing.assertTrue(copy.snapshot() == original, "packed restore");
+    for i in [0, 1, 127, 128, 129, 255, 256, 383, 384, 385, 386] {
+        var color = draw.packed(0x445566, 255);
+        if i == 0 || i == 386 {
+            color = draw.packed(0x112233, 255);
+        }
+        if i == 127 {
+            color = draw.packed(0xaabbcc, 20);
+        }
+        if i == 128 {
+            color = draw.packed(0xff00ff, 255);
+        }
+        let actual = rinzu.option.require(rinzu.bytes.readUIntLE(original, i * 4, 4), "short snapshot");
+        rinzu.testing.assertTrue(actual == color, "strip boundary changed");
+    }
+    pixels.clear(0x333333);
+    pixels.pixel(1, 0, 0x333333);
+    copy.shade(
+        fn (x: Int, y: Int) -> Int {
+            return 0x333333;
+        }
+    );
+    rinzu.testing.assertTrue(
+        copy.snapshot() == pixels.snapshot() && original != pixels.snapshot(),
+        "clear or reuse leaked a pixel"
+    );
+}
+
 fn main() {
+    rinzu.testing.runCase("drawing input stays local", drawingOnly);
+    rinzu.testing.runCase("packed strips, partial spans and frozen images", strips);
     rinzu.testing.runCase("VM scene lifecycle and input order", vmLifecycle);
     rinzu.testing.runCase("VM1 scene lifecycle and input order", lifecycle);
 }

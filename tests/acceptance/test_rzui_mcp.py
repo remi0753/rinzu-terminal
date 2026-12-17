@@ -282,6 +282,8 @@ class Stdio(unittest.TestCase):
             dict(ui=dict(VIEW, version=2)),
             dict(script="rzui 1;\n"),
             dict(script="rzui 2; on draw() { text(1); }"),
+            dict(script='rzui 2; on setup() { signal("answer","{}"); } on draw() {}'),
+            dict(script='rzui 2; on key(k,m,s) { emitString("key",s); } on draw() {}'),
         ]
         rows = self.exchange(
             *(call("check", i, **args) for i, args in enumerate(samples, 2))
@@ -304,6 +306,14 @@ class Stdio(unittest.TestCase):
                 checked["status"], "ok" if i < first_invalid_id else "invalid"
             )
             self.assertNotIn(self.env["TMPDIR"], str(checked))
+
+    def test_check_explains_who_assigns_the_id(self):
+        [row] = self.exchange(
+            call("check", id="drawing", script="rzui 2; on draw() {}")
+        )
+        result = value(self, row)
+        self.assertEqual(result["status"], "invalid")
+        self.assertIn("ui_show", result["reason"])
 
     def test_framing(self):
         data = stream(

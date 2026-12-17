@@ -25,7 +25,7 @@ async fn exchange(kind: Int, revision: Int, body: ByteArray) throws(Error) -> js
     }
     while job.now() < deadline {
         job.checkInterrupted();
-        let status = job.receive();
+        let status = job.receive(false);
         if status < 0 {
             throw error(1, "VM stopped while processing data");
         }
@@ -69,6 +69,7 @@ async fn exchange(kind: Int, revision: Int, body: ByteArray) throws(Error) -> js
 class State {
     const id: String,
     const ui: Bool,
+    const drawing: Bool,
     private source: ByteArray,
     private const controls: runtime.Controls,
     private mirror: Option<runtime.Scene>,
@@ -96,7 +97,7 @@ class State {
     complete: String
 
     fn create(id: String, ui: Bool, body: ByteArray) throws(Error) -> State {
-        let state = State.pendingScene(id, ui, body);
+        let state = State.pendingScene(id, ui, body, !ui);
         state.prepareControls();
         return state;
     }
@@ -115,10 +116,11 @@ class State {
         }
     }
 
-    fn pendingScene(id: String, ui: Bool, body: ByteArray) -> State {
+    fn pendingScene(id: String, ui: Bool, body: ByteArray, drawing: Bool) -> State {
         return State(
             id: id,
             ui: ui,
+            drawing: drawing,
             source: body,
             controls: runtime.Controls.create(),
             mirror: Option<runtime.Scene>.None(),
@@ -170,7 +172,10 @@ class State {
 
     private fn script(self: State, batch: json.Value) throws(Error) {
         let count = json.arrayLength(batch);
-        if count > 16 || rinzu.bytes.length(json.encode(batch)) > 8192 || (self.ui && count != 0) {
+        if count == 0 {
+            return;
+        }
+        if self.drawing || self.ui || count > 16 || rinzu.bytes.length(json.encode(batch)) > 8192 {
             throw error(1, "invalid notification batch");
         }
         var i = 0;
@@ -200,10 +205,15 @@ class State {
         let spec = api.field(reply, "schema");
         let params = json.objectLength(api.field(spec, "parameters"));
         let signals = json.objectLength(api.field(spec, "signals"));
-        if params > draw.limits.parameters || signals > 16 {
+        if params > draw.limits.parameters || signals > 16 || (self.drawing && signals != 0) {
             throw error(1, "invalid declarations");
         }
-        self.schema = spec;
+        if !self.drawing {
+            self.schema = spec;
+        }
+        if !self.ui {
+            self.source = rinzu.bytes.from(b"");
+        }
         self.revision = 1;
         self.script(api.field(reply, "notifications"));
     }
@@ -270,7 +280,7 @@ class State {
             }
             case Option.None: {}
         }
-        if self.ui || reader.word() != self.lastTicket {
+        if self.ui || self.drawing || reader.word() != self.lastTicket {
             throw error(1, "unexpected notification packet");
         }
         let batch = json.parseWithLimits(
@@ -313,6 +323,10 @@ class State {
     }
 
     private fn publish(self: State, reply: runtime.Reply) throws(Error) {
+        // Targets, selection, frame timing and dimensions stay on the rendering path.
+        if self.drawing {
+            return;
+        }
         self.mode = "cells";
         self.width = 0;
         self.height = 0;
@@ -373,6 +387,12 @@ class State {
     }
 
     fn describe(self: State, status: String) -> api.Object {
+        if self.drawing {
+            return {
+                "id": json.text(self.id), "status": json.text(status), "reason": json.text(self.reason), "revision":
+                    json.intValue(self.revision), "acceptedRevision": json.intValue(self.acceptedVersion)
+            };
+        }
         return {
             "id": json.text(self.id), "status": json.text(status), "reason": json.text(self.reason), "revision":
                 json.intValue(self.revision), "acceptedRevision": json.intValue(self.acceptedVersion), "acceptedFrame":
@@ -389,10 +409,13 @@ class State {
         self.lifecycle = "closed";
         if reason != "" {
             self.lifecycle = "failed";
+            if self.drawing {
+                self.reason = "drawing failed";
+            }
         }
         self.note(
             {
-                "source": json.text("manager"), "status": json.text(self.lifecycle), "reason": json.text(reason)
+                "source": json.text("manager"), "status": json.text(self.lifecycle), "reason": json.text(self.reason)
             }
         );
         self.source = rinzu.bytes.from(b"");
