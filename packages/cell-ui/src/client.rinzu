@@ -14,6 +14,10 @@ let eventBytes = 1076;
 let inputTextOffset = 52;
 
 native {
+    fn terminalConnect(query: CInt) -> CInt symbol "rzui_terminal_connect";
+
+    fn terminalAttachPath() -> String symbol "rzui_terminal_attach_path";
+
     opaque Session;
 
     opaque Completion;
@@ -441,6 +445,8 @@ class Client {
     }
 }
 
+export terminalConnect;
+export terminalAttachPath;
 export Client;
 export Event;
 export FrameEvent;

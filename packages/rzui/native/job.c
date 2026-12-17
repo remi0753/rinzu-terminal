@@ -295,6 +295,14 @@ const rinzu_native_byte_array_t *rz_channel_bytes(void) {
   return &span;
 }
 
+const rinzu_native_byte_array_t *rz_job_executable(void) {
+  static _Thread_local char path[PROC_PIDPATHINFO_MAXSIZE];
+  static _Thread_local rinzu_native_byte_array_t result;
+  int n = proc_pidpath(getpid(), path, sizeof(path));
+  result = (rinzu_native_byte_array_t){(uint8_t *)path, n > 0 ? strlen(path) : 0};
+  return &result;
+}
+
 const rinzu_native_byte_array_t *rz_job_path(const char *path) {
   static _Thread_local char resolved[PATH_MAX];
   static _Thread_local rinzu_native_byte_array_t result;

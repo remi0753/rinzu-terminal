@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
+from cell_broker import registered_directory
 from test_rzui_discovery import TOPICS, invoke, topic
 from test_rzui_owner import CLI, PanelCase, VIEW, command
 
@@ -191,14 +192,10 @@ class Stdio(unittest.TestCase):
             )
 
     def test_stale_terminal(self):
-        # Simulate a long-lived application keeping a previous terminal's
-        # environment. Both CLI and MCP must fail without a new reservation.
-        for name, key in (
-            ("attach", "RINZU_UI_SOCKET"),
-            ("query", "RINZU_CELL_UI_QUERY"),
-        ):
-            path = str(Path(self.env["HOME"]) / name)
-            self.env[key] = path
+        # Two dead listeners must fail without a new reservation.
+        for name in ("attach", "query"):
+            folder = self.enterContext(registered_directory(query=name == "query"))
+            path = str(folder / name)
             with socket.socket(socket.AF_UNIX) as listener:
                 listener.bind(path)
                 listener.listen()
@@ -594,8 +591,7 @@ class Conversation(ToolCase):
 
     def test_delegation(self):
         self.finish()
-        target = str(self.broker / "query")
-        self.env["RINZU_CELL_UI_QUERY"] = target
+        target = str(self.enterContext(registered_directory(query=True)) / "query")
         query = self.enterContext(socket.socket(socket.AF_UNIX))
         query.settimeout(3)
         query.bind(target)

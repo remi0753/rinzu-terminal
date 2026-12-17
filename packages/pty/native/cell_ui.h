@@ -20,7 +20,7 @@ struct RzCellUiManager {
 bool rinzu_cell_ui_reserved(void *manager, int32_t channel);
 bool rinzu_cell_ui_forward(void *manager, int32_t channel, int32_t fd);
 bool rinzu_cell_ui_child(int32_t fd, int32_t child);
-void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid,
+void *rinzu_cell_ui_manager(const char *tool, int64_t sid,
                             int64_t group, const char *sample,
                             struct RzCellUiManager *out);
 bool rinzu_cell_ui_reap(void *manager, bool stop);

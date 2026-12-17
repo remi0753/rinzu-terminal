@@ -363,34 +363,7 @@ class Workspace {
         };
         let size = grid.fit(area.width, area.height);
         let planned = self.shellDefaults.plan(self.validatedCwd(cwd), self.config.shell, size.rows, size.columns);
-        var spec = planned.spec;
-        switch self.cellListener {
-            case Option.Some(listener): {
-                var environment = spec.environment;
-                switch self.queryListener {
-                    case Option.Some(query): {
-                        environment = rinzu.list.append(
-                            environment,
-                            pty.EnvEntry(name: "RINZU_CELL_UI_QUERY", value: query.path)
-                        );
-                    }
-                    case Option.None: {}
-                }
-                spec = pty.LaunchSpec(
-                    executable: spec.executable,
-                    arguments: spec.arguments,
-                    environment: rinzu.list.append(
-                        environment,
-                        pty.EnvEntry(name: "RINZU_UI_SOCKET", value: listener.path)
-                    ),
-                    cwd: spec.cwd,
-                    login: spec.login,
-                    rows: spec.rows,
-                    columns: spec.columns
-                );
-            }
-            case Option.None: {}
-        }
+        let spec = planned.spec;
         let options = terminal.PaneOptions(
             frame: state.nativeRect(area),
             font: self.config.font,
@@ -584,10 +557,9 @@ class Workspace {
         }
     }
 
-    private fn reserve(self: Workspace, pane: terminal.Pane, peer: pty.Peer, path: String, application: Bool) throws(
-        Error
-    ) -> pty.Manager {
-        let owner = pty.Manager.start(self.shellDefaults.managerTool(), path, peer, self.pinnedSample, application);
+    private fn reserve(self: Workspace, pane: terminal.Pane, peer: pty.Peer, application: Bool) throws(Error)
+        -> pty.Manager {
+        let owner = pty.Manager.start(self.shellDefaults.managerTool(), peer, self.pinnedSample, application);
         let generation = pane.panelGeneration + 1;
         pane.panelGeneration = generation;
         pane.panelManager = pty.PanelOwner.Retained(manager: owner);
@@ -690,7 +662,7 @@ class Workspace {
                                         return;
                                     }
                                     try {
-                                        let owner = self.reserve(pane, peer, path, application);
+                                        let owner = self.reserve(pane, peer, application);
                                         if owner.submit(socket, peer) {
                                             return;
                                         }

@@ -19,7 +19,7 @@ import tty
 import traceback
 import unittest
 
-from cell_broker import Broker, ROOT
+from cell_broker import Broker, ROOT, registered_directory, terminal_stream
 from test_cell_tool import broker_directory
 
 CLI = Path(os.environ.get("RZUI_VM_TOOLS", ROOT / "build/commands")) / "rzui"
@@ -225,9 +225,8 @@ def retained(stage, root):
     if stage == "begin":
         available(False)
         path.write_text(json.dumps(VIEW))
-        with socket.socket(socket.AF_UNIX) as pending:
+        with terminal_stream() as pending:
             pending.settimeout(2)
-            pending.connect(os.environ["RINZU_UI_SOCKET"])
             pending.sendall(b"RZUK\x01")
             assert pending.recv(1) == b"\x00"
             pending.sendall((128).to_bytes(4, "little") + b'{"version":')
@@ -235,16 +234,14 @@ def retained(stage, root):
         available(False)
         # A control queued behind a withdrawn or timed-out show cannot
         # inherit its reservation or start the VM.
-        with socket.socket(socket.AF_UNIX) as pending:
+        with terminal_stream() as pending:
             pending.settimeout(3)
-            pending.connect(os.environ["RINZU_UI_SOCKET"])
             pending.sendall(b"RZUK\x01")
             assert pending.recv(1) == b"\x00"
             pending.sendall((4096).to_bytes(4, "little"))
             available(True)
-            with socket.socket(socket.AF_UNIX) as queued:
+            with terminal_stream() as queued:
                 queued.settimeout(3)
-                queued.connect(os.environ["RINZU_UI_SOCKET"])
                 queued.sendall(b"RZUC\x01")
                 available(False)
                 assert pending.recv(1) == b""
@@ -357,7 +354,8 @@ class PanelCase(unittest.TestCase):
     def setUp(self):
         self.schema = validator()
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.broker = broker_directory(self)
+        self.registration = self.enterContext(ExitStack())
+        self.broker = self.registration.enter_context(registered_directory())
         self.path = self.broker / "attach"
         self.listener = self.enterContext(socket.socket(socket.AF_UNIX))
         self.listener.bind(str(self.path))
@@ -368,7 +366,6 @@ class PanelCase(unittest.TestCase):
             HOME=str(self.root),
             TMPDIR=str(self.root),
             PATH="/usr/bin:/bin",
-            RINZU_UI_SOCKET=str(self.path),
             RINZU_RZUI_TOOL=str(CLI),
             RINZU_CELL_UI_TOOL=os.environ.get(
                 "RZUI_VM_TOOL", str(ROOT / "commands/rzui/compat/tool.sh")
@@ -579,10 +576,9 @@ class Delegation(PanelCase):
         self.finish()
         self.query = self.enterContext(socket.socket(socket.AF_UNIX))
         self.query.settimeout(3)
-        target = str(self.broker / "query")
+        target = str(self.enterContext(registered_directory(query=True)) / "query")
         self.query.bind(target)
         self.query.listen()
-        self.env["RINZU_CELL_UI_QUERY"] = target
         self.start(allow=allowed, ttl=ttl)
 
     def test_scope(self):
@@ -706,7 +702,7 @@ class Owner(PanelCase):
                 command(
                     "close",
                     current,
-                    environment={"RINZU_UI_SOCKET": str(self.path) + "-other"},
+                    environment={"RINZU_RZUI_OWNER": self.address + "-other"},
                 ),
             ]:
                 self.assertNotEqual(self.send(item)[0][0], 0)
@@ -746,11 +742,13 @@ class Owner(PanelCase):
             self.closed(peer)
 
     def test_keep_unavailable(self):
-        missing = {"RINZU_UI_SOCKET": str(self.root / "absent")}
-        reply = self.reply(
-            command("show", "--keep", "--ui", "-", view=VIEW, environment=missing)
-        )
-        self.assertEqual(reply["status"], "unavailable")
+        hidden = self.path.with_name("offline")
+        self.path.rename(hidden)
+        try:
+            reply = self.reply(command("show", "--keep", "--ui", "-", view=VIEW))
+            self.assertEqual(reply["status"], "unavailable")
+        finally:
+            hidden.rename(self.path)
         self.write(command("show", "--keep", "--ui", "-", view=VIEW))
         with self.listener.accept()[0] as legacy:
             self.assertEqual(legacy.recv(5), b"RZUK\x01")
@@ -1343,6 +1341,8 @@ class Owner(PanelCase):
 
     def test_single(self):
         self.finish()
+        self.listener.close()
+        self.registration.close()
         from cell_broker import command as single
 
         scene = self.root / "question.json"

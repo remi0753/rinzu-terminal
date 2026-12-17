@@ -3,7 +3,6 @@ import rinzu.json as json;
 import rinzu.list;
 import rinzu.map;
 import rinzu.option;
-import rinzu.process;
 import rinzu.string;
 import "job.rinzu" as job;
 import "messages.rinzu" as api;
@@ -18,7 +17,7 @@ async fn describe(topic: String) throws(Error) -> json.Value {
     if !rinzu.list.contains(topics(), topic) {
         throw error(1, "unknown topic");
     }
-    let cli = job.canonical(rinzu.process.setting("RINZU_RZUI_TOOL", ""));
+    let cli = job.canonical(job.toolPath());
     let last = rinzu.string.length(cli);
     if last <= 5 || source.part(cli, last - 5, last) != "/rzui" {
         throw error(1, "missing installed CLI");

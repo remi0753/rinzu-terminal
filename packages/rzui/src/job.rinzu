@@ -7,6 +7,8 @@ import rinzu.native as bridge;
 import rinzu.timer;
 
 native {
+    fn executablePath() -> ByteArray symbol "rz_job_executable";
+
     fn resolvePath(path: String) -> ByteArray symbol "rz_job_path";
 
     fn initialize() -> CInt symbol "rz_job_init";
@@ -119,6 +121,18 @@ async fn pollInput(timeout: Int) throws(Error) -> Bool {
     return true;
 }
 
+fn toolPath() -> String {
+    // Embedders may provide a separate worker installation. A normal CLI
+    // invoked with an empty environment finds its own adjacent resources.
+    let configured = rinzu.process.setting("RINZU_RZUI_TOOL", "");
+    if configured != ""
+        && !rinzu.string.startsWith(configured, "/tmp/rinzu-ui-")
+        && !rinzu.string.startsWith(configured, "/tmp/rinzu-ui.") {
+        return configured;
+    }
+    return rinzu.string.decodeUtf8(executablePath());
+}
+
 fn canonical(path: String) throws(Error) -> String {
     let name = rinzu.string.decodeUtf8(resolvePath(path));
     if name == "" {
@@ -198,4 +212,5 @@ export packet;
 export disconnect;
 export descriptor;
 export canonical;
+export toolPath;
 export pollInput;

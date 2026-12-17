@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdlib.h>
 
+int32_t rzui_terminal_connect(int32_t query);
+const char *rzui_terminal_attach_path(void);
+
 rzui_session *rzui_opened_session(rzui_session *const *slot);
 const uint8_t *rzui_event_data(const rzui_event *event);
 

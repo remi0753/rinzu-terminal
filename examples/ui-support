@@ -3,6 +3,7 @@
 
 import argparse
 import array
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -31,14 +32,23 @@ def uptime_ns():
 
 
 def attach():
-    path = os.environ.get("RINZU_UI_SOCKET")
-    if not path:
+    library = Path(__file__).resolve().parents[1] / "packages/cell-ui/librzui.1.dylib"
+    if not library.is_file():
+        library = Path(os.environ.get("RINZU_CELL_UI_LIBRARY", ""))
+    if not library.is_absolute():
+        raise RuntimeError("Build the Cell UI library or use a Rinzu Terminal shell.")
+    try:
+        fd = ctypes.CDLL(str(library)).rzui_terminal_connect(0)
+    except AttributeError as error:
+        raise RuntimeError(
+            "Update the Cell UI library for terminal discovery."
+        ) from error
+    if fd < 0:
         raise RuntimeError("Run this command in a Rinzu Terminal shell.")
     descriptors = array.array("i")
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as broker:
+        with socket.socket(fileno=fd) as broker:
             broker.settimeout(3)
-            broker.connect(path)
             broker.sendall(b"RZUI\x01")
             reply, ancillary, flags, _ = broker.recvmsg(
                 1, socket.CMSG_SPACE(2 * descriptors.itemsize)

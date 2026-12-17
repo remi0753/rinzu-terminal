@@ -66,12 +66,13 @@ static bool detached_member(pid_t pid, pid_t leader, struct proc_bsdinfo *p) {
 
 static pid_t delegated;
 static struct stat pane;
+static char bound_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 
-int32_t rz_owner_bind(const char *address) {
+int32_t rz_owner_bind(const char *address, const char *path) {
   struct proc_bsdinfo self;
   struct sockaddr_un un = {0};
-  const char *path = getenv("RINZU_UI_SOCKET");
-  if (!path || lstat(path, &pane) || !S_ISSOCK(pane.st_mode) ||
+  if (!path || strlcpy(bound_path, path, sizeof(bound_path)) >= sizeof(bound_path) ||
+      lstat(path, &pane) || !S_ISSOCK(pane.st_mode) ||
       pane.st_uid != geteuid() || !foreground(&self) || !endpoint(&un, address))
     return -1;
   int fd = local_fd(socket(AF_UNIX, SOCK_STREAM, 0));
@@ -148,9 +149,8 @@ int32_t rz_owner_live(int32_t agent) {
   }
   struct proc_bsdinfo self, child;
   struct stat st;
-  const char *path = getenv("RINZU_UI_SOCKET");
   // This direct child is not reaped until authority has been revoked.
-  return !rz_job_interrupted() && path && !lstat(path, &st) &&
+  return !rz_job_interrupted() && !lstat(bound_path, &st) &&
          st.st_dev == pane.st_dev && st.st_ino == pane.st_ino &&
          foreground(&self) &&
          (delegated
@@ -224,46 +224,12 @@ int64_t rz_owner_peer(int32_t fd, int32_t agent) {
   return (int64_t)p.pbi_start_tvsec * 1000000 + p.pbi_start_tvusec;
 }
 
-// Distinguish an OS refusal from a stale socket or an incompatible host.
-// Preserve the error before closing the stream.
-static int connection_error(void) {
-  if (errno == EPERM || errno == EACCES)
-    return -4;
-  // A dead listener can leave its socket inode behind after an abrupt exit.
-  return errno == ECONNREFUSED ? -5 : -1;
-}
-
-int32_t rz_query_connect(const char *address) {
-  struct sockaddr_un un = {0};
-  struct stat st;
-  if (!endpoint(&un, address))
-    return -1;
-  if (lstat(address, &st))
-    return connection_error();
-  if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid())
-    return -1;
-  int fd = local_fd(socket(AF_UNIX, SOCK_STREAM, 0));
-  uid_t user;
-  gid_t group;
-  if (fd < 0)
-    return connection_error();
-  if (connect(fd, (struct sockaddr *)&un, un.sun_len)) {
-    int result = connection_error();
-    close(fd);
-    return result;
-  }
-  if (getpeereid(fd, &user, &group) || user != geteuid()) {
-    close(fd);
-    return -1;
-  }
-  return fd;
-}
-
-int32_t rz_keep_connect(const char *address, int32_t show, int32_t app) {
+int32_t rz_keep_foreground(void) {
   struct proc_bsdinfo self;
-  if (!app && !foreground(&self))
-    return -1;
-  int fd = rz_query_connect(address);
+  return foreground(&self);
+}
+
+int32_t rz_keep_connect(int32_t fd, int32_t show, int32_t app) {
   if (fd < 0)
     return fd;
   struct pollfd wait = {fd, POLLIN, 0};

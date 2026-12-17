@@ -55,11 +55,21 @@ init_project() {
 }
 
 session_directory() {
-	case ${RINZU_UI_SOCKET-} in
-	/tmp/rinzu-ui.??????/attach) broker=${RINZU_UI_SOCKET%/*} ;;
+	broker=$1
+	case $broker in
+	/tmp/rinzu-ui.??????)
+		case ${broker#/tmp/rinzu-ui.} in *[!a-zA-Z0-9]*) return 1 ;; esac
+		;;
+	/tmp/rinzu-ui-"$uid"/*.*.*.a)
+		base=/tmp/rinzu-ui-"$uid"
+		key=${broker#"$base/"}
+		case ${key%.a} in *[!0-9.]* | .* | *. | *..*) return 1 ;; esac
+		[ -d "$base" ] && [ ! -L "$base" ] && [ -O "$base" ] &&
+			[ "$(/usr/bin/stat -f %Lp "$base")" = 700 ] || return 1
+		;;
 	*) return 1 ;;
 	esac
-	[ -S "$RINZU_UI_SOCKET" ] && [ -O "$RINZU_UI_SOCKET" ] && [ -O "$broker" ] &&
+	[ -d "$broker" ] && [ -O "$broker" ] &&
 		[ ! -L "$broker" ] && [ "$(/usr/bin/stat -f %Lp "$broker")" = 700 ]
 }
 
@@ -166,8 +176,8 @@ cached_rzui() (
 
 # Install only the signed CLI, VM and their runtime and reference files.
 install_rzui() {
-	RINZU_UI_SOCKET=$1
-	session_directory || fail "Invalid RZUI session directory"
+	[ "${1##*/}" = attach ] && session_directory "${1%/*}" &&
+		[ ! -L "$1" ] && [ -S "$1" ] && [ -O "$1" ] || fail "Invalid RZUI session directory"
 	fixed="$tool_dir/rzui-tools"
 	# Pin the same manifest for the original tree, cache key and any copy.
 	seal="$tool_dir/rzui.sha256"
@@ -226,7 +236,10 @@ run_example() {
 	manifest=$(/bin/cat "$seal")
 	archive_hash=$(/bin/cat "$packed.sha256")
 	work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/rinzu-cell-ui.XXXXXXXX")
-	if session_directory; then
+	# Cache verified examples beside an installed CLI. This hint is never
+	# used for a connection.
+	cli=${RINZU_RZUI_TOOL-}
+	if [ "${cli%/bin/rzui}" != "$cli" ] && session_directory "${cli%/bin/rzui}"; then
 		slot="$broker/$1"
 		if /bin/mkdir -m 700 "$slot" 2>/dev/null; then
 			extract_example "$slot" "$1" || fail "Invalid bundled example"

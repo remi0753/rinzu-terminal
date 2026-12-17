@@ -29,17 +29,17 @@ stdio `rzui mcp` server as child processes. The terminal has no per-application
 configuration. The [first-use example](../README.md#keep-a-panel-open-during-a-conversation)
 works with either kind of client.
 
-- **Rinzu Terminal** publishes the CLI and the query and drawing socket
-  addresses. The [workspace](../src/workspace/workspace.rinzu) identifies the
+- **Rinzu Terminal** provides the CLI and registers its two local sockets.
+  The [workspace](../src/workspace/workspace.rinzu) identifies the
   pane from the OS credentials of the connected process. A read-only query
   never reserves the pane. The first `show` or `ask` starts the manager.
 - **RZUI** validates requests, renders JSON components in an isolated worker
   and tracks the display ID, revision and events. The CLI and MCP share the
   [same control operations](../packages/rzui/src/operations.rinzu).
-- **The application** supplies instructions or tools to the model, preserves
-  the environment for those tools and handles any approval required by its
-  sandbox. The user can decline. A successful query does not grant permission
-  to connect to the drawing socket or to run scripts.
+- **The application** supplies instructions or tools to the model, launches
+  the executable and handles any approval required by its sandbox. The user
+  can decline. A successful query does not grant permission to connect to the
+  drawing socket or to run scripts.
 
 The [PTY bridge](../packages/pty/native/cell_ui.c) follows same-user parent
 links from the socket peer to the foreground process group leader in a live
@@ -49,20 +49,30 @@ The [manager](../packages/rzui/native/owner.c) checks the process start time,
 session, controlling terminal and foreground group again during use. Losing
 the foreground or exiting ends the application's display.
 
-Each terminal instance creates fresh socket addresses. Normal shutdown
-removes both private directories. One helper waits on a private channel for
-the terminal's lifetime. If the terminal dies abruptly, the helper checks
-the original socket identities before removing the sockets and any empty
-directories. It never searches for other sessions. The CLI reports
-`stale-socket` when a listener refuses the connection and `unreachable`
-when the path is missing.
+### Discovering a terminal
 
-A shared server may outlive a terminal and keep its old environment. Even
-with a current address, its worker cannot identify which foreground client
-requested the operation. An application using a shared server can route
-the request back to its foreground client and run the CLI or a dedicated
-stdio MCP process there. The terminal never rewrites another process's
-environment or redirects a failed connection to a different pane.
+Each terminal registers separate query and drawing sockets under an
+owner-only directory at `/tmp/rinzu-ui-<uid>`. The names include the PID
+and process start time. The CLI, stdio MCP server and C SDK use the same
+[discovery code](../packages/pty/native/discovery.c) for each connection.
+They ignore inherited socket addresses. The lookup walks the caller's
+same-user parent chain to the nearest registration. Missing or damaged
+listeners there fail closed. Before sending a request the client checks
+the socket owner, peer UID and PID and the peer's process start time.
+These checks bind the peer to a registration. They do not authenticate an
+arbitrary program as a signed copy of the terminal.
+
+Without a registered ancestor the client checks a bounded number of entries
+for a live query listener. It closes the probe without sending any data.
+A live listener gives `denied`. No pane is reserved and no UI payload is
+forwarded. An unrelated server cannot identify the originating client.
+Run the tool under that foreground client to use its pane. Sandbox access
+is independent of this check. There is no interactive pane approval flow.
+
+Normal shutdown removes both private directories. One helper watches a
+private channel for the terminal's lifetime. After abrupt termination it
+checks the original socket identities before removing the sockets and empty
+directories. Old registrations do not match a new process start time.
 
 Explicit `rzui agent` and `rzui delegate` sessions keep their own control
 channel and limits. Only the separate `--keep` mode passes a display to

@@ -5,10 +5,11 @@ import rinzu.option;
 import rinzu.string;
 import rinzu.timer;
 import rinzu.process;
+import rinzu_terminal.cell_ui as ui;
 import "job.rinzu" as job;
 
 native {
-    fn bind(path: String) -> CInt symbol "rz_owner_bind";
+    fn bind(path: String, pane: String) -> CInt symbol "rz_owner_bind";
 
     fn startProcess(arguments: ByteArray, size: CSize, path: String, detached: CInt) -> CInt symbol "rz_owner_spawn";
 
@@ -22,7 +23,9 @@ native {
 
     fn connect(path: String) -> CInt symbol "rz_owner_connect";
 
-    fn keepConnect(path: String, show: CInt, application: CInt) -> CInt symbol "rz_keep_connect";
+    fn foreground() -> CInt symbol "rz_keep_foreground";
+
+    fn keepConnect(fd: CInt, show: CInt, application: CInt) -> CInt symbol "rz_keep_connect";
 
     fn inherited(group: CInt) -> CInt symbol "rz_keep_inherited";
 
@@ -216,10 +219,10 @@ class Portal {
             detached = CInt(1);
             deadline = job.now() + ttl * 1000000;
         }
-        let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
+        let pane = ui.terminalAttachPath();
         let path = f"{pane}.agent-{rinzu.process.identifier()}";
         let data = job.arguments(args);
-        let listener = bind(path);
+        let listener = bind(path, pane);
         if listener < 0 {
             throw error(1, "agent requires a foreground Rinzu Terminal job");
         }
@@ -385,9 +388,14 @@ class Portal {
     }
 }
 
-// The query and control sockets use the same OS error mapping. Never
-// look up a different terminal when the inherited endpoint has expired.
+// The query and control sockets use the same discovery and OS errors.
 fn connectionReason(code: CInt) -> String {
+    if code == -6 {
+        return "denied";
+    }
+    if code == -7 {
+        return "no-query";
+    }
     if code == -4 {
         return "permission-denied";
     }
@@ -425,7 +433,7 @@ fn framed(fd: CInt, data: ByteArray, timeout: Int) throws(Error) -> Peer {
 
 fn open(data: ByteArray, timeout: Int) throws(Error) -> Peer {
     let path = rinzu.process.setting("RINZU_RZUI_OWNER", "");
-    let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
+    let pane = ui.terminalAttachPath();
     if pane == "" || !rinzu.string.startsWith(path, f"{pane}.agent-") {
         throw error(1, "no owner for this pane");
     }
@@ -456,11 +464,14 @@ fn terminalConnection(show: Bool, application: Bool) -> CInt {
     if application {
         app = CInt(1);
     }
-    let pane = rinzu.process.setting("RINZU_UI_SOCKET", "");
-    if show {
-        return keepConnect(pane, CInt(1), app);
+    if !application && foreground() == 0 {
+        return CInt(-1);
     }
-    return keepConnect(pane, CInt(0), app);
+    let fd = ui.terminalConnect(CInt(0));
+    if show {
+        return keepConnect(fd, CInt(1), app);
+    }
+    return keepConnect(fd, CInt(0), app);
 }
 
 async fn response(peer: Peer) throws(Error) -> ByteArray {

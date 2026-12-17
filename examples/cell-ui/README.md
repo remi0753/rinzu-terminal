@@ -31,8 +31,10 @@ mkdir -p build
 open "$PWD/build/Rinzu Terminal.app"
 ```
 
-The app sets `RINZU_UI_SOCKET` to its pane broker. It also exposes the
-bundled library through `RINZU_CELL_UI_LIBRARY` for C and Python clients.
+The client library discovers the running terminal for each connection.
+Run the client from a foreground job in a pane. C and Python clients can
+locate the bundled library through `RINZU_CELL_UI_LIBRARY`. No socket
+address needs to be passed to the application.
 
 ## Compile each application
 

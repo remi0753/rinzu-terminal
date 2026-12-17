@@ -6,11 +6,11 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 
-from cell_broker import ROOT
-from test_cell_tool import broker_directory
+from cell_broker import ROOT, registered_directory
 
 
 TOOLS = Path(os.environ.get("RZUI_VM_TOOLS", ROOT / "build/commands"))
@@ -50,7 +50,7 @@ def signatures():
 class Discovery(unittest.TestCase):
     def setUp(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
-        self.broker = broker_directory(self)
+        self.broker = self.enterContext(registered_directory())
         self.attach = self.enterContext(socket.socket(socket.AF_UNIX))
         self.attach.bind(str(self.broker / "attach"))
         self.attach.listen()
@@ -61,7 +61,6 @@ class Discovery(unittest.TestCase):
             PATH="/usr/bin:/bin",
             RINZU_RZUI_TOOL=str(CLI),
             RINZU_CELL_UI_TOOL=str(TOOLS / "tool.sh"),
-            RINZU_UI_SOCKET=str(self.broker / "attach"),
         )
 
     def tearDown(self):
@@ -79,7 +78,7 @@ class Discovery(unittest.TestCase):
         return info
 
     def test_old_host(self):
-        for address in (None, self.env["RINZU_UI_SOCKET"], str(self.broker / "query")):
+        for address in (None, str(self.broker / "attach"), str(self.broker / "query")):
             if address:
                 self.env["RINZU_CELL_UI_QUERY"] = address
             report = self.caps()
@@ -87,11 +86,61 @@ class Discovery(unittest.TestCase):
             for key in ("session", "panel", "input", "id", "pid", "directory"):
                 self.assertNotIn(key, report)
 
+    def test_legacy_addresses_cannot_redirect(self):
+        # An unrelated socket, even one belonging to the parent process,
+        # must not receive a single connection via a legacy variable.
+        path = str(Path(self.env["HOME"]) / "query")
+        with socket.socket(socket.AF_UNIX) as fake:
+            fake.bind(path)
+            fake.listen()
+            fake.setblocking(False)
+            self.env.update(
+                RINZU_CELL_UI_QUERY=path, RINZU_UI_SOCKET=str(self.broker / "attach")
+            )
+            self.assertFalse(self.caps()["available"])
+            with self.assertRaises(BlockingIOError):
+                fake.accept()
+
+    def test_substituted_listener_receives_no_data(self):
+        # Register this parent, but make a different same-user process
+        # listen at its query path. A pathname alone must not authenticate it.
+        path = self.enterContext(registered_directory(query=True)) / "query"
+        listen = """
+import socket, sys
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind(sys.argv[1])
+    server.listen()
+    server.settimeout(4)
+    print("ready", flush=True)
+    with server.accept()[0] as connection:
+        connection.settimeout(2)
+        assert connection.recv(1) == b""
+"""
+        with subprocess.Popen(
+            [sys.executable, "-c", listen, str(path)], stdout=subprocess.PIPE
+        ) as fake:
+            self.assertEqual(fake.stdout.readline(), b"ready\n")
+            self.assertEqual(self.caps()["reason"], "denied")
+            self.assertEqual(fake.wait(timeout=6), 0)
+
+    def test_untrusted_query_directory(self):
+        directory = self.enterContext(registered_directory(query=True))
+        with socket.socket(socket.AF_UNIX) as query:
+            query.bind(str(directory / "query"))
+            query.listen()
+            query.setblocking(False)
+            directory.chmod(0o755)
+            try:
+                self.assertEqual(self.caps()["reason"], "denied")
+                with self.assertRaises(BlockingIOError):
+                    query.accept()
+            finally:
+                directory.chmod(0o700)
+
     def test_stale_query(self):
         # A killed terminal leaves a socket inode but no listener. A live
         # attach socket must not be used for discovery or as a fallback.
-        path = self.broker / "query"
-        self.env["RINZU_CELL_UI_QUERY"] = str(path)
+        path = self.enterContext(registered_directory(query=True)) / "query"
         with socket.socket(socket.AF_UNIX) as query:
             query.bind(str(path))
             query.listen()
@@ -104,8 +153,7 @@ class Discovery(unittest.TestCase):
         self.assertTrue(path.is_socket())
 
     def test_socket_permission(self):
-        path = str(self.broker / "query")
-        self.env["RINZU_CELL_UI_QUERY"] = path
+        path = str(self.enterContext(registered_directory(query=True)) / "query")
         self.assertEqual(self.caps()["reason"], "unreachable")
         with socket.socket(socket.AF_UNIX) as query:
             query.bind(path)
@@ -131,8 +179,7 @@ class Discovery(unittest.TestCase):
             self.assertNotIn("session", info)
 
     def test_query(self):
-        path = str(self.broker / "query")
-        self.env["RINZU_CELL_UI_QUERY"] = path
+        path = str(self.enterContext(registered_directory(query=True)) / "query")
         with socket.socket(socket.AF_UNIX) as query:
             query.bind(path)
             query.listen()
@@ -192,6 +239,11 @@ class Discovery(unittest.TestCase):
             self.assertEqual(response.returncode, 2)
             self.assertEqual(json.loads(response.stdout)["status"], "invalid")
             self.assertEqual(response.stderr, b"")
+
+    def test_reference_without_environment(self):
+        response = invoke("describe", "script", "--json", env={})
+        self.assertEqual((response.returncode, response.stderr), (0, b""))
+        self.assertEqual(json.loads(response.stdout), topic("script"))
 
     def test_reference(self):
         self.assertEqual(

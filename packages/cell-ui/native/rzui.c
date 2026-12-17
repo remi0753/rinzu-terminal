@@ -128,41 +128,45 @@ static int32_t write_before_deadline(int fd, const uint8_t *bytes,
   return RZUI_OK;
 }
 
-static int32_t attach(const char *path, int pipes[2], int64_t deadline) {
-  int socket = rzui_socket_open();
+RZUI_API int32_t rzui_terminal_connect(int32_t query) {
+  return rzui_discover_connection(query != 0);
+}
+
+RZUI_API const char *rzui_terminal_attach_path(void) {
+  return rzui_discover_attach();
+}
+
+static int32_t attach(int pipes[2], int64_t deadline) {
+  int socket = rzui_terminal_connect(0);
   if (socket < 0)
-    return RZUI_IO_ERROR;
-  int native = rzui_socket_connect(socket, (const uint8_t *)path, strlen(path));
-  int32_t status = RZUI_NO_PANE;
-  if (native == 0) {
-    status =
-        write_before_deadline(socket, (const uint8_t *)"RZUI\x01", 5, deadline);
-    while (status == RZUI_OK) {
-      native = rzui_socket_receive_pipes(socket, pipes);
-      if (native != 0) {
-        switch (native) {
-        case 1:
-          status = RZUI_OK;
-          break;
-        case -EACCES:
-          status = RZUI_NO_PANE;
-          break;
-        case -EBUSY:
-          status = RZUI_PANE_BUSY;
-          break;
-        case -EPROTO:
-          status = RZUI_PROTOCOL_ERROR;
-          break;
-        default:
-          status = RZUI_IO_ERROR;
-        }
+    return RZUI_NO_PANE;
+  int32_t status =
+      write_before_deadline(socket, (const uint8_t *)"RZUI\x01", 5, deadline);
+  while (status == RZUI_OK) {
+    int native = rzui_socket_receive_pipes(socket, pipes);
+    if (native != 0) {
+      switch (native) {
+      case 1:
+        status = RZUI_OK;
         break;
+      case -EACCES:
+        status = RZUI_NO_PANE;
+        break;
+      case -EBUSY:
+        status = RZUI_PANE_BUSY;
+        break;
+      case -EPROTO:
+        status = RZUI_PROTOCOL_ERROR;
+        break;
+      default:
+        status = RZUI_IO_ERROR;
       }
-      struct pollfd input = {.fd = socket, .events = POLLIN};
-      status = wait_for(&input, 1, deadline);
-      if (status == RZUI_AGAIN)
-        status = RZUI_TIMEOUT;
+      break;
     }
+    struct pollfd input = {.fd = socket, .events = POLLIN};
+    status = wait_for(&input, 1, deadline);
+    if (status == RZUI_AGAIN)
+      status = RZUI_TIMEOUT;
   }
   close(socket);
   return status;
@@ -228,12 +232,9 @@ const char *rzui_status_string(int32_t status) {
 
 static int32_t connect_client(uint8_t *request, size_t size, uint32_t kind,
                               rzui_session **out) {
-  const char *path = getenv("RINZU_UI_SOCKET");
-  if (!path || !*path)
-    return RZUI_NO_PANE;
   int pipes[2];
   int64_t deadline = monotonic_ms() + connecting_timeout_ms;
-  int32_t status = attach(path, pipes, deadline);
+  int32_t status = attach(pipes, deadline);
   if (status != RZUI_OK)
     return status;
   rzui_session *session = calloc(1, sizeof(*session));

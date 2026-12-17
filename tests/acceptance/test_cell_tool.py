@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import unittest
 
-from cell_broker import LIBRARY, ROOT, command
+from cell_broker import LIBRARY, ROOT, command, registered_directory
 
 SOURCE_TOOL = ROOT / "commands/rzui/compat/tool.sh"
 
@@ -53,7 +53,7 @@ class PackagedCommand(unittest.TestCase):
         with tarfile.open(examples / "hello.tar", "w") as archive:
             archive.add(command, "hello")
         seal_example(examples, "hello")
-        self.broker = broker_directory(self)
+        self.broker = self.enterContext(registered_directory())
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         listener.bind(str(self.broker / "attach"))
@@ -64,7 +64,7 @@ class PackagedCommand(unittest.TestCase):
             ["/bin/sh", self.tool, "example", "hello"],
             env=dict(
                 os.environ,
-                RINZU_UI_SOCKET=str(self.broker / "attach"),
+                RINZU_RZUI_TOOL=str(self.broker / "bin/rzui"),
                 TMPDIR=str(self.root),
             ),
             text=True,
@@ -326,7 +326,7 @@ class RealCommands(unittest.TestCase):
         self.tool = SOURCE_TOOL
         self.env = dict(os.environ, TMPDIR=str(self.root))
         self.env.pop("RINZU_EVIDENCE_OUTPUT", None)
-        self.env.pop("RINZU_UI_SOCKET", None)
+        self.env.pop("RINZU_RZUI_TOOL", None)
 
     def run_to_escape(
         self, args, *, panel=False, directory=None, report=None, cwd=None

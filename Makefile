@@ -22,7 +22,7 @@ $(scratch):
 
 $(client): scripts/build-cell-ui.sh packages/cell-ui/native/rzui.c \
            packages/cell-ui/include/rzui.h packages/pty/native/cell_ui_socket.c \
-           packages/pty/native/cell_ui_socket.h | $(scratch)
+           packages/pty/native/cell_ui_socket.h packages/pty/native/discovery.c | $(scratch)
 	TMPDIR="$(CURDIR)/$(scratch)" ./scripts/build-cell-ui.sh
 
 # One build produces both executables and their runtime directories. Track

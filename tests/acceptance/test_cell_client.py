@@ -8,11 +8,11 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
-from cell_broker import HEADER, LIBRARY, ROOT, command, read_exact
+from cell_broker import HEADER, LIBRARY, ROOT, command, read_exact, registered_directory
 
 
 @unittest.skipUnless(LIBRARY.exists(), "run ./scripts/build-cell-ui.sh first")
@@ -44,17 +44,14 @@ class Client(unittest.TestCase):
             self.addCleanup(os.close, fd)
         try:
             with (
-                tempfile.TemporaryDirectory() as path,
+                registered_directory() as path,
                 socket.socket(socket.AF_UNIX) as listener,
             ):
-                address = str(Path(path) / "broker")
+                address = str(path / "attach")
                 listener.bind(address)
                 listener.listen()
                 listener.settimeout(2)
-                with (
-                    patch.dict(os.environ, RINZU_UI_SOCKET=address),
-                    ThreadPoolExecutor(max_workers=1) as pool,
-                ):
+                with ThreadPoolExecutor(max_workers=1) as pool:
                     args = (
                         (self.lib.rzui_open_panel, 1, 24)
                         if panel
@@ -80,6 +77,12 @@ class Client(unittest.TestCase):
         return self.lib.rzui_submit(
             self.handle, generation, shell, None, c.c_size_t(0), c.byref(self.frame)
         )
+
+    def test_support_without_environment(self):
+        helper = ROOT / "examples/ui-support"
+        launch = "import runpy, sys; runpy.run_path(sys.argv[1])['attach']()"
+        with command(self, [sys.executable, "-c", launch, helper], env={}) as peer:
+            peer.finish()
 
     def test_invalid_requests(self):
         for edge, cells in ((0, 1), (3, 24), (2, 0), (1, 256)):

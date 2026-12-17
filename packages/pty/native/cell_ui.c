@@ -29,7 +29,7 @@
 struct Listener {
   int fd;
   struct RzCellUiManager cleanup;
-  char directory[64];
+  char directory[80];
   struct sockaddr_un address;
   rinzu_native_byte_array_t path;
 };
@@ -51,8 +51,8 @@ static void *listener_at(const char *name) {
   if (!listener)
     return NULL;
   listener->fd = -1;
-  strcpy(listener->directory, "/tmp/rinzu-ui.XXXXXX");
-  if (!mkdtemp(listener->directory)) {
+  if (rzui_listener_directory(listener->directory, sizeof(listener->directory),
+                              strcmp(name, "/query") == 0) != 0) {
     free(listener);
     return NULL;
   }
@@ -89,7 +89,7 @@ void rinzu_cell_ui_unlisten(void *opaque) {
   struct Listener *listener = opaque;
   if (listener->fd >= 0)
     close(listener->fd);
-  // The listener's private mkdtemp directory also owns any prepared commands.
+  // The listener's private directory also owns any prepared commands.
   // removefile walks physical entries and does not follow symbolic links.
   removefile(listener->directory, NULL, REMOVEFILE_RECURSIVE);
   if (listener->cleanup.pid > 0) {
@@ -414,14 +414,12 @@ bool rinzu_cell_ui_guard(void *opaque, void *query) {
   return spawn_channel(args, env, true, &broker->cleanup) == 0;
 }
 
-static int start_manager(const char *tool, const char *path, int64_t sid, int64_t group,
+static int start_manager(const char *tool, int64_t sid, int64_t group,
                          const char *sample, const char *dir,
                          struct RzCellUiManager *out) {
-  char binary[PATH_MAX + 32], socket_name[PATH_MAX + 32], session[32], tmp[PATH_MAX + 16];
-  if (tool[0] != '/' || path[0] != '/' || sid <= 1 ||
+  char binary[PATH_MAX + 32], session[32], tmp[PATH_MAX + 16];
+  if (tool[0] != '/' || sid <= 1 ||
       (size_t)snprintf(binary, sizeof(binary), "RINZU_RZUI_TOOL=%s", tool) >= sizeof(binary) ||
-      (size_t)snprintf(socket_name, sizeof(socket_name), "RINZU_UI_SOCKET=%s", path) >=
-          sizeof(socket_name) ||
       (size_t)snprintf(tmp, sizeof(tmp), "TMPDIR=%s", dir) >= sizeof(tmp))
     return -EINVAL;
   snprintf(session, sizeof(session), "%lld", (long long)sid);
@@ -429,7 +427,7 @@ static int start_manager(const char *tool, const char *path, int64_t sid, int64_
   snprintf(host, sizeof(host), "%lld", (long long)group);
   char *const args[] = {(char *)tool, group ? "--application-owner" : "--terminal-owner",
                         session, group ? host : (char *)sample, NULL};
-  char *const env[] = {binary, socket_name, tmp, "RINZU_EVIDENCE_OUTPUT=/dev/null", NULL};
+  char *const env[] = {binary, tmp, "RINZU_EVIDENCE_OUTPUT=/dev/null", NULL};
   return spawn_channel(args, env, false, out);
 }
 
@@ -442,7 +440,7 @@ static void release_manager(struct Manager *manager) {
   free(manager);
 }
 
-void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid,
+void *rinzu_cell_ui_manager(const char *tool, int64_t sid,
                             int64_t group, const char *sample,
                             struct RzCellUiManager *out) {
   const char *tmp = getenv("TMPDIR");
@@ -455,7 +453,7 @@ void *rinzu_cell_ui_manager(const char *tool, const char *path, int64_t sid,
     free(manager);
     return NULL;
   }
-  if (start_manager(tool, path, sid, group, sample, manager->directory, out)) {
+  if (start_manager(tool, sid, group, sample, manager->directory, out)) {
     release_manager(manager);
     return NULL;
   }

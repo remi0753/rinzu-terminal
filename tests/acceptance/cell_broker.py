@@ -1,6 +1,7 @@
 """A test terminal that runs an actual client and controls each frame result."""
 
 import array
+import ctypes
 from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
@@ -8,12 +9,48 @@ import select
 import socket
 import struct
 import subprocess
-import tempfile
+import shutil
+import stat
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = ROOT / "packages/cell-ui/librzui.1.dylib"
 HEADER = struct.Struct("<4sHHI")
+
+
+@contextmanager
+def registered_directory(query=False):
+    """Register this test host using the same Darwin identity as the PTY."""
+    # PROC_PIDTBSDINFO has two trailing uint64_t start time fields.
+    data = ctypes.create_string_buffer(136)
+    proc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    pid = os.getpid()
+    size = proc.proc_pidinfo(pid, 3, 0, data, len(data))
+    assert size == len(data) and struct.unpack_from("I", data, 12)[0] == pid
+    sec, usec = struct.unpack_from("QQ", data, size - 16)
+    root = Path(f"/tmp/rinzu-ui-{os.geteuid()}")
+    root.mkdir(mode=0o700, exist_ok=True)
+    st = root.lstat()
+    if (
+        not stat.S_ISDIR(st.st_mode)
+        or st.st_uid != os.geteuid()
+        or stat.S_IMODE(st.st_mode) != 0o700
+    ):
+        raise PermissionError(root)
+    directory = root / f"{pid}.{sec}.{usec}.{'q' if query else 'a'}"
+    directory.mkdir(mode=0o700)
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory)
+
+
+def terminal_stream(query=False):
+    """Use the installed client's discovery for raw protocol probes."""
+    library = ctypes.CDLL(os.environ["RINZU_CELL_UI_LIBRARY"])
+    fd = library.rzui_terminal_connect(int(query))
+    assert fd >= 0, fd
+    return socket.socket(fileno=fd)
 
 
 def read_exact(fd, count):
@@ -180,9 +217,10 @@ def command(
     pass_fds=(),
 ):
     with ExitStack() as stack:
-        if directory is None:
-            directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        address = str(directory / "attach")
+        if directory is not None:
+            env = dict(os.environ if env is None else env)
+            env.setdefault("RINZU_RZUI_TOOL", str(directory / "bin/rzui"))
+        address = str(stack.enter_context(registered_directory()) / "attach")
         listener = stack.enter_context(socket.socket(socket.AF_UNIX))
         listener.bind(address)
         stack.callback(os.unlink, address)
@@ -201,9 +239,7 @@ def command(
                     pass_fds=pass_fds,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    env=dict(
-                        os.environ if env is None else env, RINZU_UI_SOCKET=address
-                    ),
+                    env=env,
                 )
             )
             stack.callback(lambda: child.kill() if child.poll() is None else None)

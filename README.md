@@ -158,16 +158,19 @@ their own process groups or sessions. On the first display request, the
 terminal starts a panel manager. It releases the panel when the application
 exits or loses the foreground. Use `rzui close ID` to dismiss it earlier.
 
-The application decides how to tell its model about RZUI. It must give
-its tools access to `rzui` on `PATH` and pass through `RINZU_RZUI_TOOL`,
-`RINZU_CELL_UI_QUERY` and `RINZU_UI_SOCKET`. These variables locate the
-tools and sockets. Each application controls its own sandbox and permission
-prompts. Allow access to both local sockets for queries and drawing.
-Rinzu Terminal never changes the application's settings.
+The application decides how to tell its model about RZUI and how to allow
+local socket access in its sandbox. Give tools access to the current
+`rzui` executable through `PATH` or an absolute path. The CLI, MCP server
+and Cell UI library discover the terminal when they connect. The terminal
+no longer exports `RINZU_CELL_UI_QUERY` or `RINZU_UI_SOCKET`. Old values
+are ignored. Restart the terminal and use matching client binaries when
+upgrading. Query and drawing use separate sockets and may need separate
+permissions.
 
-If the application sends tool calls to a shared background server, that
-server may still have the environment of an earlier terminal. A socket
-approval cannot refresh its environment or identify the calling pane.
+A shared background server can detect a running terminal after a restart.
+If the terminal cannot associate the request with a foreground application,
+`capabilities` reports `denied`. A socket permission alone cannot identify
+the pane. The terminal does not select a pane based on focus or recency.
 Run the tools in a child of the current foreground client. For example,
 [Codex CLI](https://developers.openai.com/codex/cli/reference/) supports
 `codex --no-daemon` for a fresh session. No RZUI wrapper is required.
@@ -176,7 +179,7 @@ Run the tools in a child of the current foreground client. For example,
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `permission-denied`         | Use the application's normal approval flow for this operation.                                        |
 | `stale-socket`              | The socket refused the connection. Start a fresh foreground session in the current pane.              |
-| `no-query` or `unreachable` | Check the inherited environment and that the terminal session is still open.                          |
+| `no-query` or `unreachable` | Check that the current client and terminal are installed and the terminal is running.                 |
 | `denied`                    | Run the tool from the foreground application in this pane. An unrelated daemon cannot claim the pane. |
 | `session.busy`              | Leave the current panel in place.                                                                     |
 | `script.run: false`         | Use a [JSON component](commands/rzui/spec/components.json) with `--ui`.                               |

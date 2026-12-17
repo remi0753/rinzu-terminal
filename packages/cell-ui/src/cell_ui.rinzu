@@ -16,6 +16,8 @@ export canvas.foreground;
 export canvas.muted;
 export canvas.accent;
 export client.Client;
+export client.terminalConnect;
+export client.terminalAttachPath;
 export client.Event;
 export client.FrameEvent;
 export client.Input;

@@ -10,6 +10,8 @@ import sys
 import time
 import traceback
 
+from cell_broker import terminal_stream
+
 ROOT = Path(sys.argv[2])
 CLI = os.environ["RINZU_RZUI_TOOL"]
 VIEW = {"version": 1, "type": "text", "text": "query fixture"}
@@ -55,17 +57,16 @@ def capabilities(busy):
 
 
 def probes():
-    query = os.environ["RINZU_CELL_UI_QUERY"]
-    assert query != os.environ["RINZU_UI_SOCKET"]
+    assert "RINZU_CELL_UI_QUERY" not in os.environ
+    assert "RINZU_UI_SOCKET" not in os.environ
     for message, expected in [
         (b"RZUQ\x01", b"RZUQ\x01\x00\x0d"),
         (b"RZUQ\x02", b""),
         (b"RZUI\x01", b""),
         (b"RZUQ\x01" * 2, b""),
     ]:
-        with socket.socket(socket.AF_UNIX) as client:
+        with terminal_stream(query=True) as client:
             client.settimeout(2)
-            client.connect(query)
             client.sendall(message)
             client.shutdown(socket.SHUT_WR)
             try:
@@ -79,22 +80,18 @@ def probes():
             ), (response, rights, flags)
     for _ in range(12):
         capabilities(False)
-    legacy = dict(os.environ)
-    legacy.pop("RINZU_CELL_UI_QUERY")
-    denied = call("capabilities", "--json", env=legacy)
-    assert (
-        not denied["available"]
-        and "session" not in denied
-        and denied["reason"] == "no-query"
-    )
     other = call("capabilities", "--json", detach=True)
     assert (
         not other["available"]
         and other["reason"] == "denied"
         and "session" not in other
     )
-    legacy["RINZU_CELL_UI_QUERY"] = os.environ["RINZU_UI_SOCKET"]
-    assert not call("capabilities", "--json", env=legacy)["available"]
+    stale = dict(
+        os.environ,
+        RINZU_CELL_UI_QUERY="/missing/query",
+        RINZU_UI_SOCKET="/missing/attach",
+    )
+    assert call("capabilities", "--json", env=stale)["available"]
 
 
 def mcp(busy, session=None, delegate=False, isolated=False):
@@ -147,6 +144,7 @@ def mcp(busy, session=None, delegate=False, isolated=False):
         capture_output=True,
         timeout=6,
         preexec_fn=os.setpgrp if isolated else None,
+        env={} if isolated else None,
     )
     assert process.returncode == 0, process.stderr
     replies = [json.loads(row) for row in process.stdout.splitlines()]
@@ -165,6 +163,8 @@ def mcp(busy, session=None, delegate=False, isolated=False):
 def application():
     """An ordinary foreground program with no rzui launcher or owner."""
     assert "RINZU_RZUI_OWNER" not in os.environ
+    assert "RINZU_UI_SOCKET" not in os.environ
+    assert "RINZU_CELL_UI_QUERY" not in os.environ
     assert capabilities(False)["session"]["application"]
     # Even after the owner's socket has been withdrawn, a restricted
     # child cannot switch to its grandparent's implicit display channel.
@@ -186,7 +186,7 @@ def application():
         timeout=6,
     )
     assert (ROOT / "expired").read_text() == "ok"
-    info = call("capabilities", "--json", detach=True)
+    info = call("capabilities", "--json", env={}, detach=True)
     assert info["available"] and info["session"]["application"], info
     assert not info["session"]["keep"] and not info["script"]["run"]
     view = {
@@ -199,11 +199,11 @@ def application():
     data = json.dumps(view).encode()
 
     def start():
-        shown = call("show", "--ui", "-", data=data, detach=True)
+        shown = call("show", "--ui", "-", data=data, env={}, detach=True)
         assert shown["status"] == "starting", shown
         key = shown["id"]
         for _ in range(80):
-            state = call("status", key, detach=True)
+            state = call("status", key, env={}, detach=True)
             if state["status"] == "active":
                 assert state["acceptedFrame"] > 0, state
                 return key
@@ -222,9 +222,7 @@ def application():
         call("show", "--ui", "-", data=data, detach=True, status=4)["status"] == "busy"
     )
     assert call("status", "--keep", key, status=3)["status"] == "unavailable"
-    stale = dict(
-        os.environ, RINZU_RZUI_OWNER=os.environ["RINZU_UI_SOCKET"] + ".agent-1"
-    )
+    stale = dict(os.environ, RINZU_RZUI_OWNER="/missing/attach.agent-1")
     assert call("close", key, env=stale, status=3)["status"] == "unavailable"
     mcp(True, key, isolated=True)
     change = {"rows": [{"id": "b", "cells": ["updated"]}]}

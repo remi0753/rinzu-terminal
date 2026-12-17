@@ -113,9 +113,9 @@ async fn execute(
     input: Int,
     owner: Option<control.Owner>
 ) throws(Error) -> Int {
-    let cli = rinzu.process.setting("RINZU_RZUI_TOOL", "");
+    let cli = job.toolPath();
     if !rinzu.string.endsWith(cli, "/rzui") {
-        throw error(1, "missing RINZU_RZUI_TOOL");
+        throw error(1, "cannot locate the installed rzui executable");
     }
     let directory = sourceApi.part(cli, 0, rinzu.string.length(cli) - 5);
     let log = f"{work}/diagnostics";
@@ -227,10 +227,6 @@ async fn inspectPath(path: String, ui: Bool) throws(Error) -> json.Value {
 }
 
 async fn launch(path: String, check: Bool, ui: Bool) throws(Error) -> Int {
-    let tool = rinzu.process.setting("RINZU_CELL_UI_TOOL", "");
-    if !rinzu.string.endsWith(tool, "/tool.sh") {
-        throw error(1, "launch rzui from a Rinzu Terminal pane");
-    }
     if !ui && !check && rinzu.process.setting("RINZU_RZUI_DEVELOPMENT", "") != "1" {
         throw error(1, "script.run unavailable: restricted development samples only");
     }
@@ -347,8 +343,8 @@ async fn controlRequest(data: ByteArray) throws(Error) -> ByteArray {
         if access.application {
             return await ops.remote(data);
         }
-        // A standalone question can still render directly on a legacy
-        // foreground terminal, including one without the query lane.
+        // A foreground host may support standalone questions without
+        // providing the optional query listener.
         if !access.available && access.reason != "no-query" {
             return api.encode(operation.request, api.status("", "unavailable", access.reason));
         }

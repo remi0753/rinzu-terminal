@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 int32_t rz_job_init(void);
+const rinzu_native_byte_array_t *rz_job_executable(void);
 int32_t rz_job_run(const uint8_t *arguments, size_t length, const char *cwd,
                    const char *diagnostics);
 int32_t rz_job_status(void);

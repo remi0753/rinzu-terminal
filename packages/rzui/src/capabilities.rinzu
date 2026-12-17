@@ -12,10 +12,7 @@ import rinzu.timer;
 import rinzu.string;
 import rinzu_terminal.rzui_drawing as draw;
 import rinzu_terminal.rzui_runtime as runtime;
-
-native {
-    fn connectQuery(address: String) -> CInt symbol "rz_query_connect";
-}
+import rinzu_terminal.cell_ui as ui;
 
 type Access = {
     available: Bool,
@@ -89,17 +86,7 @@ class Inquiry {
     }
 
     fn start() -> Inquiry {
-        let address = rinzu.process.setting("RINZU_CELL_UI_QUERY", "");
-        let suffix = rinzu.string.length(address) - 6;
-        if address == "" {
-            return Inquiry.missing("no-query");
-        }
-        if address == rinzu.process.setting("RINZU_UI_SOCKET", "")
-            || suffix < 1
-            || !rinzu.string.endsWith(address, "/query") {
-            return Inquiry.missing("invalid-query");
-        }
-        let fd = connectQuery(address);
+        let fd = ui.terminalConnect(CInt(1));
         if fd < 0 {
             return Inquiry.missing(portal.connectionReason(fd));
         }
@@ -201,7 +188,7 @@ fn guidance(reason: String) -> String {
         return "Run the tool as a child of the foreground application in this pane. A shared server cannot claim it.";
     }
     if reason == "no-query" {
-        return "Pass this pane's RINZU_CELL_UI_QUERY and RINZU_UI_SOCKET to the tool.";
+        return "Open Rinzu Terminal and run the tool from a foreground application in its pane.";
     }
     return "";
 }
@@ -352,9 +339,6 @@ async fn capabilities() throws(Error) -> String {
 }
 
 async fn toolCapabilities() throws(Error) -> String {
-    if !portal.managed() && rinzu.process.setting("RINZU_UI_SOCKET", "") == "" {
-        return describe(unavailable("no-owner"), [], 0);
-    }
     return await discover(true);
 }
 

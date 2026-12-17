@@ -30,7 +30,7 @@ native {
         channel: Int
     }
 
-    fn spawnManager(tool: String, path: String, session: Int, group: Int, sample: String, result: ManagerProcess)
+    fn spawnManager(tool: String, session: Int, group: Int, sample: String, result: ManagerProcess)
         -> ManagerHandle symbol "rinzu_cell_ui_manager";
 
     fn reservedSlot(manager: ManagerHandle, channel: CInt) -> CBool symbol "rinzu_cell_ui_reserved";
@@ -196,13 +196,13 @@ class Manager {
     private retired: Bool,
     private closed: Bool
 
-    fn start(tool: String, path: String, origin: Peer, sample: String, application: Bool) throws(Error) -> Manager {
+    fn start(tool: String, origin: Peer, sample: String, application: Bool) throws(Error) -> Manager {
         let result = ManagerProcess(pid: 0, channel: -1);
         var group = 0;
         if application {
             group = origin.group;
         }
-        let handle = spawnManager(tool, path, origin.session, group, sample, result);
+        let handle = spawnManager(tool, origin.session, group, sample, result);
         return Manager(
             pid: result.pid,
             origin: origin,

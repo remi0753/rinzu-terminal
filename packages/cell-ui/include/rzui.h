@@ -93,7 +93,7 @@ typedef struct rzui_event {
 RZUI_API uint32_t rzui_abi_version(void);
 RZUI_API const char *rzui_status_string(int32_t status);
 
-/* Open the foreground pane using RINZU_UI_SOCKET. NULL shell selects the
+/* Open the foreground pane of the enclosing terminal. NULL shell selects the
    terminal's default. Arguments are the shell's UTF-8 arguments after argv[0].
  */
 RZUI_API int32_t rzui_open(const char *shell, const char *const *arguments,

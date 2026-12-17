@@ -1,5 +1,6 @@
 """Exercise the terminal's actual PTY listeners without opening a window."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,7 +10,9 @@ import tempfile
 import time
 import unittest
 
-from cell_broker import ROOT
+from cell_broker import ROOT, registered_directory
+
+CLI = Path(os.environ.get("RZUI_VM_TOOLS", ROOT / "build/commands")) / "rzui"
 
 
 class ListenerLifetime(unittest.TestCase):
@@ -49,7 +52,9 @@ class ListenerLifetime(unittest.TestCase):
             time.sleep(0.02)
         attach, query = map(Path, ready.read_text().splitlines())
         for path in (attach, query):
-            self.assertRegex(str(path), r"^/tmp/rinzu-ui\.\w{6}/(attach|query)$")
+            self.assertEqual(path.parent.parent, Path(f"/tmp/rinzu-ui-{os.geteuid()}"))
+            self.assertRegex(path.parent.name, rf"^{host.pid}\.\d+\.\d+\.[aq]$")
+            self.assertIn(path.name, ("attach", "query"))
             self.addCleanup(self.remove_fixture, path.parent)
             self.assertTrue(path.is_socket())
         return host, attach, query
@@ -81,6 +86,85 @@ class ListenerLifetime(unittest.TestCase):
         self.assertEqual(host.wait(timeout=5), 0)
         self.assertFalse(attach.parent.exists())
         self.assertFalse(query.parent.exists())
+
+    def capabilities(self, env):
+        result = subprocess.run(
+            [CLI, "capabilities", "--json"],
+            capture_output=True,
+            check=True,
+            timeout=4,
+            env=env,
+        )
+        self.assertEqual(result.stderr, b"")
+        return json.loads(result.stdout)
+
+    def test_independent_server(self):
+        # The server is not descended from either host. Even with an old
+        # address, discovery can see the live host but cannot claim a pane.
+        old, attach, query = self.start_host()
+        self.stop(old)
+        self.wait_removed(attach.parent, query.parent)
+        fresh, _, _ = self.start_host()
+        try:
+            for env in (
+                {},
+                dict(RINZU_UI_SOCKET=str(attach), RINZU_CELL_UI_QUERY=str(query)),
+            ):
+                info = self.capabilities(env)
+                self.assertFalse(info["available"])
+                self.assertEqual(info["reason"], "denied")
+                self.assertNotIn("session", info)
+                self.assertNotIn("/tmp/", json.dumps(info))
+        finally:
+            self.stop(fresh)
+
+    def test_registered_parent_precedes_live_foreign_terminal(self):
+        # The variables point to a live, unrelated terminal. Only this
+        # parent can receive the probe, even with two registrations.
+        foreign, attach, query = self.start_host()
+        try:
+            with registered_directory(query=True) as local, socket.socket(
+                socket.AF_UNIX
+            ) as server:
+                server.bind(str(local / "query"))
+                server.listen()
+                server.settimeout(3)
+                env = dict(RINZU_UI_SOCKET=str(attach), RINZU_CELL_UI_QUERY=str(query))
+                with subprocess.Popen(
+                    [CLI, "capabilities", "--json"], env=env, stdout=subprocess.PIPE
+                ) as cli:
+                    with server.accept()[0] as client:
+                        client.settimeout(2)
+                        self.assertEqual(
+                            client.recv(5, socket.MSG_WAITALL), b"RZUQ\x01"
+                        )
+                        client.sendall(b"RZUQ\x01\x00\x15")
+                    out, _ = cli.communicate(timeout=4)
+                    self.assertEqual(cli.returncode, 0)
+                    self.assertTrue(json.loads(out)["available"])
+        finally:
+            self.stop(foreign)
+
+    def test_socket_peer_must_match_registration(self):
+        host, attach, query = self.start_host()
+        query.rename(query.with_name("original"))
+        with socket.socket(socket.AF_UNIX) as fake:
+            fake.bind(str(query))
+            fake.listen()
+            fake.setblocking(False)
+            self.assertFalse(self.capabilities({})["available"])
+            # Another terminal may already have answered the liveness probe.
+            # A replacement must never receive the query packet or any data.
+            try:
+                conn, _ = fake.accept()
+            except BlockingIOError:
+                pass
+            else:
+                with conn:
+                    conn.settimeout(1)
+                    self.assertEqual(conn.recv(1), b"")
+            self.stop(host)
+            self.wait_removed(attach.parent)
 
     def test_replaced_socket(self):
         host, attach, query = self.start_host()
