@@ -88,11 +88,15 @@ rinzu run . -- --config ./my-config --set 'theme = dark'
 
 ### Zsh startup
 
-To customize just the interactive zsh login shells opened by Rinzu Terminal,
-create `~/Library/Application Support/Rinzu Terminal/init.zsh`. Each new pane
-with shell integration reads this file once after your usual login files.
-It must be a readable regular file you own. Only put trusted shell commands
-in it. Removing the file disables these customizations for new panes.
+To customize the interactive zsh login shells opened by Rinzu Terminal,
+create `~/Library/Application Support/Rinzu Terminal/init.zsh`. The startup
+script uses the shell's absolute `$HOME` for this path, even with a custom
+`ZDOTDIR`, working directory or `--config` file.
+
+Each new zsh pane with shell integration reads the file once after your usual
+`.zlogin`, provided that zsh startup files are enabled (`RCS`). The file must
+be a readable regular file you own. Only put trusted shell commands in it.
+Open a new pane to pick up changes. Nested shells and other shell types skip it.
 
 The terminal supplies the path to `rzui` in `RINZU_RZUI_TOOL` when available.
 Use it in this file to [enable panel tools for an agent](../README.md#example-setup-for-codex-cli).

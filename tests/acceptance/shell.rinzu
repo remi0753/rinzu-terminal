@@ -235,6 +235,45 @@ async fn realZshStartup() throws(Error) {
             includes(initialized, f"INIT:1:ready:kept:{home}", 0),
             "pane init runs once at top level after login and restores the user's startup directory"
         );
+        let example = await rinzu.io.readText(f"{support.resourceRoot()}/examples/codex/init.zsh", 4096);
+        await write(f"{directory}/init.zsh", example);
+        // Capture the external command's argv without starting an agent or using a real profile.
+        let commands = rinzu.string.join(
+            [
+                "cd",
+                "path=()",
+                "RINZU_RZUI_TOOL=/bin/echo",
+                "function command_not_found_handler { print -r -- \"ARGV:$#:$*\" }",
+                "codex -m sample --no-daemon",
+                "codex --no-daemon -m sample",
+                "codex -m sample",
+                "codex -- --no-daemon",
+                "codex 'explain --no-daemon'",
+                "unset RINZU_RZUI_TOOL",
+                "codex --no-daemon",
+                "false"
+            ],
+            "; "
+        );
+        let forwarded = await interact(plan, commands, "\u{1b}]133;D;1\u{7}", "");
+        let override = "-c mcp_servers.rzui={command=\"/bin/echo\",args=[\"mcp\"],tool_timeout_sec=135}";
+        for arguments in ["-m sample --no-daemon", "--no-daemon -m sample"] {
+            rinzu.testing.assertTrue(
+                includes(forwarded, f"ARGV:6:codex {override} {arguments}", 0),
+                f"the panel example preserves option order for {arguments}"
+            );
+        }
+        for arguments in [
+            "3:codex -m sample",
+            "3:codex -- --no-daemon",
+            "2:codex explain --no-daemon",
+            "2:codex --no-daemon"
+        ] {
+            rinzu.testing.assertTrue(
+                includes(forwarded, f"ARGV:{arguments}", 0),
+                f"the panel example forwards {arguments} unchanged"
+            );
+        }
         for history in [".zsh_history", "custom-history"] {
             if history == "custom-history" {
                 await write(f"{home}/.zshrc", f"{rc}HISTFILE=\"$HOME/custom-history\"\n");

@@ -161,34 +161,22 @@ to a different pane even when its query succeeds.
 ### Example setup for Codex CLI
 
 Keep your usual Codex settings, login and history. Leave `CODEX_HOME` unchanged.
-Add the following to [Rinzu Terminal's zsh startup file](docs/user-guide.md#zsh-startup)
-at `~/Library/Application Support/Rinzu Terminal/init.zsh` once. You can leave
-`~/.zshrc`, `~/.codex/config.toml` and project files untouched.
+Copy [the zsh example](examples/codex/init.zsh) to
+[`~/Library/Application Support/Rinzu Terminal/init.zsh`](docs/user-guide.md#zsh-startup).
+If the file already exists, replace the old example or merge the function
+into your setup. The example skips existing `codex` aliases and functions.
+You can leave `~/.zshrc`, `~/.codex/config.toml` and project files untouched.
 
-```zsh
-if (( ! $+aliases[codex] && ! $+functions[codex] )); then
-  function codex {
-    local tool=${RINZU_RZUI_TOOL-}
-    if [[ ${1-} == --no-daemon && -x $tool ]]; then
-      tool=${tool//\\/\\\\}
-      tool=${tool//\"/\\\"}
-      set -- -c "mcp_servers.rzui={command=\"$tool\",args=[\"mcp\"],tool_timeout_sec=135}" "$@"
-    fi
-    command codex "$@"
-  }
-fi
-```
-
-Open a new Rinzu Terminal pane and run [Codex in the foreground](https://developers.openai.com/codex/cli/reference/)
-from any project. Put `--no-daemon` first.
+Open a new Rinzu Terminal zsh pane and run [Codex in the foreground](https://developers.openai.com/codex/cli/reference/)
+from any directory. The example recognizes `--no-daemon` anywhere before
+the `--` separator. For example, both commands enable the panel.
 
 ```sh
 codex --no-daemon
+codex -m gpt-6.2-sol --no-daemon
 ```
 
-Check `/mcp` for `rzui`. The example preserves existing `codex` aliases and
-functions. If you have one, merge the condition into it.
-The function passes the executable supplied by the
+Check `/mcp` for `rzui`. The function passes the executable supplied by the
 terminal as a [one-off configuration override](https://developers.openai.com/codex/config-advanced/#one-off-overrides-from-the-cli).
 The [tool timeout](https://developers.openai.com/codex/mcp/) allows up to
 120 seconds to answer a question. Other terminals and launches without
