@@ -147,8 +147,8 @@ int main(int argc, char **argv) {
     return exhaust_memory();
   }
   if (scenario == 'C') {
-    // Stay responsive to each permit. Only the cumulative CPU budget should
-    // stop this worker. Bound the test even if the OS limit is missing.
+    // Burn 200 ms of CPU per permit. Let the manager pace the worker past
+    // the former 120 s cap, with a final stop in case the test loses control.
     response[4] = 60;
     for (;;) {
       uint64_t start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);

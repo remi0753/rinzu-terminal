@@ -67,7 +67,8 @@ async fn trace(start: Int, input: Int, prepared: Int) throws(Error) {
 // must not create an empty panel. The normal frame deadline starts separately.
 async fn ready(deadline: Int, check: Bool) throws(Error) {
     while job.remaining(job.now(), deadline) > 0 {
-        let status = job.receive(check);
+        let sample = job.receive(check);
+        let status = sample.status;
         if status < 0 {
             throw error(1, "restricted script did not start");
         }
@@ -480,7 +481,7 @@ export job.start;
 export policy.capabilities;
 export job.remaining;
 export job.overMemory;
-export job.cpuExpired;
+export job.CpuBudget;
 export launch;
 export permits.Permits;
 export portal.Peer;

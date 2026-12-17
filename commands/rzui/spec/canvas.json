@@ -235,7 +235,7 @@
     "The default is a cell grid. text(column, row, label, foreground) starts at zero.",
     "In setup choose image(width, height) for RGBA or layers(width, height) to place cells over the image. Layers require mixed panel support.",
     "Use clear before any pixels. Color literals have six hexadecimal digits. A Point has Float elements 0 and 1.",
-    "fps(0) waits for input or data. Positive rates are capped at 60. Use dt in the update hook.",
+    "fps(0) waits for input or data. Positive rates are capped at 60. Animate continuously with dt in the update hook. Heavy frames may run more slowly. Leave the drawing open until the user closes it unless they request a duration.",
     "Grid reads and writes, rasterization and output bytes have separate limits. Grid declarations are fixed-size state."
   ]
 }

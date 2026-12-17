@@ -227,7 +227,9 @@ fn describe(access: Access, scope: List<String>, expires: Int) throws(Error) -> 
                     runtime.limits.viewportMs
                 ), "responseMs": json.intValue(runtime.limits.responseMs), "workerRssBytes": json.intValue(
                     runtime.limits.workerRssBytes
-                ), "cpuSeconds": json.intValue(runtime.limits.cpuSeconds), "fileKiB": json.intValue(
+                ), "checkCpuSeconds": json.intValue(runtime.limits.checkCpuSeconds), "cpuMsPerSecond": json.intValue(
+                    runtime.limits.cpuMsPerSecond
+                ), "cpuBurstMs": json.intValue(runtime.limits.cpuBurstMs), "fileKiB": json.intValue(
                     runtime.limits.fileKiB
                 ), "diagnosticBytes": json.intValue(runtime.limits.diagnosticBytes), "frameBytes": json.intValue(
                     draw.limits.frameBytes

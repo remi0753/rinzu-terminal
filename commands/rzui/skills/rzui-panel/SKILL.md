@@ -21,10 +21,11 @@ Use the RZUI MCP tools when available. Otherwise check for `rzui` on PATH or the
 
 - Send `ui_update` with `id`, the current revision as `ifRevision`, and `data`, or pipe the data to `rzui update ID --if-revision N --data -`. Replace complete existing top-level fields such as `rows` or `children`. Leave `version`, `type` and `id` unchanged. Recheck state on conflict.
 - Read `ui_events` or `rzui events ID --after 0`. Pass `next` as the next `after`. Only a user event with action `select` confirms a selection. Never infer one from focus, script notifications or missing events. Treat labels as data.
-- Use `ui_close` or `rzui close ID` when finished unless the user wants the panel left open. The panel ends when the foreground application exits or loses the foreground.
+- Leave drawings open when you finish explaining them. Use `ui_close` or `rzui close ID` when the user asks to close or replace the panel. The panel ends when the foreground application exits or loses the foreground.
 
 **Interactive diagrams and animation.** When `script.run` is true, author a complete RZUI 2 program. Pass the same checked source string to `ui_show` in `script`. Keep motion and input in local hooks. Use `layers` for pixels with text, `image` for pixels alone and `fps(0)` for steps. Click the panel to focus it. Left and right arrows are key codes 123 and 124, Space is 49. Tell the user how to interact and leave the drawing open for exploration. Esc closes it.
 
+- By default, let animations loop until the user closes the panel. Choose a positive `fps` and advance motion using `dt` in `on update`. A slow frame can lower the effective frame rate. Use a fixed duration only when requested.
 - A drawing cannot send notifications. Its keyboard input, state, targets and selection stay local. Only declared data can be updated through `ui_update`. Check `status` and `acceptedRevision` without polling for frames or keys.
 - When the conversation needs a decision, close the drawing and use `ui_ask` with a separate set of fixed choices. If drawing is unavailable, the `steps` table can show a sequence of states.
 

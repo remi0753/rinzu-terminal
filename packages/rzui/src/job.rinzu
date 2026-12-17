@@ -1,5 +1,6 @@
 import rinzu_terminal.rzui_runtime as runtime;
 import rinzu.bytes;
+import rinzu.int;
 import rinzu.string;
 import rinzu.list;
 import rinzu.process;
@@ -76,28 +77,55 @@ fn overMemory(bytes: Int) -> Bool {
     return bytes > runtime.limits.workerRssBytes;
 }
 
-fn cpuExpired(nanos: Int) -> Bool {
-    return nanos >= runtime.limits.cpuSeconds * 1000000000;
+// Charge only CPU used since the last sample. A quiet panel can pay off
+// its debt, but cannot bank minutes of credit for a later burst.
+class CpuBudget {
+    private stamp: Int,
+    private total: Int,
+    private debt: Int
+
+    fn create() -> CpuBudget {
+        return CpuBudget(stamp: -1, total: 0, debt: 0);
+    }
+
+    // Both clocks are in ns. Return how many ms to wait before granting work.
+    fn observe(self: CpuBudget, stamp: Int, total: Int) throws(Error) -> Int {
+        let rate = runtime.limits.cpuMsPerSecond;
+        if self.stamp >= 0 {
+            let credit = (stamp / 1000 - self.stamp / 1000) * rate;
+            let used = rinzu.int.maximum(0, total - self.total);
+            self.debt = rinzu.int.maximum(0, self.debt + used - credit);
+        }
+        self.stamp = stamp;
+        self.total = total;
+        // A worker spinning even when permits are withheld must still stop.
+        if self.debt >= runtime.limits.responseMs * 1000000 {
+            throw error(1, "script CPU budget exceeded");
+        }
+        let excess = rinzu.int.maximum(0, self.debt - runtime.limits.cpuBurstMs * 1000000);
+        let perMs = rate * 1000;
+        return (excess + perMs - 1) / perMs;
+    }
 }
 
-fn receive(inspecting: Bool) throws(Error) -> Int {
+fn receive(inspecting: Bool) throws(Error) -> { status: Int, cpuNs: Int } {
     let sample = Usage(residentBytes: 0, cpuNs: 0);
     if !usage(sample) {
         // An inspection can exit after writing its only response. A live
         // scene must stay measurable, even while waiting for input.
         if inspecting && readPacket() == 1 {
-            return 1;
+            return { status = 1, cpuNs = 0 };
         }
         // Handle an exiting worker and a truncated reply just like EOF.
-        return -1;
+        return { status = -1, cpuNs = 0 };
     }
     if overMemory(sample.residentBytes) {
         throw error(1, "script memory limit exceeded");
     }
-    if cpuExpired(sample.cpuNs) {
-        throw error(1, "script CPU limit exceeded");
-    }
-    return Int(readPacket());
+    return {
+        status = Int(readPacket()),
+        cpuNs = sample.cpuNs
+    };
 }
 
 async fn inputReady(deadline: Int) throws(Error) {
@@ -203,7 +231,7 @@ async fn finish(pid: CInt, timeout: Int) throws(Error) -> Int {
 export start;
 export remaining;
 export overMemory;
-export cpuExpired;
+export CpuBudget;
 export isTerminal;
 export checkInterrupted;
 export inputReady;

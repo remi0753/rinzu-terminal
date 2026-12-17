@@ -5,6 +5,7 @@ import ctypes
 import fcntl
 import json
 import os
+import resource
 import select
 import shutil
 import socket
@@ -296,7 +297,9 @@ class Manager(unittest.TestCase):
                 "viewportMs": 4000,
                 "responseMs": 2000,
                 "workerRssBytes": 128 * 1024 * 1024,
-                "cpuSeconds": 120,
+                "checkCpuSeconds": 120,
+                "cpuMsPerSecond": 800,
+                "cpuBurstMs": 50,
                 "fileKiB": 128,
                 "diagnosticBytes": 65536,
                 "frameBytes": 1048576,
@@ -325,9 +328,13 @@ class Manager(unittest.TestCase):
             # The fixed test probe reports the soft and hard limits, then exits.
             probed = self.invoke(mode, "-", input=b"R")
             self.assertNotEqual(probed.returncode, 0)
-            cpu = limits["cpuSeconds"]
+            soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+            if mode == "check":
+                soft = hard = limits["checkCpuSeconds"]
             size = limits["fileKiB"] * 1024
-            self.assertIn(f"limits {cpu} {cpu} {size} {size}\n".encode(), probed.stderr)
+            self.assertIn(
+                f"limits {soft} {hard} {size} {size}\n".encode(), probed.stderr
+            )
         # Even an explicit development run cannot enable an agent capability.
         self.assertEqual(
             json.loads(self.invoke("capabilities", "--json").stdout),
@@ -369,6 +376,23 @@ class Manager(unittest.TestCase):
             peer.result()
             peer.key(53)
             peer.finish()
+        self.hello()
+
+    def test_animation_resumes_until_pane_close(self):
+        with self.launch(EXAMPLES / "orbit.rzui") as peer:
+            peer.open(panel=True)
+            peer.frame()
+            peer.resize(1, 1, flags=3)
+            peer.result(rejected=True)
+            # A hidden panel can outlast the two-second frame deadline.
+            peer.quiet(2.1)
+            peer.resize(56, 24)
+            resumed = peer.frame()
+            peer.result()
+            self.assertNotEqual(peer.frame(), resumed)
+            peer.send(8)
+            peer.finish()
+            self.assertEqual(os.read(peer.reader, 1), b"")
         self.hello()
 
     def test_diagnostics(self):
@@ -975,30 +999,35 @@ class Manager(unittest.TestCase):
         self.env["RINZU_RZUI_TOOL"] = str(self.cli)
         self.hello()
 
-    @unittest.skipUnless(
-        os.environ.get("RZUI_TEST_CPU_LIMIT") == "1", "uses 120 CPU seconds"
-    )
-    def test_cpu_limit(self):
+    def test_cpu_pacing(self):
         self.env["RINZU_RZUI_TOOL"] = str(self.install_probe() / "rzui")
         case = self.cwd / "cpu.rzui"
         case.write_text("C")
+        target = 120000 if os.environ.get("RZUI_TEST_CPU_LIMIT") == "1" else 1600
         with self.launch(case) as peer:
             peer.open(panel=True)
-            deadline = time.monotonic() + 240
-            with self.assertRaises(EOFError):
-                while time.monotonic() < deadline:
-                    self.assertEqual(peer.text_frame(), "")
-                    peer.result()
-            _, err = peer.finish(1)
-            self.assertNotIn(b"fixture reached its own stop", err)
-            self.assertIn(b"script CPU limit exceeded", err)
-            pid = int(err.split(b"fixture C ")[1].split()[0])
+            log = next(self.cwd.glob("rzui-*/diagnostics"))
+            start = time.monotonic()
+            while True:
+                self.assertLess(time.monotonic() - start, 240)
+                self.assertEqual(peer.text_frame(), "")
+                report = log.read_bytes()
+                last = int(report.rsplit(b"cpu ", 1)[1].split()[0])
+                if last >= target:
+                    break
+                peer.result()
+            elapsed = time.monotonic() - start
+            self.assertGreaterEqual(elapsed, target / 800 - 0.1)
+            self.assertIsNone(peer.child.poll())
+            peer.result()
+            peer.key(53)
+            peer.finish()
+            pid = int(report.split(b"fixture C ")[1].split()[0])
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
-            last = int(err.rsplit(b"cpu ", 1)[1].split()[0])
-            self.assertGreaterEqual(last, 119000)
-            self.assertLess(last, 120000)
-            print("CPU", last, "ms", peer.id, flush=True)
+            print(
+                "CPU", last, "ms", peer.id, "frames", round(elapsed, 3), "s", flush=True
+            )
         self.env["RINZU_RZUI_TOOL"] = str(self.cli)
         self.hello()
 

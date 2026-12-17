@@ -25,7 +25,8 @@ async fn exchange(kind: Int, revision: Int, body: ByteArray) throws(Error) -> js
     }
     while job.now() < deadline {
         job.checkInterrupted();
-        let status = job.receive(false);
+        let sample = job.receive(false);
+        let status = sample.status;
         if status < 0 {
             throw error(1, "VM stopped while processing data");
         }

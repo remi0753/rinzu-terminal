@@ -151,6 +151,7 @@ async fn recordFrame(
 async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<control.Owner>) throws(Error) {
     let history = ui.TargetHistory.create();
     let permits = queue.Permits.create();
+    let cpu = job.CpuBudget.create();
     var revision = 1;
     var submitted = 0;
     var dirty = true;
@@ -319,11 +320,14 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
             }
             delay = (deadline - now + 999999) / 1000000;
         }
+        var cpuDelay = 0;
         if extra >= 0 {
-            let status = job.receive(false);
+            let sample = job.receive(false);
+            let status = sample.status;
             if status < 0 {
                 throw error(1, "script stopped or sent an invalid drawing packet");
             }
+            cpuDelay = cpu.observe(now, sample.cpuNs);
             switch waiting {
                 case Option.Some(permit): {
                     if job.remaining(job.now(), deadline) == 0 {
@@ -404,6 +408,12 @@ async fn play(client: ui.Client, metrics: Option<rinzu.io.File>, owner: Option<c
         }
         if client.ready() && waiting == Option<runtime.Permit>.None() {
             delay = permits.delay(now / 1000, dirty);
+            if delay == 0 && cpuDelay > 0 {
+                // Delay only the next permit. Cancellation, input and the
+                // worker watchdog remain live even during a costly frame.
+                await client.readable(extra, rinzu.int.minimum(pollMs, cpuDelay));
+                continue;
+            }
             if delay == 0 {
                 var batch: List<runtime.Input> = [];
                 var rest: List<runtime.Input> = [];

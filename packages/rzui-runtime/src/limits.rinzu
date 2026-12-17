@@ -27,7 +27,9 @@ type Limits = {
     viewportMs: Int,
     responseMs: Int,
     workerRssBytes: Int,
-    cpuSeconds: Int,
+    checkCpuSeconds: Int,
+    cpuMsPerSecond: Int,
+    cpuBurstMs: Int,
     fileKiB: Int,
     diagnosticBytes: Int
 };
@@ -60,7 +62,9 @@ let limits: Limits = {
     viewportMs = 4000,
     responseMs = 2000,
     workerRssBytes = 134217728,
-    cpuSeconds = 120,
+    checkCpuSeconds = 120,
+    cpuMsPerSecond = 800,
+    cpuBurstMs = 50,
     fileKiB = 128,
     diagnosticBytes = 65536
 };

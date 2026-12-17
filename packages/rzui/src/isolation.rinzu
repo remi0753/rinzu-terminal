@@ -25,13 +25,19 @@ fn vm(scene: String, work: String, check: Bool, ui: Bool, drawing: Bool) throws(
     else if drawing {
         mode = f"{mode}-drawing";
     }
+    // RLIMIT_CPU is cumulative. A live worker is paced by the manager
+    // between permits and must keep any tighter limits inherited from its host.
+    var limits = f"ulimit -f {runtime.limits.fileKiB}";
+    if check {
+        limits = f"{limits} && ulimit -t {runtime.limits.checkCpuSeconds}";
+    }
     return [
         "/usr/bin/env",
         "-i",
         "RINZU_EVIDENCE_OUTPUT=/dev/null",
         "/bin/sh",
         "-c",
-        f"ulimit -f {runtime.limits.fileKiB} && ulimit -t {runtime.limits.cpuSeconds} && exec \"$@\"",
+        f"{limits} && exec \"$@\"",
         "rzui-vm",
         "/usr/bin/sandbox-exec",
         "-D",

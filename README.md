@@ -247,8 +247,14 @@ same string to `ui_show` as `script`. The CLI equivalents are
 `rzui check - --json` and `rzui show --script -`. The terminal enforces
 the same drawing limits on both paths, including when a client skips the check.
 
-Click the panel to focus it. The drawing handles keys, clicks and animation
-locally. Esc and Ctrl-C close it. Only the manager reports lifecycle and
+Use a positive `fps` and advance the animation by `dt` in `on update`.
+Animations have no cumulative CPU time limit. The manager slows expensive
+drawings by waiting before the next frame. A hidden panel waits for its
+viewport to return. Click the panel to focus it and press Esc or Ctrl-C to
+close it. Closing the pane or losing the foreground application also ends
+the drawing.
+
+The drawing handles keys, clicks and animation locally. Only the manager reports lifecycle and
 revision information. A drawing cannot send notifications or return the
 contents of its panel. To ask for a decision, close the drawing and use a
 separate `ui_ask` with fixed choices. Keep confidential input out of drawings.

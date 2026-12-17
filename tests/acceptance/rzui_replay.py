@@ -69,7 +69,7 @@ def invocation(scene, profile, source):
     args = [
         "/bin/sh",
         "-c",
-        'ulimit -f 128 && ulimit -t 120 && exec "$@"',
+        'ulimit -f 128 && exec "$@"',
         "rzui-vm",
         *args,
     ]
