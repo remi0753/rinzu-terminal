@@ -29,7 +29,7 @@ class ListenerLifetime(unittest.TestCase):
         )
         (project / "rinzu.toml").write_text(
             '[package]\nname = "listener_host"\nlanguage = "0.5"\n'
-            '[toolchain]\nversion = "0.6.2"\n[dependencies]\n'
+            '[toolchain]\nversion = "0.7.0"\n[dependencies]\n'
             f'"rinzu_terminal.pty" = {{ path = "{pty}" }}\n'
         )
         host = subprocess.Popen(
@@ -123,9 +123,10 @@ class ListenerLifetime(unittest.TestCase):
         # parent can receive the probe, even with two registrations.
         foreign, attach, query = self.start_host()
         try:
-            with registered_directory(query=True) as local, socket.socket(
-                socket.AF_UNIX
-            ) as server:
+            with (
+                registered_directory(query=True) as local,
+                socket.socket(socket.AF_UNIX) as server,
+            ):
                 server.bind(str(local / "query"))
                 server.listen()
                 server.settimeout(3)

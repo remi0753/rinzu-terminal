@@ -3,7 +3,7 @@ name = "rinzu_terminal.cell_ui_probe"
 language = "0.5"
 
 [toolchain]
-version = "0.6.2"
+version = "0.7.0"
 
 [dependencies]
 "rinzu_terminal.cell_ui" = { path = "../../../packages/cell-ui" }

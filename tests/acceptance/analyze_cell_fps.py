@@ -252,7 +252,7 @@ def measure(trial, aggregate):
     )
     if len(timings) == 1800:
         print(
-            f"  Distinct in 30 s: {played}, drain: {len(times)-played}, full fps: {full_fps:.2f}"
+            f"  Distinct in 30 s: {played}, drain: {len(times) - played}, full fps: {full_fps:.2f}"
         )
     if skipped or drawn_but_not_shown or unmatched or repeated:
         print(
@@ -305,7 +305,7 @@ def main():
     passed = True
     for (name, abi, count), group in groups.items():
         print(
-            f"Workload {name}, abi={abi}, frames={count}, {group[0]['client'].get('frame_bytes','?')} body bytes"
+            f"Workload {name}, abi={abi}, frames={count}, {group[0]['client'].get('frame_bytes', '?')} body bytes"
         )
         aggregate = defaultdict(list)
         try:

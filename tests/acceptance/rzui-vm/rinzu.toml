@@ -2,5 +2,8 @@
 name = "rinzu_terminal.rzui_vm_tests"
 language = "0.5"
 
+[toolchain]
+version = "0.7.0"
+
 [dependencies]
 "rinzu_terminal.rzui_vm" = { path = "../../../packages/rzui-vm" }

@@ -7,12 +7,11 @@ across windows.
 ## Requirements
 
 - Apple Silicon Mac running macOS 14 or later, with Xcode.
-- A local Rinzu build with `rinzu.collections`, `rinzu.list.generate`,
-  `rinzu.string.utf16Length`, `rinzu.bytes.encodeBase64` and `rinzu.io.uptimeNanos`.
-  [Build the local toolchain](examples/cell-ui/README.md#build-the-local-rinzu-toolchain)
-- A checkout of [rinzu.macos](https://github.com/remi0753/rinzu-macos) at
-  `../../rinzuModules/rinzu-macos` with `View.setSurfaceStretching`. This API
-  is newer than the published v0.5.4 archive.
+- [Rinzu v0.7.0 for macOS arm64](https://github.com/remi0753/rinzu/releases/tag/v0.7.0).
+  Extract the complete toolchain and add its `bin` directory to `PATH`.
+- [rinzu.macos v0.5.5](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.5).
+  The first build downloads and verifies the precompiled SDK pinned in
+  [rinzu.modules.lock](rinzu.modules.lock).
 
 ## Run
 
@@ -26,8 +25,8 @@ make
 
 `make` and `make run` build the Cell UI library, CLI and VM, sync the SDK
 and run `rinzu run .`. Subsequent launches reuse up-to-date tools. The JIT,
-app bundle and display tests all build against the local SDK sources. The
-packaged app includes the runtime.
+app bundle and display tests use the same pinned SDK. The packaged app
+includes the runtime.
 
 - `make tools` builds `packages/cell-ui/librzui.1.dylib`, `build/commands/rzui`,
   `build/commands/rzui-vm` and their support files without opening a window.
@@ -43,9 +42,9 @@ rinzu modules sync
 rinzu run .
 ```
 
-When upgrading a checkout with an existing `rinzu.lock`, run `rinzu lock .`
-between the two commands. Building from source still requires the local
-Rinzu toolchain listed above.
+When upgrading a checkout with an existing `rinzu.lock`, run `rinzu modules sync`
+and `rinzu lock .` before starting the terminal. Run `make clean` once to
+rebuild the CLI, VM and client library with the new toolchain.
 
 ## Build a macOS app with the Cell UI tools
 
@@ -55,8 +54,7 @@ mkdir -p build
 open "build/Rinzu Terminal.app"
 ```
 
-Use a fresh output path for each bundle. The build needs a local Rinzu
-compiler supporting `executableResources`. The app contains the precompiled
+Use a fresh output path for each bundle. The app contains the precompiled
 CLI and VM in `assets/cell-ui/rzui-tools`, their runtime files and sandbox
 policy, the offline API reference, five editable v2 scripts, seven prebuilt Cell UI examples and
 `librzui.1.dylib` with its public header.

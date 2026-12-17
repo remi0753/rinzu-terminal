@@ -126,13 +126,12 @@ int main(int argc, char **argv) {
         "{\"schema\":{\"parameters\":{},\"signals\":{}},\"notifications\":[]}";
     const uint32_t size = sizeof body - 1;
     const uint32_t header[] = {16 + size, 4, 1, 1, size};
-    if (write(1, header, sizeof header) != sizeof header ||
-        write(1, body, size) != size || fread(input, 1, 8, stdin) != 8)
+    if (write(1, header, sizeof header) != sizeof header || write(1, body, size) != size ||
+        fread(input, 1, 8, stdin) != 8)
       return 3;
   }
   if (input[0] != 40 || input[1] != 1 ||
-      fread(input + 2, 1, sizeof input - 8, stdin) != sizeof input - 8 ||
-      input[10] != 0)
+      fread(input + 2, 1, sizeof input - 8, stdin) != sizeof input - 8 || input[10] != 0)
     return 3;
   fprintf(stderr, "fixture %c %d\n", scenario, getpid());
   // Lower-case cases first complete one legitimate offer. A new ticket

@@ -4,5 +4,8 @@ language = "0.5"
 kind = "sdk"
 entry = "src/scenes.rinzu"
 
+[requires]
+toolchain = "0.7.0"
+
 [dependencies]
 "rinzu_terminal.cell_ui" = { path = "../../../packages/cell-ui" }

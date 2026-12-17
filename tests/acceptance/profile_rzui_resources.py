@@ -55,7 +55,7 @@ def totals(entries):
     return {"files": n, "links": links, "bytes": size}
 
 
-def dependencies(entries):
+def mach_images(entries):
     # Inspect every embedded Mach-O, including dynamically loaded SDK files.
     images = []
     for path, size in entries:
@@ -67,6 +67,11 @@ def dependencies(entries):
                 for x in ("cffaedfe", "cafebabe", "cafebabf", "feedfacf")
             ):
                 images.append(path)
+    return images
+
+
+def dependencies(entries):
+    images = mach_images(entries)
     names = set()
     for offset in range(0, len(images), 80):
         result = subprocess.check_output(

@@ -120,7 +120,9 @@ def build(folder):
     body = body[: body.index("\nfn main()")].replace("import rinzu.testing;\n", "")
     body = body.replace("rinzu.testing.assertTrue(", "requireOutcome(")
     main = project / "src/main.rinzu"
-    main.write_text(body + """
+    main.write_text(
+        body
+        + """
 fn requireOutcome(ok: Bool, message: String) throws(Error) {
     if !ok {
         throw error(1, message);
@@ -140,7 +142,8 @@ async fn main() nothrow {
         catch errors {}
     }
 }
-""")
+"""
+    )
     sources.append(main)
     for mode in ("--write", "--check"):
         subprocess.run(["rinzu", "fmt", mode, *sources], check=True, stdout=sys.stderr)

@@ -3,3 +3,6 @@ name = "rinzu_terminal.rzui_drawing"
 language = "0.5"
 kind = "sdk"
 entry = "src/drawing.rinzu"
+
+[requires]
+toolchain = "0.7.0"

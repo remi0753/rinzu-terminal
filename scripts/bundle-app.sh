@@ -16,7 +16,7 @@ if [ -e "$output" ] || [ -L "$output" ]; then
 fi
 
 rinzu_bin=$(command -v rinzu) || {
-	printf '%s\n' 'Put the local Rinzu build with rinzu.unicode on PATH.' >&2
+	printf '%s\n' 'Put the Rinzu 0.7.0 macOS arm64 toolchain on PATH.' >&2
 	exit 1
 }
 case $rinzu_bin in
@@ -30,6 +30,9 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 project=$(/bin/sh "$project_root/scripts/stage-terminal.sh" "$scratch")
+# Rinzu otherwise targets the build host, even for helpers shipped in the app.
+MACOSX_DEPLOYMENT_TARGET=$(/usr/bin/plutil -extract minimumSystemVersion raw -o - "$project_root/macos-app.json")
+export MACOSX_DEPLOYMENT_TARGET
 sdk="$project/assets/cell-ui"
 /bin/mkdir -p "$sdk/examples" "$sdk/include" "$sdk/rzui-tools" "$project/assets/rzui"
 (
@@ -46,7 +49,6 @@ sdk="$project/assets/cell-ui"
 )
 
 cd "$project"
-"$rinzu_bin" modules sync --offline
 commands="$scratch/commands"
 "$project_root/scripts/build-rzui-vm.sh" "$commands"
 (

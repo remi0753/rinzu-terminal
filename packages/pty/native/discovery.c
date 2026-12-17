@@ -25,7 +25,8 @@ struct Location {
 
 static bool process(pid_t pid, struct proc_bsdinfo *info) {
   return pid > 1 &&
-         proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, info, sizeof(*info)) == sizeof(*info) &&
+         proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, info, sizeof(*info)) ==
+             sizeof(*info) &&
          info->pbi_uid == geteuid() && info->pbi_status != SZOMB;
 }
 
@@ -33,7 +34,8 @@ static int private_directory(const char *path) {
   struct stat st;
   if (lstat(path, &st))
     return -errno;
-  if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0777) != 0700)
+  if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
+      (st.st_mode & 0777) != 0700)
     return -EPROTO;
   return 0;
 }
@@ -101,7 +103,8 @@ static int ancestor(const char *root, struct Location *loc, bool query) {
 
 // A hostile registration can point at a real socket. Check the actual peer
 // and process incarnation after connect, before sending even the probe.
-static int verified_connect(const char *path, const struct proc_bsdinfo *expected) {
+static int verified_connect(const char *path,
+                            const struct proc_bsdinfo *expected) {
   struct stat st;
   if (lstat(path, &st))
     return -errno;
@@ -115,8 +118,9 @@ static int verified_connect(const char *path, const struct proc_bsdinfo *expecte
     pid_t peer = 0;
     socklen_t size = sizeof(peer);
     struct proc_bsdinfo current;
-    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) || size != sizeof(peer) ||
-        !process(peer, &current) || current.pbi_pid != expected->pbi_pid ||
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) ||
+        size != sizeof(peer) || !process(peer, &current) ||
+        current.pbi_pid != expected->pbi_pid ||
         current.pbi_start_tvsec != expected->pbi_start_tvsec ||
         current.pbi_start_tvusec != expected->pbi_start_tvusec)
       result = -EPROTO;
@@ -130,11 +134,13 @@ static int verified_connect(const char *path, const struct proc_bsdinfo *expecte
 // A detached server can discover that a terminal is running, but lacks a
 // pane. Do not send any bytes or select the first/last available terminal.
 static int unbound(const char *root) {
-  int directory_fd = open(root, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
+  int directory_fd =
+      open(root, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
   if (directory_fd < 0)
     return -errno;
   struct stat st;
-  if (fstat(directory_fd, &st) || st.st_uid != geteuid() || (st.st_mode & 0777) != 0700) {
+  if (fstat(directory_fd, &st) || st.st_uid != geteuid() ||
+      (st.st_mode & 0777) != 0700) {
     close(directory_fd);
     return -EPROTO;
   }

@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 from cell_broker import ROOT
-from profile_rzui_resources import dependencies, files, inventory, totals
+from profile_rzui_resources import dependencies, files, inventory, mach_images, totals
 from test_cell_tool import broker_directory
 
 APP = Path(os.environ.get("RZUI_APP_VM", ROOT / "build/Rinzu Terminal.app")).resolve()
@@ -36,6 +36,11 @@ def contents(root):
 
 def entries(root):
     return {x.name for x in root.iterdir()}
+
+
+def version(value):
+    parts = tuple(map(int, value.split(".")))
+    return parts + (0,) * (3 - len(parts))
 
 
 @unittest.skipUnless(APP.is_dir(), "set RZUI_APP_VM to a signed app")
@@ -96,6 +101,19 @@ class Distribution(unittest.TestCase):
                 )
             else:
                 self.assertIsNone(PROHIBITED.search(path.read_bytes()), str(path))
+        # The bundle's Info.plist alone cannot lower a Mach-O deployment target.
+        minimum = json.loads((ASSETS.parent / "macos-app.json").read_text())[
+            "minimumSystemVersion"
+        ]
+        images = mach_images(inventory)
+        self.assertTrue(images)
+        commands = subprocess.check_output(
+            ["/usr/bin/otool", "-arch", "arm64", "-l", *images], text=True
+        )
+        targets = re.findall(r"^\s*minos ([0-9.]+)$", commands, re.MULTILINE)
+        self.assertEqual(len(targets), len(images))
+        for image, target in zip(images, targets):
+            self.assertLessEqual(version(target), version(minimum), str(image))
         linkage = dependencies(inventory)
         for name in linkage["loads"]:
             self.assertTrue(

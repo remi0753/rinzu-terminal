@@ -11,7 +11,8 @@ if [ "$#" -eq 2 ]; then
 	case $output in
 	*.app) ;;
 	*)
-		printf 'Use a new .app for the display fixture\n' >&2; exit 1
+		printf 'Use a new .app for the display fixture\n' >&2
+		exit 1
 		;;
 	esac
 	if [ -e "$output" ] || [ -L "$output" ]; then
@@ -56,6 +57,8 @@ if [ "$#" -eq 2 ]; then
 	source_app="$2/Contents/Resources/app"
 	/usr/bin/rsync -a "$source_app/" "$work/"
 	printf 'displayFps 1\n' >"$work/assets/rzui-display-test.txt"
+	MACOSX_DEPLOYMENT_TARGET=$(/usr/bin/plutil -extract minimumSystemVersion raw -o - "$work/macos-app.json")
+	export MACOSX_DEPLOYMENT_TARGET
 	rinzu bundle "$work" --output "$output"
 	rinzu bundle-verify "$output"
 	/usr/bin/cmp "$source_app/assets/cell-ui/rzui.sha256" "$output/Contents/Resources/app/assets/cell-ui/rzui.sha256"

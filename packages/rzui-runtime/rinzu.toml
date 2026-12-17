@@ -4,5 +4,8 @@ language = "0.5"
 kind = "sdk"
 entry = "src/runtime.rinzu"
 
+[requires]
+toolchain = "0.7.0"
+
 [dependencies]
 "rinzu_terminal.rzui_drawing" = { path = "../rzui-drawing" }

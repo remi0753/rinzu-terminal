@@ -19,6 +19,8 @@ int32_t rz_keep_accept(void);
 int32_t rz_owner_connect(const char *address);
 int32_t rz_owner_read(int32_t fd);
 const rinzu_native_byte_array_t *rz_owner_chunk(void);
-int32_t rz_owner_write(int32_t fd, const uint8_t *data, size_t length, int32_t timeout);
-int32_t rz_owner_send(int32_t fd, const uint8_t *data, size_t length, int32_t timeout);
+int32_t rz_owner_write(int32_t fd, const uint8_t *data, size_t length,
+                       int32_t timeout);
+int32_t rz_owner_send(int32_t fd, const uint8_t *data, size_t length,
+                      int32_t timeout);
 #endif

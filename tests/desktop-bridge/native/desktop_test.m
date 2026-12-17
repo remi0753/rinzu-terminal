@@ -45,7 +45,8 @@ int64_t rinzu_terminal_test_unscaled_surfaces(void) {
            ![view.accessibilityIdentifier isEqualToString:@"cell-ui"]))
         continue;
       CAMetalLayer *layer = test_metal_layer(view);
-      if (![layer.contentsGravity isEqualToString:kCAGravityTopLeft] || !layer.masksToBounds ||
+      if (![layer.contentsGravity isEqualToString:kCAGravityTopLeft] ||
+          !layer.masksToBounds ||
           layer.contentsScale != view.window.backingScaleFactor)
         return -1;
       ++count;

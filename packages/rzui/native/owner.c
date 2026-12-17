@@ -71,7 +71,8 @@ static char bound_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 int32_t rz_owner_bind(const char *address, const char *path) {
   struct proc_bsdinfo self;
   struct sockaddr_un un = {0};
-  if (!path || strlcpy(bound_path, path, sizeof(bound_path)) >= sizeof(bound_path) ||
+  if (!path ||
+      strlcpy(bound_path, path, sizeof(bound_path)) >= sizeof(bound_path) ||
       lstat(path, &pane) || !S_ISSOCK(pane.st_mode) ||
       pane.st_uid != geteuid() || !foreground(&self) || !endpoint(&un, address))
     return -1;
@@ -133,9 +134,9 @@ static struct proc_bsdinfo application;
 static bool application_live(pid_t session) {
   struct proc_bsdinfo p;
   pid_t host = (pid_t)application.pbi_pid;
-  return info(host, &p) && getsid(host) == session && p.pbi_pgid == application.pbi_pid &&
-         p.e_tdev != (uint32_t)-1 && p.e_tdev == application.e_tdev &&
-         p.e_tpgid == application.pbi_pid &&
+  return info(host, &p) && getsid(host) == session &&
+         p.pbi_pgid == application.pbi_pid && p.e_tdev != (uint32_t)-1 &&
+         p.e_tdev == application.e_tdev && p.e_tpgid == application.pbi_pid &&
          p.pbi_start_tvsec == application.pbi_start_tvsec &&
          p.pbi_start_tvusec == application.pbi_start_tvusec;
 }
@@ -143,7 +144,8 @@ static bool application_live(pid_t session) {
 int32_t rz_owner_live(int32_t agent) {
   if (agent < -1) {
     struct pollfd channel = {3, POLLIN, 0};
-    return !rz_job_interrupted() && (!application.pbi_pid || application_live(-agent)) &&
+    return !rz_job_interrupted() &&
+           (!application.pbi_pid || application_live(-agent)) &&
            poll(&channel, 1, 0) >= 0 &&
            !(channel.revents & (POLLHUP | POLLERR | POLLNVAL));
   }
@@ -204,7 +206,8 @@ int64_t rz_owner_peer(int32_t fd, int32_t agent) {
     if (!info(pid, &p))
       return 0;
     pid_t parent = (pid_t)p.pbi_ppid;
-    for (int depth = 1; depth < 64 && parent != (pid_t)application.pbi_pid; ++depth) {
+    for (int depth = 1; depth < 64 && parent != (pid_t)application.pbi_pid;
+         ++depth) {
       if (!info(parent, &self))
         return 0;
       parent = (pid_t)self.pbi_ppid;
@@ -213,8 +216,9 @@ int64_t rz_owner_peer(int32_t fd, int32_t agent) {
       return 0;
   } else if (agent < -1) {
     if (!info(pid, &p) || getsid(pid) != -agent || !info(-agent, &self) ||
-        getsid(-agent) != -agent || p.e_tdev == (uint32_t)-1 || p.e_tdev != self.e_tdev ||
-        p.pbi_pgid <= 1 || p.pbi_pgid != self.e_tpgid || p.pbi_pgid != p.e_tpgid)
+        getsid(-agent) != -agent || p.e_tdev == (uint32_t)-1 ||
+        p.e_tdev != self.e_tdev || p.pbi_pgid <= 1 ||
+        p.pbi_pgid != self.e_tpgid || p.pbi_pgid != p.e_tpgid)
       return 0;
   } else if (!foreground(&self) ||
              !(delegated ? detached_member(pid, delegated, &p)
@@ -252,9 +256,10 @@ int32_t rz_keep_inherited(int32_t group) {
   struct proc_bsdinfo self;
   int type;
   socklen_t size = sizeof(type);
-  return info(getpid(), &self) && getsid(0) == getpid() && self.e_tdev == (uint32_t)-1 &&
-         getsockopt(3, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type == SOCK_STREAM &&
-         local_fd(3) == 3;
+  return info(getpid(), &self) && getsid(0) == getpid() &&
+         self.e_tdev == (uint32_t)-1 &&
+         getsockopt(3, SOL_SOCKET, SO_TYPE, &type, &size) == 0 &&
+         type == SOCK_STREAM && local_fd(3) == 3;
 }
 
 int32_t rz_keep_accept(void) {
@@ -274,8 +279,8 @@ int32_t rz_keep_accept(void) {
   // -2 is terminal for the initial stream. In particular an early
   // disconnect must not promote the next control call into a show.
   struct cmsghdr *c = CMSG_FIRSTHDR(&message);
-  if (n != 1 || !c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
-      c->cmsg_len != CMSG_LEN(sizeof(int)))
+  if (n != 1 || !c || c->cmsg_level != SOL_SOCKET ||
+      c->cmsg_type != SCM_RIGHTS || c->cmsg_len != CMSG_LEN(sizeof(int)))
     return -2;
   int fd;
   memcpy(&fd, CMSG_DATA(c), sizeof(fd));
@@ -326,7 +331,8 @@ int32_t rz_owner_read(int32_t fd) {
 
 const rinzu_native_byte_array_t *rz_owner_chunk(void) { return &span; }
 
-int32_t rz_owner_write(int32_t fd, const uint8_t *data, size_t length, int32_t timeout) {
+int32_t rz_owner_write(int32_t fd, const uint8_t *data, size_t length,
+                       int32_t timeout) {
   int64_t until = rz_job_time() + (int64_t)timeout * 1000000;
   while (length) {
     ssize_t n = write(fd, data, length);
@@ -347,7 +353,8 @@ int32_t rz_owner_write(int32_t fd, const uint8_t *data, size_t length, int32_t t
   return 0;
 }
 
-int32_t rz_owner_send(int32_t fd, const uint8_t *data, size_t length, int32_t timeout) {
+int32_t rz_owner_send(int32_t fd, const uint8_t *data, size_t length,
+                      int32_t timeout) {
   if (rz_owner_write(fd, data, length, timeout))
     return -1;
   return shutdown(fd, SHUT_WR);

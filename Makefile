@@ -1,4 +1,4 @@
-# Also support the sibling Rinzu checkout described in examples/cell-ui.
+# Fall back to a sibling Rinzu checkout for local compiler development.
 ifeq ($(shell command -v rinzu),)
 export PATH := $(PATH):$(CURDIR)/../../rinzu/target/release:$(CURDIR)/../../rinzu/target/debug
 endif
@@ -29,16 +29,22 @@ $(client): scripts/build-cell-ui.sh packages/cell-ui/native/rzui.c \
 # source directories too so deleting an input invalidates the build.
 inputs := $(shell find commands/rzui packages/rzui packages/rzui-* packages/cell-ui \
             -name .rinzu -prune -o -name build -prune -o -name rinzu.lock -prune -o -print)
-outputs := $(client) $(addprefix $(commands)/,rzui rzui-vm rzui.resources rzui-vm.resources \
+outputs := $(addprefix $(commands)/,rzui rzui-vm rzui.resources rzui-vm.resources \
              rzui.source-packages rzui-vm.source-packages vm.sb spec skills)
-ifneq ($(filter-out $(wildcard $(outputs)),$(outputs)),)
+# Runtime files include compiler-generated names. An empty or incomplete
+# inventory also forces a rebuild when upgrading from the old stamp file.
+installed := $(shell cat $(commands)/.built 2>/dev/null)
+ifeq ($(installed),)
+.PHONY: $(commands)/.built
+else ifneq ($(filter-out $(wildcard $(installed)),$(installed)),)
 .PHONY: $(commands)/.built
 endif
 
 $(commands)/.built: Makefile scripts/build-rzui-vm.sh $(client) $(inputs) | $(scratch)
 	$(RM) "$@"
 	TMPDIR="$(CURDIR)/$(scratch)" ./scripts/build-rzui-vm.sh "$(commands)" "$(client)"
-	touch "$@"
+	find $(client) $(outputs) -print >"$@.tmp"
+	mv "$@.tmp" "$@"
 
 clean:
 	$(RM) "$(client)"

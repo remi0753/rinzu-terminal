@@ -4,21 +4,16 @@ Hello, Table, Motion, Panel, Ripples, Flock, and Fluid are separate Rinzu applic
 manifest and `main`. They use the Cell UI source SDK for drawing and link
 the same public `librzui.1.dylib` as C and Python clients.
 
-## Build the local Rinzu toolchain
+## Set up the Rinzu toolchain
 
-Use an Apple Silicon Mac running macOS 14 or later, Xcode, and the Rust
-toolchain specified by the Rinzu checkout. From the Rinzu Terminal repository
-root, build the sibling Rinzu checkout containing `rinzu.unicode`, `rinzu.int`,
-`rinzu.bytes.endian`, and `rinzu.option.require`. The toolchain supplies
-grapheme segmentation and column widths for the terminal and the examples.
+Use an Apple Silicon Mac running macOS 14 or later with Xcode.
+Extract the complete [Rinzu v0.7.0 macOS arm64 toolchain](https://github.com/remi0753/rinzu/releases/tag/v0.7.0)
+and add its `bin` directory to `PATH`. Verify the installation before building.
 
 ```sh
-rinzu_source="$(cd ../../rinzu && pwd -P)"
-(cd "$rinzu_source" && cargo build --locked --target-dir target -p rinzu-driver --bin rinzu)
-export PATH="$rinzu_source/target/debug:$PATH"
+rinzu --version
+rinzu doctor
 ```
-
-Adjust `rinzu_source` if your checkouts have a different layout.
 
 ## Build and open Rinzu Terminal
 
