@@ -53,7 +53,7 @@ The `false` (default) and `true` settings allow application overrides.
 
 The wheel sends arrows on the alternate screen when mouse reporting is off.
 Programs can disable this with `CSI ? 1007 l` and restore it with `CSI ? 1007 h`.
-The updated SDK fits up to 512 columns and 256 rows. `history-lines` defaults
+Each pane fits up to 512 columns and 256 rows. `history-lines` defaults
 to 10,000 and accepts 0–100,000. `scrollback-limit` sets the estimated byte
 budget, from 0 to 268435456 (default 67108864). Both limits apply per pane.
 
@@ -82,7 +82,7 @@ Your shell's command history is unchanged.
 is selected it can use the pane's primary selection. To copy a completed mouse
 selection to the Mac clipboard, enable `copy-on-select = true`. The default
 `copy-format = text` copies plain text. Use `vt` for ANSI escape sequences or
-`html` for styled HTML alongside plain text with the updated SDK.
+`html` for styled HTML alongside plain text.
 
 `right-click-action` and `middle-click-action` accept `ignore` (default), `copy`,
 `paste`, `copy-or-paste` and `paste-selection`. They apply to local mouse events.
@@ -95,13 +95,12 @@ long, multiline or control-containing input. Set
 `clipboard-paste-protection = false` to skip them in both modes. Keep the
 defaults when pasting untrusted text.
 
-With SDK `6d76c27`, drop local files to insert quoted absolute paths without
+Drop local files to insert quoted absolute paths without
 pressing Return. ⌘V prefers text. For image-only content it inserts the quoted
 path to a local PNG or TIFF. The pane holds up to 32 images totaling 32 MiB
 and removes the files on close. Remote shells cannot open local paths.
 
-Manual copy and paste support up to 8 MiB of UTF-8 with the updated local
-macOS SDK. Builds using the published SDK 0.5.5 retain its 1 MiB limit.
+Manual copy and paste support up to 8 MiB of UTF-8.
 OSC 52 uses the Mac clipboard for `c` or an empty selector and a pane-local
 primary selection for `p`. Writing to `cp` updates both and reading it uses
 the Mac clipboard. `clipboard-read` and `clipboard-write` each accept `ask`
@@ -111,7 +110,7 @@ into PTY frames with the same foreground check.
 
 OSC 5522 supports explicit `read`, format lists, and chunked `write`/`wdata`
 transactions for plain text, HTML, PNG, TIFF and opaque binary data. The
-primary selection and older SDK builds support plain text only. Clipboard
+primary selection supports plain text only. Clipboard
 protocol transfers are limited to 1 MiB of decoded data, including all formats
 of a write. This is a subset of the protocol. MIME aliases, password grants,
 paste-event notifications and negotiation for that mode are unavailable.
@@ -195,9 +194,8 @@ Search, selection, copy and Save Scrollback operate on the underlying text.
 - **Kitty graphics** supports direct RGB, RGBA and PNG transfers, including
   chunks, queries, quiet replies, image IDs and numbers, repeated placements,
   cropping, cell sizes, pixel offsets, layers and deletion. Use `C=1` to
-  leave the cursor in place. The extra `o=z` compression layer requires the
-  [local SDK build](../README.md#requirements) with `6d76c27` or `6eb9184`. PNG works
-  with the published SDK too. File and shared-memory transfers, animations,
+  leave the cursor in place. Use `o=z` for zlib-compressed transfers.
+  File and shared-memory transfers, animations,
   Unicode placeholders and relative placements are unsupported.
 - **iTerm2** accepts a single OSC 1337 `File` message with `inline=1` for
   PNG, JPEG, GIF and TIFF. Width and height accept `auto`, cells, pixels
