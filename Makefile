@@ -12,8 +12,7 @@ export RINZU_CACHE_DIR ?= $(CURDIR)/$(scratch)/cache
 # Use env for the JIT command because macOS Make 3.81 otherwise searches
 # its original PATH instead of the one exported to the recipe.
 run: tools
-	TMPDIR="$(CURDIR)/$(scratch)" rinzu modules sync
-	/usr/bin/env rinzu run .
+	TMPDIR="$(CURDIR)/$(scratch)" /usr/bin/env sh scripts/run-terminal.sh
 
 tools: $(commands)/.built
 

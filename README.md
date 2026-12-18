@@ -11,7 +11,13 @@ across windows.
   Extract the complete toolchain and add its `bin` directory to `PATH`.
 - [rinzu.macos v0.5.5](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.5).
   The first build downloads and verifies the precompiled SDK pinned in
-  [rinzu.modules.lock](rinzu.modules.lock).
+  [rinzu.modules.lock](rinzu.modules.lock). The app also supports the
+  unreleased 8 MiB clipboard update in SDK commit `f5b3f3a`. When that
+  commit is available in `../../rinzuModules/rinzu-macos` or a checkout
+  pointed to by `RINZU_MACOS_SDK`, Make and the bundle scripts stage that
+  exact revision in a temporary project. Local SDK edits are ignored.
+  Otherwise they use the published SDK with its 1 MiB clipboard limit.
+  Direct `rinzu run .` always uses the published dependency.
 
 ## Run
 
@@ -23,10 +29,9 @@ checkout's `../../rinzu/target/release` and `../../rinzu/target/debug`.
 make
 ```
 
-`make` and `make run` build the Cell UI library, CLI and VM, sync the SDK
-and run `rinzu run .`. Subsequent launches reuse up-to-date tools. The JIT,
-app bundle and display tests use the same pinned SDK. The packaged app
-includes the runtime.
+`make` and `make run` build the Cell UI library, CLI and VM, prepare the SDK
+and launch the terminal. Subsequent launches reuse up-to-date tools. The
+packaged app includes the runtime.
 
 - `make tools` builds `packages/cell-ui/librzui.1.dylib`, `build/commands/rzui`,
   `build/commands/rzui-vm` and their support files without opening a window.
