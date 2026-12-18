@@ -248,6 +248,32 @@ int64_t rinzu_terminal_test_keyboard(int64_t kind, int64_t code,
   }
 }
 
+// AppKit's synthetic mouseEventWithType: reports button zero even for
+// right-button types. Give the custom input view the physical button number.
+@interface RZTerminalButtonEvent : NSEvent
+@property(nonatomic) NSPoint point;
+@property(nonatomic) NSInteger physicalButton;
+@property(nonatomic) NSEventType eventType;
+@property(nonatomic) NSEventModifierFlags mods;
+@end
+@implementation RZTerminalButtonEvent
+- (NSEventType)type {
+  return self.eventType;
+}
+- (NSPoint)locationInWindow {
+  return self.point;
+}
+- (NSEventModifierFlags)modifierFlags {
+  return self.mods;
+}
+- (NSInteger)buttonNumber {
+  return self.physicalButton;
+}
+- (NSInteger)clickCount {
+  return 1;
+}
+@end
+
 @interface RZTerminalScrollEvent : NSEvent
 @property(nonatomic) NSPoint point;
 @property(nonatomic) double x, y;
@@ -315,27 +341,49 @@ static int64_t dispatch_pointer(NSView *view, int64_t kind, double x, double y,
       type = kind == 8   ? NSEventTypeRightMouseDown
              : kind == 9 ? NSEventTypeRightMouseUp
                          : NSEventTypeRightMouseDragged;
-    if (kind == 10 && injected_buttons)
+    if (button == 2)
+      type = kind == 8   ? NSEventTypeOtherMouseDown
+             : kind == 9 ? NSEventTypeOtherMouseUp
+                         : NSEventTypeOtherMouseDragged;
+    if (button == 0 && kind == 10 && injected_buttons)
       type = NSEventTypeLeftMouseDragged;
     if (kind == 8)
       injected_buttons |= (1u << button);
-    NSEvent *event = [NSEvent
-        mouseEventWithType:type
-                  location:point
-             modifierFlags:(NSEventModifierFlags)modifiers
-                 timestamp:(uptime_ns > 0
-                                ? (double)uptime_ns / 1e9
-                                : NSProcessInfo.processInfo.systemUptime)
-              windowNumber:view.window.windowNumber
-                   context:nil
-               eventNumber:1
-                clickCount:1
-                  pressure:0.5];
+    NSEvent *event;
+    if (button != 0) {
+      RZTerminalButtonEvent *press = [RZTerminalButtonEvent new];
+      press.eventType = type;
+      press.point = point;
+      press.mods = (NSEventModifierFlags)modifiers;
+      press.physicalButton = button;
+      event = press;
+    } else {
+      event = [NSEvent
+          mouseEventWithType:type
+                    location:point
+               modifierFlags:(NSEventModifierFlags)modifiers
+                   timestamp:(uptime_ns > 0
+                                  ? (double)uptime_ns / 1e9
+                                  : NSProcessInfo.processInfo.systemUptime)
+                windowNumber:view.window.windowNumber
+                     context:nil
+                 eventNumber:1
+                  clickCount:1
+                    pressure:0.5];
+    }
     Method method =
         class_getClassMethod(NSEvent.class, @selector(pressedMouseButtons));
     IMP previous = method_setImplementation(method, (IMP)pressed_buttons);
     @try {
-      if (kind == 8)
+      if (button == 1 && kind == 8)
+        [view rightMouseDown:event];
+      else if (button == 1 && kind == 9)
+        [view rightMouseUp:event];
+      else if (button == 2 && kind == 8)
+        [view otherMouseDown:event];
+      else if (button == 2 && kind == 9)
+        [view otherMouseUp:event];
+      else if (kind == 8)
         [view mouseDown:event];
       else if (kind == 9)
         [view mouseUp:event];

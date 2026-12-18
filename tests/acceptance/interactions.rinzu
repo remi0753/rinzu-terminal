@@ -12,6 +12,9 @@ import rinzu.timer;
 import rinzu.macos as macos;
 import "../../src/desktop/desktop.rinzu" as desktop;
 import "../../src/desktop/native-input.rinzu" as input;
+import "../../src/desktop/pasteboard.rinzu" as board;
+import "../../src/desktop/paste-files.rinzu" as pasteFiles;
+import "../../src/workspace/actions.rinzu" as actions;
 import rinzu_terminal.desktop_test as fixture;
 import rinzu_terminal.pty as pty;
 
@@ -305,6 +308,12 @@ async fn pointerReports(pane: desktop.Pane, home: String) throws(Error) {
         );
     }
     await endRead(pane, "PIXEL", pixels, home);
+    let shifted = rinzu.bytes.from(b"\x1b[<4;2;2M\x1b[<4;2;2m");
+    await beginRead(pane, "SHIFT", "\\033[?1000;1006h\\033[>1s", rinzu.bytes.length(shifted));
+    mouse(pane, 8, 1.5, 1.5, macos.modifierShift);
+    mouse(pane, 9, 1.5, 1.5, macos.modifierShift);
+    await endRead(pane, "SHIFT", shifted, home);
+    await line(pane, "printf '\\033[>0s'");
 }
 
 fn glyph(pane: desktop.Pane, text: String) -> { column: Int, row: Int } {
@@ -348,6 +357,12 @@ async fn selectionAndLinks(pane: desktop.Pane) throws(Error) {
     await prompt(pane);
     await presented(pane);
     let at = glyph(pane, "日");
+    let original = pane.interaction;
+    pane.interaction = {
+        ...original,
+        copyOnSelect = true,
+        format = "html"
+    };
     let selection = pane.selectionGeneration();
     mouse(pane, 8, Float(at.column) + 1.2, Float(at.row) + 0.5, 0);
     mouse(pane, 10, Float(at.column) + 3.2, Float(at.row) + 0.5, 0);
@@ -357,6 +372,16 @@ async fn selectionAndLinks(pane: desktop.Pane) throws(Error) {
         expect(rinzu.io.monotonicMillis() < deadline, "wide pointer selection did not publish");
         await rinzu.timer.sleep(5);
     }
+    while pane.scope.session.clipboardText() != "日😀" {
+        expect(rinzu.io.monotonicMillis() < deadline, "automatic copy on mouse-up");
+        await rinzu.timer.sleep(5);
+    }
+    if board.clusterLimit > 32768 {
+        let html = rinzu.string.decodeUtf8(board.read(pane.scope.session, "public.html"));
+        expect(rinzu.string.contains(html, "日😀"), "HTML and plain representations of the same selection");
+    }
+    pane.interaction = original;
+    let resetClipboard = pane.scope.session.setClipboardText("before menu copy");
     expect(fixture.interaction(20) == 0, "real Edit/Copy menu action");
     while pane.scope.session.clipboardText() != "日😀" {
         expect(rinzu.io.monotonicMillis() < deadline, "wide pointer copy was not grapheme complete");
@@ -932,6 +957,122 @@ async fn inlineImages(pane: desktop.Pane, home: String) {
     expect(rinzu.list.isEmpty(deleted.sprites), "delete removes placement on the live shell");
 }
 
+async fn localPaste(pane: desktop.Pane, home: String) throws(Error) {
+    let seeded = pane.scope.session.setClipboardText("click");
+    let original = pane.interaction;
+    pane.interaction = {
+        ...original,
+        right = "paste",
+        middle = "paste"
+    };
+    try {
+        for button in [1, 2] {
+            let marker = f"BUTTON{button}";
+            await beginRead(pane, marker, "", 5);
+            await presented(pane);
+            let grid = pane.grid();
+            for kind in [8, 9] {
+                expect(
+                    fixture.pointer(
+                        kind,
+                        grid.inset + grid.width,
+                        grid.verticalInset + grid.height,
+                        button,
+                        0,
+                        0.0,
+                        0.0,
+                        0,
+                        0,
+                        0
+                    ) == 0,
+                    "local paste button"
+                );
+            }
+            await endRead(pane, marker, rinzu.bytes.from(b"click"), home);
+        }
+    }
+    finally {
+        pane.interaction = original;
+    }
+    if board.clusterLimit > 32768 {
+        let files = pasteFiles.Files.create();
+        try {
+            let png = rinzu.bytes.from(b"\x89PNG\r\n\x1a\n\x00");
+            board.write(pane.scope.session, [{ typeName = "public.png", data = png }]);
+            let quoted = await files.paste(pane.scope.session);
+            expect(
+                rinzu.string.startsWith(quoted, "'/") && rinzu.string.endsWith(quoted, ".png'"),
+                "quoted image argument"
+            );
+            switch rinzu.string.slice(quoted, 1, rinzu.string.length(quoted) - 1) {
+                case Option.Some(path): {
+                    let data = await rinzu.io.readBytes(path, 64);
+                    expect(data == png, "preserve image bytes on disk");
+                }
+                case Option.None: {
+                    expect(false, "invalid path");
+                }
+            }
+        }
+        finally {
+            await files.close();
+        }
+    }
+}
+
+async fn multiFormat(pane: desktop.Pane, home: String) throws(Error) {
+    if board.clusterLimit == 32768 {
+        return;
+    }
+    let original = pane.interaction;
+    pane.interaction = {
+        ...original,
+        read = "allow",
+        write = "allow"
+    };
+    try {
+        let sequence =
+            "\\033]5522;type=write\\007\\033]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SGk=\\007\\033]5522;type=wdata:mime=aW1hZ2UvcG5n;AAEC\\007\\033]5522;type=wdata\\007";
+        let done = rinzu.bytes.from(b"\x1b]5522;type=write:status=DONE\x1b\\");
+        await beginRead(pane, "MULTI", sequence, rinzu.bytes.length(done));
+        await endRead(pane, "MULTI", done, home);
+        expect(pane.scope.session.clipboardText() == "Hi", "plain text representation");
+        expect(
+            board.read(pane.scope.session, "public.png") == rinzu.bytes.from(b"\x00\x01\x02"),
+            "binary representation"
+        );
+        let response = rinzu.bytes.from(
+            b"\x1b]5522;type=read:status=OK\x1b\\\x1b]5522;type=read:status=DATA:mime=aW1hZ2UvcG5n;AAEC\x1b\\\x1b]5522;type=read:status=DONE\x1b\\"
+        );
+        await line(
+            pane,
+            f"stty -icanon echo echoctl min 1 time 0; printf '\\033]5522;type=read;aW1hZ2UvcG5n\\007'; IFS= read -r -k {rinzu.bytes.length(response)} value; printf %s \"$value\" >\"$HOME/MIME.bin\"; stty sane; printf '\\nPH5:%s-DONE\\n' MIME"
+        );
+        await endRead(pane, "MIME", response, home);
+        await line(pane, "printf '\\033]52;p;YWJj\\007PH5:%s\\n' PRIMARY");
+        await waitText(pane, "PH5:PRIMARY");
+        await ready(pane);
+        let primary = rinzu.bytes.from(b"\x1b]52;p;YWJj\x07");
+        await line(
+            pane,
+            f"stty -icanon echo echoctl min 1 time 0; printf '\\033]52;p;?\\007'; IFS= read -r -k {rinzu.bytes.length(primary)} value; printf %s \"$value\" >\"$HOME/LOCAL.bin\"; stty sane; printf '\\nPH5:%s-DONE\\n' LOCAL"
+        );
+        await endRead(pane, "LOCAL", primary, home);
+        expect(pane.scope.session.clipboardText() == "Hi", "primary must not replace the system clipboard");
+        await beginRead(pane, "INSERT", "", 3);
+        let cleared = pane.clearSelection();
+        pane.inputCommand(actions.pasteSelection);
+        await endRead(pane, "INSERT", rinzu.bytes.from(b"abc"), home);
+        pane.interaction = { ...original, read = "deny" };
+        let empty = rinzu.bytes.from(b"\x1b]52;c;\x07");
+        await clipboardQuery(pane, "POLICY", true, empty);
+        await endRead(pane, "POLICY", empty, home);
+    }
+    finally {
+        pane.interaction = original;
+    }
+}
+
 async fn run(pane: desktop.Pane, home: String, tool: String) throws(Error) {
     await ready(pane);
     expect(fixture.interaction(0) == 0, "install private pasteboard and URL observations");
@@ -946,6 +1087,9 @@ async fn run(pane: desktop.Pane, home: String, tool: String) throws(Error) {
         rinzu.stdio.writeLine("PH5:INTERACTION:ordinary-paste");
         await paste(pane, home);
         rinzu.stdio.writeLine("PH5:INTERACTION:bounded-paste");
+        await localPaste(pane, home);
+        await multiFormat(pane, home);
+        rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-formats");
         await clipboard(pane, home, tool);
         rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-read");
         await largeClipboard(pane, home);
