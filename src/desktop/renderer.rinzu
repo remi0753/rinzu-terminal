@@ -1,4 +1,5 @@
 import "inline-images.rinzu" as images;
+import "compression.rinzu" as compression;
 import rinzu.float;
 import rinzu.int;
 import "../frame-scheduler/scheduler.rinzu" as admission;
@@ -795,6 +796,11 @@ class Renderer {
     }
 
     fn configureImages(self: Renderer, codecs: vt.Codecs) {
+        codecs.inflate = compression.decoder(
+            fn () -> macos.Device {
+                return self.device;
+            }
+        );
         codecs.png = Option<vt.Decoder>.Some(
             value: fn (encoded: ByteArray) -> Option<vt.Bitmap> {
                 return images.decodePng(self.device, encoded);

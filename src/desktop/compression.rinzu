@@ -1,0 +1,10 @@
+import rinzu.macos as macos;
+import "../vt/vt.rinzu" as vt;
+
+// Published SDK 0.5.5 has no bounded inflater. Staging substitutes the adapter
+// in scripts/ when the pinned SDK revision provides Buffer.inflateZlib.
+fn decoder(device: fn () -> macos.Device) -> Option<vt.Inflate> {
+    return Option<vt.Inflate>.None();
+}
+
+export decoder;

@@ -11,13 +11,14 @@ across windows.
   Extract the complete toolchain and add its `bin` directory to `PATH`.
 - [rinzu.macos v0.5.5](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.5).
   The first build downloads and verifies the precompiled SDK pinned in
-  [rinzu.modules.lock](rinzu.modules.lock). The app also supports the
-  unreleased 8 MiB clipboard update in SDK commit `f5b3f3a`. When that
-  commit is available in `../../rinzuModules/rinzu-macos` or a checkout
-  pointed to by `RINZU_MACOS_SDK`, Make and the bundle scripts stage that
-  exact revision in a temporary project. Local SDK edits are ignored.
-  Otherwise they use the published SDK with its 1 MiB clipboard limit.
-  Direct `rinzu run .` always uses the published dependency.
+  [rinzu.modules.lock](rinzu.modules.lock). Make and the bundle scripts look for
+  SDK commit `6eb9184` in `../../rinzuModules/rinzu-macos` or a checkout
+  pointed to by `RINZU_MACOS_SDK`. That revision supports zlib-compressed
+  images and an 8 MiB clipboard. If only `f5b3f3a` is available, the
+  clipboard update still applies. Staging uses the exact commit in a
+  temporary project and ignores local SDK edits. Without either commit,
+  builds use the published SDK, as does direct `rinzu run .`. The published
+  SDK supports PNG and uncompressed pixels with a 1 MiB clipboard limit.
 
 ## Run
 

@@ -9,11 +9,18 @@ cd "$root"
 	--exclude=/packages/pty/tests --exclude=/tests/desktop-bridge/fixtures \
 	rinzu.toml src packages/pty tests/desktop-bridge "$app/"
 
-# The larger clipboard is available in the SDK source before its next release.
-# Only use this exact revision. Never compile edits from another working tree.
+# Use released APIs by default and only stage known, immutable SDK revisions.
+# The earlier clipboard-only revision still works without zlib support.
 sdk=${RINZU_MACOS_SDK:-"$root/../../rinzuModules/rinzu-macos"}
-revision=f5b3f3adc832176ee7f6ef656785d269a9d24aee
-if [ -d "$sdk" ] && git -C "$sdk" cat-file -e "$revision^{commit}" 2>/dev/null; then
+compression=6eb918480ce2c5c09495d5568513e28f96bdbec5
+clipboard=f5b3f3adc832176ee7f6ef656785d269a9d24aee
+for revision in "$compression" "$clipboard"; do
+	if [ ! -d "$sdk" ] || ! git -C "$sdk" cat-file -e "$revision^{commit}" 2>/dev/null; then
+		continue
+	fi
+	if [ "$revision" = "$compression" ]; then
+		cp scripts/compression.rinzu "$app/src/desktop/compression.rinzu"
+	fi
 	mkdir -p "$app/packages/macos"
 	git -C "$sdk" archive --format=tar "$revision" rinzu.toml src native >"$1/macos.tar"
 	/usr/bin/tar -xf "$1/macos.tar" -C "$app/packages/macos"
@@ -22,7 +29,7 @@ if [ -d "$sdk" ] && git -C "$sdk" cat-file -e "$revision^{commit}" 2>/dev/null; 
 ' rinzu.toml >"$app/rinzu.toml"
 	printf '%s\n' "$app"
 	exit 0
-fi
+done
 
 cp rinzu.modules.lock "$app/"
 
