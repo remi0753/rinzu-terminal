@@ -151,7 +151,8 @@ class Flow {
             var x = 0;
             while x < extent {
                 var cell = source.at(x);
-                var width = grid.width(cell);
+                let sourceWidth = grid.width(cell);
+                var width = sourceWidth;
                 if width != grid.continuation {
                     if width > self.columns {
                         cell = {
@@ -174,10 +175,11 @@ class Flow {
                         logical = 0;
                         opened = true;
                     }
-                    // Only the second pass publishes the new document positions.
+                    // In the second pass, tag mapped rows outside the source range
+                    // so a moved pin cannot match another cell in the same line.
                     if remap {
                         for pin in pins {
-                            if pin.column >= x && pin.column < x + grid.width(cell) && pin.row == y {
+                            if pin.column >= x && pin.column < x + sourceWidth && pin.row == y {
                                 pin.row = self.row + self.source.rows;
                                 pin.column = column;
                             }
@@ -328,9 +330,18 @@ fn resize(source: grid.Screen, history: grid.History, rows: Int, columns: Int) -
     for pin in result.graphics.pins {
         if pin.row >= source.rows {
             pin.row = pin.row - source.rows - start;
-            if pin.row >= -kept.rows.length() && pin.row < rows {
-                retainedPins = rinzu.list.append(retainedPins, pin);
-            }
+        }
+        else if pin.row < -flow.previousHistory {
+            // The first rows of a partly visible image can already be gone,
+            // especially on the alternate screen. Keep the remaining rows
+            // relative to the first surviving line.
+            pin.row = pin.row + flow.previousHistory - start;
+        }
+        else {
+            continue;
+        }
+        if pin.row + pin.span > -kept.rows.length() && pin.row < rows && pin.column < columns {
+            retainedPins = rinzu.list.append(retainedPins, pin);
         }
     }
     result.graphics.pins = retainedPins;

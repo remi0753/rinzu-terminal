@@ -181,6 +181,30 @@ fn invalid() {
     }
 }
 
+fn reflow() {
+    let core = vt.Terminal.create(4, 8);
+    try {
+        core.geometry(64, 64);
+        core.feed(rinzu.bytes.from(b"\x1b[?1049h"));
+        send(core, "a=T,f=24,s=1,v=1,c=2,r=2,C=1;/wAA");
+        core.feed(rinzu.bytes.from(b"\r\n\r\n\r\n\r\n"));
+        core.resizeViewport(4, 6, 48, 64);
+        let resized = core.frame();
+        let partial = rinzu.list.at(resized.sprites, 0);
+        rinzu.testing.assertEqual<Int>(partial.row, -1, "clip the top after reflow without history");
+        core.feed(rinzu.bytes.from(b"\x1b[?1049l"));
+        core.feed(rinzu.string.encodeUtf8("語\u{1b}[2G"));
+        send(core, "a=T,f=24,s=1,v=1,c=1,r=1,C=1;/wAA");
+        core.resizeViewport(4, 1, 8, 64);
+        let narrow = core.frame();
+        let pin = rinzu.list.at(narrow.sprites, 0);
+        rinzu.testing.assertTrue(pin.column == 0 && pin.row == 0, "keep a placement on a wide cell's trailing half");
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn turnover() {
     let core = vt.Terminal.create(4, 8);
     try {
@@ -219,6 +243,7 @@ fn turnover() {
 }
 
 fn main() {
+    rinzu.testing.runCase("reflow clipped images and wide cell anchors", reflow);
     rinzu.testing.runCase("retain partial images and rotate bounded placements", turnover);
     rinzu.testing.runCase("probe without side effects and respect quiet flags", probe);
     rinzu.testing.runCase("chunk boundaries, crop, replace and delete placements", chunks);
