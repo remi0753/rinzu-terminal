@@ -700,8 +700,15 @@ fn writeRange(writer: wire.Writer, state: model.State, range: marks.Range, compl
         return false;
     }
     writer.text(f"{sep}[{rinzu.int.fromBool(range.start.alternate)},{range.command},{range.kind},");
+    var status = "";
+    switch range.exitStatus {
+        case Option.Some(code): {
+            status = f",{code}";
+        }
+        case Option.None: {}
+    }
     writer.text(
-        f"[{range.start.id},{range.start.offset}],[{range.end.id},{range.end.offset}],{rinzu.int.fromBool(complete)}]"
+        f"[{range.start.id},{range.start.offset}],[{range.end.id},{range.end.offset}],{rinzu.int.fromBool(complete)}{status}]"
     );
     return true;
 }

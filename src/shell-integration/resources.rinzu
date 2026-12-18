@@ -28,23 +28,28 @@ let inventory: List<
     },
     {
         path = "shell-integration/zsh/rinzu-terminal.zsh",
-        bytes = 1545,
-        sha256 = "179534f1d4dba069d8e8a973fdc8150906734c8d0a1ef4912df82f52b99f2f3f"
+        bytes = 1943,
+        sha256 = "7c42dd8602480c9683a61c4b5f46d2a4b80df647cfcb83b8282363f050c8ca4a"
     },
     {
         path = "shell-integration/bash/rinzu-terminal.bash",
-        bytes = 3555,
-        sha256 = "eafefc53f21a0fdb3e0a64dabebe44515af03a6ac0c872cabcb4b8841b7d9ac7"
+        bytes = 3837,
+        sha256 = "1b700984ed938728d7667ff9f33b7e084b87bb86a12c3f63cd084012d8fff6ac"
     },
     {
         path = "shell-integration/fish/vendor_conf.d/rinzu-terminal.fish",
-        bytes = 3408,
-        sha256 = "56b246b25d212e98a7778dd07a33b89ec773b122f9b38e1c5c0ec493cfba7b6a"
+        bytes = 3995,
+        sha256 = "c4e4a68f98b1b8e043718ca733737ec7dd59ba5ea6dc3ba34487807ea73dd040"
     },
     {
         path = "shell-integration/nushell/rinzu-terminal.nu",
-        bytes = 2408,
-        sha256 = "01f4c506987af261f510af14bd5da551c6a1c3f642979877a2498c11de239da0"
+        bytes = 2632,
+        sha256 = "7fcda1c471a5fa1f35b823f46771cbe56a66394a9fd93e24f889ae68287ad472"
+    },
+    {
+        path = "shell-integration/elvish/lib/rinzu.elv",
+        bytes = 1028,
+        sha256 = "9e795a7f7009ea11bd592ff9f6c9aef92aa00dba0bbde56a392e611c527095b4"
     },
     {
         path = "terminfo/rinzu-terminal.terminfo",

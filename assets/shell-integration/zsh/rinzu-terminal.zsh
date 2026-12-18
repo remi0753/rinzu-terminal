@@ -20,8 +20,9 @@ function __rinzu_terminal_metadata() {
   _uri="${_uri// /%20}"
   _uri="${_uri//\#/%23}"
   _uri="${_uri//\?/%3F}"
-  builtin print -rn -- $'\e]7;file://localhost'"$_uri"$'\a'
-  builtin print -rn -- $'\e]2;'"$_title"$'\a'
+  builtin local _features=",${RINZU_TERMINAL_SHELL_FEATURES-title,cwd},"
+  if [[ $_features == *,cwd,* ]]; then builtin print -rn -- $'\e]7;file://localhost'"$_uri"$'\a'; fi
+  if [[ $_features == *,title,* ]]; then builtin print -rn -- $'\e]2;'"$_title"$'\a'; fi
 }
 function __rinzu_terminal_precmd() {
   builtin local _status=$?
@@ -29,7 +30,14 @@ function __rinzu_terminal_precmd() {
     builtin print -rn -- $'\e]133;D;'"$_status"$'\a'
   fi
   __rinzu_terminal_metadata
-  builtin print -rn -- $'\e]133;A\a\e]133;B\a'
+  builtin print -rn -- $'\e]133;A\a'
+  # Keep the end marker zero-width in ZLE, even after a theme replaces PS1.
+  if [[ -o promptpercent ]]; then
+    builtin local _end=$'%{\e]133;B\a%}'
+    [[ $PROMPT == *"$_end" ]] || PROMPT+="$_end"
+  else
+    builtin print -rn -- $'\e]133;B\a'
+  fi
   builtin typeset -gi _rinzu_command_active=0
 }
 function __rinzu_terminal_preexec() {

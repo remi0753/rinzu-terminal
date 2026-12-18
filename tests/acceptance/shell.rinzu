@@ -39,11 +39,19 @@ async fn write(path: String, value: String) {
 
 class Replies {
     offset: Int,
+    attributes: Int,
 
     async fn wait(self: Replies, console: terminal.Console, marker: String, start: Int) {
         while !includes(console.output, marker, start) {
             let event = await console.next();
             rinzu.testing.assertTrue(event != pty.Event.End(), f"shell closed before {marker}: {console.output}");
+            switch rinzu.string.find(console.output, "\u{1b}[0c", self.attributes) {
+                case Option.Some(query): {
+                    self.attributes = query + 4;
+                    await console.send(rinzu.bytes.from(b"\x1b[?62;22c"));
+                }
+                case Option.None: {}
+            }
             switch rinzu.string.find(console.output, "\u{1b}[6n", self.offset) {
                 case Option.Some(query): {
                     self.offset = query + 4;
@@ -58,7 +66,7 @@ class Replies {
 async fn interact(plan: shell.Plan, command: String, expected: String, marker: String) throws(Error) -> String {
     let session = pty.Session.create(plan.spec);
     let console = terminal.Console(terminal: session, output: "");
-    let replies = Replies(offset: 0);
+    let replies = Replies(offset: 0, attributes: 0);
     try {
         session.start();
         await replies.wait(console, "\u{1b}]133;B\u{7}", 0);
@@ -81,6 +89,30 @@ async fn interact(plan: shell.Plan, command: String, expected: String, marker: S
             includes(console.output, "USER:PRE", 0) && includes(console.output, "\u{1b}]133;C\u{7}", 0),
             "user startup hooks and shell integration both ran"
         );
+        if includes(console.output, "SHELL> ", 0) {
+            let first = rinzu.string.find(console.output, "\u{1b}]133;A\u{7}", 0);
+            let input = rinzu.string.find(console.output, "\u{1b}]133;B\u{7}", 0);
+            switch first {
+                case Option.Some(a): {
+                    switch input {
+                        case Option.Some(b): {
+                            switch rinzu.string.find(console.output, "SHELL> ", 0) {
+                                case Option.Some(prompt): {
+                                    rinzu.testing.assertTrue(a < prompt && b > prompt, "prompt separates OSC A and B");
+                                }
+                                case Option.None: {}
+                            }
+                        }
+                        case Option.None: {
+                            panic("missing input boundary");
+                        }
+                    }
+                }
+                case Option.None: {
+                    panic("missing prompt boundary");
+                }
+            }
+        }
         return console.output;
     }
     finally {
@@ -197,6 +229,33 @@ async fn shellStartupPolicy() throws(Error) {
         );
         rinzu.testing.assertTrue(defaults.verified, "application startup assets match their manifest");
         await checkTerminfo(defaults);
+        rinzu.testing.assertEqual<Option<String>>(
+            setting(defaults.environment, "TERM_PROGRAM"),
+            Option<String>.Some(value: "Rinzu Terminal"),
+            "program name"
+        );
+        rinzu.testing.assertTrue(
+            setting(defaults.environment, "TERM_PROGRAM_VERSION") != Option<String>.None(),
+            "manifest version"
+        );
+        let ordinaryShell = defaults.launchPlan(
+            home,
+            Option<String>.None(),
+            24,
+            80,
+            {
+                "PATH": "~/bin:/bin"
+            },
+            false,
+            []
+        );
+        rinzu.testing.assertTrue(
+            !ordinaryShell.integrated
+                && ordinaryShell.spec.login
+                && setting(ordinaryShell.spec.environment, "PATH") == Option<String>.Some(value: f"{home}/bin:/bin")
+                && setting(ordinaryShell.spec.environment, "ZDOTDIR") == Option<String>.None(),
+            "plain login without injected files"
+        );
         let child = f"{home}/child cwd";
         let made = await support.command("/bin/mkdir", [child], home);
         let existing = await shell.workingDirectory(

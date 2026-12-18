@@ -62,8 +62,16 @@ if not set -q __rinzu_terminal_shell_integration_loaded
         set uri (string replace --all ' ' '%20' -- "$uri")
         set uri (string replace --all '#' '%23' -- "$uri")
         set uri (string replace --all '?' '%3F' -- "$uri")
-        printf '\e]7;file://localhost%s\a' "$uri"
-        printf '\e]2;%s\a' "$title"
+        set --local features title cwd
+        if set -q RINZU_TERMINAL_SHELL_FEATURES
+            set features (string split , -- "$RINZU_TERMINAL_SHELL_FEATURES")
+        end
+        if contains cwd $features
+            printf '\e]7;file://localhost%s\a' "$uri"
+        end
+        if contains title $features
+            printf '\e]2;%s\a' "$title"
+        end
     end
 
     function __rinzu_terminal_preexec --on-event fish_preexec
@@ -82,7 +90,15 @@ if not set -q __rinzu_terminal_shell_integration_loaded
             set --global __rinzu_terminal_command_active 0
         end
         __rinzu_terminal_report_metadata
-        printf '\e]133;A\a\e]133;B\a'
+        # The user's prompt is available after config.fish has run.
+        if not functions -q __rinzu_original_prompt
+            functions -c fish_prompt __rinzu_original_prompt
+            function fish_prompt
+                __rinzu_original_prompt
+                printf '\e]133;B\a'
+            end
+        end
+        printf '\e]133;A\a'
     end
 
     function __rinzu_terminal_pwd --on-variable PWD

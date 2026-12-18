@@ -20,8 +20,9 @@ export module rinzu_terminal {
         | str replace --all '#' '%23'
         | str replace --all '?' '%3F'
       )
-            print --no-newline $"\u{1b}]7;file://localhost($uri)\u{7}"
-            print --no-newline $"\u{1b}]2;($title)\u{7}"
+            let features = ($env.RINZU_TERMINAL_SHELL_FEATURES? | default 'title,cwd' | split row ',')
+            if 'cwd' in $features { print --no-newline $"\u{1b}]7;file://localhost($uri)\u{7}" }
+            if 'title' in $features { print --no-newline $"\u{1b}]2;($title)\u{7}" }
         }
     }
 
@@ -36,7 +37,8 @@ export module rinzu_terminal {
         | get --optional hooks.pre_prompt
         | default []
         | append {||
-            print --no-newline "\u{1b}]133;D\u{7}"
+            let code = ($env.LAST_EXIT_CODE? | default 0)
+            print --no-newline $"\u{1b}]133;D;($code)\u{7}"
             report_metadata
             print --no-newline "\u{1b}]133;A\u{7}\u{1b}]133;B\u{7}"
           }

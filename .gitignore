@@ -24,4 +24,5 @@ __pycache__/
 /tests/desktop-bridge/fixtures/
 /tests/macos-sdk.json
 /benchmarks/
-/tools/
+/tools/*
+!/tools/shell_resources.py

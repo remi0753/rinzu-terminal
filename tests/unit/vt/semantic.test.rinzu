@@ -1,0 +1,34 @@
+import rinzu.bytes;
+import rinzu.string;
+import rinzu.testing;
+import "../../../src/vt/state.rinzu" as model;
+import "../../../src/vt/config.rinzu" as config;
+import "../../../src/vt/parser.rinzu" as parser;
+import "../../../src/vt/view.rinzu" as view;
+
+fn status() {
+    let state = model.State.create(config.Config.standard(5, 32));
+    let vt = parser.Parser.create(state);
+    vt.feed(rinzu.bytes.from(b"\x1b]133;A\x07$ \x1b]133;B\x07false\r\n\x1b]133;C\x07bad\x1b]133;D;12;aid=4\x07"));
+    let prompt = state.semantic.completed.at(0);
+    let input = state.semantic.completed.at(1);
+    let output = state.semantic.completed.at(2);
+    rinzu.testing.assertTrue(prompt.end.offset == 2 && input.start == prompt.end, "prompt extent");
+    rinzu.testing.assertTrue(
+        output.exitStatus == Option<Int>.Some(value: 12) && input.exitStatus == Option<Int>.None(),
+        "only the output has an exit status"
+    );
+    vt.feed(rinzu.bytes.from(b"\x1b]133;C\x07ok\x1b]133;D;0\x07\x1b]133;C\x07x\x1b]133;D;foo\x07"));
+    let ok = state.semantic.completed.at(3);
+    let unknown = state.semantic.completed.at(4);
+    rinzu.testing.assertTrue(
+        ok.exitStatus == Option<Int>.Some(value: 0) && unknown.exitStatus == Option<Int>.None(),
+        "unknown status differs from success"
+    );
+    vt.feed(rinzu.bytes.from(b"\x1bc"));
+    rinzu.testing.assertEqual<Int>(state.semantic.completed.length(), 0, "reset clears command metadata");
+}
+
+fn main() {
+    rinzu.testing.runCase("preserve prompt boundaries and exit codes", status);
+}

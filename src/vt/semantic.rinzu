@@ -1,4 +1,5 @@
 import rinzu.int;
+import rinzu.option;
 import rinzu.collections;
 import rinzu.bytes;
 import "screen.rinzu" as grid;
@@ -12,6 +13,7 @@ type Anchor = {
 type Range = {
     command: Int,
     kind: Int,
+    exitStatus: Option<Int>,
     start: Anchor,
     end: Anchor
 };
@@ -100,6 +102,7 @@ class Semantic {
         let range: Range = {
             command = self.command,
             kind = kind,
+            exitStatus = Option<Int>.None(),
             start = point,
             end = point
         };
@@ -139,6 +142,23 @@ class Semantic {
         }
         self.inputUntilLf = marker == 73;
         if marker == 68 {
+            // OSC 133 D may have additional key/value fields. Only retain
+            // the numeric exit status from the first field.
+            if size > 2 {
+                let end = rinzu.option.getOr(rinzu.bytes.findAny(data, rinzu.bytes.from(b";"), 2), size);
+                let field = rinzu.option.require(rinzu.bytes.slice(data, 2, end), "invalid status field");
+                switch self.open {
+                    case Option.Some(range): {
+                        self.open = Option<Range>.Some(
+                            value: {
+                                ...range,
+                                exitStatus = rinzu.bytes.parseUInt(field, 10, 2147483647)
+                            }
+                        );
+                    }
+                    case Option.None: {}
+                }
+            }
             self.finish(screen, other);
             self.command = 0;
             self.phase = 0;
