@@ -155,7 +155,29 @@ fn selectionOverlayPublicationBoundariesAndOwnedMasks() throws(Error) {
     }
 }
 
+fn rectangleSpans() {
+    let core = vt.Terminal.create(3, 8);
+    let state = subject.SelectionOverlay.create();
+    try {
+        core.feed(rinzu.string.encodeUtf8("abc\r\n日xy\r\nabc"));
+        let box = core.rectangle(2, 2, 0, 1);
+        let published = state.publish(1, Option<vt.SelectionSnapshot>.Some(value: box));
+        let plan = state.plan(core.frame());
+        rinzu.testing.assertTrue(published && plan.cells == 7, "rectangle includes a wide cell on its middle row");
+        rinzu.testing.assertEqual<ByteArray>(
+            rinzu.list.at(plan.rows, 1),
+            rinzu.bytes.from(b"\x01\x01\x01\x00\x00\x00\x00\x00"),
+            "no partial wide glyph"
+        );
+    }
+    finally {
+        state.close();
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("rectangular selection includes wide glyphs", rectangleSpans);
     rinzu.testing.runCase(
         "selection overlay projection history wide and stale",
         selectionOverlayProjectionHistoryWideAndStale

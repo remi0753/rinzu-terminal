@@ -360,6 +360,13 @@ class Terminal {
         return selecting.expand(engine.state, row, column, token);
     }
 
+    fn selectedBytes(self: Terminal, source: painting.SelectionSnapshot, maximum: Int, trim: Bool) -> Option<
+        ByteArray
+    > {
+        let engine = self.projection();
+        return view.selectedBytes(engine.state, source, maximum, trim);
+    }
+
     fn selection(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error)
         -> painting.SelectionSnapshot {
         let engine = self.projection();

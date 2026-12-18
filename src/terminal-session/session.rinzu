@@ -415,6 +415,10 @@ class Session {
         return self.core.expand(row, column, token);
     }
 
+    fn selectedBytes(self: Session, source: vt.SelectionSnapshot, maximum: Int, trim: Bool) -> Option<ByteArray> {
+        return self.core.selectedBytes(source, maximum, trim);
+    }
+
     fn selection(self: Session, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) -> vt.SelectionSnapshot {
         return self.core.selection(startRow, startColumn, endRow, endColumn);
     }

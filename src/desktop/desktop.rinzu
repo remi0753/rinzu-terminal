@@ -84,6 +84,7 @@ class Pane {
     private const inputOwner: textInput.Authority,
     private const nativeInput: nativeInput.NativeInput,
     optionAsAlt: nativeInput.OptionAsAlt,
+    trimTrailingSpaces: Bool,
     private inputDrainScheduled: Bool,
     private historyDeferred: Bool,
     private const inputKeyboard: protocols.Keyboard,
@@ -397,7 +398,7 @@ class Pane {
     fn selectedText(self: Pane, maximum: Int) -> Option<String> {
         switch self.renderer.selectionSnapshot() {
             case Option.Some(selection): {
-                switch self.terminal.copyPresented(selection, maximum) {
+                switch self.terminal.selectedBytes(selection, maximum, self.trimTrailingSpaces) {
                     case Option.Some(data): {
                         return Option<String>.Some(value: rinzu.string.decodeUtf8(data));
                     }
@@ -2216,7 +2217,7 @@ class Pane {
 
     async fn saveScrollback(self: Pane) throws(Error) {
         let snapshot = self.terminal.selectAll();
-        switch self.terminal.copyPresented(snapshot, 50331648) {
+        switch self.terminal.selectedBytes(snapshot, 50331648, self.trimTrailingSpaces) {
             case Option.Some(data): {
                 switch await self.scope.window.saveFile("Save Scrollback", "", "terminal.txt") {
                     case Option.Some(path): {
@@ -2951,6 +2952,7 @@ class Pane {
                         inputOwner: textInput.Authority.create(id),
                         nativeInput: nativeInput.NativeInput.create(output.view),
                         optionAsAlt: nativeInput.OptionAsAlt.Disabled(),
+                        trimTrailingSpaces: true,
                         inputDrainScheduled: false,
                         historyDeferred: false,
                         inputKeyboard: protocols.Keyboard.create(),

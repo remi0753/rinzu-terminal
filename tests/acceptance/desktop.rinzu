@@ -296,13 +296,18 @@ async fn selectionOverlay(pane: desktop.Pane) {
     expect(cleared && empty.cells == 0, "selection clear retained coverage");
     await presented(pane);
     let restored = pane.select(match.startRow, match.startColumn, match.endRow, match.endColumn);
+    let beforeAppend = pane.selectionGeneration();
     await line(pane, "printf 'PH4:%s\\n' SELECTIONEDIT");
     await waitText(pane, "PH4:SELECTIONEDIT");
     await waitPrompt(pane);
-    let stale = pane.selectionPlan();
+    let renewed = pane.selectionPlan();
     expect(
-        stale.cells == 0 && source.range.endColumn == match.endColumn,
-        "new output retained or mutated old selection coordinates"
+        renewed.cells == 13
+            && pane.selectionGeneration() > beforeAppend
+            && pane.selectedText(64) == Option<String>.Some(value: "SELECTION:日e\u{301}")
+            && source.range.endColumn == match.endColumn
+            && restored.range == source.range,
+        "unrelated output must revalidate the unchanged selection and preserve its text"
     );
     let retired = pane.clearSelection();
     let retiredSearch = pane.clearSearch();

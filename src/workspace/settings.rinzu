@@ -37,6 +37,7 @@ let emptyDocument = r#"# Rinzu Terminal settings
 # window-padding-vertical = 6
 
 # history-lines = 10000
+# clipboard-trim-trailing-spaces = true
 # macos-option-as-alt = false            # false, left, right, true
 # shell = /bin/zsh
 # shell-env = TOOL_HOME=~/.my-tool     # Repeat for additional variables
@@ -51,6 +52,7 @@ type Settings = {
     dark: vt.ColorScheme,
     history: Int,
     optionAsAlt: input.OptionAsAlt,
+    trimTrailingSpaces: Bool,
     shell: Option<String>,
     shellEnvironment: Map<String, String>,
     width: Int,
@@ -216,6 +218,7 @@ fn defaults() -> Settings {
         dark = dark,
         history = 10000,
         optionAsAlt = input.OptionAsAlt.Disabled(),
+        trimTrailingSpaces = true,
         shell = Option<String>.None(),
         shellEnvironment = {},
         width = 720,
@@ -416,6 +419,12 @@ fn mergeLegacy(base: Settings, document: rinzu.json.Value, file: Bool) throws(Er
                         dark = colors(result.dark, field)
                     };
                 }
+                else if key == "clipboardTrimTrailingSpaces" {
+                    result = {
+                        ...result,
+                        trimTrailingSpaces = rinzu.json.asBool(field)
+                    };
+                }
                 else if key == "historyLines" {
                     result = {
                         ...result,
@@ -527,6 +536,12 @@ fn floatSetting(value: String, minimum: Float, maximum: Float, key: String) -> F
 }
 
 fn apply(base: Settings, key: String, value: String) -> Settings {
+    if key == "clipboard-trim-trailing-spaces" {
+        return {
+            ...base,
+            trimTrailingSpaces = boolean(value, key)
+        };
+    }
     if key == "macos-option-as-alt" {
         if value == "false" {
             return {

@@ -79,7 +79,45 @@ fn addresses() {
     }
 }
 
+fn eviction() {
+    let config = vt.Config.standard(2, 10);
+    let core = vt.Terminal.configured(config.withHistoryLines(1));
+    try {
+        core.feed(rinzu.bytes.from(b"old\r\nkeep\r\nnext"));
+        let old = core.selection(0, 0, 0, 2);
+        let before = core.selection(1, 0, 1, 3);
+        core.feed(rinzu.bytes.from(b"\r\nnew"));
+        let after = rinzu.option.require(core.refreshSelection(before), "kept row was lost at the history limit");
+        rinzu.testing.assertTrue(after.range.startRow == 0, "move selection with retained history");
+        expectText(core, after, "keep");
+        rinzu.testing.assertTrue(
+            core.refreshSelection(old) == Option<vt.SelectionSnapshot>.None(),
+            "never copy the replacement row"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn spaces() {
+    let core = vt.Terminal.create(6, 6);
+    try {
+        core.feed(rinzu.bytes.from(b"\r\n  aa  b  \r\n\r\nx"));
+        let all = core.selectAll();
+        expectText(core, all, "  aa  b\n\nx");
+        let raw = rinzu.option.require(core.selectedBytes(all, 80, false), "copy without trimming");
+        rinzu.testing.assertEqual<ByteArray>(raw, rinzu.bytes.from(b"  aa  b  \n\nx"), "explicit trailing spaces");
+        expectText(core, core.rectangle(3, 0, 4, 2), "   \nx  ");
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("follow row anchors at the history limit", eviction);
+    rinzu.testing.runCase("trim hard edges and retain rectangular columns", spaces);
     rinzu.testing.runCase("address boundaries across wraps", addresses);
     rinzu.testing.runCase("word, wrapped line, rectangle and wide adjustment", gestures);
     rinzu.testing.runCase("select a marked command and the full document", commands);

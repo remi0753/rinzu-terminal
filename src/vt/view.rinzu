@@ -200,6 +200,12 @@ fn copy(state: model.State, r1: Int, c1: Int, r2: Int, c2: Int) -> ByteArray {
 /// UI copy may span history outside the visible AX document. Preserve the
 /// displayed concealment and stop before allocating beyond the copy budget.
 fn copyPresented(state: model.State, source: painting.SelectionSnapshot, maximum: Int) -> Option<ByteArray> {
+    return selectedBytes(state, source, maximum, true);
+}
+
+fn selectedBytes(state: model.State, source: painting.SelectionSnapshot, maximum: Int, trim: Bool) -> Option<
+    ByteArray
+> {
     if !rinzu.int.between(maximum, 1, 50331648) {
         throw error(1, "invalid displayed copy budget");
     }
@@ -234,12 +240,15 @@ fn copyPresented(state: model.State, source: painting.SelectionSnapshot, maximum
                 x = x - 1;
             }
         }
-        if source.rectangular || y == range.endRow {
+        if source.rectangular {
+            end = range.endColumn + 1;
+        }
+        else if y == range.endRow {
             end = rinzu.int.minimum(end, range.endColumn + 1);
         }
         let wrapped = !source.rectangular && y < range.endRow && joins(row, documentRow(state, screen, y + 1));
         // Preserve spaces within wrapped lines and columns. Drop terminal padding at hard breaks.
-        if !wrapped && !source.rectangular {
+        if trim && !wrapped && !source.rectangular {
             while end > x {
                 let tail = row.at(end - 1);
                 if grid.width(tail) != 1
@@ -816,6 +825,7 @@ export viewport;
 export hyperlink;
 export copy;
 export copyPresented;
+export selectedBytes;
 export find;
 export searchResult;
 export SearchPage;

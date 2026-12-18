@@ -7,8 +7,26 @@ import "view.rinzu" as view;
 
 fn all(state: model.State) -> painting.SelectionSnapshot {
     let screen = state.screen();
-    let last = view.historyRows(state, screen) + screen.rows - 1;
-    return view.selection(state, 0, 0, last, screen.columns - 1);
+    // Unused screen rows are not part of the transcript. Preserve indentation
+    // and empty rows between actual lines of output.
+    var first = 0;
+    var last = view.historyRows(state, screen) + screen.rows - 1;
+    while first < last {
+        let head = view.documentRow(state, screen, first);
+        if head.extent() > 0 {
+            break;
+        }
+        first = first + 1;
+    }
+    while last > first {
+        let tail = view.documentRow(state, screen, last);
+        if tail.extent() > 0 {
+            break;
+        }
+        last = last - 1;
+    }
+    let end = view.documentRow(state, screen, last);
+    return view.selection(state, first, 0, last, rinzu.int.maximum(0, end.extent() - 1));
 }
 
 /// Only reattach an unchanged run of physical rows. A reset or reflow changes

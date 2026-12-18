@@ -386,6 +386,7 @@ class Workspace {
             grid.verticalInset
         );
         pane.optionAsAlt = self.config.optionAsAlt;
+        pane.trimTrailingSpaces = self.config.trimTrailingSpaces;
         return pane;
     }
 
@@ -1783,9 +1784,11 @@ class Workspace {
             let tab = entry.value;
             let style = tab.window.setTheme(candidate.appearance);
             tab.projectColors(candidate);
-            if previous.optionAsAlt != candidate.optionAsAlt {
+            if previous.optionAsAlt != candidate.optionAsAlt
+                || previous.trimTrailingSpaces != candidate.trimTrailingSpaces {
                 for item in rinzu.map.entries(tab.panes) {
                     item.value.optionAsAlt = candidate.optionAsAlt;
+                    item.value.trimTrailingSpaces = candidate.trimTrailingSpaces;
                 }
             }
             if styleChanged {

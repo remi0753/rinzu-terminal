@@ -50,8 +50,9 @@ that handle mouse events, hold Shift to make a local selection.
 
 ⌘A selects the active screen and its retained history. **File → Save
 Scrollback…** saves that text as UTF-8 (up to 48 MiB). Linear copies drop
-trailing spaces at hard line breaks. Rectangular copies keep column spaces
-and separate each row with a newline. New output on other rows keeps your
+trailing spaces at hard line breaks. To keep spaces printed by the program,
+set `clipboard-trim-trailing-spaces = false`. Rectangular copies preserve
+the selected columns and separate each row with a newline. New output on other rows keeps your
 selection. Reflow, overwrites and eviction can discard it.
 
 Command-click opens explicit OSC 8 links and plain HTTP, HTTPS or mailto
