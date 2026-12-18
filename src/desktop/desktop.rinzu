@@ -26,7 +26,6 @@ import "text-document.rinzu" as document;
 import "../input-protocols/input.rinzu" as protocols;
 import "../input-policy/policy.rinzu" as policy;
 import "../input-policy/interaction.rinzu" as interaction;
-import "pasteboard.rinzu" as board;
 import "clipboard-transfer.rinzu" as transfer;
 import "../input-policy/mime.rinzu" as mime;
 import "paste-files.rinzu" as pasteFiles;
@@ -2284,10 +2283,12 @@ class Pane {
                             "formatted selection exceeds clipboard limit"
                         );
                         if format == "html" {
-                            board.write(
-                                self.scope.session,
+                            let copiedHTML = self.scope.session.setClipboardData(
                                 [
-                                    { typeName = board.plain, data = plain },
+                                    {
+                                        typeName = "public.utf8-plain-text",
+                                        data = plain
+                                    },
                                     {
                                         typeName = "public.html",
                                         data = data
@@ -3242,7 +3243,7 @@ class Pane {
                         closing: false
                     );
                     pane.initializeEnvironment();
-                    board.install(pane.output.view);
+                    let dropsEnabled = pane.output.view.setAcceptsFileDrops(true);
                     await pane.refreshPresentation();
                     let registered = scope.start(
                         async fn (job: macos.UiJob) {

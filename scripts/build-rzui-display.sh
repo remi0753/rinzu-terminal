@@ -29,9 +29,9 @@ work=$(/bin/sh "$root/scripts/stage-terminal.sh" "$scratch")
 	cd "$root"
 	# Application entry points have to reside under src. Keep the exact
 	# displayFps body and propagate failures through the process status.
-	/usr/bin/sed '/^\[package\]/a\
+	/usr/bin/sed -i '' '/^\[package\]/a\
 entry = "src/benchmark.rinzu"
-' rinzu.toml >"$work/rinzu.toml"
+' "$work/rinzu.toml"
 	/usr/bin/sed -e 's|"../support.rinzu"|"support.rinzu"|' -e 's|"../../src/|"|g' \
 		-e '/^import rinzu.testing;$/d' -e '/^async fn main()/,$d' \
 		tests/acceptance/cell-ui-fps.test.rinzu >"$work/src/benchmark.rinzu"

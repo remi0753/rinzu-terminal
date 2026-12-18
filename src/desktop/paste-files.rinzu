@@ -7,7 +7,6 @@ import rinzu.process;
 import rinzu.string;
 import "../input-policy/interaction.rinzu" as interaction;
 import "../shell-integration/shell.rinzu" as shell;
-import "pasteboard.rinzu" as board;
 
 // Owned by a single pane. No shell evaluates clipboard bytes or path names.
 class Files {
@@ -53,7 +52,7 @@ class Files {
         if text != "" {
             return text;
         }
-        let types = board.types(session);
+        let types = session.clipboardTypes();
         let png = rinzu.list.contains(types, "public.png");
         var name = "public.tiff";
         if png {
@@ -62,7 +61,7 @@ class Files {
         if !rinzu.list.contains(types, name) {
             return "";
         }
-        let data = board.read(session, name);
+        let data = session.clipboardData(name);
         let path = await self.save(data, png);
         return interaction.paths([path]);
     }

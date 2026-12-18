@@ -7,7 +7,6 @@ import "../input-policy/mime.rinzu" as mime;
 import "../input-policy/policy.rinzu" as policy;
 import "../input-policy/clipboard-limits.rinzu" as limits;
 import "../vt/vt.rinzu" as vt;
-import "pasteboard.rinzu" as board;
 
 fn operation(request: vt.ProtocolRequest) -> policy.Clipboard {
     switch request.transfer {
@@ -35,7 +34,7 @@ fn read(session: macos.Session, value: mime.Request, primary: String) -> ByteArr
         available = ["text/plain"];
     }
     else {
-        let types = board.types(session);
+        let types = session.clipboardTypes();
         for name in mime.names {
             if rinzu.list.contains(types, mime.typeName(name)) {
                 available = rinzu.list.append(available, name);
@@ -60,7 +59,7 @@ fn read(session: macos.Session, value: mime.Request, primary: String) -> ByteArr
                 data = rinzu.string.encodeUtf8(primary);
             }
             else {
-                data = board.read(session, mime.typeName(name));
+                data = session.clipboardData(mime.typeName(name));
             }
             total = total + rinzu.bytes.length(data);
             if total > limits.textBytes {
@@ -73,7 +72,7 @@ fn read(session: macos.Session, value: mime.Request, primary: String) -> ByteArr
 }
 
 fn write(session: macos.Session, value: mime.Request) -> Option<String> {
-    var items: List<board.Item> = [];
+    var items: List<macos.ClipboardData> = [];
     for item in value.items {
         if value.primary {
             return Option<String>.Some(value: rinzu.string.decodeUtf8(item.data));
@@ -86,7 +85,7 @@ fn write(session: macos.Session, value: mime.Request) -> Option<String> {
             }
         );
     }
-    board.write(session, items);
+    let changed = session.setClipboardData(items);
     return Option<String>.None();
 }
 

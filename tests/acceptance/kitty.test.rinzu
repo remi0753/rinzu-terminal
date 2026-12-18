@@ -114,31 +114,26 @@ async fn scene(
     try {
         let codecs = core.imageCodecs();
         renderer.configureImages(codecs);
-        switch codecs.inflate {
-            case Option.Some(inflate): {
-                let compressed = rinzu.bytes.from(b"\x1b_Ga=T,o=z,i=32,s=2,v=2,C=1;eJz7z8Dwn+E/AwOQagCxADReBns=\x1b\\");
-                core.feed(compressed);
-                rinzu.testing.assertEqual<ByteArray>(
-                    core.reply(),
-                    rinzu.bytes.from(b"\x1b_Gi=32;OK\x1b\\"),
-                    "zlib direct transfer"
-                );
-                core.acknowledgeReply();
-                let expanded = core.frame();
-                let tile = rinzu.list.at(expanded.sprites, 0);
-                let raster = rinzu.bytes.from(b"\xff\x00\x00\xff\x00\xff\x00\x00\x00\x00\xff\x80\x00\xff\x00\xff");
-                rinzu.testing.assertEqual<ByteArray>(tile.image.bitmap.rgba, raster, "bounded zlib image");
-                core.feed(rinzu.bytes.from(b"\x1b_Ga=d,d=A\x1b\\"));
-                core.feed(rinzu.bytes.from(b"\x1b_Ga=T,o=z,i=33,s=1,v=1,C=1;eJz7z8Dwn+E/AwOQagCxADReBns=\x1b\\"));
-                rinzu.testing.assertEqual<ByteArray>(
-                    core.reply(),
-                    rinzu.bytes.from(b"\x1b_Gi=33;EINVAL: invalid image data\x1b\\"),
-                    "decompression never exceeds the declared size"
-                );
-                core.acknowledgeReply();
-            }
-            case Option.None: {}
-        }
+        let compressed = rinzu.bytes.from(b"\x1b_Ga=T,o=z,i=32,s=2,v=2,C=1;eJz7z8Dwn+E/AwOQagCxADReBns=\x1b\\");
+        core.feed(compressed);
+        rinzu.testing.assertEqual<ByteArray>(
+            core.reply(),
+            rinzu.bytes.from(b"\x1b_Gi=32;OK\x1b\\"),
+            "zlib direct transfer"
+        );
+        core.acknowledgeReply();
+        let expanded = core.frame();
+        let tile = rinzu.list.at(expanded.sprites, 0);
+        let raster = rinzu.bytes.from(b"\xff\x00\x00\xff\x00\xff\x00\x00\x00\x00\xff\x80\x00\xff\x00\xff");
+        rinzu.testing.assertEqual<ByteArray>(tile.image.bitmap.rgba, raster, "bounded zlib image");
+        core.feed(rinzu.bytes.from(b"\x1b_Ga=d,d=A\x1b\\"));
+        core.feed(rinzu.bytes.from(b"\x1b_Ga=T,o=z,i=33,s=1,v=1,C=1;eJz7z8Dwn+E/AwOQagCxADReBns=\x1b\\"));
+        rinzu.testing.assertEqual<ByteArray>(
+            core.reply(),
+            rinzu.bytes.from(b"\x1b_Gi=33;EINVAL: invalid image data\x1b\\"),
+            "decompression never exceeds the declared size"
+        );
+        core.acknowledgeReply();
         core.geometry(cw * 8, ch * 3);
         core.feed(rinzu.bytes.from(b"\x1b[?25l\x1b]11;#000000\x07"));
         core.feed(rinzu.string.encodeUtf8(f"\u{1b}_Ga=q,i=34,f=100;{png}\u{1b}\\"));

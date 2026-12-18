@@ -1,10 +1,26 @@
 import rinzu.macos as macos;
 import "../vt/vt.rinzu" as vt;
 
-// Published SDK 0.5.5 has no bounded inflater. Staging substitutes the adapter
-// in scripts/ when the pinned SDK revision provides Buffer.inflateZlib.
+// Resolve the device on use so a renderer recovery cannot leave a stale handle.
 fn decoder(device: fn () -> macos.Device) -> Option<vt.Inflate> {
-    return Option<vt.Inflate>.None();
+    return Option<vt.Inflate>.Some(
+        value: fn (encoded: ByteArray, maximum: Int) -> Option<ByteArray> {
+            try {
+                let current = device();
+                let output = current.allocateBuffer(maximum);
+                try {
+                    let length = output.inflateZlib(encoded);
+                    return Option<ByteArray>.Some(value: output.read(0, length));
+                }
+                finally {
+                    let retired = output.destroy();
+                }
+            }
+            catch errors {
+                return Option<ByteArray>.None();
+            }
+        }
+    );
 }
 
 export decoder;

@@ -1,4 +1,4 @@
-import "pasteboard.rinzu" as platform;
+import "geometry.rinzu" as geometry;
 import rinzu.int;
 import rinzu.option;
 import rinzu.bytes;
@@ -219,7 +219,7 @@ class GridCache {
                         }
                         lines = rinzu.list.append(lines, metrics);
                         clusters = clusters + rinzu.bytes.length(metrics) / 2;
-                        if size > 1048576 || clusters > platform.clusterLimit {
+                        if size > 1048576 || clusters > geometry.clusterLimit {
                             return Option<GridDocument>.None();
                         }
                         y = y + 1;
@@ -266,7 +266,7 @@ class GridCache {
                     size = size + 1;
                 }
                 clusters = clusters + rinzu.bytes.length(metrics) / 2;
-                if size > 1048576 || clusters > platform.clusterLimit {
+                if size > 1048576 || clusters > geometry.clusterLimit {
                     return Option<GridDocument>.None();
                 }
                 lines = rinzu.list.append(lines, metrics);

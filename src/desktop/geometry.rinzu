@@ -1,4 +1,3 @@
-import "pasteboard.rinzu" as platform;
 import rinzu.float;
 import rinzu.number;
 import rinzu.list;
@@ -6,6 +5,9 @@ import rinzu.list;
 let maximumRows = 256;
 
 let maximumColumns = 512;
+
+// macOS input documents include a newline cluster for each row.
+let clusterLimit = 262144;
 
 type Pixels = {
     x: Int,
@@ -115,13 +117,8 @@ class Grid {
         if !(scale > 0.0 && scale <= 8.0) {
             throw error(1, "invalid terminal backing scale");
         }
-        var columns = fitting(width - 2.0 * self.inset, self.width, maximumColumns);
-        var rows = fitting(height - 2.0 * self.verticalInset, self.height, maximumRows);
-        // Leave room for a newline cluster per row in the input document.
-        if (columns + 1) * rows > platform.clusterLimit {
-            columns = fitting(width - 2.0 * self.inset, self.width, 255);
-            rows = fitting(height - 2.0 * self.verticalInset, self.height, 128);
-        }
+        let columns = fitting(width - 2.0 * self.inset, self.width, maximumColumns);
+        let rows = fitting(height - 2.0 * self.verticalInset, self.height, maximumRows);
         return {
             rows = rows,
             columns = columns,
@@ -207,5 +204,6 @@ export Size;
 export Pixels;
 export maximumRows;
 export maximumColumns;
+export clusterLimit;
 export ceiling;
 export pixel;
