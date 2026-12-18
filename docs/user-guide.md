@@ -114,6 +114,62 @@ uses its own terminfo database.
 Here `CSI` means Escape followed by `[`. Spaces in these sequences are for
 readability.
 
+## Inline images
+
+Use an explicit output format if your image viewer chooses text automatically.
+For example, run one of these commands with [Chafa](https://hpjansson.org/chafa/).
+
+```sh
+chafa -f kitty sample.png
+chafa -f iterm sample.png
+chafa -f sixels sample.png
+chafa -f symbols sample.png
+```
+
+The first three commands display static images. The last uses colored text.
+Its characters can be copied and work through connections that filter image
+sequences. The terminal keeps its existing `TERM` and device attributes.
+Programs can probe Kitty graphics with `a=q`.
+
+To try a small red rectangle without installing a viewer, run the first
+command below. The second removes that image by its Kitty ID.
+
+```sh
+printf '\033_Ga=T,i=8135,f=24,s=1,v=1,c=4,r=2,q=2;/wAA\033\\\r\n'
+printf '\033_Ga=d,d=I,i=8135,q=2\033\\'
+```
+
+Images scroll with the output. Their starting cells follow wrapped lines when
+you resize the pane. Full-screen programs using the alternate screen have
+separate images. Use ⌘K on the main screen to clear the display and history.
+Search, selection, copy and Save Scrollback operate on the underlying text.
+
+### Supported image sequences
+
+- **Kitty graphics** supports direct RGB, RGBA and PNG transfers, including
+  chunks, queries, quiet replies, image IDs and numbers, repeated placements,
+  cropping, cell sizes, pixel offsets, layers and deletion. Use `C=1` to
+  leave the cursor in place. The extra `o=z` compression layer requires the
+  [local SDK build](../README.md#requirements) with `6eb9184`. PNG works
+  with the published SDK too. File and shared-memory transfers, animations,
+  Unicode placeholders and relative placements are unsupported.
+- **iTerm2** accepts a single OSC 1337 `File` message with `inline=1` for
+  PNG, JPEG, GIF and TIFF. Width and height accept `auto`, cells, pixels
+  (`px`) or percentages. Aspect ratio is preserved unless
+  `preserveAspectRatio=0` is set. Only the first frame is shown. File names
+  are ignored. Multipart transfers and downloads are unsupported.
+- **Sixel** accepts DCS images with palette colors (RGB or HLS), repeats,
+  transparency and raster dimensions. Text continues below the image.
+  Automatic Sixel detection through device attributes is unavailable.
+
+Each screen retains up to 128 images (32 MiB of decoded pixels in total)
+and 96 placements. Older entries expire as new previews arrive. A single
+image may contain up to 16 MiB of RGBA pixels. Each side is limited to
+8,192 pixels for Kitty and iTerm2 or 4,096 for Sixel. The Kitty transfer
+limit is 16 MiB after Base64 decoding, with up to 8,192 chunks of 4,096
+Base64 bytes each. The encoded limits are 8 MiB for OSC 1337 and 2 MiB for
+Sixel.
+
 ## Settings
 
 Open **Rinzu Terminal → Settings** to edit

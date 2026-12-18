@@ -24,6 +24,23 @@ Settings control how the terminal looks and starts. Workspace state records the
 layout and pane directories so a later launch can recreate the workspace with
 fresh shells. [User guide](user-guide.md)
 
+## Inline images
+
+The VT parser processes [Kitty](../src/vt/kitty.rinzu),
+[iTerm2](../src/vt/raster.rinzu) and [Sixel](../src/vt/sixel.rinzu)
+in byte order with text and terminal replies. Each screen owns a bounded
+[image store](../src/vt/images.rinzu). Placements move with the grid and
+history. Frames contain snapshots of visible placements that share immutable
+pixel data, so scrolling cannot move an already presented frame.
+
+The desktop supplies image decoding and optional zlib decompression through
+callbacks. The [Metal renderer](../src/desktop/inline-images.rinzu) caches
+textures by transfer revision and composites them around cell backgrounds
+and glyphs. It can rebuild textures from RGBA pixels after a device change.
+The SDK provides general image, buffer and texture operations. Terminal
+protocols, storage limits and placement rules live in the application.
+See [Inline images](user-guide.md#inline-images) for supported sequences.
+
 ## RZUI access for foreground applications
 
 An application can start normally in a pane and run `rzui` commands or a
