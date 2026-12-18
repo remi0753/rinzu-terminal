@@ -794,6 +794,7 @@ class Pane {
                 case textInput.Event.Overflow: {}
             }
             if insertion {
+                self.inputPointer.reset();
                 self.restoreInputViewport();
             }
         }
@@ -1792,7 +1793,11 @@ class Pane {
             }
             return accepted;
         }
+        let release = packet.kind == 9 && packet.button == 0 && self.inputPointer.dragging();
         if !self.browseEligible() {
+            if release {
+                self.inputPointer.reset();
+            }
             return true;
         }
         let frame = self.pointerFrame();
@@ -1801,6 +1806,17 @@ class Pane {
         let mode = self.terminal.inputModes();
         self.inputPointer.setScale(scale);
         let owns = self.nativeInput.ownsFrame(packet, frame, grid, scale);
+        // A scroll tick may have replaced the presented frame since mouse-up
+        // was queued. End the local gesture even if its endpoint is now stale.
+        if release {
+            if owns {
+                self.publishPointerSelection(self.inputPointer.finish(frame, grid, packet.x, packet.y));
+            }
+            else {
+                self.inputPointer.reset();
+            }
+            return true;
+        }
         let link = self.presentedLink(packet, scale, sequence);
         var cursor = 1;
         switch link {
@@ -1917,9 +1933,6 @@ class Pane {
         else if packet.kind == 10 && self.inputPointer.dragging() {
             self.publishPointerSelection(self.inputPointer.extend(frame, grid, packet.x, packet.y));
             self.autoScrollSelection();
-        }
-        else if packet.kind == 9 && packet.button == 0 {
-            self.publishPointerSelection(self.inputPointer.finish(frame, grid, packet.x, packet.y));
         }
         return true;
     }

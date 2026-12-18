@@ -655,9 +655,11 @@ async fn clipboardQuery(pane: desktop.Pane, marker: String, echo: Bool, expected
     if echo {
         echoMode = "echo";
     }
+    // Echo can leave the cursor at any column. Give the marker its own
+    // physical row so the fixture can find it after a multi-frame reply.
     await line(
         pane,
-        f"stty -icanon {echoMode} echoctl min 1 time 0; printf '\\033]52;c;?\\007PH5:%s-READY\\n' '{marker}'; IFS= read -r -k {rinzu.bytes.length(expected)} value; printf %s \"$value\" >\"$HOME/{marker}.bin\"; stty sane; printf 'PH5:%s-DONE\\n' '{marker}'"
+        f"stty -icanon {echoMode} echoctl min 1 time 0; printf '\\033]52;c;?\\007PH5:%s-READY\\n' '{marker}'; IFS= read -r -k {rinzu.bytes.length(expected)} value; printf %s \"$value\" >\"$HOME/{marker}.bin\"; stty sane; printf '\\nPH5:%s-DONE\\n' '{marker}'"
     );
     await waitText(pane, f"PH5:{marker}-READY");
 }
@@ -700,6 +702,36 @@ async fn clipboard(pane: desktop.Pane, home: String, tool: String) throws(Error)
         blurred == empty && fixture.interaction(1) == deniedReads + 1,
         "application deactivation revokes permission without reading clipboard"
     );
+}
+
+async fn largeClipboard(pane: desktop.Pane, home: String) throws(Error) {
+    // A private pasteboard and an actual foreground shell exercise both
+    // directions above the old OSC payload and single PTY frame limits.
+    let text = rinzu.string.repeat("日", 17000);
+    let envelope = rinzu.bytes.concatAll(
+        [
+            rinzu.bytes.from(b"\x1b]52;c;"),
+            rinzu.bytes.encodeBase64(rinzu.string.encodeUtf8(text)),
+            rinzu.bytes.from(b"\x07")
+        ]
+    );
+    let stored = await rinzu.io.replaceBytes(f"{home}/request.osc", envelope);
+    let writes = fixture.interaction(2);
+    await line(pane, "cat \"$HOME/request.osc\"");
+    await sheet(pane);
+    expect(fixture.interaction(2) == writes, "large clipboard write waits for permission");
+    expect(fixture.interaction(12) == 0, "allow large clipboard write");
+    let deadline = rinzu.io.monotonicMillis() + 15000;
+    while fixture.interaction(2) == writes {
+        expect(rinzu.io.monotonicMillis() < deadline, "large clipboard write timed out");
+        await rinzu.timer.sleep(5);
+    }
+    expect(pane.scope.session.clipboardText() == text, "large Japanese clipboard write is exact");
+    await ready(pane);
+    await clipboardQuery(pane, "MULTIFRAME", true, envelope);
+    await sheet(pane);
+    expect(fixture.interaction(12) == 0, "allow multiframe clipboard reply");
+    await endRead(pane, "MULTIFRAME", envelope, home);
 }
 
 async fn ordinaryPaste(pane: desktop.Pane, home: String) throws(Error) {
@@ -843,6 +875,12 @@ async fn historyAndFocus(pane: desktop.Pane, home: String, tool: String) throws(
     let cleared = pane.clearSelection();
     let restored = pane.scrollHistory(-10000);
     await ready(pane);
+    await rinzu.timer.sleep(100);
+    let released = pane.frame();
+    expect(
+        restored && released.firstRow == bottom.firstRow,
+        "mouse-up stops selection autoscroll across frame changes"
+    );
     let focus = rinzu.bytes.from(b"\x1b[O\x1b[I");
     await beginRead(pane, "FOCUS", "\\033[?1004h", rinzu.bytes.length(focus));
     let inactive = await focusAway(pane, home, tool);
@@ -866,6 +904,8 @@ async fn run(pane: desktop.Pane, home: String, tool: String) throws(Error) {
         rinzu.stdio.writeLine("PH5:INTERACTION:bounded-paste");
         await clipboard(pane, home, tool);
         rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-read");
+        await largeClipboard(pane, home);
+        rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-multiframe");
         await clipboardWriteAndReset(pane, home);
         rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-reset");
         await historyAndFocus(pane, home, tool);
