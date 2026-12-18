@@ -43,7 +43,7 @@ fn invalid() {
         );
         rinzu.testing.assertEqual<ByteArray>(
             core.reply(),
-            rinzu.bytes.from(b"\x1bP0+r\x1b\\"),
+            rinzu.bytes.from(b"\x1bP1+r544E=787465726D2D323536636F6C6F72\x1b\\"),
             "DCS query still works"
         );
     }

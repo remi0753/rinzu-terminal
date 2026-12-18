@@ -98,6 +98,8 @@ async fn checkTerminfo(defaults: shell.LaunchDefaults) {
             );
             for required in [
                 "Tc,",
+                "kf13=\\E[1;2P,",
+                "kf20=\\E[19;2~,",
                 "BE=",
                 "BD=",
                 "setrgbf=",

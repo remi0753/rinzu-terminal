@@ -539,7 +539,7 @@ class State {
     fn emit(self: State, text: String) {
         let bytes = rinzu.string.encodeUtf8(text);
         let length = rinzu.bytes.length(bytes);
-        if length > 0 && length < 128 && self.replies.push(bytes) {
+        if length > 0 && length <= 512 && self.replies.push(bytes) {
             self.counters.repliesAccepted = self.counters.repliesAccepted + 1;
         }
         else {

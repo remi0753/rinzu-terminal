@@ -1,3 +1,5 @@
+import rinzu.map;
+import "capabilities.rinzu" as info;
 import "kitty.rinzu" as kitty;
 import "raster.rinzu" as raster;
 import "sixel.rinzu" as sixel;
@@ -490,19 +492,38 @@ fn dcs(state: model.State, header: model.Header, data: ByteArray) -> Bool {
         return false;
     }
     let selector = rinzu.list.at(header.intermediates, 0);
-    if selector == 36 && data == rinzu.bytes.from(b"m") {
-        rendition.report(state);
+    if selector == 36 {
+        let screen = state.screen();
+        if data == rinzu.bytes.from(b"m") {
+            rendition.report(state);
+        }
+        else if data == rinzu.bytes.from(b" q") {
+            let style = screen.shape * 2 + 2 - rinzu.int.fromBool(screen.blink);
+            state.emit(f"\u{1b}P1$r{style} q\u{1b}\\");
+        }
+        else if data == rinzu.bytes.from(b"r") {
+            state.emit(f"\u{1b}P1$r{screen.top + 1};{screen.bottom + 1}r\u{1b}\\");
+        }
+        else if data == rinzu.bytes.from(b"s") && screen.horizontal {
+            state.emit(f"\u{1b}P1$r{screen.left + 1};{screen.right + 1}s\u{1b}\\");
+        }
+        else {
+            state.emit("\u{1b}P0$r\u{1b}\\");
+        }
         return true;
     }
     let size = rinzu.bytes.length(data);
     if selector != 43 || size < 2 || rinzu.bytes.intAt(data, size - 1) == 59 {
         return false;
     }
+    // Validate the entire request before replying, including split DCS writes.
     let delimiter = rinzu.bytes.from(b";");
+    var keys: List<String> = [];
     var i = 0;
     while i < size {
+        let start = i;
         let end = find(data, delimiter, i);
-        if end == i || (end - i) % 2 != 0 {
+        if end == i || (end - i) % 2 != 0 || end - i > 128 || rinzu.list.length(keys) >= 64 {
             return false;
         }
         while i < end {
@@ -511,9 +532,20 @@ fn dcs(state: model.State, header: model.Header, data: ByteArray) -> Bool {
             }
             i = i + 1;
         }
+        let hex = rinzu.option.require(rinzu.bytes.slice(data, start, end), "invalid capability name");
+        keys = rinzu.list.append(keys, rinzu.string.upperAscii(rinzu.string.decodeUtf8(hex)));
         i = end + 1;
     }
-    state.emit("\u{1b}P0+r\u{1b}\\");
+    for key in keys {
+        switch rinzu.map.get(info.capabilities, key) {
+            case Option.Some(value): {
+                state.emit(f"\u{1b}P1+r{key}={value}\u{1b}\\");
+            }
+            case Option.None: {
+                state.emit(f"\u{1b}P0+r{key}\u{1b}\\");
+            }
+        }
+    }
     return true;
 }
 

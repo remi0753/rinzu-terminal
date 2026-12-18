@@ -1,0 +1,48 @@
+import rinzu.bytes;
+import rinzu.testing;
+import "../../../src/vt/vt.rinzu" as vt;
+
+fn expect(core: vt.Terminal, reply: ByteArray) {
+    rinzu.testing.assertEqual<ByteArray>(core.reply(), reply, "DCS response");
+    core.acknowledgeReply();
+}
+
+fn capabilities() {
+    let core = vt.Terminal.create(5, 16);
+    try {
+        core.feed(rinzu.bytes.from(b"\x1bP+q436f;6B6"));
+        core.feed(rinzu.bytes.from(b"63133;5463;0000\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP1+r436F=323536\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP1+r6B663133=1B5B313B3250\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP1+r5463=\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP0+r0000\x1b\\"));
+        core.feed(rinzu.bytes.from(b"\x1bP+q436f;123\x1b\\\x1bP+q436f;zz\x1b\\"));
+        rinzu.testing.assertEqual<Int>(rinzu.bytes.length(core.reply()), 0, "validate all names first");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn status() {
+    let core = vt.Terminal.create(5, 16);
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[6 q\x1bP$q q\x1b\\\x1b[?12h\x1bP$q q\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP1$r6 q\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP1$r5 q\x1b\\"));
+        core.feed(rinzu.bytes.from(b"\x1b[2;4r\x1bP$qr\x1b\\\x1bP$qs\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP1$r2;4r\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP0$r\x1b\\"));
+        core.feed(rinzu.bytes.from(b"\x1b[?69h\x1b[3;10s\x1bP$qs\x1b\\\x1bP$qxyz\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP1$r3;10s\x1b\\"));
+        expect(core, rinzu.bytes.from(b"\x1bP0$r\x1b\\"));
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("XTGETTCAP resolves the audited local entry", capabilities);
+    rinzu.testing.runCase("DECRQSS returns live shape, blink and margins", status);
+}
