@@ -96,11 +96,67 @@ async fn checkTerminfo(defaults: shell.LaunchDefaults) {
                 ["-x", "-1", "-A", database, "xterm-256color"],
                 defaults.home
             );
-            for required in ["Tc,", "BE=", "BD=", "setrgbf=", "kmous=\\E[<,", "u8=\\E[?62;22c,"] {
+            for required in [
+                "Tc,",
+                "BE=",
+                "BD=",
+                "setrgbf=",
+                "kmous=\\E[<,",
+                "u8=\\E[?62;22c,",
+                "E3=\\E[3J,",
+                "rep=",
+                "Ms=\\E]52;",
+                "Cs=\\E]12;",
+                "Cr=\\E]112",
+                "fe=\\E[?1004h,",
+                "fd=\\E[?1004l,",
+                "Sync=\\E[?2026",
+                "Smulx=\\E[4",
+                "Setulc=\\E[58"
+            ] {
                 rinzu.testing.assertTrue(includes(info, required, 0), f"terminfo has {required}");
             }
-            for removed in ["Ms=", "mc0=", "mc4=", "mc5=", "sgr=", "rep="] {
+            for removed in ["mc0=", "mc4=", "mc5=", "sgr="] {
                 rinzu.testing.assertTrue(!includes(info, f"\t{removed}", 0), f"terminfo omits {removed}");
+            }
+            let prefix = [f"TERMINFO={database}", "TERM=xterm-256color", "/usr/bin/tput"];
+            for sample in [
+                {
+                    args = ["rep", "65", "0"],
+                    expected = ""
+                },
+                {
+                    args = ["rep", "65", "1"],
+                    expected = "A"
+                },
+                {
+                    args = ["rep", "65", "5"],
+                    expected = "A\u{1b}[4b"
+                },
+                {
+                    args = ["Sync", "1"],
+                    expected = "\u{1b}[?2026h"
+                },
+                {
+                    args = ["Sync", "0"],
+                    expected = "\u{1b}[?2026l"
+                },
+                {
+                    args = ["Smulx", "3"],
+                    expected = "\u{1b}[4:3m"
+                },
+                {
+                    args = ["Setulc", "1193046"],
+                    expected = "\u{1b}[58:2::18:52:86m"
+                },
+                {
+                    args = ["Ms", "c", "SGk="],
+                    expected = "\u{1b}]52;c;SGk=\u{7}"
+                }
+            ] {
+                let args = rinzu.list.concatAll([prefix, sample.args]);
+                let expanded = await support.command("/usr/bin/env", args, defaults.home);
+                rinzu.testing.assertEqual<String>(expanded, sample.expected, "tput expands the local capability");
             }
         }
         case Option.None: {

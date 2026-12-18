@@ -536,7 +536,7 @@ async fn runSsh(home: String, user: String, port: Int, hostKey: String, clientKe
                 environment = await environment(home),
                 cwd = home,
                 steps = [
-                    resize("RINZU_SSH_READY"),
+                    resize("RINZU_SSH_READY-----  |"),
                     input("RINZU_SSH_RESIZE:27x87", "rinzu-ssh\r"),
                     input("RINZU_SSH_DONE", "")
                 ]
@@ -572,7 +572,7 @@ async fn tuiSshAcceptance() throws(Error) {
                 let remote = f"{home}/remote.zsh";
                 await file(
                     remote,
-                    "[[ $TERM == xterm-256color && -z \"${TERMINFO+x}\" ]] || exit 11\nstty -icanon -echo min 1 time 0\nprintf '\\033[?1049h\\033[2J\\033[HRINZU_SSH_READY\\r\\n\\033[c\\033[6n'\nexpected=$'\\033[?62;22c\\033[2;1R'\nIFS= read -r -k ${#expected} replies\n[[ $replies == $expected ]] || exit 12\nfor attempt in {1..100}; do [[ $(stty size) == '27 87' ]] && break; sleep .05; done\n[[ $(stty size) == '27 87' ]] || exit 13\nprintf 'RINZU_SSH_RESIZE:27x87\\r\\n'\nIFS= read -r received\n[[ $received == rinzu-ssh ]] || exit 14\nprintf '\\033[?1049l\\r\\nRINZU_SSH_DONE\\r\\n'\n"
+                    "[[ $TERM == xterm-256color && -z \"${TERMINFO+x}\" ]] || exit 11\nstty -icanon -echo min 1 time 0\nprintf '\\033[?1049h\\033[2J\\033[HRINZU_SSH_READY-\\033[4b\\033[2a|\\r\\033[e\\033[c\\033[6n'\nexpected=$'\\033[?62;22c\\033[2;1R'\nIFS= read -r -k ${#expected} replies\n[[ $replies == $expected ]] || exit 12\nfor attempt in {1..100}; do [[ $(stty size) == '27 87' ]] && break; sleep .05; done\n[[ $(stty size) == '27 87' ]] || exit 13\nprintf 'RINZU_SSH_RESIZE:27x87\\r\\n'\nIFS= read -r received\n[[ $received == rinzu-ssh ]] || exit 14\nprintf '\\033[?1049l\\r\\nRINZU_SSH_DONE\\r\\n'\n"
                 );
                 let config = f"{home}/sshd_config";
                 let privateHost = rinzu.json.stringify(rinzu.json.text(hostKey));

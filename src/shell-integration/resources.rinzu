@@ -48,8 +48,8 @@ let inventory: List<
     },
     {
         path = "terminfo/rinzu-terminal.terminfo",
-        bytes = 5738,
-        sha256 = "1f267a2fc303fe3849f7e9785968aaf0881305e3f87e6b47680c455c0d238fec"
+        bytes = 5884,
+        sha256 = "0b2df42ca82a269decb2026b573a845e88669dbb03752d73707ca4b4ddb027fd"
     }
 ];
 

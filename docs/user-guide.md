@@ -51,6 +51,27 @@ Programs that enable Kitty keyboard disambiguation can distinguish Shift+Return,
 Shift+Tab and Shift+Delete from the unmodified keys. In legacy mode,
 Shift+Return still sends a normal Return.
 
+## CLI output and capabilities
+
+The bundled `xterm-256color` entry advertises scrollback erasure (`E3`),
+character repetition (`rep`), focus events, cursor color, styled underlines,
+synchronized output and OSC 52 clipboard requests. Clipboard permissions
+still apply. Check the local entry with `infocmp -x "$TERM"`. An SSH host
+uses its own terminfo database.
+
+- `CSI 3 J` clears only saved lines on the main screen. `CSI 2 J` clears
+  visible cells. `ESC c` resets both screens, scrollback, modes, links and
+  temporary colors, restoring the configured palette.
+- `CSI n b` repeats the preceding graphic character up to 65,535 times.
+  `CSI n a` and `CSI n e` move right and down respectively.
+- `CSI ? 996 n` queries the window theme. The response is `CSI ? 997 ; 1 n`
+  for dark or `CSI ? 997 ; 2 n` for light. Enable live reports with
+  `CSI ? 2031 h` and disable them with `CSI ? 2031 l`. Overriding the background
+  color alone does not change the theme.
+
+Here `CSI` means Escape followed by `[`. Spaces in these sequences are for
+readability.
+
 ## Settings
 
 Open **Rinzu Terminal → Settings** to edit
