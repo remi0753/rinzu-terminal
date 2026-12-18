@@ -390,7 +390,24 @@ async fn selectionAndLinks(pane: desktop.Pane) throws(Error) {
     mouse(pane, 8, Float(denied.column) + 0.5, Float(denied.row) + 0.5, 0x100000);
     mouse(pane, 9, Float(denied.column) + 0.5, Float(denied.row) + 0.5, 0x100000);
     await rinzu.timer.sleep(50);
-    expect(fixture.interaction(3) == 1, "disallowed URL did not reach the OS adapter");
+    expect(fixture.interaction(3) == 1 && !pane.modalActive(), "disguised local file cannot trigger an OS action");
+    await line(pane, "printf 'https://example.com/%s\\nPH5:%s\\n' visible PLAIN");
+    await waitText(pane, "PH5:PLAIN");
+    await prompt(pane);
+    await presented(pane);
+    let hits = pane.search("https://example.com/visible", 0);
+    let address = rinzu.list.at(hits.matches, 0);
+    let current = pane.frame();
+    let row = Float(address.startRow - current.firstRow) + 0.5;
+    mouse(pane, 8, Float(address.startColumn) + 3.5, row, 0x120000);
+    mouse(pane, 9, Float(address.startColumn) + 3.5, row, 0x120000);
+    let copiedBy = rinzu.io.monotonicMillis() + 15000;
+    while pane.scope.session.clipboardText() != "https://example.com/visible" {
+        expect(rinzu.io.monotonicMillis() < copiedBy, "copy plain link address");
+        await rinzu.timer.sleep(5);
+    }
+    expect(fixture.interaction(3) == 1, "copying a link does not open it");
+    let done = pane.clearSearch();
 }
 
 async fn sheet(pane: desktop.Pane) throws(Error) {

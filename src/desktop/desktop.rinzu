@@ -1734,13 +1734,28 @@ class Pane {
                             frame.generation,
                             frame.revision
                         );
-                        if explicit == Option<String>.None()
-                            && rinzu.int.hasAnyBits(packet.modifiers, macos.modifierCommand)
+                        // An OSC 8 label must not disguise a local file or editor action.
+                        // Keep the existing allowlist for links with arbitrary labels.
+                        switch explicit {
+                            case Option.Some(uri): {
+                                if policy.allowedURL(uri) {
+                                    return explicit;
+                                }
+                                if policy.documentURL(uri) == Option<String>.None() {
+                                    return Option<String>.None();
+                                }
+                            }
+                            case Option.None: {}
+                        }
+                        if rinzu.int.hasAnyBits(packet.modifiers, macos.modifierCommand)
                             && frame.generation == self.latest.generation
                             && frame.revision == self.latest.revision {
-                            return self.addressAt(frame.firstRow + hit.row, hit.column);
+                            let visible = self.addressAt(frame.firstRow + hit.row, hit.column);
+                            if explicit == Option<String>.None() || explicit == visible {
+                                return visible;
+                            }
                         }
-                        return explicit;
+                        return Option<String>.None();
                     }
                 }
             }

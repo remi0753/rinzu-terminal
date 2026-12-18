@@ -57,7 +57,8 @@ selection. Reflow, overwrites and eviction can discard it.
 Command-click opens explicit OSC 8 links and plain HTTP, HTTPS or mailto
 addresses. Shift-Command-click copies the address. Absolute local paths,
 local `file:///` links and `vscode://file/` links require confirmation before
-opening. Other application schemes are ignored.
+opening. The address of a local file must be visible in the terminal.
+Other application schemes are ignored.
 
 Press ⌘K (**Edit → Clear Screen**) to remove scrollback and other output
 while keeping the current line, including wrapped text. This action sends
