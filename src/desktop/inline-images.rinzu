@@ -9,7 +9,7 @@ import "paint.rinzu" as painting;
 
 /// ImageIO delivers premultiplied sRGB. Keep straight pixels independent of
 /// the Metal device so scrollback and device recovery can rebuild textures.
-fn decodePng(device: macos.Device, bytes: ByteArray) -> Option<vt.Bitmap> {
+fn decodeRaster(device: macos.Device, bytes: ByteArray) -> Option<vt.Bitmap> {
     try {
         let texture = device.imageTexture(bytes);
         try {
@@ -20,8 +20,7 @@ fn decodePng(device: macos.Device, bytes: ByteArray) -> Option<vt.Bitmap> {
                 value: {
                     width = info.width,
                     height = info.height,
-                    rgba = image.rgba,
-                    premultiplied = false
+                    rgba = image.rgba
                 }
             );
         }
@@ -189,4 +188,4 @@ class Cache {
 
 export Cache;
 export same;
-export decodePng;
+export decodeRaster;

@@ -1,4 +1,4 @@
-import "kitty-data.rinzu" as kitty;
+import "bitmap.rinzu" as pixels;
 import rinzu.int;
 import rinzu.collections;
 import rinzu.bytes;
@@ -288,7 +288,7 @@ class State {
     modifyKeys: Int,
     private previousScalar: Int,
     captureClipboard: Bool,
-    const codecs: kitty.Codecs,
+    const codecs: pixels.Codecs,
     width: Int,
     height: Int,
     bell: Int,
@@ -329,7 +329,7 @@ class State {
             modifyKeys: 0,
             previousScalar: -1,
             captureClipboard: false,
-            codecs: kitty.Codecs.create(),
+            codecs: pixels.Codecs.create(),
             width: 0,
             height: 0,
             bell: 0,

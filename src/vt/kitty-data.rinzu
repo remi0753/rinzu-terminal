@@ -4,28 +4,7 @@ import rinzu.list;
 import rinzu.map;
 import rinzu.option;
 import rinzu.string;
-
-let maximumBytes = 16777216;
-
-type Bitmap = {
-    width: Int,
-    height: Int,
-    rgba: ByteArray,
-    premultiplied: Bool
-};
-
-type Decoder = fn (ByteArray) -> Option<Bitmap>;
-
-type Inflate = fn (ByteArray, Int) -> Option<ByteArray>;
-
-class Codecs {
-    png: Option<Decoder>,
-    inflate: Option<Inflate>
-
-    fn create() -> Codecs {
-        return Codecs(png: Option<Decoder>.None(), inflate: Option<Inflate>.None());
-    }
-}
+import "bitmap.rinzu" as pixels;
 
 /// Parse control bytes separately from data. No client-provided strings are
 /// interpolated into a terminal response.
@@ -123,47 +102,6 @@ fn parse(bytes: ByteArray) -> Option<Command> {
     return Option<Command>.Some(value: result);
 }
 
-fn validSize(width: Int, height: Int) -> Bool {
-    return rinzu.int.between(width, 1, 8192)
-        && rinzu.int.between(height, 1, 8192)
-        && width * height <= maximumBytes / 4;
-}
-
-fn bigEndian(bytes: ByteArray, pos: Int) -> Int {
-    return rinzu.bytes.intAt(bytes, pos) * 16777216 + rinzu.bytes.intAt(bytes, pos + 1) * 65536 + rinzu.bytes.intAt(
-        bytes,
-        pos + 2
-    ) * 256 + rinzu.bytes.intAt(bytes, pos + 3);
-}
-
-fn png(data: ByteArray, codecs: Codecs) -> Option<Bitmap> {
-    // Check IHDR before passing any bytes to the platform image decoder.
-    let invalid = Option<Bitmap>.None();
-    if rinzu.bytes.length(data) < 45 || slice(data, 0, 16) != rinzu.bytes.from(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") {
-        return invalid;
-    }
-    let width = bigEndian(data, 16);
-    let height = bigEndian(data, 20);
-    if validSize(width, height) {
-        switch codecs.png {
-            case Option.Some(decode): {
-                switch decode(data) {
-                    case Option.Some(bitmap): {
-                        if width == bitmap.width
-                            && height == bitmap.height
-                            && rinzu.bytes.length(bitmap.rgba) == width * height * 4 {
-                            return Option<Bitmap>.Some(value: bitmap);
-                        }
-                    }
-                    case Option.None: {}
-                }
-            }
-            case Option.None: {}
-        }
-    }
-    return invalid;
-}
-
 fn opaque(data: ByteArray) -> ByteArray {
     // Avoid constructing a multi-megabyte list of boxed values.
     let size = rinzu.bytes.length(data) / 3 * 4;
@@ -204,7 +142,7 @@ class Transfer {
         switch rinzu.bytes.decodeBase64(payload) {
             case Option.Some(bytes): {
                 self.size = self.size + rinzu.bytes.length(bytes);
-                if self.size > maximumBytes {
+                if self.size > pixels.maximumBytes {
                     return false;
                 }
                 self.count = self.count + 1;
@@ -221,15 +159,15 @@ class Transfer {
         }
     }
 
-    fn decode(self: Transfer, codecs: Codecs) -> Option<Bitmap> {
-        let invalid = Option<Bitmap>.None();
+    fn decode(self: Transfer, codecs: pixels.Codecs) -> Option<pixels.Bitmap> {
+        let invalid = Option<pixels.Bitmap>.None();
         let format = self.command.value("f", 32);
         let width = self.command.get("s");
         let height = self.command.get("v");
-        if self.size == 0 || (format != 100 && !validSize(width, height)) {
+        if self.size == 0 || (format != 100 && !pixels.validSize(width, height)) {
             return invalid;
         }
-        var limit = maximumBytes;
+        var limit = pixels.maximumBytes;
         if format != 100 {
             if format != 24 && format != 32 {
                 return invalid;
@@ -258,7 +196,7 @@ class Transfer {
             }
         }
         if format == 100 {
-            return png(data, codecs);
+            return pixels.decode(data, codecs, true);
         }
         if rinzu.bytes.length(data) != limit {
             return invalid;
@@ -266,21 +204,16 @@ class Transfer {
         if format == 24 {
             data = opaque(data);
         }
-        return Option<Bitmap>.Some(
+        return Option<pixels.Bitmap>.Some(
             value: {
                 width = width,
                 height = height,
-                rgba = data,
-                premultiplied = false
+                rgba = data
             }
         );
     }
 }
 
-export Bitmap;
-export Codecs;
-export Decoder;
-export Inflate;
 export Command;
 export Transfer;
 export parse;

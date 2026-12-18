@@ -1,4 +1,5 @@
 import "kitty.rinzu" as kitty;
+import "raster.rinzu" as raster;
 import rinzu.int;
 import rinzu.option;
 import rinzu.number;
@@ -407,6 +408,9 @@ fn validProgress(data: ByteArray) -> Bool {
 
 fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
     let size = rinzu.bytes.length(data);
+    if size >= 10 && rinzu.bytes.slice(data, 0, 10) == Option<ByteArray>.Some(value: rinzu.bytes.from(b"1337;File=")) {
+        return raster.file(state, data);
+    }
     let separator = find(data, rinzu.bytes.from(b";"), 0);
     let command = decimal(
         rinzu.option.require(rinzu.bytes.slice(data, 0, separator), "VT byte slice is out of range"),

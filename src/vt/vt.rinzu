@@ -1,4 +1,4 @@
-import "kitty-data.rinzu" as kitty;
+import "bitmap.rinzu" as pixels;
 import "images.rinzu" as images;
 import rinzu.int;
 import rinzu.bytes;
@@ -123,7 +123,7 @@ class Terminal {
         }
     }
 
-    fn imageCodecs(self: Terminal) -> kitty.Codecs {
+    fn imageCodecs(self: Terminal) -> pixels.Codecs {
         let engine = self.engine();
         return engine.state.codecs;
     }
@@ -386,10 +386,10 @@ class Terminal {
     }
 }
 
-export kitty.Codecs;
-export kitty.Bitmap;
-export kitty.Decoder;
-export kitty.Inflate;
+export pixels.Codecs;
+export pixels.Bitmap;
+export pixels.Decoder;
+export pixels.Inflate;
 export images.Sprite;
 export settings.Config;
 export model.ColorScheme;

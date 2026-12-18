@@ -1,0 +1,174 @@
+import rinzu.int;
+import rinzu.list;
+import rinzu.bytes;
+import rinzu.option;
+import rinzu.string;
+import "bitmap.rinzu" as pixels;
+import "images.rinzu" as images;
+import "state.rinzu" as model;
+
+fn advance(state: model.State, size: images.Size, below: Bool) {
+    let screen = state.screen();
+    var x = screen.cursor.x + size.columns;
+    var steps = size.rows - 1;
+    if below {
+        x = screen.cursor.x;
+        steps = steps + 1;
+    }
+    else if x >= screen.columns {
+        x = 0;
+        steps = steps + 1;
+    }
+    // Scroll at most one extra screen even for a very tall image.
+    steps = rinzu.int.minimum(steps, screen.rows + rinzu.int.maximum(0, screen.bottom - screen.cursor.y));
+    while steps > 0 {
+        screen.index(state.history, false, false);
+        steps = steps - 1;
+    }
+    screen.move(screen.cursor.y, x);
+}
+
+/// Negative internal IDs keep non-Kitty rasters out of Kitty's address space.
+fn show(state: model.State, bitmap: pixels.Bitmap, w: Int, h: Int, below: Bool) -> Bool {
+    let screen = state.screen();
+    if !rinzu.int.between(w, 1, 65535)
+        || !rinzu.int.between(h, 1, 65535)
+        || rinzu.list.length(screen.graphics.pins) >= images.maximumPlacements {
+        return false;
+    }
+    let serial = state.clock.revision + 1;
+    let image: images.Image = {
+        id = -serial,
+        number = 0,
+        serial = serial,
+        bitmap = bitmap
+    };
+    let pin = images.Placement(
+        image: image,
+        placement: 0,
+        source: {
+            x = 0,
+            y = 0,
+            width = bitmap.width,
+            height = bitmap.height
+        },
+        rows: 0,
+        columns: 0,
+        pixelWidth: w,
+        pixelHeight: h,
+        xOffset: 0,
+        yOffset: 0,
+        z: 0,
+        row: screen.cursor.y,
+        column: screen.cursor.x
+    );
+    screen.graphics.store(image);
+    screen.graphics.place(pin);
+    state.clock.revision = serial;
+    let metrics = images.metrics(state.width, state.height, screen.columns, screen.rows);
+    advance(state, pin.size(metrics), below);
+    return true;
+}
+
+fn dimension(value: String, unit: Int, extent: Int) -> Int {
+    if value == "auto" {
+        return 0;
+    }
+    var length = rinzu.string.length(value);
+    var multiplier = unit;
+    var divisor = 1;
+    if rinzu.string.endsWith(value, "px") {
+        length = length - 2;
+        multiplier = 1;
+    }
+    else if rinzu.string.endsWith(value, "%") {
+        length = length - 1;
+        multiplier = extent;
+        divisor = 100;
+    }
+    let digits = rinzu.option.getOr(rinzu.string.slice(value, 0, length), "");
+    let n = rinzu.option.getOr(rinzu.bytes.parseUInt(rinzu.string.encodeUtf8(digits), 10, 65535), 0);
+    if n == 0 || (divisor == 100 && n > 100) || n * multiplier / divisor > 65535 {
+        return -1;
+    }
+    return rinzu.int.maximum(1, n * multiplier / divisor);
+}
+
+fn file(state: model.State, bytes: ByteArray) -> Bool {
+    let separator = rinzu.option.getOr(rinzu.bytes.findAny(bytes, rinzu.bytes.from(b":"), 10), -1);
+    if !rinzu.int.between(separator, 11, 2048) {
+        return false;
+    }
+    var i = 10;
+    while i < separator {
+        if !rinzu.int.between(rinzu.bytes.intAt(bytes, i), 32, 126) {
+            return false;
+        }
+        i = i + 1;
+    }
+    let screen = state.screen();
+    let grid = images.metrics(state.width, state.height, screen.columns, screen.rows);
+    let header = rinzu.option.require(rinzu.bytes.slice(bytes, 10, separator), "invalid image options");
+    var w = 0;
+    var h = 0;
+    var preserve = true;
+    var display = false;
+    for part in rinzu.string.split(rinzu.string.decodeUtf8(header), ";") {
+        if rinzu.string.startsWith(part, "inline=") {
+            if part != "inline=1" || display {
+                return false;
+            }
+            display = true;
+        }
+        else if rinzu.string.startsWith(part, "width=") {
+            w = dimension(
+                rinzu.option.getOr(rinzu.string.slice(part, 6, rinzu.string.length(part)), ""),
+                grid.cellWidth,
+                state.width
+            );
+        }
+        else if rinzu.string.startsWith(part, "height=") {
+            h = dimension(
+                rinzu.option.getOr(rinzu.string.slice(part, 7, rinzu.string.length(part)), ""),
+                grid.cellHeight,
+                state.height
+            );
+        }
+        else if part == "preserveAspectRatio=0" {
+            preserve = false;
+        }
+    }
+    // Ignore names and metadata. No branch ever opens or writes a local file.
+    if !display || w < 0 || h < 0 {
+        return false;
+    }
+    let body = rinzu.option.require(
+        rinzu.bytes.slice(bytes, separator + 1, rinzu.bytes.length(bytes)),
+        "invalid inline image"
+    );
+    switch rinzu.bytes.decodeBase64(body) {
+        case Option.Some(encoded): {
+            switch pixels.decode(encoded, state.codecs, false) {
+                case Option.Some(bitmap): {
+                    if w == 0 && h == 0 {
+                        w = rinzu.int.minimum(bitmap.width, grid.cellWidth * (screen.columns - screen.cursor.x));
+                    }
+                    if w == 0 || (preserve && h > 0 && w * bitmap.height > h * bitmap.width) {
+                        w = rinzu.int.maximum(1, h * bitmap.width / bitmap.height);
+                    }
+                    else if h == 0 || preserve {
+                        h = rinzu.int.maximum(1, w * bitmap.height / bitmap.width);
+                    }
+                    return show(state, bitmap, w, h, false);
+                }
+                case Option.None: {}
+            }
+        }
+        case Option.None: {}
+    }
+    return false;
+}
+
+export file;
+export show;
+export advance;

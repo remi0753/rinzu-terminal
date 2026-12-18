@@ -1,3 +1,4 @@
+import "bitmap.rinzu" as pixels;
 import rinzu.int;
 import rinzu.list;
 import rinzu.map;
@@ -12,7 +13,7 @@ type Image = {
     id: Int,
     number: Int,
     serial: Int,
-    bitmap: data.Bitmap
+    bitmap: pixels.Bitmap
 };
 
 type Rect = {
@@ -63,6 +64,8 @@ class Placement {
     const source: Rect,
     const columns: Int,
     const rows: Int,
+    const pixelWidth: Int,
+    const pixelHeight: Int,
     const xOffset: Int,
     const yOffset: Int,
     const z: Int,
@@ -74,8 +77,8 @@ class Placement {
         let ch = grid.cellHeight;
         let dx = rinzu.int.minimum(self.xOffset, cw - 1);
         let dy = rinzu.int.minimum(self.yOffset, ch - 1);
-        var w = self.source.width;
-        var h = self.source.height;
+        var w = self.pixelWidth;
+        var h = self.pixelHeight;
         if self.columns > 0 {
             w = self.columns * cw - dx;
             if self.rows == 0 {
@@ -131,6 +134,8 @@ fn placement(image: Image, command: data.Command, row: Int, column: Int) -> Opti
                 width = width,
                 height = height
             },
+            pixelWidth: width,
+            pixelHeight: height,
             rows: command.get("r"),
             columns: command.get("c"),
             xOffset: command.get("X"),
@@ -351,7 +356,7 @@ class Store {
                 || (kind == 121 && row)
                 || (kind == 122 && z)
                 || (kind == 114 && rinzu.int.between(pin.image.id, command.get("x"), command.get("y")));
-            if matches {
+            if pin.image.id > 0 && matches {
                 affected = rinzu.map.insert(affected, pin.image.id, true);
             }
             else {
@@ -365,7 +370,8 @@ class Store {
         }
         if release {
             for image in self.images {
-                if rinzu.map.get(remaining, image.id) == Option<Bool>.None()
+                if image.id > 0
+                    && rinzu.map.get(remaining, image.id) == Option<Bool>.None()
                     && (
                         kind == 97
                             || ((kind == 105 || kind == 110) && placementId == 0 && image.id == id)

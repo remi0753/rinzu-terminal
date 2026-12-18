@@ -72,7 +72,8 @@ class Parser {
     private length: Int,
     private parts: List<ByteArray>,
     private payload: List<CUInt8>,
-    private largeClipboard: Bool,
+    private blocks: List<ByteArray>,
+    private largeLimit: Int,
     private stringRejected: Bool,
     private stringCancelled: Bool,
     private stringEscape: Bool,
@@ -103,7 +104,8 @@ class Parser {
             length: 0,
             parts: [],
             payload: [],
-            largeClipboard: false,
+            blocks: [],
+            largeLimit: 0,
             stringRejected: false,
             stringCancelled: false,
             stringEscape: false,
@@ -156,8 +158,8 @@ class Parser {
 
     private fn countByte(self: Parser) {
         var bound = self.sink.limits.sequenceBytes;
-        if self.largeClipboard {
-            bound = clipboard.oscBytes + 4;
+        if self.largeLimit != 0 {
+            bound = self.largeLimit + 4;
         }
         if self.sequence <= bound {
             self.sequence = self.sequence + 1;
@@ -236,14 +238,25 @@ class Parser {
         self.utfMin = 0x80;
         self.utfMax = 0xbf;
         self.stringRejected = false;
-        self.largeClipboard = false;
+        self.blocks = [];
+        self.largeLimit = 0;
         self.stringCancelled = false;
         self.stringEscape = false;
     }
 
+    // Keep the append cost bounded for large strings fragmented across PTY reads.
+    private fn appendPart(self: Parser, part: ByteArray) {
+        self.parts = rinzu.list.append(self.parts, part);
+        if rinzu.list.length(self.parts) == 128 {
+            self.blocks = rinzu.list.append(self.blocks, rinzu.bytes.concatAll(self.parts));
+            self.parts = [];
+        }
+    }
+
     private fn endString(self: Parser, st: Bool) {
         if !self.stringRejected && !self.stringCancelled {
-            let parts = rinzu.list.append(self.parts, rinzu.bytes.from(self.payload));
+            let tail = rinzu.list.append(self.parts, rinzu.bytes.from(self.payload));
+            let parts = rinzu.list.concatAll([self.blocks, tail]);
             self.stringEscape = false;
             strings.dispatch(self.sink, self.family, self.dcs, rinzu.bytes.concatAll(parts), st);
         }
@@ -258,8 +271,8 @@ class Parser {
         if self.family == model.apcFamily {
             bound = self.sink.limits.apcBytes;
         }
-        if self.largeClipboard {
-            bound = clipboard.oscBytes;
+        if self.largeLimit != 0 {
+            bound = self.largeLimit;
         }
         if self.length >= bound {
             self.limit();
@@ -271,10 +284,15 @@ class Parser {
                 && self.family == model.oscFamily
                 && self.sink.captureClipboard
                 && rinzu.bytes.from(self.payload) == rinzu.bytes.from(b"52;") {
-                self.largeClipboard = true;
+                self.largeLimit = clipboard.oscBytes;
+            }
+            if self.length == 10
+                && self.family == model.oscFamily
+                && rinzu.bytes.from(self.payload) == rinzu.bytes.from(b"1337;File=") {
+                self.largeLimit = 8388608;
             }
             if rinzu.list.length(self.payload) == 64 {
-                self.parts = rinzu.list.append(self.parts, rinzu.bytes.from(self.payload));
+                self.appendPart(rinzu.bytes.from(self.payload));
                 self.payload = [];
             }
         }
@@ -468,7 +486,7 @@ class Parser {
             }
             // Base64 runs contain no VT controls. Batch the printable bytes but
             // leave BEL, ST, cancellation and the next sequence to the table.
-            if (self.largeClipboard || self.family == model.apcFamily)
+            if (self.largeLimit != 0 || self.family == model.apcFamily)
                 && !self.stringRejected
                 && !self.stringEscape
                 && self.stringUtf8 == 0
@@ -476,7 +494,7 @@ class Parser {
                 && length - index >= 7 {
                 let stopAt = rinzu.option.getOr(rinzu.bytes.findNotAny(data, self.printableAscii, index), length);
                 let size = stopAt - index + 1;
-                var limit = clipboard.oscBytes - self.length;
+                var limit = self.largeLimit - self.length;
                 if self.family == model.apcFamily {
                     limit = rinzu.int.minimum(
                         self.sink.limits.apcBytes - self.length,
@@ -488,14 +506,14 @@ class Parser {
                 }
                 else {
                     if !rinzu.list.isEmpty(self.payload) {
-                        self.parts = rinzu.list.append(self.parts, rinzu.bytes.from(self.payload));
+                        self.appendPart(rinzu.bytes.from(self.payload));
                         self.payload = [];
                     }
                     let part = rinzu.option.require(
                         rinzu.bytes.slice(data, index - 1, stopAt),
                         "invalid terminal string span"
                     );
-                    self.parts = rinzu.list.append(self.parts, part);
+                    self.appendPart(part);
                     self.length = self.length + size;
                     self.sequence = self.sequence + size;
                 }

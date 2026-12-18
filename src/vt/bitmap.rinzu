@@ -1,0 +1,152 @@
+import rinzu.bytes;
+import rinzu.int;
+import rinzu.option;
+
+let maximumBytes = 16777216;
+
+type Bitmap = {
+    width: Int,
+    height: Int,
+    rgba: ByteArray
+};
+
+type Decoder = fn (ByteArray) -> Option<Bitmap>;
+
+type Inflate = fn (ByteArray, Int) -> Option<ByteArray>;
+
+class Codecs {
+    raster: Option<Decoder>,
+    inflate: Option<Inflate>
+
+    fn create() -> Codecs {
+        return Codecs(raster: Option<Decoder>.None(), inflate: Option<Inflate>.None());
+    }
+}
+
+fn validSize(width: Int, height: Int) -> Bool {
+    return rinzu.int.between(width, 1, 8192)
+        && rinzu.int.between(height, 1, 8192)
+        && width * height <= maximumBytes / 4;
+}
+
+type Dimensions = { width: Int, height: Int };
+
+fn uint(data: ByteArray, pos: Int, width: Int, little: Bool) -> Int {
+    if little {
+        return rinzu.option.getOr(rinzu.bytes.readUIntLE(data, pos, width), -1);
+    }
+    return rinzu.option.getOr(rinzu.bytes.readUIntBE(data, pos, width), -1);
+}
+
+fn jpeg(data: ByteArray) -> Dimensions {
+    let length = rinzu.bytes.length(data);
+    var i = 2;
+    // Stop at the first frame. Never walk entropy-coded image data.
+    var count = 0;
+    while i + 3 < length && count < 256 && rinzu.bytes.intAt(data, i) == 255 {
+        let marker = rinzu.bytes.intAt(data, i + 1);
+        let span = uint(data, i + 2, 2, false);
+        if span < 2 || i + 2 + span > length || marker == 218 {
+            break;
+        }
+        if rinzu.int.between(marker, 192, 194) && span >= 8 {
+            return {
+                width = uint(data, i + 7, 2, false),
+                height = uint(data, i + 5, 2, false)
+            };
+        }
+        i = i + 2 + span;
+        count = count + 1;
+    }
+    return { width = 0, height = 0 };
+}
+
+fn tiff(data: ByteArray, little: Bool) -> Dimensions {
+    let offset = uint(data, 4, 4, little);
+    let entries = uint(data, offset, 2, little);
+    var w = 0;
+    var h = 0;
+    if offset >= 8 && rinzu.int.between(entries, 2, 256) && offset + 2 + entries * 12 <= rinzu.bytes.length(data) {
+        var i = 0;
+        while i < entries {
+            let at = offset + 2 + i * 12;
+            let tag = uint(data, at, 2, little);
+            let kind = uint(data, at + 2, 2, little);
+            if (tag == 256 || tag == 257) && (kind == 3 || kind == 4) && uint(data, at + 4, 4, little) == 1 {
+                let value = uint(data, at + 8, (kind - 2) * 2, little);
+                if tag == 256 {
+                    w = value;
+                }
+                else {
+                    h = value;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    return { width = w, height = h };
+}
+
+// Recognize raster files and bound the first frame before requesting ImageIO
+// decompression. Documents, SVG, named files and external URLs are not inputs.
+fn dimensions(data: ByteArray, pngOnly: Bool) -> Dimensions {
+    let length = rinzu.bytes.length(data);
+    if length >= 45
+        && rinzu.bytes.slice(data, 0, 16) == Option<ByteArray>.Some(
+            value: rinzu.bytes.from(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        ) {
+        return {
+            width = uint(data, 16, 4, false),
+            height = uint(data, 20, 4, false)
+        };
+    }
+    if !pngOnly && length >= 10 {
+        let signature = uint(data, 0, 4, false);
+        if signature == 0x49492a00 || signature == 0x4d4d002a {
+            return tiff(data, signature == 0x49492a00);
+        }
+        if signature == 0x47494638 {
+            return {
+                width = uint(data, 6, 2, true),
+                height = uint(data, 8, 2, true)
+            };
+        }
+        if signature / 256 == 0xffd8ff {
+            return jpeg(data);
+        }
+    }
+    return { width = 0, height = 0 };
+}
+
+fn decode(data: ByteArray, codecs: Codecs, pngOnly: Bool) -> Option<Bitmap> {
+    let size = dimensions(data, pngOnly);
+    if validSize(size.width, size.height) {
+        switch codecs.raster {
+            case Option.Some(read): {
+                switch read(data) {
+                    case Option.Some(bitmap): {
+                        // ImageIO may normalize a rotated JPEG or TIFF.
+                        if (
+                            (size.width == bitmap.width && size.height == bitmap.height)
+                                || (!pngOnly && size.width == bitmap.height && size.height == bitmap.width)
+                        )
+                            && rinzu.bytes.length(bitmap.rgba) == size.width * size.height * 4 {
+                            return Option<Bitmap>.Some(value: bitmap);
+                        }
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+    }
+    return Option<Bitmap>.None();
+}
+
+export Bitmap;
+export Codecs;
+export Decoder;
+export Inflate;
+export maximumBytes;
+export validSize;
+export decode;

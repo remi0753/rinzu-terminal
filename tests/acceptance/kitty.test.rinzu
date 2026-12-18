@@ -1,3 +1,6 @@
+import rinzu.io;
+import rinzu.process;
+import rinzu.option;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.macos as macos;
@@ -37,6 +40,53 @@ async fn draw(
     let drawn = renderer.drawRetained(details, batch, previous, target.identity());
     rinzu.testing.assertTrue(drawn, "image damages retained frame");
     let done = await batch.renderTexture(target, painting.color(0, 1.0));
+}
+
+async fn fileImages(renderer: painting.Renderer) {
+    let core = vt.Terminal.create(16, 32);
+    try {
+        renderer.configureImages(core.imageCodecs());
+        core.geometry(320, 320);
+        core.feed(rinzu.string.encodeUtf8(f"\u{1b}]1337;File=name=YQ==;inline=0:{png}\u{7}"));
+        core.feed(rinzu.string.encodeUtf8(f"\u{1b}]1337;File=name=YQ==:{png}\u{7}"));
+        core.feed(rinzu.bytes.from(b"\x1b]1337;File=inline=1;name=YQ==;width=0:AAAA\x07"));
+        let ignored = core.frame();
+        rinzu.testing.assertTrue(
+            rinzu.list.isEmpty(ignored.sprites) && ignored.cursor.column == 0,
+            "ignore file transfers"
+        );
+        core.feed(rinzu.string.encodeUtf8(f"\u{1b}]1337;File=name=YQ==;inline=1;width=20%;height=36px:{png}\u{1b}\\"));
+        let square = core.frame();
+        let first = rinzu.list.at(square.sprites, 0);
+        rinzu.testing.assertTrue(first.size.width == 36 && first.size.height == 36, "fit preserves aspect ratio");
+        core.feed(rinzu.bytes.from(b"\x1bc"));
+        let captured = rinzu.process.setting("RINZU_TERMINAL_TEST_ITERM", "");
+        var input = rinzu.string.encodeUtf8(
+            f"\u{1b}]1337;File=inline=1;width=16;height=8;preserveAspectRatio=0:{png}\u{7}"
+        );
+        if captured != "" {
+            input = await rinzu.io.readBytes(captured, 1048576);
+        }
+        var start = 0;
+        while start < rinzu.bytes.length(input) {
+            var end = start + 4091;
+            if end > rinzu.bytes.length(input) {
+                end = rinzu.bytes.length(input);
+            }
+            core.feed(rinzu.option.require(rinzu.bytes.slice(input, start, end), "inline fixture"));
+            start = end;
+        }
+        let frame = core.frame();
+        let sprite = rinzu.list.at(frame.sprites, 0);
+        rinzu.testing.assertTrue(sprite.size.width == 160 && sprite.size.height == 160, "cell dimensions");
+        rinzu.testing.assertTrue(rinzu.bytes.intAt(sprite.image.bitmap.rgba, 0) >= 250, "first pixel is red");
+        core.feed(rinzu.bytes.from(b"\x1b_Ga=d,d=A\x1b\\"));
+        let remaining = core.frame();
+        rinzu.testing.assertTrue(rinzu.list.length(remaining.sprites) == 1, "Kitty delete is protocol specific");
+    }
+    finally {
+        core.close();
+    }
 }
 
 async fn scene(
@@ -157,6 +207,7 @@ async fn run() {
                                 macos.textureRenderTarget
                             );
                             try {
+                                await fileImages(renderer);
                                 await scene(renderer, batch, target, other, Float(scale));
                             }
                             finally {

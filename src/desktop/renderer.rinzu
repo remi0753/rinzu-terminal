@@ -801,9 +801,9 @@ class Renderer {
                 return self.device;
             }
         );
-        codecs.png = Option<vt.Decoder>.Some(
+        codecs.raster = Option<vt.Decoder>.Some(
             value: fn (encoded: ByteArray) -> Option<vt.Bitmap> {
-                return images.decodePng(self.device, encoded);
+                return images.decodeRaster(self.device, encoded);
             }
         );
     }

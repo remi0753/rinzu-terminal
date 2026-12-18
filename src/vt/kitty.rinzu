@@ -1,3 +1,4 @@
+import "raster.rinzu" as raster;
 import rinzu.int;
 import rinzu.list;
 import "images.rinzu" as images;
@@ -32,19 +33,7 @@ fn display(state: model.State, command: data.Command, image: images.Image, trans
             storage.place(pin);
             state.clock.revision = state.clock.revision + 1;
             if command.get("C") == 0 {
-                var x = screen.cursor.x + size.columns;
-                var steps = size.rows - 1;
-                if x >= screen.columns {
-                    x = 0;
-                    steps = steps + 1;
-                }
-                // Scroll at most one extra screen even for a very tall image.
-                steps = rinzu.int.minimum(steps, screen.rows + rinzu.int.maximum(0, screen.bottom - screen.cursor.y));
-                while steps > 0 {
-                    screen.index(state.history, false, false);
-                    steps = steps - 1;
-                }
-                screen.move(screen.cursor.y, x);
+                raster.advance(state, size, false);
             }
             return "OK";
         }
