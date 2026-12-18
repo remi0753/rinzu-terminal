@@ -1,0 +1,90 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.option;
+import rinzu.process;
+import rinzu.string;
+import "../input-policy/interaction.rinzu" as interaction;
+import "../shell-integration/shell.rinzu" as shell;
+import "pasteboard.rinzu" as board;
+
+// Owned by a single pane. No shell evaluates clipboard bytes or path names.
+class Files {
+    private folder: String,
+    private paths: List<String>,
+    private bytes: Int
+
+    fn create() -> Files {
+        return Files(folder: "", paths: [], bytes: 0);
+    }
+
+    async fn save(self: Files, data: ByteArray, png: Bool) throws(Error) -> String {
+        let size = rinzu.bytes.length(data);
+        let index = rinzu.list.length(self.paths);
+        if size < 1 || size > 8388608 || self.bytes + size > 33554432 || index >= 32 {
+            throw error(1, "image paste exceeds pane budget");
+        }
+        if self.folder == "" {
+            let base = rinzu.option.getOr(rinzu.process.environment("TMPDIR"), "/tmp");
+            let checked = interaction.paths([base]);
+            let created = await shell.command("/usr/bin/mktemp", ["-d", f"{base}/rinzu-paste.XXXXXXXX"], "/");
+            let directory = rinzu.string.decodeUtf8(
+                rinzu.bytes.trim(rinzu.string.encodeUtf8(created.output), rinzu.bytes.from(b"\r\n"))
+            );
+            if created.status != 0 || !rinzu.string.startsWith(directory, f"{base}/rinzu-paste.") {
+                throw error(1, "could not create image paste directory");
+            }
+            self.folder = directory;
+        }
+        var extension = "tiff";
+        if png {
+            extension = "png";
+        }
+        let path = f"{self.folder}/image-{index}.{extension}";
+        self.paths = rinzu.list.append(self.paths, path);
+        self.bytes = self.bytes + size;
+        let installed = await rinzu.io.replaceBytes(path, data);
+        return path;
+    }
+
+    async fn paste(self: Files, session: macos.Session) throws(Error) -> String {
+        let text = session.clipboardText();
+        if text != "" {
+            return text;
+        }
+        let types = board.types(session);
+        let png = rinzu.list.contains(types, "public.png");
+        var name = "public.tiff";
+        if png {
+            name = "public.png";
+        }
+        if !rinzu.list.contains(types, name) {
+            return "";
+        }
+        let data = board.read(session, name);
+        let path = await self.save(data, png);
+        return interaction.paths([path]);
+    }
+
+    async fn close(self: Files) {
+        if self.folder == "" {
+            return;
+        }
+        for path in self.paths {
+            try {
+                let removed = await rinzu.io.remove(path);
+            }
+            catch errors {}
+        }
+        try {
+            let removed = await shell.command("/bin/rmdir", [self.folder], "/");
+        }
+        catch errors {}
+        self.folder = "";
+        self.paths = [];
+        self.bytes = 0;
+    }
+}
+
+export Files;

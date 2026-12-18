@@ -1,0 +1,32 @@
+import rinzu.bytes;
+import rinzu.io;
+import rinzu.testing;
+import "../../src/desktop/paste-files.rinzu" as images;
+
+async fn lifetime() {
+    let files = images.Files.create();
+    let data = rinzu.bytes.from(b"\x89PNG\x00binary");
+    var path = "";
+    try {
+        path = await files.save(data, true);
+        let content = await rinzu.io.readBytes(path, 32);
+        rinzu.testing.assertEqual<ByteArray>(content, data, "image bytes preserved");
+        let second = await files.save(data, false);
+        rinzu.testing.assertTrue(path != second, "unique names");
+    }
+    finally {
+        await files.close();
+    }
+    var removed = false;
+    try {
+        let stale = await rinzu.io.readBytes(path, 32);
+    }
+    catch errors {
+        removed = true;
+    }
+    rinzu.testing.assertTrue(removed, "remove pasted files with the pane");
+}
+
+async fn main() {
+    await rinzu.testing.runAsyncCase("image paste lifetime", lifetime);
+}
