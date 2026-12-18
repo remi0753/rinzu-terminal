@@ -160,7 +160,7 @@ class Terminal {
 
     fn applicationCursor(self: Terminal) -> Bool {
         let engine = self.engine();
-        return engine.state.mode(1);
+        return engine.state.storedMode(1);
     }
 
     fn inputModes(self: Terminal) throws(Error) -> InputModes {
@@ -179,16 +179,16 @@ class Terminal {
         }
         return {
             generation = state.clock.generation,
-            applicationCursor = state.mode(1),
+            applicationCursor = state.storedMode(1),
             keypad = state.keypad,
             kitty = keyboard.flags,
             modifyOtherKeys = state.modifyKeys,
-            focus = state.mode(1004),
+            focus = state.storedMode(1004),
             mouse = mouse,
             mouseEncoding = mouseEncoding,
-            alternateScroll = state.mode(1007),
+            alternateScroll = state.storedMode(1007),
             shiftCapture = state.shiftCapture,
-            bracketedPaste = state.mode(2004),
+            bracketedPaste = state.storedMode(2004),
             alternate = state.usingAlternate
         };
     }

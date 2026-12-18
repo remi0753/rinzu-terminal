@@ -522,6 +522,12 @@ class State {
         if code == 2027 {
             return true;
         }
+        return self.storedMode(code);
+    }
+
+    // Input protocols use map-backed flags. Querying these directly avoids
+    // resolving screen properties for every flag on every key event.
+    fn storedMode(self: State, code: Int) -> Bool {
         return rinzu.map.get(self.modes, code) == Option<Bool>.Some(value: true);
     }
 
@@ -537,7 +543,7 @@ class State {
     fn modeIndex(self: State, choices: List<Int>) -> Int {
         var index = 1;
         for code in choices {
-            if self.mode(code) {
+            if self.storedMode(code) {
                 return index;
             }
             index = index + 1;
