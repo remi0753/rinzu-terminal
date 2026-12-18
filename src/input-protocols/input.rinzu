@@ -1,3 +1,4 @@
+import rinzu.option;
 import rinzu.float;
 import rinzu.int;
 import rinzu.bytes;
@@ -807,6 +808,33 @@ class Scroll {
     }
 }
 
+// Keep the number of temporary strings bounded even for a clipboard full of LFs.
+// Avoid splitting either a UTF-8 code point or a CRLF across blocks.
+fn pastedReturns(data: ByteArray) -> ByteArray {
+    if !rinzu.bytes.containsAny(data, rinzu.bytes.from(b"\n")) {
+        return data;
+    }
+    var parts: List<ByteArray> = [];
+    let size = rinzu.bytes.length(data);
+    var start = 0;
+    while start < size {
+        var end = rinzu.int.minimum(start + 8192, size);
+        while end < size && rinzu.int.between(rinzu.bytes.intAt(data, end), 128, 191) {
+            end = end - 1;
+        }
+        if end < size && rinzu.bytes.intAt(data, end) == 10 && rinzu.bytes.intAt(data, end - 1) == 13 {
+            end = end + 1;
+        }
+        let block = rinzu.option.require(rinzu.bytes.slice(data, start, end), "invalid paste block");
+        let text = rinzu.string.decodeUtf8(block);
+        let lines = rinzu.string.join(rinzu.string.split(text, "\r\n"), "\n");
+        let normalized = rinzu.string.join(rinzu.string.split(lines, "\n"), "\r");
+        parts = rinzu.list.append(parts, rinzu.string.encodeUtf8(normalized));
+        start = end;
+    }
+    return rinzu.bytes.concatAll(parts);
+}
+
 /// A bounded paste is one ordered operation. The owner prevents other input
 /// from interleaving until the closing frame has entered the PTY FIFO.
 class Paste {
@@ -828,7 +856,7 @@ class Paste {
         if bracketed && (rinzu.string.containsAny(text, "\u{1b}\u{9b}")) {
             throw error(1, "bracketed paste contains a terminal escape character");
         }
-        let data = rinzu.string.encodeUtf8(text);
+        var data = rinzu.string.encodeUtf8(text);
         var risky = length > 8192;
         var index = 0;
         while !risky && index < length {
@@ -846,13 +874,16 @@ class Paste {
         if bracketed {
             stage = 0;
         }
+        else {
+            data = pastedReturns(data);
+        }
         if length == 0 {
             stage = 3;
         }
         return Paste(
             generation: generation,
             risky: risky,
-            length: length,
+            length: rinzu.bytes.length(data),
             data: data,
             bracketed: bracketed,
             offset: 0,

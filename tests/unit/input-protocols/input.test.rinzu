@@ -523,7 +523,19 @@ fn imeAssociatedTextHasNoPhysicalKeyOrRelease() {
     );
 }
 
+fn pastedLineEndings() {
+    let plain = subject.Paste.create("a\nb\r\nc\rd\n", false, 1);
+    rinzu.testing.assertEqual<ByteArray>(plain.first(), rinzu.bytes.from(b"a\rb\rc\rd\r"), "Return in raw mode");
+    let prefix = rinzu.string.repeat("x", 8191);
+    let split = subject.Paste.create(f"{prefix}\r\n日本語\n", false, 1);
+    rinzu.testing.assertEqual<ByteArray>(split.first(), rinzu.string.encodeUtf8(f"{prefix}\r日本語\r"), "block boundary");
+    let bracketed = subject.Paste.create("a\nb\r\n", true, 1);
+    bracketed.accepted();
+    rinzu.testing.assertEqual<ByteArray>(bracketed.first(), rinzu.bytes.from(b"a\nb\r\n"), "bracketed bytes");
+}
+
 fn main() {
+    rinzu.testing.runCase("paste follows bracketed mode for newlines", pastedLineEndings);
     rinzu.testing.runCase("modified editing keys in Kitty mode", modifiedEditingKeysInKittyMode);
     rinzu.testing.runCase("Option prefixes legacy control bytes", optionPrefixesLegacyControlBytes);
     rinzu.testing.runCase("shell editing uses exact Mac shortcuts", shellEditingUsesExactMacShortcuts);
