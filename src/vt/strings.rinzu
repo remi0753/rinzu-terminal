@@ -1,5 +1,6 @@
 import "kitty.rinzu" as kitty;
 import "raster.rinzu" as raster;
+import "sixel.rinzu" as sixel;
 import rinzu.int;
 import rinzu.option;
 import rinzu.number;
@@ -479,6 +480,9 @@ fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
 }
 
 fn dcs(state: model.State, header: model.Header, data: ByteArray) -> Bool {
+    if sixel.accepts(header) {
+        return sixel.display(state, header, data);
+    }
     if header.marker != 0
         || header.count() != 0
         || rinzu.list.length(header.intermediates) != 1

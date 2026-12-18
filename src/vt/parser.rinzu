@@ -1,4 +1,5 @@
 import "kitty-data.rinzu" as kitty;
+import "sixel.rinzu" as sixel;
 import rinzu.int;
 import rinzu.option;
 import "../input-policy/clipboard-limits.rinzu" as clipboard;
@@ -159,7 +160,11 @@ class Parser {
     private fn countByte(self: Parser) {
         var bound = self.sink.limits.sequenceBytes;
         if self.largeLimit != 0 {
+            // DCS may have parameters preceding the payload.
             bound = self.largeLimit + 4;
+            if self.family == model.dcsFamily {
+                bound = self.largeLimit + self.sink.limits.sequenceBytes;
+            }
         }
         if self.sequence <= bound {
             self.sequence = self.sequence + 1;
@@ -418,6 +423,9 @@ class Parser {
                     marker: self.header.marker,
                     finalByte: byte
                 );
+                if sixel.accepts(self.dcs) {
+                    self.largeLimit = sixel.maximumEncoded;
+                }
             }
             else if action == oscEnter {
                 self.family = model.oscFamily;
@@ -484,7 +492,7 @@ class Parser {
                 self.sink.print(byte);
                 continue;
             }
-            // Base64 runs contain no VT controls. Batch the printable bytes but
+            // Base64 and sixel runs have no VT controls. Batch printable bytes but
             // leave BEL, ST, cancellation and the next sequence to the table.
             if (self.largeLimit != 0 || self.family == model.apcFamily)
                 && !self.stringRejected

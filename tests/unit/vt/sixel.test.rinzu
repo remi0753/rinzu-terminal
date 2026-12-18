@@ -1,0 +1,82 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.io;
+import rinzu.process;
+import rinzu.testing;
+import "../../../src/vt/vt.rinzu" as vt;
+
+fn sixel() {
+    let core = vt.Terminal.create(6, 10);
+    try {
+        core.geometry(80, 48);
+        core.feed(rinzu.bytes.from(b"\x1bP0;1q\"1;1;3;8#1;2;100;0;0!2@"));
+        core.feed(rinzu.bytes.from(b"$#2;1;240;50;100??~-#3;1;0;50;100A\x1b"));
+        core.feed(rinzu.bytes.from(b"\\X"));
+        let frame = core.frame();
+        let sprite = rinzu.list.at(frame.sprites, 0);
+        let bitmap = sprite.image.bitmap;
+        rinzu.testing.assertTrue(bitmap.width == 3 && bitmap.height == 8, "raster dimensions");
+        let expected = rinzu.bytes.from(b"\xff\x00\x00\xff\xff\x00\x00\xff\x00\xff\x00\xff");
+        rinzu.testing.assertTrue(
+            rinzu.bytes.slice(bitmap.rgba, 0, 12) == Option<ByteArray>.Some(value: expected),
+            "repeats and overstrike"
+        );
+        rinzu.testing.assertTrue(rinzu.bytes.intAt(bitmap.rgba, 15) == 0, "transparent unpainted pixel");
+        rinzu.testing.assertTrue(rinzu.bytes.intAt(bitmap.rgba, 86) == 255, "new band and blue hue");
+        rinzu.testing.assertTrue(frame.cursor.row == 1 && frame.cursor.column == 1, "next text starts below raster");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn invalid() {
+    let core = vt.Terminal.create(4, 8);
+    try {
+        core.feed(rinzu.bytes.from(b"\x1bPq!9999999~\x1b\\\x1bPq\"1;1;4000;4000~\x1b\\"));
+        core.feed(rinzu.bytes.from(b"\x1bPq#256~\x1b\\\x1bPq#1;2;101;0;0~\x1b\\\x1bPq!42\x18"));
+        core.feed(rinzu.bytes.from(b"\x1bP+q544e\x1b\\OK"));
+        let frame = core.frame();
+        rinzu.testing.assertTrue(
+            rinzu.list.isEmpty(frame.sprites) && frame.cursor.column == 2,
+            "fail closed and recover"
+        );
+        rinzu.testing.assertEqual<ByteArray>(
+            core.reply(),
+            rinzu.bytes.from(b"\x1bP0+r\x1b\\"),
+            "DCS query still works"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+async fn capture() {
+    let file = rinzu.process.setting("RINZU_TERMINAL_TEST_SIXEL", "");
+    let data = await rinzu.io.readBytes(file, 65536);
+    let core = vt.Terminal.create(20, 40);
+    try {
+        core.geometry(400, 400);
+        core.feed(data);
+        let frame = core.frame();
+        let sprite = rinzu.list.at(frame.sprites, 0);
+        let picture = sprite.image.bitmap;
+        rinzu.testing.assertTrue(picture.width == 160 && picture.height == 160, "Chafa dimensions");
+        rinzu.testing.assertTrue(
+            rinzu.bytes.intAt(picture.rgba, 0) > 200 && rinzu.bytes.intAt(picture.rgba, 102397) > 200,
+            "Chafa corner colors"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+async fn main() {
+    rinzu.testing.runCase("decode sixel repeat, RGB, HLS, transparency and bands", sixel);
+    rinzu.testing.runCase("bound invalid sixels and preserve DCS controls", invalid);
+    if rinzu.process.setting("RINZU_TERMINAL_TEST_SIXEL", "") != "" {
+        await rinzu.testing.runAsyncCase("decode a Chafa sixel capture", capture);
+    }
+}

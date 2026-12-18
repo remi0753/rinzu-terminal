@@ -1,0 +1,368 @@
+import rinzu.bytes;
+import rinzu.collections;
+import rinzu.int;
+import rinzu.list;
+import rinzu.option;
+import "bitmap.rinzu" as pixels;
+import "raster.rinzu" as raster;
+import "state.rinzu" as model;
+
+// The compressed string and expanded painting work have separate bounds.
+let maximumEncoded = 2097152;
+
+let maximumSide = 4096;
+
+let maximumColumns = 4194304;
+
+fn component(percent: Int) -> Int {
+    return (percent * 255 + 50) / 100;
+}
+
+fn hlsChannel(hue: Int, light: Int, saturation: Int) -> Int {
+    let k = hue % 360;
+    let slope = rinzu.int.clamp(rinzu.int.minimum(k - 60, 300 - k), -60, 60);
+    let chroma = rinzu.int.minimum(light, 100 - light) * saturation;
+    return ((light * 6000 - slope * chroma) * 255 + 300000) / 600000;
+}
+
+fn color(mode: Int, a: Int, b: Int, c: Int) -> Int {
+    if !rinzu.int.between(b, 0, 100) || !rinzu.int.between(c, 0, 100) {
+        return -1;
+    }
+    if mode == 2 && rinzu.int.between(a, 0, 100) {
+        return component(a) * 65536 + component(b) * 256 + component(c);
+    }
+    if mode == 1 && rinzu.int.between(a, 0, 360) {
+        // DEC hue starts at blue, then red and green.
+        return hlsChannel(a + 240, b, c) * 65536 + hlsChannel(a + 120, b, c) * 256 + hlsChannel(a, b, c);
+    }
+    return -1;
+}
+
+fn aspect(mode: Int) -> Int {
+    if mode == 2 {
+        return 5;
+    }
+    if mode == 3 || mode == 4 {
+        return 3;
+    }
+    if mode >= 7 {
+        return 1;
+    }
+    return 2;
+}
+
+fn accepts(header: model.Header) -> Bool {
+    if header.finalByte != 113
+        || header.marker != 0
+        || !rinzu.list.isEmpty(header.intermediates)
+        || header.count() > 3
+        || header.parameter(0, 0) > 9
+        || header.parameter(1, 0) > 2 {
+        return false;
+    }
+    for parameter in header.parameters {
+        if parameter.sub {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Measure first, then convert one strip of six scanlines at a time. No table
+/// of boxed pixels proportional to the full image is ever retained.
+class Decoder {
+    const input: ByteArray,
+    const length: Int,
+    const base: Int,
+    const ink: Int,
+    const palette: rinzu.collections.Slots<Int>,
+    strip: rinzu.collections.Slots<Int>,
+    blocks: List<ByteArray>,
+    rows: List<ByteArray>,
+    index: Int,
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int,
+    horizontal: Int,
+    vertical: Int,
+    work: Int,
+    current: Int,
+    painting: Bool
+
+    fn create(state: model.State, header: model.Header, data: ByteArray) -> Decoder {
+        var base = state.colors.at(1) % 16777216 * 256 + 255;
+        if header.parameter(1, 0) == 1 {
+            base = 0;
+        }
+        let ink = state.colors.at(0) % 16777216 * 256 + 255;
+        return Decoder(
+            input: data,
+            length: rinzu.bytes.length(data),
+            base: base,
+            ink: ink,
+            palette: rinzu.collections.Slots<Int>.create(
+                256,
+                fn (i: Int) -> Int {
+                    return state.palette.at(i) % 16777216 * 256 + 255;
+                }
+            ),
+            strip: rinzu.collections.Slots<Int>.create(
+                0,
+                fn (i: Int) -> Int {
+                    return 0;
+                }
+            ),
+            blocks: [],
+            rows: [],
+            index: 0,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            horizontal: 1,
+            vertical: aspect(header.parameter(0, 0)),
+            work: 0,
+            current: ink,
+            painting: false
+        );
+    }
+
+    private fn peek(self: Decoder) -> Int {
+        if self.index >= self.length {
+            return -1;
+        }
+        return rinzu.bytes.intAt(self.input, self.index);
+    }
+
+    private fn number(self: Decoder) -> Int {
+        let start = self.index;
+        var value = 0;
+        while rinzu.int.between(self.peek(), 48, 57) {
+            value = value * 10 + self.peek() - 48;
+            if value > 65535 {
+                return -1;
+            }
+            self.index = self.index + 1;
+        }
+        if self.index == start {
+            return -1;
+        }
+        return value;
+    }
+
+    private fn next(self: Decoder) -> Int {
+        if self.peek() != 59 {
+            return -1;
+        }
+        self.index = self.index + 1;
+        return self.number();
+    }
+
+    private fn register(self: Decoder) -> Bool {
+        let n = self.number();
+        if !rinzu.int.between(n, 0, 255) {
+            return false;
+        }
+        if self.peek() == 59 {
+            let mode = self.next();
+            let a = self.next();
+            let b = self.next();
+            let c = self.next();
+            let rgb = color(mode, a, b, c);
+            if rgb < 0 {
+                return false;
+            }
+            if self.painting {
+                self.palette.put(n, rgb * 256 + 255);
+            }
+        }
+        self.current = self.palette.at(n);
+        return true;
+    }
+
+    private fn attributes(self: Decoder) -> Bool {
+        if self.work != 0 || self.y != 0 {
+            return false;
+        }
+        let pan = self.number();
+        let pad = self.next();
+        if pan <= 0 || pad <= 0 {
+            return false;
+        }
+        self.vertical = pan;
+        self.horizontal = pad;
+        if self.peek() == 59 {
+            let w = self.next();
+            let h = self.next();
+            if !rinzu.int.between(w, 0, maximumSide) || !rinzu.int.between(h, 0, maximumSide) {
+                return false;
+            }
+            self.width = rinzu.int.maximum(self.width, w);
+            self.height = rinzu.int.maximum(self.height, h);
+        }
+        return true;
+    }
+
+    private fn run(self: Decoder, value: Int, count: Int) -> Bool {
+        if !rinzu.int.between(value, 63, 126)
+            || count < 1
+            || self.x + count > maximumSide
+            || self.work + count > maximumColumns {
+            return false;
+        }
+        self.work = self.work + count;
+        let last = self.x + count;
+        var bits = value - 63;
+        var dy = 0;
+        while bits != 0 {
+            if bits % 2 != 0 {
+                if self.painting {
+                    var pos = dy * self.width + self.x;
+                    let end = pos + count;
+                    while pos < end {
+                        self.strip.put(pos, self.current);
+                        pos = pos + 1;
+                    }
+                }
+                else {
+                    self.height = rinzu.int.maximum(self.height, self.y + dy + 1);
+                }
+            }
+            bits = bits / 2;
+            dy = dy + 1;
+        }
+        self.width = rinzu.int.maximum(self.width, last);
+        self.x = last;
+        return self.height <= maximumSide;
+    }
+
+    private fn flush(self: Decoder) {
+        var dy = 0;
+        while dy < 6 && self.y + dy < self.height {
+            let offset = dy * self.width;
+            let words = rinzu.list.generate(
+                self.width,
+                fn (x: Int) -> Int {
+                    let pixel = self.strip.at(offset + x);
+                    self.strip.put(offset + x, self.base);
+                    return pixel;
+                }
+            );
+            self.rows = rinzu.list.append(
+                self.rows,
+                rinzu.option.require(rinzu.bytes.packUInt32BE(words), "invalid sixel row")
+            );
+            if rinzu.list.length(self.rows) == 64 {
+                self.blocks = rinzu.list.append(self.blocks, rinzu.bytes.concatAll(self.rows));
+                self.rows = [];
+            }
+            dy = dy + 1;
+        }
+    }
+
+    fn parse(self: Decoder) -> Bool {
+        self.x = 0;
+        self.y = 0;
+        self.index = 0;
+        self.work = 0;
+        self.current = self.ink;
+        while self.index < self.length {
+            let op = self.peek();
+            self.index = self.index + 1;
+            if op == 35 {
+                if !self.register() {
+                    return false;
+                }
+            }
+            else if op == 34 {
+                if !self.attributes() {
+                    return false;
+                }
+            }
+            else if op == 36 {
+                self.x = 0;
+            }
+            else if op == 45 {
+                if self.painting {
+                    self.flush();
+                }
+                self.x = 0;
+                self.y = self.y + 6;
+                if self.y > maximumSide + 6 {
+                    return false;
+                }
+            }
+            else if op == 33 {
+                let count = self.number();
+                if !self.run(self.peek(), count) {
+                    return false;
+                }
+                self.index = self.index + 1;
+            }
+            else if op > 32 && !self.run(op, 1) {
+                return false;
+            }
+        }
+        return self.work > 0 && pixels.validSize(self.width, self.height);
+    }
+
+    fn render(self: Decoder) -> Option<pixels.Bitmap> {
+        self.painting = true;
+        self.strip = rinzu.collections.Slots<Int>.create(
+            self.width * 6,
+            fn (i: Int) -> Int {
+                return self.base;
+            }
+        );
+        if !self.parse() {
+            return Option<pixels.Bitmap>.None();
+        }
+        while self.y < self.height {
+            self.flush();
+            self.y = self.y + 6;
+        }
+        let rgba = rinzu.bytes.concatAll(rinzu.list.append(self.blocks, rinzu.bytes.concatAll(self.rows)));
+        if rinzu.bytes.length(rgba) != self.width * self.height * 4 {
+            return Option<pixels.Bitmap>.None();
+        }
+        return Option<pixels.Bitmap>.Some(
+            value: {
+                width = self.width,
+                height = self.height,
+                rgba = rgba
+            }
+        );
+    }
+}
+
+fn display(state: model.State, header: model.Header, data: ByteArray) -> Bool {
+    let decoder = Decoder.create(state, header, data);
+    if !decoder.parse() {
+        return false;
+    }
+    var width = decoder.width;
+    var height = decoder.height;
+    if decoder.horizontal > decoder.vertical {
+        width = width * decoder.horizontal / decoder.vertical;
+    }
+    else {
+        height = height * decoder.vertical / decoder.horizontal;
+    }
+    if width > 65535 || height > 65535 {
+        return false;
+    }
+    switch decoder.render() {
+        case Option.Some(bitmap): {
+            return raster.show(state, bitmap, width, height, true);
+        }
+        case Option.None: {
+            return false;
+        }
+    }
+}
+
+export accepts;
+export display;
+export maximumEncoded;
