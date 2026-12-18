@@ -23,6 +23,8 @@ type InputModes = {
     focus: Bool,
     mouse: Int,
     mouseEncoding: Int,
+    alternateScroll: Bool,
+    shiftCapture: Option<Bool>,
     bracketedPaste: Bool,
     alternate: Bool
 };
@@ -184,6 +186,8 @@ class Terminal {
             focus = state.mode(1004),
             mouse = mouse,
             mouseEncoding = mouseEncoding,
+            alternateScroll = state.mode(1007),
+            shiftCapture = state.shiftCapture,
             bracketedPaste = state.mode(2004),
             alternate = state.usingAlternate
         };

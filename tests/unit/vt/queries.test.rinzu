@@ -42,7 +42,36 @@ fn status() {
     }
 }
 
+fn pointerModes() {
+    let core = vt.Terminal.create(2, 8);
+    try {
+        let initial = core.inputModes();
+        rinzu.testing.assertTrue(
+            initial.alternateScroll && initial.shiftCapture == Option<Bool>.None(),
+            "default mouse policy"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?1007l\x1b[?1007$p\x1b[>1s\x1b[>2s"));
+        expect(core, rinzu.bytes.from(b"\x1b[?1007;2$y"));
+        let changed = core.inputModes();
+        rinzu.testing.assertTrue(
+            !changed.alternateScroll && changed.shiftCapture == Option<Bool>.Some(value: true),
+            "disable wheel translation and enable Shift reporting"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[?1007h\x1b[?1007$p\x1b[>0s"));
+        expect(core, rinzu.bytes.from(b"\x1b[?1007;1$y"));
+        let restored = core.inputModes();
+        rinzu.testing.assertTrue(restored.shiftCapture == Option<Bool>.Some(value: false), "restore local selection");
+        core.feed(rinzu.bytes.from(b"\x1b[?1007l\x1bc"));
+        let reset = core.inputModes();
+        rinzu.testing.assertTrue(reset.alternateScroll && reset.shiftCapture == Option<Bool>.None(), "RIS");
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("alternate scrolling and XTSHIFTESCAPE", pointerModes);
     rinzu.testing.runCase("XTGETTCAP resolves the audited local entry", capabilities);
     rinzu.testing.runCase("DECRQSS returns live shape, blink and margins", status);
 }

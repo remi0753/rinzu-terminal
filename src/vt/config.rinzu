@@ -29,11 +29,15 @@ class Config {
     }
 
     fn withHistoryLines(self: Config, lines: Int) -> Config {
+        return self.withHistory(lines, self.historyBytes);
+    }
+
+    fn withHistory(self: Config, lines: Int, bytes: Int) -> Config {
         return Config(
             rows: self.rows,
             columns: self.columns,
             historyLines: lines,
-            historyBytes: self.historyBytes,
+            historyBytes: bytes,
             sequenceBytes: self.sequenceBytes,
             stringBytes: self.stringBytes,
             apcBytes: self.apcBytes,
@@ -45,8 +49,8 @@ class Config {
 
     fn validate(self: Config) {
         requireSize(self.rows, self.columns);
-        if !rinzu.int.between(self.historyLines, 0, 10000)
-            || !rinzu.int.between(self.historyBytes, 0, 67108864)
+        if !rinzu.int.between(self.historyLines, 0, 100000)
+            || !rinzu.int.between(self.historyBytes, 0, 268435456)
             || !rinzu.int.between(self.sequenceBytes, 4, 8192)
             || !rinzu.int.between(self.stringBytes, 1, 4096)
             || self.stringBytes >= self.sequenceBytes

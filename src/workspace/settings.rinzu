@@ -51,6 +51,7 @@ type Settings = {
     light: vt.ColorScheme,
     dark: vt.ColorScheme,
     history: Int,
+    historyBytes: Int,
     optionAsAlt: input.OptionAsAlt,
     trimTrailingSpaces: Bool,
     command: String,
@@ -247,6 +248,7 @@ fn defaults() -> Settings {
         light = light,
         dark = dark,
         history = 10000,
+        historyBytes = 67108864,
         optionAsAlt = input.OptionAsAlt.Disabled(),
         trimTrailingSpaces = true,
         command = "",
@@ -471,7 +473,7 @@ fn mergeLegacy(base: Settings, document: rinzu.json.Value, file: Bool) throws(Er
                 else if key == "historyLines" {
                     result = {
                         ...result,
-                        history = range(rinzu.json.asInt(field), 0, 10000, key)
+                        history = range(rinzu.json.asInt(field), 0, 100000, key)
                     };
                 }
                 else if key == "shell" {
@@ -746,10 +748,16 @@ fn apply(base: Settings, key: String, value: String) -> Settings {
     if key == "shell-env" {
         return shellVariable(base, value);
     }
+    if key == "scrollback-limit" {
+        return {
+            ...base,
+            historyBytes = intSetting(value, 0, 268435456, key)
+        };
+    }
     if key == "history-lines" {
         return {
             ...base,
-            history = intSetting(value, 0, 10000, key)
+            history = intSetting(value, 0, 100000, key)
         };
     }
     if key == "window-width" {

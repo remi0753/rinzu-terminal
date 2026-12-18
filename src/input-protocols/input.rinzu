@@ -30,6 +30,8 @@ fn standard() -> Modes {
         focus = false,
         mouse = 0,
         mouseEncoding = 0,
+        alternateScroll = true,
+        shiftCapture = Option<Bool>.None(),
         bracketedPaste = false,
         alternate = false
     };

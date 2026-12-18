@@ -266,6 +266,7 @@ class CellSession {
             scheme: self.childScheme(),
             identity: Option<String>.None(),
             history: 10000,
+            historyBytes: 67108864,
             integrated: true
         );
         return await desktop.Pane.openWithPadding(

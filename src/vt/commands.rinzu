@@ -614,6 +614,9 @@ fn csi(state: model.State, header: model.Header) {
             state.unsupported();
         }
     }
+    else if marker == 62 && code == 115 && header.count() <= 1 && value <= 1 {
+        state.shiftCapture = Option<Bool>.Some(value: value == 1);
+    }
     else if marker != 0 && (code == 109 || code == 117) {
         if !keyboard(state, header, value) {
             state.unsupported();

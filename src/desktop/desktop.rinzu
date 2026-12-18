@@ -71,6 +71,7 @@ class PaneOptions {
     const scheme: vt.ColorScheme,
     const identity: Option<String>,
     const history: Int,
+    const historyBytes: Int,
     const integrated: Bool
 }
 
@@ -1633,11 +1634,12 @@ class Pane {
             packet.momentum
         );
         var data = rinzu.bytes.from(b"");
-        let override = rinzu.int.hasAnyBits(packet.modifiers, 0x20000);
+        let override = rinzu.int.hasAnyBits(packet.modifiers, macos.modifierShift)
+            && (mode.mouse == 0 || mode.shiftCapture != Option<Bool>.Some(value: true));
         if self.ready && mode.mouse != 0 && !override {
             data = pointer.wheel(steps, packet.modifiers, hit, mode);
         }
-        else if self.ready && mode.alternate && !override && steps.y != 0 {
+        else if self.ready && mode.alternate && mode.alternateScroll && !override && steps.y != 0 {
             let key = protocols.encode(
                 {
                     code = 126 - rinzu.int.fromBool(steps.y < 0),
@@ -1870,7 +1872,8 @@ class Pane {
             }
             return true;
         }
-        let override = rinzu.int.hasAnyBits(packet.modifiers, 0x20000);
+        let override = rinzu.int.hasAnyBits(packet.modifiers, macos.modifierShift)
+            && (mode.mouse == 0 || mode.shiftCapture != Option<Bool>.Some(value: true));
         if self.ready && mode.mouse != 0 && !override {
             let data = pointer.report(packet.kind, packet.button, packet.buttons, packet.modifiers, hit, mode);
             if rinzu.bytes.length(data) == 0 {
@@ -2892,6 +2895,7 @@ class Pane {
             scheme: vt.defaultScheme(),
             identity: identity,
             history: 10000,
+            historyBytes: 67108864,
             integrated: false
         );
         let pane = await Pane.open(scope, device, admission.Scheduler.create(scope.windowId), spec, options);
@@ -2951,7 +2955,7 @@ class Pane {
                     "terminal-output"
                 );
                 let defaults = vt.Config.standard(spec.rows, spec.columns);
-                let config = defaults.withHistoryLines(options.history);
+                let config = defaults.withHistory(options.history, options.historyBytes);
                 let session = terminal.Session.configured(spec, config);
                 try {
                     session.captureInputRequests(true);

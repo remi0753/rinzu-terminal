@@ -227,6 +227,11 @@ fn schemeColor(scheme: ColorScheme, index: Int) -> Int {
     return rgb(rinzu.list.at([scheme.foreground, scheme.background, scheme.cursor], index));
 }
 
+fn defaultModes() -> Map<Int, Bool> {
+    let values: Map<Int, Bool> = {};
+    return rinzu.map.insert(values, 1007, true);
+}
+
 let decModes: List<Int> = [
     1,
     5,
@@ -243,6 +248,7 @@ let decModes: List<Int> = [
     1004,
     1005,
     1006,
+    1007,
     1015,
     1016,
     1047,
@@ -282,6 +288,7 @@ class State {
     usingAlternate: Bool,
     mode1049: Bool,
     keypad: Bool,
+    shiftCapture: Option<Bool>,
     private modes: Map<Int, Bool>,
     primaryKeyboard: Keyboard,
     alternateKeyboard: Keyboard,
@@ -323,7 +330,8 @@ class State {
             usingAlternate: false,
             mode1049: false,
             keypad: false,
-            modes: {},
+            shiftCapture: Option<Bool>.None(),
+            modes: defaultModes(),
             primaryKeyboard: Keyboard.create(),
             alternateKeyboard: Keyboard.create(),
             modifyKeys: 0,
@@ -459,7 +467,8 @@ class State {
         self.usingAlternate = false;
         self.mode1049 = false;
         self.keypad = false;
-        self.modes = {};
+        self.modes = defaultModes();
+        self.shiftCapture = Option<Bool>.None();
         self.primaryKeyboard = Keyboard.create();
         self.alternateKeyboard = Keyboard.create();
         self.modifyKeys = 0;

@@ -439,6 +439,7 @@ class Workspace {
             scheme: tab.scheme(self.config),
             identity: self.identity,
             history: self.config.history,
+            historyBytes: self.config.historyBytes,
             integrated: true
         );
         let pane = await terminal.Pane.openWithPadding(
