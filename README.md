@@ -12,11 +12,12 @@ across windows.
 - [rinzu.macos v0.5.5](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.5).
   The first build downloads and verifies the precompiled SDK pinned in
   [rinzu.modules.lock](rinzu.modules.lock). Make and the bundle scripts look for
-  SDK commit `6eb9184` in `../../rinzuModules/rinzu-macos` or a checkout
-  pointed to by `RINZU_MACOS_SDK`. That revision supports zlib-compressed
-  images and an 8 MiB clipboard. If only `f5b3f3a` is available, the
-  clipboard update still applies. Staging uses the exact commit in a
-  temporary project and ignores local SDK edits. Without either commit,
+  SDK commit `6d76c27` in `../../rinzuModules/rinzu-macos` or a checkout
+  pointed to by `RINZU_MACOS_SDK`. This enables file drops, multiple
+  clipboard formats, wider input grids, zlib-compressed images and an 8 MiB
+  clipboard. Staging falls back to `6eb9184` for zlib and the larger clipboard,
+  then `f5b3f3a` for the larger clipboard alone. Staging uses the exact commit
+  in a temporary project and ignores local SDK edits. Without these commits,
   builds use the published SDK, as does direct `rinzu run .`. The published
   SDK supports PNG and uncompressed pixels with a 1 MiB clipboard limit.
 
@@ -40,6 +41,13 @@ packaged app includes the runtime.
   build files in `build/rzui-tmp/`. It preserves app bundles and examples.
   Make keeps the compiler cache in `build/rzui-tmp/cache/` unless you set
   `RINZU_CACHE_DIR` yourself.
+
+To run a command with the staged SDK after building the tools, pass its
+arguments to the launcher. All arguments after `-e` belong to the command.
+
+```sh
+sh scripts/run-terminal.sh --working-directory . -e /bin/zsh -f
+```
 
 To start the terminal directly with any tools already built, use the Rinzu CLI.
 

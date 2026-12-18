@@ -46,7 +46,16 @@ Double-click a word or triple-click a logical line, including wrapped rows.
 Option-triple-click selects the command output at the pointer when the shell
 marks its boundaries. Shift-click to extend a selection and use ⇧⌘ with the
 arrow keys to adjust its end. Option-drag selects a rectangle. In programs
-that handle mouse events, hold Shift to make a local selection.
+that handle mouse events, Shift normally makes a local selection. An application
+can request Shift reports with `CSI > 1 s` and release them with `CSI > 0 s`.
+Set `mouse-shift-capture = never` to reserve Shift or `always` to report it.
+The `false` (default) and `true` settings allow application overrides.
+
+The wheel sends arrows on the alternate screen when mouse reporting is off.
+Programs can disable this with `CSI ? 1007 l` and restore it with `CSI ? 1007 h`.
+The updated SDK fits up to 512 columns and 256 rows. `history-lines` defaults
+to 10,000 and accepts 0–100,000. `scrollback-limit` sets the estimated byte
+budget, from 0 to 268435456 (default 67108864). Both limits apply per pane.
 
 ⌘A selects the active screen and its retained history. **File → Save
 Scrollback…** saves that text as UTF-8 (up to 48 MiB). Linear copies drop
@@ -67,11 +76,45 @@ no keystrokes to the running program. It is inactive during input composition,
 streaming paste, synchronized output and in alternate-screen applications.
 Your shell's command history is unchanged.
 
+### Copy and paste
+
+**Edit → Paste Selection** inserts the current selection directly. When no text
+is selected it can use the pane's primary selection. To copy a completed mouse
+selection to the Mac clipboard, enable `copy-on-select = true`. The default
+`copy-format = text` copies plain text. Use `vt` for ANSI escape sequences or
+`html` for styled HTML alongside plain text with the updated SDK.
+
+`right-click-action` and `middle-click-action` accept `ignore` (default), `copy`,
+`paste`, `copy-or-paste` and `paste-selection`. They apply to local mouse events.
+For example, `copy-or-paste` copies when a selection exists and pastes otherwise.
+
+Pasting a newline sends Return outside bracketed paste. Bracketed paste keeps
+the original line endings and rejects ESC and U+009B. The confirmation previews
+long, multiline or control-containing input. Set
+`clipboard-paste-bracketed-safe = true` to skip prompts in bracketed mode or
+`clipboard-paste-protection = false` to skip them in both modes. Keep the
+defaults when pasting untrusted text.
+
+With SDK `6d76c27`, drop local files to insert quoted absolute paths without
+pressing Return. ⌘V prefers text. For image-only content it inserts the quoted
+path to a local PNG or TIFF. The pane holds up to 32 images totaling 32 MiB
+and removes the files on close. Remote shells cannot open local paths.
+
 Manual copy and paste support up to 8 MiB of UTF-8 with the updated local
 macOS SDK. Builds using the published SDK 0.5.5 retain its 1 MiB limit.
-OSC 52 reads and writes are limited to 1 MiB of decoded text and require
-permission. Reads also require a foreground process group and terminal echo.
-Long replies are split into PTY frames with the same foreground check.
+OSC 52 uses the Mac clipboard for `c` or an empty selector and a pane-local
+primary selection for `p`. Writing to `cp` updates both and reading it uses
+the Mac clipboard. `clipboard-read` and `clipboard-write` each accept `ask`
+(default), `deny` or `allow`. These settings also apply to OSC 5522. Reads
+require a foreground process group and terminal echo. Long replies are split
+into PTY frames with the same foreground check.
+
+OSC 5522 supports explicit `read`, format lists, and chunked `write`/`wdata`
+transactions for plain text, HTML, PNG, TIFF and opaque binary data. The
+primary selection and older SDK builds support plain text only. Clipboard
+protocol transfers are limited to 1 MiB of decoded data, including all formats
+of a write. This is a subset of the protocol. MIME aliases, password grants,
+paste-event notifications and negotiation for that mode are unavailable.
 
 ## Editing a shell command
 
@@ -104,6 +147,9 @@ uses its own terminfo database.
 - `CSI 3 J` clears only saved lines on the main screen. `CSI 2 J` clears
   visible cells. `ESC c` resets both screens, scrollback, modes, links and
   temporary colors, restoring the configured palette.
+- `DCS + q` (XTGETTCAP) looks up hex-encoded capability names in the bundled
+  entry. `kf13`–`kf20` describe Shift-F1 through Shift-F8. `DCS $ q`
+  (DECRQSS) reports attributes, cursor shape and scroll margins.
 - `CSI n b` repeats the preceding graphic character up to 65,535 times.
   `CSI n a` and `CSI n e` move right and down respectively.
 - `CSI ? 996 n` queries the window theme. The response is `CSI ? 997 ; 1 n`
@@ -150,7 +196,7 @@ Search, selection, copy and Save Scrollback operate on the underlying text.
   chunks, queries, quiet replies, image IDs and numbers, repeated placements,
   cropping, cell sizes, pixel offsets, layers and deletion. Use `C=1` to
   leave the cursor in place. The extra `o=z` compression layer requires the
-  [local SDK build](../README.md#requirements) with `6eb9184`. PNG works
+  [local SDK build](../README.md#requirements) with `6d76c27` or `6eb9184`. PNG works
   with the published SDK too. File and shared-memory transfers, animations,
   Unicode placeholders and relative placements are unsupported.
 - **iTerm2** accepts a single OSC 1337 `File` message with `inline=1` for
@@ -197,11 +243,34 @@ window-padding-vertical = 10
 ```
 
 Theme, colors, font, and opacity apply to open panes. Window dimensions apply to
-new windows, padding applies to new panes, and `shell` and `history-lines` apply
+new windows, padding applies to new panes, and `shell`, `history-lines` and `scrollback-limit` apply
 to new sessions. By default the app uses the shell in `$SHELL` and falls back to
 `/bin/zsh` when it is unset.
 
-Use `shell-env` for tools that select their configuration through an environment
+### Starting a session
+
+Use `--working-directory DIR` and `-e PROGRAM [ARGS...]` for a one-off
+launch. Relative directories resolve against the invoking directory. `-e`
+preserves each argument literally, including empty arguments, and takes the
+rest of the command line. These launches leave the saved workspace alone.
+
+- `command` runs a shell command string via `/bin/sh -c` for new panes.
+  `initial-command` applies to the first pane only. `-e` takes precedence.
+- `working-directory` accepts `home`, `inherit`, an absolute path or a path
+  starting with `~/`. `inherit-working-directory` accepts `true` (default),
+  `false` or a comma-separated list such as `tab,split` or `window,tab,split`.
+- `wait-after-command = false` closes an exited pane automatically. By default
+  it remains available for scrolling and copying.
+- `shell-integration = none` disables automatic integration. The default is
+  `detect`. `shell-integration-features` accepts `title`, `cwd`, `title,cwd`
+  or `none` for optional reports. Command markers remain active. To enable
+  Elvish hooks, add `use rinzu` to your Elvish rc.elv.
+
+### Environment
+
+The app sets `TERM_PROGRAM` to `Rinzu Terminal` and uses the app manifest
+for `TERM_PROGRAM_VERSION`. Add `inherit-env = NAME` to pass an extra
+variable from the parent. Use `shell-env` for tools that select their configuration through an environment
 variable. Each new shell and its children receive these values. Existing
 shells keep their environment.
 
@@ -214,7 +283,9 @@ Use one `NAME=value` per line. A later assignment to the same name wins.
 Only a leading `~/` expands to the user's home directory. Other characters,
 including dollar signs and additional equals signs, remain literal. Shell
 startup files can still change a variable. The terminal reserves `HOME`,
-`SHELL`, `PATH`, `ZDOTDIR`, `ENV`, `BASH_ENV` and names starting with `RINZU_`.
+`SHELL`, `ZDOTDIR`, `ENV`, `BASH_ENV` and names starting with `RINZU_`.
+For `shell-env = PATH=~/bin:/usr/bin:/bin`, each entry must resolve to an
+absolute directory. Verified bundled commands keep precedence.
 Use up to 32 variables, 4096 bytes per assignment and 16 KiB in total.
 
 Use `palette-cursor` and `palette-0` through `palette-15` for cursor and ANSI
