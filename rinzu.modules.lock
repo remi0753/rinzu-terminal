@@ -1,0 +1,46 @@
+{
+  "schema": "rinzu.modules-lock",
+  "version": 1,
+  "packages": [
+    {
+      "name": "rinzu_terminal",
+      "source": {
+        "path": "."
+      },
+      "declarations_sha256": "4e1853c4d4d6363d40ef77bea2b22229c6433cc329e2003c7067bffebf94d7c2",
+      "dependencies": {
+        "rinzu.macos": 1,
+        "rinzu_terminal.desktop_test": 2,
+        "rinzu_terminal.pty": 3
+      }
+    },
+    {
+      "name": "rinzu.macos",
+      "source": {
+        "archive": {
+          "locator": "https://github.com/remi0753/rinzu-macos/releases/download/v0.5.6/rinzu-macos-0.5.6-aarch64-apple-darwin.tar.gz",
+          "sha256": "f508e650e960252edcb84cd2631ae783643c547ee57257368830438fb6e593cb",
+          "tree_sha256": "82b26d949fe1a39350d332305d8ad4af85da998a6edcf8f749cfda1f0395b8b0"
+        }
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.desktop_test",
+      "source": {
+        "path": "tests/desktop-bridge"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    },
+    {
+      "name": "rinzu_terminal.pty",
+      "source": {
+        "path": "packages/pty"
+      },
+      "declarations_sha256": "a840e17420f167108a7de5ca4bc83eceb8a320f09509dc16db72a32451071624",
+      "dependencies": {}
+    }
+  ]
+}

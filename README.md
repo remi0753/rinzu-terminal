@@ -9,13 +9,9 @@ across windows.
 - Apple Silicon Mac running macOS 14 or later, with Xcode.
 - [Rinzu v0.7.0 for macOS arm64](https://github.com/remi0753/rinzu/releases/tag/v0.7.0).
   Extract the complete toolchain and add its `bin` directory to `PATH`.
-- A local [rinzu.macos](https://github.com/remi0753/rinzu-macos) checkout at
-  `../../rinzuModules/rinzu-macos`, relative to [rinzu.toml](rinzu.toml).
-  Use a checkout with file drops, multi-format clipboard support and
-  `Buffer.inflateZlib`. Builds include uncommitted SDK changes.
-  To use a different location for all commands, edit the path in `rinzu.toml`.
-  For just the Make launcher, app bundle and display fixture, set
-  `RINZU_MACOS_SDK` to the SDK directory.
+- [rinzu.macos v0.5.6](https://github.com/remi0753/rinzu-macos/releases/tag/v0.5.6).
+  Make downloads the precompiled SDK on first use and verifies it against
+  [rinzu.modules.lock](rinzu.modules.lock).
 
 ## Run
 
@@ -45,15 +41,37 @@ arguments to the launcher. All arguments after `-e` belong to the command.
 sh scripts/run-terminal.sh --working-directory . -e /bin/zsh -f
 ```
 
-To start the terminal directly with any tools already built, use the Rinzu CLI.
+To use the Rinzu CLI directly, sync the SDK once after cloning or updating
+the dependency. Direct `rinzu run` and `rinzu test` commands use the release
+declared in [rinzu.toml](rinzu.toml).
 
 ```sh
+rinzu modules sync
 rinzu run .
 ```
 
 When upgrading a checkout with an existing `rinzu.lock`, run `rinzu lock .`
 before starting the terminal. Run `make clean` once to
 rebuild the CLI, VM and client library with the new toolchain.
+
+### Develop with a local macOS SDK
+
+Run `make local` to use the working tree at `../../rinzuModules/rinzu-macos`,
+including uncommitted edits. Quit the app and run `make` to return to the
+pinned release. Each launch uses a temporary project, so switching leaves
+`rinzu.toml` and `rinzu.modules.lock` unchanged and needs no `make clean`.
+
+For a different checkout, set `RINZU_MACOS_SDK` for one command. The Make
+launcher, app bundle and display fixture resolve relative paths from the
+repository root.
+
+```sh
+RINZU_MACOS_SDK=/path/to/rinzu-macos make
+RINZU_MACOS_SDK=/path/to/rinzu-macos ./scripts/bundle-app.sh build/Local.app
+```
+
+If you exported the variable in your shell, run `unset RINZU_MACOS_SDK`
+before using the release again.
 
 ## Build a macOS app with the Cell UI tools
 

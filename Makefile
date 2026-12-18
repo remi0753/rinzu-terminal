@@ -8,11 +8,14 @@ commands := build/commands
 scratch := build/rzui-tmp
 export RINZU_CACHE_DIR ?= $(CURDIR)/$(scratch)/cache
 
-.PHONY: run tools clean
+.PHONY: run local tools clean
 # Use env for the JIT command because macOS Make 3.81 otherwise searches
 # its original PATH instead of the one exported to the recipe.
 run: tools
 	TMPDIR="$(CURDIR)/$(scratch)" /usr/bin/env sh scripts/run-terminal.sh
+
+local: export RINZU_MACOS_SDK ?= ../../rinzuModules/rinzu-macos
+local: run
 
 tools: $(commands)/.built
 
