@@ -12,6 +12,7 @@ import "../vt/vt.rinzu" as vt;
 import "actions.rinzu" as actions;
 import "settings-text.rinzu" as configText;
 import "../desktop/font.rinzu" as fonts;
+import "../desktop/native-input.rinzu" as input;
 
 let emptyDocument = r#"# Rinzu Terminal settings
 # Uncomment a line to set its value. Save with Command-S.
@@ -36,6 +37,7 @@ let emptyDocument = r#"# Rinzu Terminal settings
 # window-padding-vertical = 6
 
 # history-lines = 10000
+# macos-option-as-alt = false            # false, left, right, true
 # shell = /bin/zsh
 # shell-env = TOOL_HOME=~/.my-tool     # Repeat for additional variables
 # restore = true
@@ -48,6 +50,7 @@ type Settings = {
     light: vt.ColorScheme,
     dark: vt.ColorScheme,
     history: Int,
+    optionAsAlt: input.OptionAsAlt,
     shell: Option<String>,
     shellEnvironment: Map<String, String>,
     width: Int,
@@ -211,6 +214,7 @@ fn defaults() -> Settings {
         light = light,
         dark = dark,
         history = 10000,
+        optionAsAlt = input.OptionAsAlt.Disabled(),
         shell = Option<String>.None(),
         shellEnvironment = {},
         width = 720,
@@ -522,6 +526,33 @@ fn floatSetting(value: String, minimum: Float, maximum: Float, key: String) -> F
 }
 
 fn apply(base: Settings, key: String, value: String) -> Settings {
+    if key == "macos-option-as-alt" {
+        if value == "false" {
+            return {
+                ...base,
+                optionAsAlt = input.OptionAsAlt.Disabled()
+            };
+        }
+        if value == "left" {
+            return {
+                ...base,
+                optionAsAlt = input.OptionAsAlt.Left()
+            };
+        }
+        if value == "right" {
+            return {
+                ...base,
+                optionAsAlt = input.OptionAsAlt.Right()
+            };
+        }
+        if value == "true" {
+            return {
+                ...base,
+                optionAsAlt = input.OptionAsAlt.Both()
+            };
+        }
+        throw error(1, "macos-option-as-alt must be false, left, right or true");
+    }
     if key == "theme" {
         return { ...base, appearance = theme(value) };
     }

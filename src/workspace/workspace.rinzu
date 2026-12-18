@@ -376,7 +376,7 @@ class Workspace {
             history: self.config.history,
             integrated: true
         );
-        return await terminal.Pane.openWithPadding(
+        let pane = await terminal.Pane.openWithPadding(
             tab.owner.scope.child(),
             self.device,
             self.scheduler,
@@ -385,6 +385,8 @@ class Workspace {
             grid.inset,
             grid.verticalInset
         );
+        pane.optionAsAlt = self.config.optionAsAlt;
+        return pane;
     }
 
     private fn cellOwner(self: Workspace, peer: pty.Peer) -> Option<terminal.Pane> {
@@ -1729,6 +1731,11 @@ class Workspace {
             let tab = entry.value;
             let style = tab.window.setTheme(candidate.appearance);
             tab.projectColors(candidate);
+            if previous.optionAsAlt != candidate.optionAsAlt {
+                for item in rinzu.map.entries(tab.panes) {
+                    item.value.optionAsAlt = candidate.optionAsAlt;
+                }
+            }
             if styleChanged {
                 tab.projectStyle(candidate);
             }

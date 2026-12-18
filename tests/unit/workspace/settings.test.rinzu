@@ -9,6 +9,7 @@ import "../../../src/vt/vt.rinzu" as vt;
 import "../../../src/workspace/actions.rinzu" as actions;
 import "../../../src/workspace/settings-text.rinzu" as configText;
 import "../../../src/desktop/font.rinzu" as fonts;
+import "../../../src/desktop/native-input.rinzu" as input;
 import rinzu.testing;
 
 fn settingsTextAppearanceAndComments() throws(Error) {
@@ -54,6 +55,27 @@ window-padding-vertical = 9.5
     );
 }
 
+fn optionAsAltSettings() {
+    var config = subject.defaults();
+    rinzu.testing.assertTrue(config.optionAsAlt == input.OptionAsAlt.Disabled(), "Option produces text by default");
+    let path = "keys.conf";
+    let source =
+        "macos-option-as-alt = left\nmacos-option-as-alt = right\nmacos-option-as-alt = true\nmacos-option-as-alt = false";
+    let expected = [
+        input.OptionAsAlt.Left(),
+        input.OptionAsAlt.Right(),
+        input.OptionAsAlt.Both(),
+        input.OptionAsAlt.Disabled()
+    ];
+    var index = 0;
+    for entry in configText.assignments(source, path) {
+        config = subject.applyLine(config, entry, path);
+        rinzu.testing.assertTrue(config.optionAsAlt == rinzu.list.at(expected, index), "Option key assignment");
+        index = index + 1;
+    }
+    rinzu.testing.assertEqual<Int>(index, 4, "all Option settings");
+}
+
 fn shellEnvironment() throws(Error) {
     let path = "variables.conf";
     let source = r##"shell-env = TOOL_HOME=~/old
@@ -84,6 +106,7 @@ fn settingsTextErrorsReportTheLine() throws(Error) {
         "palette-16 = #123456",
         "font-size = nope",
         "restore = yes",
+        "macos-option-as-alt = always",
         "shell-env = NAME",
         "shell-env = =unset",
         "shell-env = 1VAR=x",
@@ -112,6 +135,7 @@ fn settingsTextErrorsReportTheLine() throws(Error) {
 }
 
 fn main() {
+    rinzu.testing.runCase("Option as Alt settings", optionAsAltSettings);
     rinzu.testing.runCase("settings text appearance and comments", settingsTextAppearanceAndComments);
     rinzu.testing.runCase("shell environment settings", shellEnvironment);
     rinzu.testing.runCase("settings text errors report the line", settingsTextErrorsReportTheLine);

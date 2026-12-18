@@ -10,6 +10,7 @@ import rinzu.stdio;
 import rinzu.string;
 import rinzu.timer;
 import "../../src/desktop/desktop.rinzu" as desktop;
+import "../../src/desktop/native-input.rinzu" as input;
 import rinzu_terminal.desktop_test as fixture;
 import rinzu_terminal.pty as pty;
 import "../../src/terminal-session/session.rinzu" as terminal;
@@ -409,11 +410,19 @@ async fn translucentBackground(app: workspace.Workspace, config: String) {
     await settle(app, "split-right", tab);
     let splitOpacity = fixture.windowOpacity(true);
     expect(splitOpacity == 2, f"both split panes are translucent: {splitOpacity}");
+    for pane in app.panes(tab) {
+        expect(pane.optionAsAlt == input.OptionAsAlt.Left(), "startup and split inherit the Option key setting");
+    }
     await settle(app, "new-tab", tab);
     let tabOpacity = fixture.windowOpacity(true);
     expect(tabOpacity == 1, f"new tab inherits background opacity and visible controls: {tabOpacity}");
-    await write(config, "theme = dark\nbackground-opacity = 1\n");
+    await write(config, "theme = dark\nbackground-opacity = 1\nmacos-option-as-alt = right\n");
     await settle(app, "reload-settings", 0);
+    for id in app.tabIds() {
+        for pane in app.panes(id) {
+            expect(pane.optionAsAlt == input.OptionAsAlt.Right(), "reload updates active and hidden panes");
+        }
+    }
     let opaque = fixture.windowOpacity(false);
     expect(opaque == 1, f"opaque window background restored: {opaque}");
     await settle(app, "previous-tab", app.active);
@@ -422,6 +431,9 @@ async fn translucentBackground(app: workspace.Workspace, config: String) {
     expect(previousOpacity == 2, f"opaque setting applied to the other tab and splits: {previousOpacity}");
     await write(config, "theme = dark\nbackground-opacity = 0.85\n");
     await settle(app, "reload-settings", 0);
+    for pane in app.panes(tab) {
+        expect(pane.optionAsAlt == input.OptionAsAlt.Disabled(), "removing the setting restores Option text");
+    }
     let reapplied = fixture.windowOpacity(true);
     expect(reapplied == 2, f"translucency restored to both panes with visible controls: {reapplied}");
     expect(app.perform("quit", 0), "quit after opacity changes");
@@ -555,7 +567,7 @@ async fn workspaceOpacityAcceptance() throws(Error) {
     try {
         let home = scratch.path;
         let config = f"{home}/config";
-        await write(config, "theme = light\nbackground-opacity = 0.85\n");
+        await write(config, "theme = light\nbackground-opacity = 0.85\nmacos-option-as-alt = left\n");
         await runFixture(config, f"{home}/workspace.json", "opacity", home, fixtureEnvironment(home));
     }
     finally {

@@ -11,6 +11,7 @@ import rinzu.testing;
 import rinzu.timer;
 import rinzu.macos as macos;
 import "../../src/desktop/desktop.rinzu" as desktop;
+import "../../src/desktop/native-input.rinzu" as input;
 import rinzu_terminal.desktop_test as fixture;
 import rinzu_terminal.pty as pty;
 
@@ -218,6 +219,13 @@ async fn keys(pane: desktop.Pane, home: String) throws(Error) {
     let emoji = rinzu.string.encodeUtf8("😀");
     expect(fixture.inputText(1, emoji, rinzu.bytes.byteLength(emoji), 0, 0, -1, 0) == 0, "non-key Unicode commit");
     await endRead(pane, "TEXT", text, home);
+    pane.optionAsAlt = input.OptionAsAlt.Left();
+    let option = rinzu.string.encodeUtf8("\u{1b}b∫");
+    await beginRead(pane, "OPTION", "", rinzu.bytes.length(option));
+    await keyboard(pane, 0, 11, "∫", "b", 0x80020, 0);
+    await keyboard(pane, 0, 11, "∫", "b", 0x80040, 0);
+    await endRead(pane, "OPTION", option, home);
+    pane.optionAsAlt = input.OptionAsAlt.Disabled();
 }
 
 fn mouse(pane: desktop.Pane, kind: Int, column: Float, row: Float, modifiers: Int) {

@@ -82,6 +82,7 @@ class Pane {
     private const pending: keyboard.Queue,
     private const inputOwner: textInput.Authority,
     private const nativeInput: nativeInput.NativeInput,
+    optionAsAlt: nativeInput.OptionAsAlt,
     private inputDrainScheduled: Bool,
     private historyDeferred: Bool,
     private const inputKeyboard: protocols.Keyboard,
@@ -887,7 +888,12 @@ class Pane {
                     );
                     var editing = Option<textInput.Event>.None();
                     if !self.inputShortcut(packet) {
-                        editing = nativeInput.edit(packet, self.inputComposition, self.terminal.inputModes());
+                        editing = nativeInput.edit(
+                            packet,
+                            self.inputComposition,
+                            self.terminal.inputModes(),
+                            self.optionAsAlt
+                        );
                     }
                     switch editing {
                         case Option.Some(value): {
@@ -2637,6 +2643,7 @@ class Pane {
                         pending: keyboard.Queue.create(),
                         inputOwner: textInput.Authority.create(id),
                         nativeInput: nativeInput.NativeInput.create(output.view),
+                        optionAsAlt: nativeInput.OptionAsAlt.Disabled(),
                         inputDrainScheduled: false,
                         historyDeferred: false,
                         inputKeyboard: protocols.Keyboard.create(),

@@ -18,6 +18,13 @@ enum Ingress {
     Overflow
 }
 
+enum OptionAsAlt {
+    Disabled,
+    Left,
+    Right,
+    Both
+}
+
 type ProjectionMeta = {
     nativeRevision: Int,
     generation: Int,
@@ -56,9 +63,38 @@ fn keyOwner(code: Int, flags: Int, mode: protocols.Modes) -> editing.KeyOwner {
     return editing.KeyOwner.Terminal();
 }
 
-fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: protocols.Modes) -> Option<
-    editing.Event
-> {
+// Only reinterpret direct layout inserts. Keeping Option out of rawModifiers
+// lets the input context handle pending accents and IME sequences first.
+fn metaText(packet: macos.InputPacket, option: OptionAsAlt) -> String {
+    if option == OptionAsAlt.Disabled()
+        || !rinzu.int.hasAnyBits(packet.modifiers, macos.modifierOption)
+        || rinzu.int.hasAnyBits(packet.modifiers, 0x140000)
+        || (option == OptionAsAlt.Left() && !rinzu.int.hasAnyBits(packet.modifiers, 0x20))
+        || (option == OptionAsAlt.Right() && !rinzu.int.hasAnyBits(packet.modifiers, 0x40))
+        || packet.replacementStart >= 0
+        || rinzu.string.length(packet.text) != 1
+        || rinzu.string.utf8ByteLength(packet.unmodified) != 1 {
+        return "";
+    }
+    let base = packet.unmodified;
+    let code = rinzu.list.at(protocols.scalars(base), 0);
+    if rinzu.int.between(code, 65, 90) || rinzu.int.between(code, 97, 122) {
+        let shift = rinzu.int.hasAnyBits(packet.modifiers, macos.modifierShift);
+        let caps = rinzu.int.hasAnyBits(packet.modifiers, 0x10000);
+        if shift != caps {
+            return f"\u{1b}{rinzu.string.upperAscii(base)}";
+        }
+        return f"\u{1b}{rinzu.string.lowerAscii(base)}";
+    }
+    // The unmodified key doesn't identify shifted punctuation on every layout.
+    if !rinzu.int.hasAnyBits(packet.modifiers, macos.modifierShift) && rinzu.int.between(code, 32, 126) {
+        return f"\u{1b}{base}";
+    }
+    return "";
+}
+
+fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: protocols.Modes, option: OptionAsAlt)
+    -> Option<editing.Event> {
     let composing = current != Option<editing.Composition>.None();
     // Some input methods leave marked text active after Escape. A plain Escape
     // cancels the terminal's composition, including inserts owned by that key.
@@ -85,14 +121,20 @@ fn edit(packet: macos.InputPacket, current: Option<editing.Composition>, mode: p
     if packet.kind == 4 {
         // Physical layout commits supply associated text for progressive key
         // protocols. IME, dead-key, Hex Input and non-key inserts stay commits.
-        if (mode.kitty != 0 || mode.modifyOtherKeys != 0 || mode.keypad)
-            && packet.keyType == 10
+        let physical = packet.keyType == 10
             && !rinzu.int.hasAnyBits(packet.flags, 4)
             && !composing
             && rinzu.string.utf8ByteLength(packet.text) <= 256
             && rinzu.string.utf8ByteLength(packet.unmodified) <= 256
             && rinzu.string.startsWith(packet.source, "com.apple.keylayout.")
-            && !rinzu.string.contains(packet.source, "UnicodeHexInput") {
+            && !rinzu.string.contains(packet.source, "UnicodeHexInput");
+        if physical && mode.kitty == 0 && mode.modifyOtherKeys == 0 {
+            let meta = metaText(packet, option);
+            if meta != "" {
+                return Option<editing.Event>.Some(value: editing.Event.Commit(text: meta));
+            }
+        }
+        if physical && (mode.kitty != 0 || mode.modifyOtherKeys != 0 || mode.keypad) {
             return Option<editing.Event>.Some(
                 value: editing.Event.Key(
                     value: {
@@ -622,6 +664,7 @@ class NativeInput {
 }
 
 export Ingress;
+export OptionAsAlt;
 export NativeInput;
 export keyOwner;
 export edit;

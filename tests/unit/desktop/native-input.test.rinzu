@@ -46,6 +46,7 @@ fn escapePacket() -> macos.InputPacket {
 
 fn shellEditsRespectMenusAndMarkedText() {
     let mode = protocols.standard();
+    let option = subject.OptionAsAlt.Both();
     let none = Option<editing.Composition>.None();
     let marked = Option<editing.Composition>.Some(value: editing.Composition.create("にほん", 3, 0));
     let arrow = {
@@ -68,9 +69,9 @@ fn shellEditsRespectMenusAndMarkedText() {
                 }
             )
         );
-        rinzu.testing.assertTrue(subject.edit(key, marked, mode) == suppressed, "marked text owns movement");
+        rinzu.testing.assertTrue(subject.edit(key, marked, mode, option) == suppressed, "marked text owns movement");
         rinzu.testing.assertTrue(
-            subject.edit({ ...key, flags = 2 }, none, mode) == suppressed,
+            subject.edit({ ...key, flags = 2 }, none, mode, option) == suppressed,
             "consumed keys cannot also edit the line"
         );
         rinzu.testing.assertTrue(subject.keyOwner(123, flags, mode) == editing.KeyOwner.Terminal(), "idle movement");
@@ -88,6 +89,7 @@ fn shellEditsRespectMenusAndMarkedText() {
 }
 
 fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
+    let option = subject.OptionAsAlt.Disabled();
     let terminal = vt.Terminal.create(2, 8);
     let mode = terminal.inputModes();
     terminal.close();
@@ -95,9 +97,9 @@ fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
     let marked = Option<editing.Composition>.Some(value: editing.Composition.create("か", 1, 0));
     let none = Option<editing.Composition>.None();
     let cancelled = Option<editing.Event>.Some(value: editing.Event.Cancel());
-    rinzu.testing.assertTrue(subject.edit(escape, marked, mode) == cancelled, "Escape cancels marked text");
+    rinzu.testing.assertTrue(subject.edit(escape, marked, mode, option) == cancelled, "Escape cancels marked text");
     rinzu.testing.assertTrue(
-        subject.edit({ ...escape, flags = 2 }, marked, mode) == cancelled,
+        subject.edit({ ...escape, flags = 2 }, marked, mode, option) == cancelled,
         "Escape still cancels if the text system handles it without unmarking"
     );
     let insert = {
@@ -106,9 +108,12 @@ fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
         flags = 4,
         text = "か"
     };
-    rinzu.testing.assertTrue(subject.edit(insert, marked, mode) == cancelled, "Escape cannot commit the marked text");
     rinzu.testing.assertTrue(
-        subject.edit({ ...insert, keyCode = 36 }, marked, mode) == Option<editing.Event>.Some(
+        subject.edit(insert, marked, mode, option) == cancelled,
+        "Escape cannot commit the marked text"
+    );
+    rinzu.testing.assertTrue(
+        subject.edit({ ...insert, keyCode = 36 }, marked, mode, option) == Option<editing.Event>.Some(
             value: editing.Event.Commit(text: "か")
         ),
         "Return still commits the marked text"
@@ -124,14 +129,100 @@ fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
         }
     );
     rinzu.testing.assertTrue(
-        subject.edit(escape, none, mode) == Option<editing.Event>.Some(value: raw),
+        subject.edit(escape, none, mode, option) == Option<editing.Event>.Some(value: raw),
         "idle Escape goes to the PTY"
     );
 }
 
-/// Owned native packets wait behind a full PTY FIFO without reordering commits.
-/// The SDK has no knowledge of VT, terminal keys, permissions or this queue.
+fn optionAsAltPreservesComposedText() {
+    let mode = protocols.standard();
+    let none = Option<editing.Composition>.None();
+    let left = subject.OptionAsAlt.Left();
+    let right = subject.OptionAsAlt.Right();
+    let both = subject.OptionAsAlt.Both();
+    let letter = {
+        ...escapePacket(),
+        kind = 4,
+        keyCode = 11,
+        modifiers = 0x80020,
+        text = "∫",
+        unmodified = "b",
+        source = "com.apple.keylayout.ABC"
+    };
+    let symbol = Option<editing.Event>.Some(value: editing.Event.Commit(text: "∫"));
+    let meta = Option<editing.Event>.Some(value: editing.Event.Commit(text: "\u{1b}b"));
+    rinzu.testing.assertTrue(
+        subject.edit(letter, none, mode, subject.OptionAsAlt.Disabled()) == symbol,
+        "default layout"
+    );
+    rinzu.testing.assertTrue(subject.edit(letter, none, mode, left) == meta, "left Option as Alt");
+    rinzu.testing.assertTrue(subject.edit(letter, none, mode, right) == symbol, "leave the other side alone");
+    rinzu.testing.assertTrue(
+        subject.edit({ ...letter, modifiers = 0x80040 }, none, mode, right) == meta,
+        "right Option"
+    );
+    rinzu.testing.assertTrue(
+        subject.edit({ ...letter, modifiers = 0x80000 }, none, mode, left) == symbol,
+        "unknown side"
+    );
+    rinzu.testing.assertTrue(
+        subject.edit({ ...letter, modifiers = 0x80000 }, none, mode, both) == meta,
+        "either Option"
+    );
+    rinzu.testing.assertTrue(
+        subject.edit({ ...letter, modifiers = 0xa0020 }, none, mode, left) == Option<editing.Event>.Some(
+            value: editing.Event.Commit(text: "\u{1b}B")
+        ),
+        "Shift uses the uppercase letter"
+    );
+    let marked = Option<editing.Composition>.Some(value: editing.Composition.create("か", 1, 0));
+    for insert in [
+        {
+            ...letter,
+            text = "日",
+            source = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese"
+        },
+        {
+            ...letter,
+            text = "日",
+            source = "com.apple.keylayout.UnicodeHexInput"
+        },
+        {
+            ...letter,
+            text = "é",
+            flags = 4
+        },
+        { ...letter, text = "日本" },
+        {
+            ...letter,
+            text = "日",
+            keyType = 0
+        },
+        {
+            ...letter,
+            text = "日",
+            replacementStart = 0
+        }
+    ] {
+        let original = Option<editing.Event>.Some(value: editing.Event.Commit(text: insert.text));
+        rinzu.testing.assertTrue(subject.edit(insert, none, mode, both) == original, "preserve non-layout inserts");
+    }
+    rinzu.testing.assertTrue(subject.edit(letter, marked, mode, both) == symbol, "never remap an IME commit");
+    for extended in [{ ...mode, kitty = 1 }, { ...mode, modifyOtherKeys = 2 }] {
+        rinzu.testing.assertTrue(
+            subject.edit(letter, none, extended, both) == subject.edit(
+                letter,
+                none,
+                extended,
+                subject.OptionAsAlt.Disabled()
+            ),
+            "extended keyboard encoding owns the modifiers"
+        );
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("Option as Alt preserves composed text", optionAsAltPreservesComposedText);
     rinzu.testing.runCase("shell edits respect menus and marked text", shellEditsRespectMenusAndMarkedText);
     rinzu.testing.runCase(
         "escape cancels marked text and preserves terminal escape",

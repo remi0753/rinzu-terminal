@@ -42,7 +42,7 @@ and the input method keeps control of movement during Japanese conversion.
 
 In legacy mode, Control+Option adds an Esc prefix to a control character.
 Programs that enable Kitty keyboard disambiguation can distinguish Shift+Return,
-Shift+Tab and Shift+Delete from the unmodified keys. Without that protocol,
+Shift+Tab and Shift+Delete from the unmodified keys. In legacy mode,
 Shift+Return still sends a normal Return.
 
 ## Settings
@@ -105,6 +105,19 @@ override one setting for that launch. Command-line overrides apply last.
 ```sh
 rinzu run . -- --config ./my-config --set 'theme = dark'
 ```
+
+### Using Option as Alt
+
+Set `macos-option-as-alt = left` to use the left Option key for Meta shortcuts
+such as ⌥B, ⌥F and ⌥D while keeping the right Option key for typing symbols.
+Use `right` for the opposite arrangement, `true` for both keys or `false` (the
+default) for normal macOS text input. Changes apply to open panes.
+
+In legacy keyboard mode the selected key prefixes an ASCII letter or unshifted
+printable ASCII character with Esc. This applies to direct input from macOS
+keyboard layouts. Japanese input, composed accents, Unicode Hex Input and
+shifted punctuation keep their text. The arrow shortcuts above work with
+either Option key regardless of this setting.
 
 ### Zsh startup
 
