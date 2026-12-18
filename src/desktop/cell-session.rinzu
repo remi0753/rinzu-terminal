@@ -260,16 +260,10 @@ class CellSession {
             rows: rect.rows,
             columns: rect.columns
         );
-        let colors = self.host.frame();
-        let scheme = vt.defaultScheme();
         let options = desktop.PaneOptions(
             frame: self.shellBounds(rect),
             font: self.host.fontConfiguration(),
-            scheme: {
-                ...scheme,
-                foreground = colors.foreground,
-                background = colors.background
-            },
+            scheme: self.childScheme(),
             identity: Option<String>.None(),
             history: 10000,
             integrated: true
@@ -584,6 +578,26 @@ class CellSession {
                     }
                 }
             }
+        }
+    }
+
+    private fn childScheme(self: CellSession) -> vt.ColorScheme {
+        let colors = self.host.frame();
+        let scheme = vt.defaultScheme();
+        return {
+            ...scheme,
+            light = self.host.scope.window.effectiveTheme() == macos.themeLight,
+            foreground = colors.foreground,
+            background = colors.background
+        };
+    }
+
+    fn projectColors(self: CellSession) {
+        switch self.child {
+            case Option.Some(value): {
+                value.presentColors(self.childScheme());
+            }
+            case Option.None: {}
         }
     }
 

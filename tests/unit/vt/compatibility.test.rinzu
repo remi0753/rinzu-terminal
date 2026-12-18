@@ -99,7 +99,47 @@ fn clearScreen() {
     }
 }
 
+fn schemeReports() {
+    let core = vt.Terminal.create(2, 10);
+    try {
+        let dark = vt.defaultScheme();
+        let light = { ...dark, light = true };
+        let lightReply = rinzu.bytes.from(b"\x1b[?997;2n");
+        let darkReply = rinzu.bytes.from(b"\x1b[?997;1n");
+        let initial = core.configureColors(light);
+        rinzu.testing.assertTrue(initial && rinzu.bytes.length(core.reply()) == 0, "notifications start disabled");
+        core.feed(rinzu.bytes.from(b"\x1b]11;#000000\x07\x1b[?996n\x1b[?2031h"));
+        rinzu.testing.assertEqual<ByteArray>(core.reply(), lightReply, "report window theme even with a dark override");
+        core.acknowledgeReply();
+        let same = core.configureColors(light);
+        let changed = core.configureColors({ ...light, cursor = 0x123456 });
+        rinzu.testing.assertTrue(
+            !same && changed && rinzu.bytes.length(core.reply()) == 0,
+            "ignore palette-only changes"
+        );
+        let switchDark = core.configureColors(dark);
+        let switchLight = core.configureColors(light);
+        rinzu.testing.assertTrue(switchDark && switchLight, "themes can have identical RGB values");
+        rinzu.testing.assertEqual<ByteArray>(core.reply(), darkReply, "dark notification");
+        core.acknowledgeReply();
+        rinzu.testing.assertEqual<ByteArray>(core.reply(), lightReply, "light notification");
+        core.acknowledgeReply();
+        core.feed(rinzu.bytes.from(b"\x1b[?2031l"));
+        let disabled = core.configureColors(dark);
+        rinzu.testing.assertTrue(disabled && rinzu.bytes.length(core.reply()) == 0, "stop reporting on reset mode");
+        core.feed(rinzu.bytes.from(b"\x1b[?2031h\x1bc\x1b[?996n"));
+        rinzu.testing.assertEqual<ByteArray>(core.reply(), darkReply, "queries still work after RIS");
+        core.acknowledgeReply();
+        let reset = core.configureColors(light);
+        rinzu.testing.assertTrue(reset && rinzu.bytes.length(core.reply()) == 0, "RIS cancels subscriptions");
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("report the effective theme and only subscribed transitions", schemeReports);
     rinzu.testing.runCase("clear screen preserves the wrapped edit", clearScreen);
     rinzu.testing.runCase("erase saved lines without clearing the screen", eraseSavedLines);
     rinzu.testing.runCase("full reset restores configured colors and releases old content", fullReset);

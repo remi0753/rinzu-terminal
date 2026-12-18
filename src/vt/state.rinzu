@@ -198,6 +198,7 @@ fn paletteColor(index: Int) -> Int {
 }
 
 type ColorScheme = {
+    light: Bool,
     foreground: Int,
     background: Int,
     cursor: Int,
@@ -206,6 +207,7 @@ type ColorScheme = {
 
 fn defaultScheme() -> ColorScheme {
     return {
+        light = false,
         foreground = 0xe5e5e5,
         background = 0,
         cursor = 0xe5e5e5,
@@ -362,6 +364,7 @@ class State {
         if self.scheme == scheme {
             return false;
         }
+        let appearanceChanged = self.scheme.light != scheme.light;
         self.scheme = scheme;
         var index = 0;
         while index < 16 {
@@ -378,6 +381,9 @@ class State {
             index = index + 1;
         }
         self.clock.generation = self.clock.generation + 1;
+        if appearanceChanged && self.mode(2031) {
+            self.colorSchemeReply();
+        }
         return true;
     }
 
@@ -532,6 +538,10 @@ class State {
         else {
             self.counters.repliesRejected = self.counters.repliesRejected + 1;
         }
+    }
+
+    fn colorSchemeReply(self: State) {
+        self.emit(f"\u{1b}[?997;{1 + rinzu.int.fromBool(self.scheme.light)}n");
     }
 
     fn sizeReply(self: State) {

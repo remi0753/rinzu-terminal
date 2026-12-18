@@ -431,7 +431,26 @@ async fn terminalOutput(app: workspace.Workspace, config: String) {
         },
         "clear did not send input"
     );
-    expect(app.perform("quit", 0), "quit after clearing output");
+    pane.submit(
+        rinzu.bytes.from(
+            b"stty -icanon -echo min 1 time 0; printf '\\033[?2031h\\033[?996n'; IFS= read -r -k 9 c; [[ $c == $'\\033[?997;2n' ]] && printf 'COLOR_%s\\n' LIGHT; IFS= read -r -k 9 c; printf '\\033[?2031l'; stty sane; [[ $c == $'\\033[?997;1n' ]] && printf 'COLOR_%s\\n' DARK\r"
+        )
+    );
+    await waitUntil(
+        fn () -> Bool {
+            return onScreen(pane, "COLOR_LIGHT");
+        },
+        "query the initial light appearance"
+    );
+    await write(config, "theme = dark\n");
+    await settle(app, "reload-settings", 0);
+    await waitUntil(
+        fn () -> Bool {
+            return onScreen(pane, "COLOR_DARK");
+        },
+        "notify an idle CLI after theme reload"
+    );
+    expect(app.perform("quit", 0), "quit after clearing output and reporting colors");
 }
 
 async fn translucentBackground(app: workspace.Workspace, config: String) {

@@ -2,7 +2,7 @@ import "workspace.rinzu" as cases;
 import rinzu.testing as testing;
 
 async fn main() {
-    await testing.runAsyncCase("clear terminal output in a live workspace", cases.terminalOutputAcceptance);
+    await testing.runAsyncCase("clear terminal output and report appearance changes", cases.terminalOutputAcceptance);
     await testing.runAsyncCase(
         "preserve window controls with a translucent terminal background",
         cases.workspaceOpacityAcceptance

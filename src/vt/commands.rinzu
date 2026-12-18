@@ -409,7 +409,7 @@ fn query(state: model.State, screen: grid.Screen, header: model.Header, value: I
             return true;
         }
         if marker == 63 && value == 996 {
-            state.emit("\u{1b}[?997;1n");
+            state.colorSchemeReply();
             return true;
         }
     }

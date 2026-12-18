@@ -63,7 +63,13 @@ class Session {
     }
 
     fn configureColors(self: Session, scheme: vt.ColorScheme) -> Bool {
-        return self.core.configureColors(scheme);
+        let changed = self.core.configureColors(scheme);
+        // An idle CLI may be waiting for a theme change without writing again.
+        // Keep reports in the normal reply FIFO during a sheet or a paste.
+        if changed && self.writing && !self.streaming && !self.ended && !self.closing {
+            let pending = self.flushReplies();
+        }
+        return changed;
     }
 
     fn windowTitle(self: Session) -> Option<String> {

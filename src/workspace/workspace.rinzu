@@ -1502,6 +1502,9 @@ class Workspace {
             }
             tab.projectColors(self.config);
         }
+        for cell in rinzu.map.entries(self.cellSessions) {
+            cell.value.projectColors();
+        }
     }
 
     private fn windowEvent(self: Workspace, tab: tabs.Tab, event: macos.UiEvent) throws(Error) {
@@ -1747,6 +1750,9 @@ class Workspace {
                 tab.minimum(self.currentScreen(tab, parent.placement.screen));
                 tab.fit();
             }
+        }
+        for cell in rinzu.map.entries(self.cellSessions) {
+            cell.value.projectColors();
         }
         switch self.tool {
             case Option.Some(tool): {

@@ -186,6 +186,7 @@ fn startup(arguments: List<String>) throws(Error) -> Launch {
 fn defaults() -> Settings {
     let dark = vt.defaultScheme();
     let light: vt.ColorScheme = {
+        light = true,
         foreground = 0x24272c,
         background = 0xf5f5f7,
         cursor = 0x24272c,
