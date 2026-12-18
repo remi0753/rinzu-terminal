@@ -55,6 +55,40 @@ window-padding-vertical = 9.5
     );
 }
 
+fn clearScreenShortcut() {
+    let key: actions.Shortcut = {
+        key = "k",
+        modifiers = macos.modifierCommand
+    };
+    var defaultBound = false;
+    for item in actions.configured([]) {
+        if item.id == actions.clearScreen {
+            defaultBound = item.shortcut == key;
+        }
+    }
+    rinzu.testing.assertTrue(defaultBound, "Command-K clears the screen by default");
+    let registry = actions.configured(
+        [
+            {
+                action = "new-tab",
+                key = "k",
+                modifiers = ["command"]
+            }
+        ]
+    );
+    var menuOnly = false;
+    var retained = false;
+    for action in registry {
+        if action.id == actions.clearScreen {
+            menuOnly = action.shortcut.key == "" && action.shortcut.modifiers == 0;
+        }
+        if action.id == actions.newTab {
+            retained = action.shortcut == key;
+        }
+    }
+    rinzu.testing.assertTrue(menuOnly && retained, "an explicit Command-K binding survives the new default");
+}
+
 fn optionAsAltSettings() {
     var config = subject.defaults();
     rinzu.testing.assertTrue(config.optionAsAlt == input.OptionAsAlt.Disabled(), "Option produces text by default");
@@ -135,6 +169,7 @@ fn settingsTextErrorsReportTheLine() throws(Error) {
 }
 
 fn main() {
+    rinzu.testing.runCase("clear screen preserves custom shortcuts", clearScreenShortcut);
     rinzu.testing.runCase("Option as Alt settings", optionAsAltSettings);
     rinzu.testing.runCase("settings text appearance and comments", settingsTextAppearanceAndComments);
     rinzu.testing.runCase("shell environment settings", shellEnvironment);

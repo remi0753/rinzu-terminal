@@ -10,6 +10,7 @@ import rinzu.string;
 import rinzu.testing;
 import rinzu.timer;
 import "../../src/desktop/desktop.rinzu" as desktop;
+import "../../src/workspace/actions.rinzu" as actions;
 import rinzu_terminal.desktop_test as fixture;
 import "../../src/terminal-session/session.rinzu" as terminal;
 
@@ -867,6 +868,15 @@ async fn nativeTextClient(pane: desktop.Pane) {
     nativeText(0, "かな😀", 2, 2, -1, 0);
     await waitComposition(pane, true);
     let binding = pane.inputBinding();
+    let beforeClear = pane.frame();
+    pane.inputCommand(actions.clearScreen);
+    let afterClear = pane.frame();
+    expect(
+        pane.inputCompositionActive()
+            && pane.inputBinding() == binding
+            && beforeClear.generation == afterClear.generation,
+        "clear screen leaves Japanese composition and its source frame intact"
+    );
     await waitText(pane, "PH5:NATIVE-OUTPUT");
     expect(
         pane.inputCompositionActive() && pane.inputBinding() == binding,

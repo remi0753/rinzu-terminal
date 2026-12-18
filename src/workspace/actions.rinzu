@@ -199,7 +199,18 @@ fn configured(bindings: List<Binding>) -> List<Action> {
             case Option.Some(changed): {
                 key = changed;
             }
-            case Option.None: {}
+            case Option.None: {
+                // Older settings could already bind Command-K to another action.
+                // Leave Clear Screen in the menu without stealing that shortcut.
+                if item.id == clearScreen {
+                    for custom in rinzu.map.entries(overrides) {
+                        if custom.value == key {
+                            key = { key = "", modifiers = 0 };
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if key.key != "" {
             for previous in result {

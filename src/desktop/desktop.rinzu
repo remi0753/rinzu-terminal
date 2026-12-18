@@ -1971,7 +1971,7 @@ class Pane {
         else if action == 5103 {
             let selected = self.selectAll();
         }
-        else if action == 5104 && self.canBrowse() && !self.inputOwner.composing() && !self.hasInputStream() {
+        else if action == 5104 && self.browseEligible() && !self.inputOwner.composing() && !self.hasInputStream() {
             if self.terminal.clearScreen() {
                 let cleared = self.clearSelection();
                 self.render();
@@ -2561,6 +2561,7 @@ class Pane {
         let copy = editMenu.addAction("Copy", 5101, "c", macos.modifierCommand);
         let paste = editMenu.addAction("Paste", 5102, "v", macos.modifierCommand);
         let selectAll = editMenu.addAction("Select All", 5103, "a", macos.modifierCommand);
+        let clearScreen = editMenu.addAction("Clear Screen", 5104, "k", macos.modifierCommand);
         let appAdded = bar.addSubmenu(appMenu);
         let editAdded = bar.addSubmenu(editMenu);
         let installedMenu = scope.window.setMenu(bar);
