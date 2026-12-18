@@ -411,6 +411,10 @@ fn validProgress(data: ByteArray) -> Bool {
 
 fn osc(state: model.State, data: ByteArray, st: Bool) -> Bool {
     let size = rinzu.bytes.length(data);
+    if size >= 5 && rinzu.bytes.slice(data, 0, 5) == Option<ByteArray>.Some(value: rinzu.bytes.from(b"5522;")) {
+        state.clipboardPacket(rinzu.option.require(rinzu.bytes.slice(data, 5, size), "missing OSC 5522 payload"), st);
+        return true;
+    }
     if size >= 10 && rinzu.bytes.slice(data, 0, 10) == Option<ByteArray>.Some(value: rinzu.bytes.from(b"1337;File=")) {
         return raster.file(state, data);
     }

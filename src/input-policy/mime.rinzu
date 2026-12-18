@@ -1,0 +1,285 @@
+import rinzu.bytes;
+import rinzu.int;
+import rinzu.list;
+import rinzu.option;
+import rinzu.string;
+import "clipboard-limits.rinzu" as limits;
+
+type Item = { typeName: String, data: ByteArray };
+
+let names: List<String> = ["text/plain", "text/html", "image/png", "image/tiff", "application/octet-stream"];
+
+let nativeTypes: List<String> = ["public.utf8-plain-text", "public.html", "public.png", "public.tiff", "public.data"];
+
+fn typeName(mime: String) -> String {
+    var index = 0;
+    for name in names {
+        if name == mime {
+            return rinzu.list.at(nativeTypes, index);
+        }
+        index = index + 1;
+    }
+    return "";
+}
+
+type Request = {
+    query: Bool,
+    primary: Bool,
+    types: List<String>,
+    items: List<Item>,
+    status: String
+};
+
+fn encode(value: String) -> String {
+    return rinzu.string.decodeUtf8(rinzu.bytes.encodeBase64(rinzu.string.encodeUtf8(value)));
+}
+
+fn decode(bytes: ByteArray) -> ByteArray {
+    let value = rinzu.option.require(rinzu.bytes.decodeBase64(bytes), "invalid clipboard encoding");
+    if rinzu.bytes.encodeBase64(value) != bytes {
+        throw error(1, "non-canonical clipboard data");
+    }
+    return value;
+}
+
+fn decoded(value: String) -> String {
+    return rinzu.string.decodeUtf8(decode(rinzu.string.encodeUtf8(value)));
+}
+
+fn status(query: Bool, result: String) -> ByteArray {
+    var kind = "write";
+    if query {
+        kind = "read";
+    }
+    return rinzu.string.encodeUtf8(f"\u{1b}]5522;type={kind}:status={result}\u{1b}\\");
+}
+
+fn response(items: List<Item>) -> ByteArray {
+    var size = 0;
+    var parts: List<ByteArray> = [status(true, "OK")];
+    for item in items {
+        let length = rinzu.bytes.length(item.data);
+        size = size + length;
+        if size > limits.textBytes {
+            return status(true, "EIO");
+        }
+        let name = encode(item.typeName);
+        let header = rinzu.string.encodeUtf8(f"\u{1b}]5522;type=read:status=DATA:mime={name};");
+        var start = 0;
+        while start < length || start == 0 {
+            let end = rinzu.int.minimum(start + 4096, length);
+            let block = rinzu.option.require(rinzu.bytes.slice(item.data, start, end), "invalid clipboard chunk");
+            parts = rinzu.list.append(parts, header);
+            parts = rinzu.list.append(parts, rinzu.bytes.encodeBase64(block));
+            parts = rinzu.list.append(parts, rinzu.bytes.from(b"\x1b\\"));
+            start = start + 4096;
+        }
+    }
+    parts = rinzu.list.append(parts, status(true, "DONE"));
+    return rinzu.bytes.concatAll(parts);
+}
+
+// Only completed writes enter the VT request queue. Never publish a partial
+// clipboard after a malformed packet, cancellation, overflow or terminal reset.
+class Transfer {
+    private generation: Int,
+    private active: Bool,
+    private primary: Bool,
+    private items: List<Item>,
+    private name: String,
+    private encoded: List<ByteArray>,
+    private blocks: List<ByteArray>,
+    private count: Int,
+    private size: Int,
+    private pending: Int
+
+    fn create() -> Transfer {
+        return Transfer(
+            generation: 0,
+            active: false,
+            primary: false,
+            items: [],
+            name: "",
+            encoded: [],
+            blocks: [],
+            count: 0,
+            size: 0,
+            pending: 0
+        );
+    }
+
+    fn clear(self: Transfer) {
+        self.active = false;
+        self.primary = false;
+        self.items = [];
+        self.name = "";
+        self.encoded = [];
+        self.blocks = [];
+        self.count = 0;
+        self.size = 0;
+        self.pending = 0;
+    }
+
+    private fn finish(self: Transfer, result: String) -> Option<Request> {
+        var items: List<Item> = [];
+        if result == "" {
+            items = self.items;
+        }
+        let request: Request = {
+            query = false,
+            primary = self.primary,
+            items = items,
+            types = [],
+            status = result
+        };
+        self.clear();
+        return Option<Request>.Some(value: request);
+    }
+
+    private fn flush(self: Transfer) {
+        if self.pending != 0 {
+            let data = decode(rinzu.bytes.concatAll(self.encoded));
+            self.blocks = rinzu.list.append(self.blocks, data);
+            self.size = self.size + rinzu.bytes.length(data);
+            self.encoded = [];
+            self.pending = 0;
+        }
+    }
+
+    private fn commit(self: Transfer) {
+        if self.name == "" {
+            return;
+        }
+        self.flush();
+        let data = rinzu.bytes.concatAll(self.blocks);
+        if self.name == "text/plain" || self.name == "text/html" {
+            let checked = rinzu.string.decodeUtf8(data);
+        }
+        self.items = rinzu.list.append(self.items, { typeName = self.name, data = data });
+        self.blocks = [];
+        self.name = "";
+    }
+
+    private fn accept(self: Transfer, packet: ByteArray) -> Option<Request> {
+        let parts = rinzu.string.split(rinzu.string.decodeUtf8(packet), ";");
+        if rinzu.list.length(parts) > 2 {
+            throw error(1, "invalid clipboard packet");
+        }
+        let header = rinzu.list.at(parts, 0);
+        let payload = rinzu.option.getOr(rinzu.list.get(parts, 1), "");
+        var kind = "";
+        var mime = "";
+        var primary = false;
+        for field in rinzu.string.split(header, ":") {
+            if rinzu.string.startsWith(field, "type=") {
+                kind = rinzu.option.require(rinzu.string.stripPrefix(field, "type="), "missing type");
+            }
+            else if field == "loc=primary" {
+                primary = true;
+            }
+            else if rinzu.string.startsWith(field, "loc=") && field != "loc=clipboard" {
+                throw error(1, "invalid clipboard target");
+            }
+            else if rinzu.string.startsWith(field, "mime=") {
+                mime = decoded(rinzu.option.require(rinzu.string.stripPrefix(field, "mime="), "missing MIME"));
+            }
+        }
+        if kind == "read" {
+            let requested = rinzu.string.split(decoded(payload), " ");
+            if !rinzu.int.between(rinzu.list.length(requested), 1, 16) {
+                return Option<Request>.None();
+            }
+            var types: List<String> = [];
+            for name in requested {
+                if (name == "." || typeName(name) != "") && !rinzu.list.contains(types, name) {
+                    types = rinzu.list.append(types, name);
+                }
+            }
+            return Option<Request>.Some(
+                value: {
+                    query = true,
+                    primary = primary,
+                    types = types,
+                    items = [],
+                    status = ""
+                }
+            );
+        }
+        if kind == "write" {
+            self.clear();
+            self.active = true;
+            self.primary = primary;
+            if payload != "" {
+                return self.finish("EINVAL");
+            }
+            return Option<Request>.None();
+        }
+        if !self.active {
+            return Option<Request>.None();
+        }
+        if kind != "wdata" {
+            return self.finish("EINVAL");
+        }
+        if mime == "" && payload == "" && rinzu.list.length(parts) == 1 {
+            self.commit();
+            if rinzu.list.isEmpty(self.items) {
+                return self.finish("EINVAL");
+            }
+            if self.size > limits.textBytes {
+                return self.finish("EFBIG");
+            }
+            return self.finish("");
+        }
+        if typeName(mime) == "" || (self.primary && mime != "text/plain") || rinzu.list.length(parts) != 2 {
+            return self.finish("EINVAL");
+        }
+        if mime != self.name {
+            self.commit();
+            for item in self.items {
+                if item.typeName == mime {
+                    return self.finish("EINVAL");
+                }
+            }
+            self.name = mime;
+        }
+        let data = rinzu.string.encodeUtf8(payload);
+        let length = rinzu.bytes.length(data);
+        self.count = self.count + 1;
+        self.pending = self.pending + length;
+        if length > 5464 || self.count > 4096 || self.pending > limits.encodedBytes {
+            return self.finish("EFBIG");
+        }
+        self.encoded = rinzu.list.append(self.encoded, data);
+        if self.pending % 4 == 0 {
+            self.flush();
+        }
+        if self.size > limits.textBytes {
+            return self.finish("EFBIG");
+        }
+        return Option<Request>.None();
+    }
+
+    fn receive(self: Transfer, packet: ByteArray, generation: Int) -> Option<Request> {
+        if self.generation != generation {
+            self.clear();
+            self.generation = generation;
+        }
+        try {
+            return self.accept(packet);
+        }
+        catch errors {
+            if self.active {
+                return self.finish("EINVAL");
+            }
+            return Option<Request>.None();
+        }
+    }
+}
+
+export Item;
+export names;
+export typeName;
+export Request;
+export Transfer;
+export status;
+export response;

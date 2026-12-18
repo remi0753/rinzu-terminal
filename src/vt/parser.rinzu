@@ -231,6 +231,9 @@ class Parser {
     }
 
     private fn discard(self: Parser) {
+        if self.family == model.oscFamily && (self.stringRejected || self.stringCancelled || self.stringEscape) {
+            self.sink.clipboardTransfer.clear();
+        }
         if self.family == model.apcFamily && (self.stringRejected || self.stringCancelled || self.stringEscape) {
             let screen = self.sink.screen();
             screen.graphics.loading = Option<kitty.Transfer>.None();
@@ -290,6 +293,12 @@ class Parser {
                 && self.sink.captureClipboard
                 && rinzu.bytes.from(self.payload) == rinzu.bytes.from(b"52;") {
                 self.largeLimit = clipboard.oscBytes;
+            }
+            if self.length == 5
+                && self.family == model.oscFamily
+                && self.sink.captureClipboard
+                && rinzu.bytes.from(self.payload) == rinzu.bytes.from(b"5522;") {
+                self.largeLimit = 8192;
             }
             if self.length == 10
                 && self.family == model.oscFamily
@@ -579,6 +588,7 @@ class Parser {
         if self.state != ground || self.stringEscape {
             self.sink.counters.incomplete = self.sink.counters.incomplete + 1;
         }
+        self.sink.clipboardTransfer.clear();
         self.sink.primary.graphics.loading = Option<kitty.Transfer>.None();
         self.sink.alternate.graphics.loading = Option<kitty.Transfer>.None();
         self.state = ground;

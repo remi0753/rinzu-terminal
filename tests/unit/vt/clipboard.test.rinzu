@@ -1,0 +1,110 @@
+import rinzu.testing;
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.option;
+import rinzu.string;
+import "../../../src/input-policy/mime.rinzu" as mime;
+import "../../../src/vt/vt.rinzu" as vt;
+
+fn receive(core: vt.Terminal) -> mime.Request {
+    let packet = rinzu.option.require(core.request(), "missing OSC 5522 packet");
+    rinzu.testing.assertTrue(packet.version == 2 && packet.finalByte == 5522, "full OSC identifier");
+    core.acknowledgeRequest();
+    return rinzu.option.require(packet.transfer, "missing transfer");
+}
+
+fn packets() {
+    let core = vt.Terminal.create(4, 20);
+    let write = rinzu.bytes.from(b"\x1b]5522;type=write\x1b\\");
+    let block = rinzu.bytes.from(b"\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;SG");
+    let end = rinzu.bytes.from(b"\x1b]5522;type=wdata\x1b\\");
+    try {
+        core.feed(write);
+        core.feed(end);
+        rinzu.testing.assertTrue(
+            core.request() == Option<vt.ProtocolRequest>.None(),
+            "headless never retains clipboard data"
+        );
+        core.captureInputRequests(true);
+        core.feed(write);
+        core.feed(block);
+        core.feed(rinzu.bytes.from(b"\x1b\\\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;k=\x1b\\"));
+        core.feed(rinzu.bytes.from(b"\x1b]5522;type=wdata:mime=aW1hZ2UvcG5n;AAEC\x1b\\"));
+        rinzu.testing.assertTrue(core.request() == Option<vt.ProtocolRequest>.None(), "no partial publish");
+        core.feed(end);
+        let value = receive(core);
+        let text = rinzu.list.at(value.items, 0);
+        let png = rinzu.list.at(value.items, 1);
+        rinzu.testing.assertTrue(
+            !value.query
+                && text.typeName == "text/plain"
+                && text.data == rinzu.bytes.from(b"Hi")
+                && png.typeName == "image/png"
+                && png.data == rinzu.bytes.from(b"\x00\x01\x02"),
+            "split base64 and binary"
+        );
+        core.feed(write);
+        core.feed(block);
+        core.feed(rinzu.bytes.from(b"!!\x1b\\"));
+        core.feed(end);
+        let invalid = receive(core);
+        rinzu.testing.assertTrue(
+            invalid.status == "EINVAL" && rinzu.list.isEmpty(invalid.items),
+            "discard invalid writes"
+        );
+        core.feed(write);
+        core.feed(block);
+        core.feed(rinzu.bytes.from(b"k=\x1b\\\x1bc"));
+        core.feed(end);
+        rinzu.testing.assertTrue(core.request() == Option<vt.ProtocolRequest>.None(), "RIS aborts a pending write");
+        core.feed(write);
+        core.feed(block);
+        core.feed(rinzu.bytes.from(b"k=\x1b\\\x1b[?1049h\x1b[?1049l"));
+        core.feed(end);
+        rinzu.testing.assertTrue(
+            core.request() == Option<vt.ProtocolRequest>.None(),
+            "alternate screen cannot complete the old write"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b]5522;type=read;Lg==\x1b\\"));
+        let query = receive(core);
+        rinzu.testing.assertTrue(query.query && query.types == ["."], "list types");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn chunks() {
+    let core = vt.Terminal.create(2, 12);
+    try {
+        core.captureInputRequests(true);
+        let data = rinzu.bytes.repeat(rinzu.bytes.from(b"\x00"), 4096);
+        let encoded = rinzu.bytes.encodeBase64(data);
+        core.feed(rinzu.bytes.from(b"\x1b]5522;type=write\x1b\\"));
+        var index = 0;
+        while index < 18 {
+            core.feed(rinzu.bytes.from(b"\x1b]5522;type=wdata:mime=aW1hZ2UvcG5n;"));
+            core.feed(encoded);
+            core.feed(rinzu.bytes.from(b"\x1b\\"));
+            index = index + 1;
+        }
+        core.feed(rinzu.bytes.from(b"\x1b]5522;type=wdata\x1b\\"));
+        let value = receive(core);
+        let item = rinzu.list.at(value.items, 0);
+        rinzu.testing.assertTrue(rinzu.bytes.length(item.data) == 18 * 4096, "more than the VT request queue");
+        let reply = rinzu.string.decodeUtf8(mime.response(value.items));
+        rinzu.testing.assertTrue(
+            rinzu.list.length(rinzu.string.split(reply, "status=DATA:")) == 19
+                && rinzu.string.endsWith(reply, "status=DONE\u{1b}\\"),
+            "chunked response"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("OSC 5522 handles complete MIME transactions", packets);
+    rinzu.testing.runCase("OSC 5522 chunks bounded binary data", chunks);
+}

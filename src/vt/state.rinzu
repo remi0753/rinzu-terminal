@@ -1,3 +1,4 @@
+import "../input-policy/mime.rinzu" as mime;
 import "bitmap.rinzu" as pixels;
 import rinzu.int;
 import rinzu.collections;
@@ -71,7 +72,9 @@ class ProtocolRequest {
     const stringTerminator: Bool,
     const marker: Int,
     const finalByte: Int,
-    /// Payload starts at byte 5 in the versioned envelope.
+    const transfer: Option<mime.Request>,
+    /// Version 1 payload starts at byte 5. Version 2 has a 16-bit OSC code
+    /// and a separate typed transfer to avoid copying binary clipboard data.
     const bytes: ByteArray
 }
 
@@ -295,6 +298,7 @@ class State {
     modifyKeys: Int,
     private previousScalar: Int,
     captureClipboard: Bool,
+    const clipboardTransfer: mime.Transfer,
     const codecs: pixels.Codecs,
     width: Int,
     height: Int,
@@ -337,6 +341,7 @@ class State {
             modifyKeys: 0,
             previousScalar: -1,
             captureClipboard: false,
+            clipboardTransfer: mime.Transfer.create(),
             codecs: pixels.Codecs.create(),
             width: 0,
             height: 0,
@@ -461,6 +466,7 @@ class State {
     }
 
     fn reset(self: State) {
+        self.clipboardTransfer.clear();
         self.history.clear();
         self.primary.reset();
         self.alternate.reset();
@@ -571,20 +577,55 @@ class State {
         self.emit(f"\u{1b}[48;{screen.rows};{screen.columns};{self.height};{self.width}t");
     }
 
+    fn clipboardPacket(self: State, data: ByteArray, st: Bool) {
+        if self.captureClipboard {
+            switch self.clipboardTransfer.receive(data, self.clock.generation) {
+                case Option.Some(value): {
+                    self.queueRequest(
+                        oscFamily,
+                        0,
+                        5522,
+                        rinzu.bytes.from(b""),
+                        st,
+                        Option<mime.Request>.Some(value: value)
+                    );
+                }
+                case Option.None: {}
+            }
+        }
+    }
+
     fn request(self: State, family: Int, marker: Int, finalByte: Int, payload: ByteArray, st: Bool) {
+        self.queueRequest(family, marker, finalByte, payload, st, Option<mime.Request>.None());
+    }
+
+    private fn queueRequest(
+        self: State,
+        family: Int,
+        marker: Int,
+        finalByte: Int,
+        payload: ByteArray,
+        st: Bool,
+        transfer: Option<mime.Request>
+    ) {
         if self.requests.length() == self.requests.capacity {
             self.counters.requestsDropped = self.counters.requestsDropped + 1;
             return;
         }
         // A burst of unsolicited OSC strings must not multiply the larger
         // clipboard allowance by the request queue capacity.
-        if family == oscFamily && finalByte == 52 && rinzu.bytes.length(payload) > self.limits.stringBytes {
+        if family == oscFamily
+            && ((finalByte == 52 && rinzu.bytes.length(payload) > self.limits.stringBytes) || finalByte == 5522) {
             var index = 0;
             while index < self.requests.length() {
                 let queued = self.requests.at(index);
                 if queued.family == Family.Osc()
-                    && queued.finalByte == 52
-                    && rinzu.bytes.length(queued.bytes) > self.limits.stringBytes + 5 {
+                    && (
+                        queued.finalByte == 5522
+                            || (
+                                queued.finalByte == 52 && rinzu.bytes.length(queued.bytes) > self.limits.stringBytes + 5
+                            )
+                    ) {
                     self.counters.requestsDropped = self.counters.requestsDropped + 1;
                     return;
                 }
@@ -598,13 +639,20 @@ class State {
         if family == apcFamily {
             kind = Family.Apc();
         }
+        var version = 1;
+        var prefix = marker;
+        if finalByte == 5522 {
+            version = 2;
+            prefix = finalByte / 256;
+        }
         let header = rinzu.bytes.from(
-            [CUInt8(1), CUInt8(family), CUInt8(rinzu.int.fromBool(st)), CUInt8(marker), CUInt8(finalByte)]
+            [CUInt8(version), CUInt8(family), CUInt8(rinzu.int.fromBool(st)), CUInt8(prefix), CUInt8(finalByte % 256)]
         );
         let added = self.requests.push(
             ProtocolRequest(
                 generation: self.clock.generation,
-                version: 1,
+                version: version,
+                transfer: transfer,
                 family: kind,
                 stringTerminator: st,
                 marker: marker,

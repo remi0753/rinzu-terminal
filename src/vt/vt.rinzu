@@ -198,6 +198,9 @@ class Terminal {
     fn captureInputRequests(self: Terminal, enabled: Bool) {
         let engine = self.engine();
         engine.state.captureClipboard = enabled;
+        if !enabled {
+            engine.state.clipboardTransfer.clear();
+        }
     }
 
     fn configureColors(self: Terminal, scheme: model.ColorScheme) -> Bool {
