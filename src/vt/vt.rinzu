@@ -372,6 +372,12 @@ class Terminal {
         return selecting.expand(engine.state, row, column, token);
     }
 
+    fn formattedBytes(self: Terminal, source: painting.SelectionSnapshot, maximum: Int, trim: Bool, format: String)
+        -> Option<ByteArray> {
+        let engine = self.projection();
+        return view.formattedBytes(engine.state, source, maximum, trim, format);
+    }
+
     fn selectedBytes(self: Terminal, source: painting.SelectionSnapshot, maximum: Int, trim: Bool) -> Option<
         ByteArray
     > {

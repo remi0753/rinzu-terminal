@@ -1,3 +1,4 @@
+import "rendition.rinzu" as rendition;
 import rinzu.int;
 import rinzu.collections;
 import rinzu.bytes;
@@ -206,6 +207,59 @@ fn copyPresented(state: model.State, source: painting.SelectionSnapshot, maximum
 fn selectedBytes(state: model.State, source: painting.SelectionSnapshot, maximum: Int, trim: Bool) -> Option<
     ByteArray
 > {
+    return formattedBytes(state, source, maximum, trim, "text");
+}
+
+fn cssColor(rgb: Int) -> String {
+    return f"rgb({rgb / 65536 % 256},{rgb / 256 % 256},{rgb % 256})";
+}
+
+fn span(state: model.State, screen: grid.Screen, style: grid.Style) -> String {
+    var ink = state.colors.at(0);
+    var paper = state.colors.at(1);
+    if style.foreground != 0 {
+        ink = painting.color(state, style.foreground);
+    }
+    if style.background != 0 {
+        paper = painting.color(state, style.background);
+    }
+    if screen.reverse != rinzu.int.hasAnyBits(style.attrs, 128) {
+        let original = ink;
+        ink = paper;
+        paper = original;
+    }
+    var css = f"color:{cssColor(ink)};background-color:{cssColor(paper)}";
+    if rinzu.int.hasAnyBits(style.attrs, 1) {
+        css = f"{css};font-weight:bold";
+    }
+    if rinzu.int.hasAnyBits(style.attrs, 4) {
+        css = f"{css};font-style:italic";
+    }
+    var decorations = "";
+    if rinzu.int.hasAnyBits(style.attrs, 56) {
+        decorations = "underline";
+    }
+    if rinzu.int.hasAnyBits(style.attrs, 512) {
+        decorations = f"{decorations} line-through";
+    }
+    if decorations != "" {
+        css = f"{css};text-decoration:{decorations}";
+    }
+    return f"<span style=\"{css}\">";
+}
+
+fn escapedGlyph(data: ByteArray) -> ByteArray {
+    if !rinzu.bytes.containsAny(data, rinzu.bytes.from(b"<>&")) {
+        return data;
+    }
+    let text = rinzu.string.decodeUtf8(data);
+    let escaped = rinzu.string.join(rinzu.string.split(text, "&"), "&amp;");
+    let opened = rinzu.string.join(rinzu.string.split(escaped, "<"), "&lt;");
+    return rinzu.string.encodeUtf8(rinzu.string.join(rinzu.string.split(opened, ">"), "&gt;"));
+}
+
+fn formattedBytes(state: model.State, source: painting.SelectionSnapshot, maximum: Int, trim: Bool, format: String)
+    -> Option<ByteArray> {
     if !rinzu.int.between(maximum, 1, 50331648) {
         throw error(1, "invalid displayed copy budget");
     }
@@ -229,6 +283,14 @@ fn selectedBytes(state: model.State, source: painting.SelectionSnapshot, maximum
     }
     let writer = wire.Writer.create();
     var length = 0;
+    let html = format == "html";
+    let styled = html || format == "vt";
+    var previous = Option<grid.Style>.None();
+    if html {
+        let header = "<meta charset=\"utf-8\"><pre>";
+        writer.text(header);
+        length = Int(rinzu.string.utf8ByteLength(header));
+    }
     var y = range.startRow;
     while y <= range.endRow {
         let row = documentRow(state, screen, y);
@@ -272,6 +334,27 @@ fn selectedBytes(state: model.State, source: painting.SelectionSnapshot, maximum
                 else {
                     data = glyph(cell);
                 }
+                if styled && previous != Option<grid.Style>.Some(value: cell.style) {
+                    var open = "";
+                    if html {
+                        if previous != Option<grid.Style>.None() {
+                            open = "</span>";
+                        }
+                        open = f"{open}{span(state, screen, cell.style)}";
+                    }
+                    else {
+                        open = f"\u{1b}[{rendition.parameters(cell.style)}";
+                    }
+                    length = length + Int(rinzu.string.utf8ByteLength(open));
+                    if length > maximum {
+                        return Option<ByteArray>.None();
+                    }
+                    writer.text(open);
+                    previous = Option<grid.Style>.Some(value: cell.style);
+                }
+                if html {
+                    data = escapedGlyph(data);
+                }
                 let amount = rinzu.bytes.length(data);
                 if amount > maximum - length {
                     return Option<ByteArray>.None();
@@ -289,6 +372,19 @@ fn selectedBytes(state: model.State, source: painting.SelectionSnapshot, maximum
             length = length + 1;
         }
         y = y + 1;
+    }
+    if styled {
+        var close = "\u{1b}[0m";
+        if html {
+            close = "</pre>";
+            if previous != Option<grid.Style>.None() {
+                close = "</span></pre>";
+            }
+        }
+        if length + Int(rinzu.string.utf8ByteLength(close)) > maximum {
+            return Option<ByteArray>.None();
+        }
+        writer.text(close);
     }
     return Option<ByteArray>.Some(value: writer.finish());
 }
@@ -833,6 +929,7 @@ export hyperlink;
 export copy;
 export copyPresented;
 export selectedBytes;
+export formattedBytes;
 export find;
 export searchResult;
 export SearchPage;

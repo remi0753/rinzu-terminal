@@ -419,6 +419,12 @@ class Session {
         return self.core.expand(row, column, token);
     }
 
+    fn formattedBytes(self: Session, source: vt.SelectionSnapshot, maximum: Int, trim: Bool, format: String) -> Option<
+        ByteArray
+    > {
+        return self.core.formattedBytes(source, maximum, trim, format);
+    }
+
     fn selectedBytes(self: Session, source: vt.SelectionSnapshot, maximum: Int, trim: Bool) -> Option<ByteArray> {
         return self.core.selectedBytes(source, maximum, trim);
     }

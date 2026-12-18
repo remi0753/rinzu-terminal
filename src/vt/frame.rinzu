@@ -227,6 +227,7 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
     );
 }
 
+export color;
 export PaintCell;
 export PaintRow;
 export PaintCursor;

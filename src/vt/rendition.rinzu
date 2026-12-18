@@ -216,10 +216,8 @@ let reportFlags: List<Int> = [1, 2, 4, 56, 64, 128, 256, 512, 1024];
 
 let reportCodes: List<Int> = [1, 2, 3, 4, 5, 7, 8, 9, 53];
 
-fn report(state: model.State) {
-    let screen = state.screen();
-    let style = screen.cursor.style;
-    var response = "\u{1b}P1$r0";
+fn parameters(style: grid.Style) -> String {
+    var response = "0";
     var index = 0;
     for flag in reportFlags {
         if rinzu.int.hasAnyBits(style.attrs, flag) {
@@ -237,8 +235,14 @@ fn report(state: model.State) {
     let foreground = reportColor(style.foreground, 38);
     let background = reportColor(style.background, 48);
     let underlineColor = reportColor(style.underline, 58);
-    state.emit(f"{response}{foreground}{background}{underlineColor}m\u{1b}\\");
+    return f"{response}{foreground}{background}{underlineColor}m";
+}
+
+fn report(state: model.State) {
+    let screen = state.screen();
+    state.emit(f"\u{1b}P1$r{parameters(screen.cursor.style)}\u{1b}\\");
 }
 
 export apply;
 export report;
+export parameters;

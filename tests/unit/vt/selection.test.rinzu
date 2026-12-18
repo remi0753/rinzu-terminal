@@ -115,7 +115,41 @@ fn spaces() {
     }
 }
 
+fn formatted() {
+    let core = vt.Terminal.create(2, 20);
+    try {
+        core.feed(rinzu.string.encodeUtf8("\u{1b}[1;38;2;5;8;9m日<&>\u{1b}[8msecret"));
+        let selection = core.selectAll();
+        let html = rinzu.string.decodeUtf8(
+            rinzu.option.require(core.formattedBytes(selection, 1024, true, "html"), "HTML")
+        );
+        rinzu.testing.assertTrue(
+            rinzu.string.contains(html, "rgb(5,8,9)")
+                && rinzu.string.contains(html, "日&lt;&amp;&gt;")
+                && !rinzu.string.contains(html, "secret"),
+            "HTML colors, escapes and concealment"
+        );
+        let ansi = rinzu.string.decodeUtf8(
+            rinzu.option.require(core.formattedBytes(selection, 1024, true, "vt"), "VT")
+        );
+        rinzu.testing.assertTrue(
+            rinzu.string.contains(ansi, "\u{1b}[0;1;38:2::5:8:9m日")
+                && rinzu.string.endsWith(ansi, "\u{1b}[0m")
+                && !rinzu.string.contains(ansi, "secret"),
+            "VT colors and reset"
+        );
+        rinzu.testing.assertTrue(
+            core.formattedBytes(selection, 40, true, "html") == Option<ByteArray>.None(),
+            "include markup in budget"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("copy HTML and VT safely", formatted);
     rinzu.testing.runCase("follow row anchors at the history limit", eviction);
     rinzu.testing.runCase("trim hard edges and retain rectangular columns", spaces);
     rinzu.testing.runCase("address boundaries across wraps", addresses);
