@@ -888,6 +888,50 @@ async fn historyAndFocus(pane: desktop.Pane, home: String, tool: String) throws(
     await endRead(pane, "FOCUS", focus, home);
 }
 
+async fn inlineImages(pane: desktop.Pane, home: String) {
+    let reply = rinzu.bytes.from(b"\x1b_Gi=31;OK\x1b\\");
+    await beginRead(pane, "GRAPHICS", "\\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\\033\\\\", rinzu.bytes.length(reply));
+    await endRead(pane, "GRAPHICS", reply, home);
+    // Chafa sends a header, many independently padded chunks and an empty
+    // final APC. The stream crosses both PTY reads and the request ring size.
+    let capture = rinzu.process.setting("RINZU_TERMINAL_TEST_KITTY", "");
+    var stream = rinzu.bytes.from(b"");
+    if capture == "" {
+        let pixels = rinzu.string.repeat("/wAA/wAA", 80);
+        let chunk = f"\u{1b}_Gm=1;{pixels}\u{1b}\\";
+        let chunks = rinzu.string.repeat(chunk, 160);
+        stream = rinzu.string.encodeUtf8(
+            f"\u{1b}_Ga=T,f=24,s=160,v=160,c=16,r=8,m=1,q=2\u{1b}\\{chunks}\u{1b}_Gm=0\u{1b}\\"
+        );
+    }
+    else {
+        stream = await rinzu.io.readBytes(capture, 1048576);
+    }
+    let stored = await rinzu.io.replaceBytes(f"{home}/image.apc", stream);
+    await line(pane, "printf '\\033[2J\\033[H'; cat image.apc; printf '\\r\\nPH5:%s\\n' GRAPHICS-SHOWN");
+    await waitText(pane, "PH5:GRAPHICS-SHOWN");
+    await prompt(pane);
+    await presented(pane);
+    let frame = pane.frame();
+    expect(rinzu.list.length(frame.sprites) == 1, "present one complete image");
+    let sprite = rinzu.list.at(frame.sprites, 0);
+    let bitmap = sprite.image.bitmap;
+    expect(
+        bitmap.width == 160 && bitmap.height == 160 && rinzu.bytes.intAt(bitmap.rgba, 0) >= 250,
+        "decoded Chafa image"
+    );
+    expect(
+        sprite.row == 0 && sprite.column == 0 && sprite.size.columns == 16 && sprite.size.rows == 8,
+        "image cell bounds"
+    );
+    await line(pane, "printf '\\033_Ga=d,d=A\\033\\\\PH5:%s\\n' GRAPHICS-GONE");
+    await waitText(pane, "PH5:GRAPHICS-GONE");
+    await prompt(pane);
+    await presented(pane);
+    let deleted = pane.frame();
+    expect(rinzu.list.isEmpty(deleted.sprites), "delete removes placement on the live shell");
+}
+
 async fn run(pane: desktop.Pane, home: String, tool: String) throws(Error) {
     await ready(pane);
     expect(fixture.interaction(0) == 0, "install private pasteboard and URL observations");
@@ -908,6 +952,8 @@ async fn run(pane: desktop.Pane, home: String, tool: String) throws(Error) {
         rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-multiframe");
         await clipboardWriteAndReset(pane, home);
         rinzu.stdio.writeLine("PH5:INTERACTION:clipboard-reset");
+        await inlineImages(pane, home);
+        rinzu.stdio.writeLine("PH5:INTERACTION:inline-images");
         await historyAndFocus(pane, home, tool);
         rinzu.stdio.writeLine("PH5:INTERACTION:history-focus");
     }
