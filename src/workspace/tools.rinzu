@@ -14,6 +14,7 @@ let applyTab = 6202;
 let settingsModeChanged = 6203;
 
 enum Controls {
+    Find(query: macos.TextField, pane: Int),
     Commands(query: macos.TextField, buttons: List<macos.Button>),
     Settings(editor: macos.TextView, mode: macos.Label),
     TabTitle(title: macos.TextField, color: macos.TextField)
@@ -64,6 +65,7 @@ class Tool {
                 }
                 self.message(label);
             }
+            case Controls.Find(field, pane): {}
             case Controls.Settings(editor, mode): {}
             case Controls.TabTitle(title, color): {}
         }
@@ -106,6 +108,43 @@ fn addButton(scope: macos.UiScope, text: String, frame: macos.Rect, action: Int)
     let parent = scope.window.contentView();
     let attached = parent.addSubview(button.view);
     return button;
+}
+
+async fn finder(session: macos.Session, theme: Int, target: Int, pane: Int, seed: String) throws(Error) -> Tool {
+    let owner = open(session, "Find in Terminal", 452.0, 108.0, theme);
+    var adopted = false;
+    try {
+        let scope = owner.scope;
+        let query = scope.textField(seed, rect(16.0, 66.0, 420.0, 26.0), actions.findNext);
+        let hint = query.view.setAccessibility(
+            "Find in terminal output",
+            "Return finds the next match",
+            "terminal-find"
+        );
+        let parent = scope.window.contentView();
+        let attached = parent.addSubview(query.view);
+        let previous = addButton(scope, "Previous", rect(171.0, 19.0, 98.0, 30.0), actions.findPrevious);
+        let next = addButton(scope, "Next", rect(270.0, 19.0, 82.0, 30.0), actions.findNext);
+        let done = addButton(scope, "Done", rect(354.0, 19.0, 82.0, 30.0), actions.endFind);
+        let status = addLabel(scope, "", rect(16.0, 24.0, 151.0, 20.0));
+        let tool = Tool(
+            owner: owner,
+            target: target,
+            controls: Controls.Find(query: query, pane: pane),
+            status: status,
+            matches: [],
+            registry: []
+        );
+        let shown = scope.window.show();
+        let focused = query.view.focus();
+        adopted = true;
+        return tool;
+    }
+    finally {
+        if !adopted {
+            let closed = await owner.close();
+        }
+    }
 }
 
 async fn commands(session: macos.Session, theme: Int, target: Int, registry: List<actions.Action>) throws(Error)
@@ -301,6 +340,7 @@ async fn details(session: macos.Session, theme: Int, target: Int, name: String, 
 
 export Controls;
 export Tool;
+export finder;
 export commands;
 export editor;
 export details;

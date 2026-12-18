@@ -137,6 +137,9 @@ class Pane {
     width: Float,
     height: Float,
     size: geometry.Size,
+    private findPage: Option<terminal.SearchPage>,
+    private findIndex: Int,
+    findQuery: String,
     ready: Bool,
     ended: Bool,
     private closing: Bool
@@ -386,6 +389,104 @@ class Pane {
         }
     }
 
+    fn browsingAllowed(self: Pane) -> Bool {
+        return self.canBrowse() && !self.permissions.pending() && !self.inputOwner.composing();
+    }
+
+    fn selectedText(self: Pane, maximum: Int) -> Option<String> {
+        switch self.renderer.selectionSnapshot() {
+            case Option.Some(selection): {
+                switch self.terminal.copyPresented(selection, maximum) {
+                    case Option.Some(data): {
+                        return Option<String>.Some(value: rinzu.string.decodeUtf8(data));
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<String>.None();
+    }
+
+    private fn revealRow(self: Pane, row: Int) {
+        let height = rinzu.list.length(self.latest.rows);
+        let delta = self.latest.firstRow - row;
+        if delta > 0 || delta <= -height {
+            let moved = self.scrollHistory(delta + height / 2);
+        }
+    }
+
+    fn jumpPrompt(self: Pane, previous: Bool) {
+        let target = self.terminal.promptViewport(previous);
+        let moved = self.scrollHistory(target - self.terminal.viewportRows());
+    }
+
+    fn showSelection(self: Pane) {
+        switch self.renderer.selectionSnapshot() {
+            case Option.Some(selection): {
+                if selection.generation == self.latest.generation && selection.revision == self.latest.revision {
+                    self.revealRow(selection.range.startRow);
+                }
+            }
+            case Option.None: {}
+        }
+    }
+
+    private fn matchesFor(self: Pane, query: String, bytes: ByteArray, step: Int) -> terminal.SearchPage {
+        switch self.findPage {
+            case Option.Some(cached): {
+                if query == self.findQuery
+                    && cached.result.generation == self.latest.generation
+                    && cached.result.revision == self.latest.revision {
+                    if cached.total > 0 {
+                        self.findIndex = (self.findIndex + step + cached.total) % cached.total;
+                        if self.findIndex < cached.first
+                            || self.findIndex >= cached.first + rinzu.list.length(cached.result.matches) {
+                            return self.terminal.searchPage(bytes, rinzu.int.maximum(0, self.findIndex - 128));
+                        }
+                    }
+                    return cached;
+                }
+            }
+            case Option.None: {}
+        }
+        let page = self.terminal.searchPage(bytes, -1);
+        self.findIndex = page.total - 1;
+        return page;
+    }
+
+    /// Search the active document, then navigate the cached page until it changes.
+    fn findOutput(self: Pane, query: String, step: Int) -> String {
+        if !self.browsingAllowed() {
+            return "Unavailable";
+        }
+        if query == "" || rinzu.string.utf8ByteLength(query) > 1024 {
+            let cleared = self.clearSearch();
+            self.findQuery = "";
+            if query == "" {
+                return "";
+            }
+            return "Query too long";
+        }
+        let bytes = rinzu.string.encodeUtf8(query);
+        let page = self.matchesFor(query, bytes, step);
+        self.findQuery = query;
+        self.findPage = Option<terminal.SearchPage>.Some(value: page);
+        let selected = self.findIndex - page.first;
+        let published = self.publishSearch(
+            self.searchGeneration() + 1,
+            Option<terminal.SearchResult>.Some(value: page.result),
+            selected
+        );
+        if page.total == 0 {
+            return "No matches";
+        }
+        let match = rinzu.list.at(page.result.matches, selected);
+        self.revealRow(match.startRow);
+        let number = self.findIndex + 1;
+        return f"{number} of {page.total}";
+    }
+
     /// Search remains a controller operation; the renderer retains ranges only.
     fn search(self: Pane, query: String, selected: Int) -> terminal.SearchResult {
         if self.closing || !self.ready {
@@ -416,6 +517,7 @@ class Pane {
     }
 
     fn clearSearch(self: Pane) -> Bool {
+        self.findPage = Option<terminal.SearchPage>.None();
         return self.publishSearch(self.renderer.searchGeneration() + 1, Option<terminal.SearchResult>.None(), -1);
     }
 
@@ -567,6 +669,8 @@ class Pane {
             }
         }
         if changed || stale {
+            self.findPage = Option<terminal.SearchPage>.None();
+            self.findQuery = "";
             self.permissions.reset(self.latest.generation);
             self.cancelInputStream();
             self.inputPointer.reset();
@@ -2715,6 +2819,9 @@ class Pane {
                             width = 0,
                             height = 0
                         },
+                        findPage: Option<terminal.SearchPage>.None(),
+                        findIndex: -1,
+                        findQuery: "",
                         ready: false,
                         ended: false,
                         closing: false

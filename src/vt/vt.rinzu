@@ -302,6 +302,16 @@ class Terminal {
         return view.find(engine.state, query);
     }
 
+    fn promptViewport(self: Terminal, previous: Bool) -> Int {
+        let engine = self.projection();
+        return view.promptViewport(engine.state, previous);
+    }
+
+    fn searchPage(self: Terminal, query: ByteArray, start: Int) -> view.SearchPage {
+        let engine = self.projection();
+        return view.searchPage(engine.state, query, start);
+    }
+
     fn search(self: Terminal, query: ByteArray) throws(Error) -> painting.SearchResult {
         let engine = self.projection();
         return view.searchResult(engine.state, query);
@@ -331,6 +341,7 @@ export painting.PaintCursor;
 export painting.Frame;
 export painting.SearchMatch;
 export painting.SearchResult;
+export view.SearchPage;
 export painting.CellRange;
 export painting.SelectionSnapshot;
 export Terminal;

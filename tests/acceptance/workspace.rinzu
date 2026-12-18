@@ -417,6 +417,19 @@ async fn terminalOutput(app: workspace.Workspace, config: String) {
         },
         "terminal clear fixture"
     );
+    let hits = pane.search("OLD_LINE", 0);
+    let match = rinzu.list.at(hits.matches, 0);
+    let selected = pane.select(match.startRow, match.startColumn, match.endRow, match.endColumn);
+    await settle(app, "find-selection", tab);
+    expect(
+        pane.findQuery == "OLD_LINE" && pane.selectedSearchMatch() == 0,
+        "find the selected text in the original pane"
+    );
+    await settle(app, "find-previous", tab);
+    expect(pane.selectedSearchMatch() == 0, "wrap a single search result");
+    await settle(app, "end-find", tab);
+    expect(pane.selectedSearchMatch() == -1, "close find and remove highlights");
+    await active(pane);
     await settle(app, "clear-screen", tab);
     await waitUntil(
         fn () -> Bool {

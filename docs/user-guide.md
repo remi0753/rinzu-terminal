@@ -25,6 +25,23 @@ Scroll to browse previous output. Drag to select text, then press ⌘C to copy
 or ⌘V to paste into the active pane. Command-click a terminal hyperlink to open
 it. Pastes containing line breaks or control characters may ask for confirmation.
 
+## Search and scrollback
+
+| Shortcut              | Action                                       |
+| --------------------- | -------------------------------------------- |
+| ⌘F / ⌘E               | Find in the active pane / find the selection |
+| ⌘G / ⇧⌘G              | Next / previous match                        |
+| ⇧⌘F                   | Close Find and return focus to the terminal  |
+| ⌘Home / ⌘End          | Oldest retained row / live output            |
+| ⌘Page Up / ⌘Page Down | Scroll by one screen                         |
+| ⌘↑ / ⌘↓               | Previous / next prompt marked by OSC 133     |
+| ⌘J                    | Reveal the selection                         |
+
+Find starts at the most recent match. It searches literal, case-sensitive text
+up to 1,024 UTF-8 bytes across soft wraps. The count includes older matches.
+Use Next or Previous to cycle through them. Plain Page Up and Page Down
+still go to the running program.
+
 Press ⌘K (**Edit → Clear Screen**) to remove scrollback and other output
 while keeping the current line, including wrapped text. This action sends
 no keystrokes to the running program. It is inactive during input composition,

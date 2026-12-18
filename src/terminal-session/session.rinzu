@@ -371,6 +371,14 @@ class Session {
         return self.core.copyPresented(selection, maximum);
     }
 
+    fn promptViewport(self: Session, previous: Bool) -> Int {
+        return self.core.promptViewport(previous);
+    }
+
+    fn searchPage(self: Session, query: ByteArray, start: Int) -> vt.SearchPage {
+        return self.core.searchPage(query, start);
+    }
+
     fn search(self: Session, query: ByteArray) -> vt.SearchResult {
         return self.core.search(query);
     }
@@ -412,5 +420,6 @@ export vt.Frame;
 export vt.PaintRow;
 export vt.SearchMatch;
 export vt.SearchResult;
+export vt.SearchPage;
 export vt.CellRange;
 export vt.SelectionSnapshot;

@@ -1589,9 +1589,58 @@ class Workspace {
         }
     }
 
+    private fn findInPane(self: Workspace, tool: tools.Tool, id: Int, query: macos.TextField, action: Int) {
+        if query.isComposing() && action != actions.endFind {
+            return;
+        }
+        switch self.tab(tool.target) {
+            case Option.Some(tab): {
+                switch tab.pane(id) {
+                    case Option.Some(pane): {
+                        if action == actions.endFind {
+                            let cleared = pane.clearSearch();
+                            return;
+                        }
+                        if action == actions.findSelection {
+                            switch pane.selectedText(1024) {
+                                case Option.Some(seed): {
+                                    let changed = query.setText(seed);
+                                }
+                                case Option.None: {
+                                    tool.message("Select up to 1 KiB");
+                                    return;
+                                }
+                            }
+                        }
+                        var step = 0;
+                        if action == actions.findPrevious {
+                            step = -1;
+                        }
+                        else if action == actions.findNext {
+                            step = 1;
+                        }
+                        tool.message(pane.findOutput(query.text(), step));
+                        return;
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+        tool.message("Pane closed");
+    }
+
     private async fn closeTool(self: Workspace, focus: Bool) throws(Error) {
         switch self.tool {
             case Option.Some(tool): {
+                switch tool.controls {
+                    case tools.Controls.Find(query, id): {
+                        self.findInPane(tool, id, query, actions.endFind);
+                    }
+                    case tools.Controls.Commands(query, buttons): {}
+                    case tools.Controls.Settings(editor, mode): {}
+                    case tools.Controls.TabTitle(title, color): {}
+                }
                 self.tool = Option<tools.Tool>.None();
                 let removed = await tool.owner.close();
                 if focus {
@@ -1776,6 +1825,15 @@ class Workspace {
                     return;
                 }
                 switch tool.controls {
+                    case tools.Controls.Find(query, id): {
+                        if command.action == actions.endFind {
+                            await self.closeTool(true);
+                        }
+                        else {
+                            let focused = query.view.focus();
+                            self.findInPane(tool, id, query, command.action);
+                        }
+                    }
                     case tools.Controls.Commands(query, buttons): {
                         var slot = command.action - tools.commandFirst;
                         if command.action == tools.runCommand {
@@ -1925,6 +1983,24 @@ class Workspace {
         }
         switch self.tool {
             case Option.Some(tool): {
+                if rinzu.int.between(action, actions.find, actions.endFind) {
+                    switch tool.controls {
+                        case tools.Controls.Find(query, id): {
+                            if tool.owner.scope.windowId == command.tab
+                                || (command.tab == tool.target && id == command.pane) {
+                                let request: Command = {
+                                    ...command,
+                                    tab = tool.owner.scope.windowId
+                                };
+                                await self.toolCommand(request);
+                                return;
+                            }
+                        }
+                        case tools.Controls.Commands(query, buttons): {}
+                        case tools.Controls.Settings(editor, mode): {}
+                        case tools.Controls.TabTitle(title, color): {}
+                    }
+                }
                 if tool.owner.scope.windowId == command.tab
                     && (
                         action >= tools.commandFirst
@@ -1986,7 +2062,47 @@ class Workspace {
     private async fn paneAction(self: Workspace, tab: tabs.Tab, group: Group, pane: terminal.Pane, action: Int) throws(
         Error
     ) {
-        if action == actions.newWindow {
+        if rinzu.int.between(action, actions.find, actions.showSelection) {
+            if !pane.browsingAllowed() || tab.focused != pane.viewId {
+                return;
+            }
+            if rinzu.int.between(action, actions.find, actions.findPrevious) {
+                await self.closeTool(false);
+                let tool = await tools.finder(
+                    self.application.session,
+                    self.config.appearance,
+                    tab.id,
+                    pane.viewId,
+                    pane.findQuery
+                );
+                self.tool = Option<tools.Tool>.Some(value: tool);
+                switch tool.controls {
+                    case tools.Controls.Find(query, id): {
+                        self.findInPane(tool, id, query, action);
+                    }
+                    case tools.Controls.Commands(query, buttons): {}
+                    case tools.Controls.Settings(editor, mode): {}
+                    case tools.Controls.TabTitle(title, color): {}
+                }
+            }
+            else if action == actions.previousPrompt || action == actions.nextPrompt {
+                pane.jumpPrompt(action == actions.previousPrompt);
+            }
+            else if action == actions.showSelection {
+                pane.showSelection();
+            }
+            else if action != actions.endFind {
+                var amount = pane.size.rows;
+                if action == actions.historyTop || action == actions.historyBottom {
+                    amount = 10000;
+                }
+                if action == actions.historyBottom || action == actions.pageDown {
+                    amount = -amount;
+                }
+                let moved = pane.scrollHistory(amount);
+            }
+        }
+        else if action == actions.newWindow {
             await self.openWindow(tab.cwd(pane));
         }
         else if action == actions.newTab {
@@ -2137,6 +2253,11 @@ class Workspace {
                     }
                     if kind == macos.eventTextChanged {
                         switch tool.controls {
+                            case tools.Controls.Find(query, id): {
+                                if event.viewId == query.identity() {
+                                    self.findInPane(tool, id, query, actions.find);
+                                }
+                            }
                             case tools.Controls.Commands(query, buttons): {
                                 if event.viewId == query.identity() {
                                     tool.filter(query.text());

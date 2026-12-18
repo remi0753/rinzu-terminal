@@ -1,3 +1,4 @@
+import rinzu.int;
 import rinzu.list;
 import rinzu.map;
 import rinzu.macos as macos;
@@ -10,6 +11,30 @@ let paste = 5102;
 let selectAll = 5103;
 
 let clearScreen = 5104;
+
+let find = 5110;
+
+let findSelection = 5111;
+
+let findNext = 5112;
+
+let findPrevious = 5113;
+
+let endFind = 5114;
+
+let historyTop = 5115;
+
+let historyBottom = 5116;
+
+let pageUp = 5117;
+
+let pageDown = 5118;
+
+let previousPrompt = 5119;
+
+let nextPrompt = 5120;
+
+let showSelection = 5121;
 
 let newWindow = 5201;
 
@@ -101,6 +126,18 @@ fn defaults() -> List<Action> {
         action(paste, "paste", "Paste", "Edit", "v", command),
         action(selectAll, "select-all", "Select All", "Edit", "a", command),
         action(clearScreen, "clear-screen", "Clear Screen", "Edit", "k", command),
+        action(find, "find", "Find…", "Edit", "f", command),
+        action(findSelection, "find-selection", "Use Selection for Find", "Edit", "e", command),
+        action(findNext, "find-next", "Find Next", "Edit", "g", command),
+        action(findPrevious, "find-previous", "Find Previous", "Edit", "g", shift),
+        action(endFind, "end-find", "Close Find", "Edit", "f", shift),
+        action(historyTop, "scroll-to-top", "Scroll to Top", "View", "\u{f729}", command),
+        action(historyBottom, "scroll-to-bottom", "Scroll to Bottom", "View", "\u{f72b}", command),
+        action(pageUp, "scroll-page-up", "Scroll Page Up", "View", "\u{f72c}", command),
+        action(pageDown, "scroll-page-down", "Scroll Page Down", "View", "\u{f72d}", command),
+        action(previousPrompt, "previous-prompt", "Previous Prompt", "View", "\u{f700}", command),
+        action(nextPrompt, "next-prompt", "Next Prompt", "View", "\u{f701}", command),
+        action(showSelection, "scroll-to-selection", "Scroll to Selection", "View", "j", command),
         action(palette, "command-palette", "Command Palette…", "View", "p", shift),
         action(fullscreen, "fullscreen", "Toggle Full Screen", "View", "f", command + macos.modifierControl),
         action(splitRight, "split-right", "Split Right", "Pane", "d", command),
@@ -120,7 +157,24 @@ fn defaults() -> List<Action> {
 
 fn menuKey(value: String) -> String {
     let names: Map<String, String> = {
-        "left": "\u{f702}", "right": "\u{f703}", "up": "\u{f700}", "down": "\u{f701}", "return": "\r"
+        "left":
+            "\u{f702}",
+        "right":
+            "\u{f703}",
+        "up":
+            "\u{f700}",
+        "down":
+            "\u{f701}",
+        "return":
+            "\r",
+        "home":
+            "\u{f729}",
+        "end":
+            "\u{f72b}",
+        "pageup":
+            "\u{f72c}",
+        "pagedown":
+            "\u{f72d}"
     };
     switch rinzu.map.get(names, value) {
         case Option.Some(key): {
@@ -200,9 +254,8 @@ fn configured(bindings: List<Binding>) -> List<Action> {
                 key = changed;
             }
             case Option.None: {
-                // Older settings could already bind Command-K to another action.
-                // Leave Clear Screen in the menu without stealing that shortcut.
-                if item.id == clearScreen {
+                // New defaults must not steal shortcuts from existing settings.
+                if item.id == clearScreen || rinzu.int.between(item.id, find, showSelection) {
                     for custom in rinzu.map.entries(overrides) {
                         if custom.value == key {
                             key = { key = "", modifiers = 0 };
@@ -260,6 +313,18 @@ export copy;
 export paste;
 export selectAll;
 export clearScreen;
+export find;
+export findSelection;
+export findNext;
+export findPrevious;
+export endFind;
+export historyTop;
+export historyBottom;
+export pageUp;
+export pageDown;
+export previousPrompt;
+export nextPrompt;
+export showSelection;
 export newWindow;
 export newTab;
 export splitRight;

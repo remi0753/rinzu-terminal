@@ -67,6 +67,20 @@ fn clearScreenShortcut() {
         }
     }
     rinzu.testing.assertTrue(defaultBound, "Command-K clears the screen by default");
+    let custom = actions.configured(
+        [
+            {
+                action = "new-window",
+                key = "f",
+                modifiers = ["command"]
+            }
+        ]
+    );
+    for binding in custom {
+        if binding.id == actions.find {
+            rinzu.testing.assertTrue(binding.shortcut.key == "", "keep an existing Command-F binding");
+        }
+    }
     let registry = actions.configured(
         [
             {

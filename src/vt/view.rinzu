@@ -261,7 +261,9 @@ class Search {
     const failure: rinzu.collections.Slots<Int>,
     const locations: rinzu.collections.Slots<Location>,
     private const typed: Bool,
-    matches: List<painting.SearchMatch>,
+    const matches: rinzu.collections.Ring<painting.SearchMatch>,
+    // -1 retains the most recent page. Zero preserves the legacy first page.
+    page: Int,
     progress: Int,
     index: Int,
     count: Int
@@ -293,7 +295,8 @@ class Search {
         return Search(
             query: query,
             typed: typed,
-            matches: [],
+            matches: rinzu.collections.Ring<painting.SearchMatch>.create(256),
+            page: 0,
             length: length,
             failure: failure,
             progress: 0,
@@ -313,10 +316,24 @@ class Search {
         );
     }
 
+    fn scanning(self: Search) -> Bool {
+        return self.page != 0 || self.count < 256;
+    }
+
+    fn results(self: Search) -> List<painting.SearchMatch> {
+        var values: List<painting.SearchMatch> = [];
+        var index = 0;
+        while index < self.matches.length() {
+            values = rinzu.list.append(values, self.matches.at(index));
+            index = index + 1;
+        }
+        return values;
+    }
+
     fn add(self: Search, writer: wire.Writer, data: ByteArray, end: Location) {
         var i = 0;
         let length = rinzu.bytes.length(data);
-        while i < length && self.count < 256 {
+        while i < length && self.scanning() {
             let byte = rinzu.bytes.intAt(data, i);
             self.locations.put(self.index % self.length, end);
             self.index = self.index + 1;
@@ -328,9 +345,11 @@ class Search {
             }
             if self.progress == self.length {
                 let start = self.locations.at((self.index - self.length) % self.length);
-                if self.typed {
-                    self.matches = rinzu.list.append(
-                        self.matches,
+                if self.typed && (self.page <= 0 || (self.count >= self.page - 1 && self.count < self.page + 255)) {
+                    if self.matches.length() == self.matches.capacity {
+                        self.matches.drop();
+                    }
+                    let stored = self.matches.push(
                         {
                             startRow = start.row,
                             startColumn = start.column,
@@ -343,7 +362,7 @@ class Search {
                         }
                     );
                 }
-                else {
+                else if !self.typed {
                     if self.count != 0 {
                         writer.text(",");
                     }
@@ -363,12 +382,12 @@ fn collectSearch(state: model.State, search: Search, writer: wire.Writer) {
     let screen = state.screen();
     let rows = screen.rows + historyRows(state, screen);
     var y = 0;
-    while y < rows && search.count < 256 {
+    while y < rows && search.scanning() {
         let row = documentRow(state, screen, y);
         let end = row.extent();
         var x = 0;
         var offset = row.offset;
-        while x < end && search.count < 256 {
+        while x < end && search.scanning() {
             let cell = row.at(x);
             if grid.width(cell) != grid.continuation {
                 let location: Location = {
@@ -377,7 +396,12 @@ fn collectSearch(state: model.State, search: Search, writer: wire.Writer) {
                     id = row.id,
                     offset = offset
                 };
-                search.add(writer, glyph(cell), location);
+                if search.page != 0 && rinzu.int.hasAnyBits(cell.style.attrs, 256) {
+                    search.progress = 0;
+                }
+                else {
+                    search.add(writer, glyph(cell), location);
+                }
                 offset = offset + 1;
             }
             x = x + 1;
@@ -408,9 +432,39 @@ fn searchResult(state: model.State, query: ByteArray) -> painting.SearchResult {
         revision: state.clock.revision,
         columns: screen.columns,
         rows: screen.rows + historyRows(state, screen),
-        matches: search.matches,
+        matches: search.results(),
         limitReached: search.count == 256
     );
+}
+
+class SearchPage {
+    const result: painting.SearchResult,
+    const first: Int,
+    const total: Int
+}
+
+/// Count all hits, retaining only one highlight page. A negative start follows the tail.
+fn searchPage(state: model.State, query: ByteArray, start: Int) -> SearchPage {
+    let search = Search.create(query, true);
+    search.page = -1;
+    if start >= 0 {
+        search.page = start + 1;
+    }
+    collectSearch(state, search, wire.Writer.create());
+    let screen = state.screen();
+    let result = painting.SearchResult(
+        generation: state.clock.generation,
+        revision: state.clock.revision,
+        columns: screen.columns,
+        rows: screen.rows + historyRows(state, screen),
+        matches: search.results(),
+        limitReached: search.count > 256
+    );
+    var first = start;
+    if start < 0 {
+        first = search.count - search.matches.length();
+    }
+    return SearchPage(result: result, first: first, total: search.count);
 }
 
 fn writeCell(writer: wire.Writer, cell: grid.Cell) {
@@ -555,6 +609,45 @@ fn anchorRow(state: model.State, point: marks.Anchor) -> Int {
     return -1;
 }
 
+/// Scroll the closest OSC 133 prompt to the top, skipping expired anchors.
+fn promptViewport(state: model.State, previous: Bool) -> Int {
+    if state.usingAlternate {
+        return 0;
+    }
+    let history = state.history.rows.length();
+    let top = history - state.history.viewport;
+    var target = history;
+    if previous {
+        target = -1;
+    }
+    var i = state.semantic.completed.length();
+    while i >= 0 {
+        var item = state.semantic.open;
+        if i < state.semantic.completed.length() {
+            item = Option<marks.Range>.Some(value: state.semantic.completed.at(i));
+        }
+        switch item {
+            case Option.Some(range): {
+                if range.kind == grid.prompt && !range.start.alternate {
+                    let row = anchorRow(state, range.start);
+                    if previous && row >= 0 && row < top {
+                        return history - row;
+                    }
+                    if !previous && row > top {
+                        target = rinzu.int.minimum(target, row);
+                    }
+                }
+            }
+            case Option.None: {}
+        }
+        i = i - 1;
+    }
+    if target < 0 {
+        return state.history.viewport;
+    }
+    return history - target;
+}
+
 fn writeRange(writer: wire.Writer, state: model.State, range: marks.Range, complete: Bool, sep: String) -> Bool {
     let start = anchorRow(state, range.start);
     let end = anchorRow(state, range.end);
@@ -684,6 +777,9 @@ export copy;
 export copyPresented;
 export find;
 export searchResult;
+export SearchPage;
+export searchPage;
+export promptViewport;
 export selection;
 export snapshot;
 export damage;
