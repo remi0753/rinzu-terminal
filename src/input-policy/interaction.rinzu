@@ -1,0 +1,110 @@
+import rinzu.bytes;
+import rinzu.int;
+import rinzu.list;
+import rinzu.option;
+import rinzu.string;
+
+type Settings = {
+    copyOnSelect: Bool,
+    format: String,
+    right: String,
+    middle: String,
+    shift: String,
+    protect: Bool,
+    bracketedSafe: Bool,
+    read: String,
+    write: String
+};
+
+fn defaults() -> Settings {
+    return {
+        copyOnSelect = false,
+        format = "text",
+        right = "ignore",
+        middle = "ignore",
+        shift = "false",
+        protect = true,
+        bracketedSafe = false,
+        read = "ask",
+        write = "ask"
+    };
+}
+
+fn capture(shift: String, negotiated: Option<Bool>) -> Bool {
+    if shift == "always" || shift == "never" {
+        return shift == "always";
+    }
+    return rinzu.option.getOr(negotiated, shift == "true");
+}
+
+// Paste only shell arguments. A drop must never submit a command.
+fn paths(values: List<String>) throws(Error) -> String {
+    if !rinzu.int.between(rinzu.list.length(values), 1, 128) {
+        throw error(1, "invalid file count");
+    }
+    var quoted: List<String> = [];
+    for value in values {
+        let bytes = rinzu.string.encodeUtf8(value);
+        if !rinzu.string.startsWith(value, "/") || rinzu.bytes.length(bytes) > 4096 {
+            throw error(1, "expected a local absolute path");
+        }
+        var index = 0;
+        while index < rinzu.bytes.length(bytes) {
+            let b = rinzu.bytes.intAt(bytes, index);
+            if b < 32 || b == 127 || (b == 194 && rinzu.bytes.intAt(bytes, index + 1) < 160) {
+                throw error(1, "file path contains a control character");
+            }
+            index = index + 1;
+        }
+        let escaped = rinzu.string.join(rinzu.string.split(value, "'"), "'\\''");
+        quoted = rinzu.list.append(quoted, f"'{escaped}'");
+    }
+    return rinzu.string.join(quoted, " ");
+}
+
+// Limit the preview before decoding. Do not render bidi or terminal controls.
+fn preview(text: String) -> String {
+    let source = rinzu.string.encodeUtf8(text);
+    let length = rinzu.bytes.length(source);
+    var end = rinzu.int.minimum(512, length);
+    while end < length && rinzu.int.between(rinzu.bytes.intAt(source, end), 128, 191) {
+        end = end - 1;
+    }
+    let snippet = rinzu.string.decodeUtf8(rinzu.option.require(rinzu.bytes.slice(source, 0, end), "invalid preview"));
+    var result: List<String> = [];
+    var index = 0;
+    let size = rinzu.string.length(snippet);
+    var lines = 1;
+    while index < size && index < 200 && lines <= 5 {
+        let part = rinzu.option.require(rinzu.string.get(snippet, index), "invalid character");
+        let bytes = rinzu.string.encodeUtf8(part);
+        let first = rinzu.bytes.intAt(bytes, 0);
+        if part == "\n" {
+            result = rinzu.list.append(result, "\n");
+            lines = lines + 1;
+        }
+        else if first < 32
+            || first == 127
+            || (first == 194 && rinzu.bytes.intAt(bytes, 1) < 160)
+            || rinzu.string.containsAny(
+                part,
+                "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}"
+            ) {
+            result = rinzu.list.append(result, "�");
+        }
+        else {
+            result = rinzu.list.append(result, part);
+        }
+        index = index + 1;
+    }
+    if index < size || end < length {
+        result = rinzu.list.append(result, "…");
+    }
+    return rinzu.string.join(result, "");
+}
+
+export Settings;
+export defaults;
+export capture;
+export paths;
+export preview;

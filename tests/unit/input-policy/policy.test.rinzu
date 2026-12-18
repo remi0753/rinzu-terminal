@@ -1,4 +1,5 @@
 import "../../../src/input-policy/policy.rinzu" as subject;
+import "../../../src/input-policy/interaction.rinzu" as interaction;
 import rinzu.bytes;
 import rinzu.option;
 import rinzu.list;
@@ -157,7 +158,22 @@ fn segmentedReports() {
     rinzu.testing.assertTrue(rejected, "decoded byte limit also covers equal-length padded base64");
 }
 
+fn localActions() {
+    rinzu.testing.assertEqual<String>(
+        interaction.paths(["/tmp/a b", "/tmp/日'$(echo)"]),
+        "'/tmp/a b' '/tmp/日'\\''$(echo)'",
+        "file arguments"
+    );
+    rinzu.testing.assertEqual<String>(interaction.preview("日本語\n\u{1b}\u{202e}"), "日本語\n��", "visible controls");
+    rinzu.testing.assertTrue(
+        !interaction.capture("never", Option<Bool>.Some(value: true))
+            && interaction.capture("false", Option<Bool>.Some(value: true)),
+        "shift override"
+    );
+}
+
 fn main() {
+    rinzu.testing.runCase("file arguments, previews and Shift policy", localActions);
     rinzu.testing.runCase("split foreground-bound OSC 52 replies", segmentedReports);
     rinzu.testing.runCase(
         "permission answers cannot cross sessions resets or operations",

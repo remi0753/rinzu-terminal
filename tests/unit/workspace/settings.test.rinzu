@@ -17,6 +17,13 @@ fn settingsTextAppearanceAndComments() throws(Error) {
     let source = r##"# A theme with its own palette.
 theme = dark
 history-lines = 50000
+copy-on-select = true
+right-click-action = copy-or-paste
+middle-click-action = paste-selection
+clipboard-read = deny
+clipboard-write = allow
+clipboard-paste-bracketed-safe = true
+copy-format = html
 scrollback-limit = 100000000
 font-family = "Mono #2" # A quoted hash remains in the value
 font-size = 16.5
@@ -36,6 +43,18 @@ window-padding-vertical = 9.5
     for entry in configText.assignments(source, path) {
         config = subject.applyLine(config, entry, path);
     }
+    let prefs = config.interaction;
+    rinzu.testing.assertTrue(
+        prefs.copyOnSelect
+            && prefs.format == "html"
+            && prefs.right == "copy-or-paste"
+            && prefs.middle == "paste-selection"
+            && prefs.read == "deny"
+            && prefs.write == "allow"
+            && prefs.protect
+            && prefs.bracketedSafe,
+        "independent clipboard preferences"
+    );
     rinzu.testing.assertTrue(config.history == 50000 && config.historyBytes == 100000000, "independent history limits");
     rinzu.testing.assertTrue(!config.trimTrailingSpaces, "keep explicit trailing spaces on copy");
     rinzu.testing.assertTrue(config.appearance == macos.themeDark, "theme selection");

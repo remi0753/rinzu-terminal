@@ -1,3 +1,4 @@
+import "../input-policy/interaction.rinzu" as interaction;
 import rinzu.option;
 import rinzu.bytes;
 import rinzu.io;
@@ -54,6 +55,7 @@ type Settings = {
     historyBytes: Int,
     optionAsAlt: input.OptionAsAlt,
     trimTrailingSpaces: Bool,
+    interaction: interaction.Settings,
     command: String,
     initialCommand: String,
     directory: String,
@@ -251,6 +253,7 @@ fn defaults() -> Settings {
         historyBytes = 67108864,
         optionAsAlt = input.OptionAsAlt.Disabled(),
         trimTrailingSpaces = true,
+        interaction = interaction.defaults(),
         command = "",
         initialCommand = "",
         directory = "",
@@ -581,6 +584,76 @@ fn floatSetting(value: String, minimum: Float, maximum: Float, key: String) -> F
 }
 
 fn apply(base: Settings, key: String, value: String) -> Settings {
+    let prefs = base.interaction;
+    if key == "copy-on-select" {
+        return {
+            ...base,
+            interaction = {
+                ...prefs,
+                copyOnSelect = boolean(value, key)
+            }
+        };
+    }
+    if key == "copy-format" && rinzu.list.contains(["text", "vt", "html"], value) {
+        return {
+            ...base,
+            interaction = { ...prefs, format = value }
+        };
+    }
+    if key == "right-click-action" || key == "middle-click-action" {
+        if !rinzu.list.contains(["ignore", "paste", "copy", "copy-or-paste", "paste-selection"], value) {
+            throw error(1, "invalid mouse button action");
+        }
+        if key == "right-click-action" {
+            return {
+                ...base,
+                interaction = { ...prefs, right = value }
+            };
+        }
+        return {
+            ...base,
+            interaction = { ...prefs, middle = value }
+        };
+    }
+    if key == "mouse-shift-capture" && rinzu.list.contains(["false", "true", "always", "never"], value) {
+        return {
+            ...base,
+            interaction = { ...prefs, shift = value }
+        };
+    }
+    if key == "clipboard-paste-protection" {
+        return {
+            ...base,
+            interaction = {
+                ...prefs,
+                protect = boolean(value, key)
+            }
+        };
+    }
+    if key == "clipboard-paste-bracketed-safe" {
+        return {
+            ...base,
+            interaction = {
+                ...prefs,
+                bracketedSafe = boolean(value, key)
+            }
+        };
+    }
+    if key == "clipboard-read" || key == "clipboard-write" {
+        if !rinzu.list.contains(["ask", "allow", "deny"], value) {
+            throw error(1, "invalid clipboard policy");
+        }
+        if key == "clipboard-read" {
+            return {
+                ...base,
+                interaction = { ...prefs, read = value }
+            };
+        }
+        return {
+            ...base,
+            interaction = { ...prefs, write = value }
+        };
+    }
     if key == "clipboard-trim-trailing-spaces" {
         return {
             ...base,
