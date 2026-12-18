@@ -108,8 +108,7 @@ async fn keyboard(
     );
 }
 
-async fn line(pane: desktop.Pane, command: String) throws(Error) {
-    await prompt(pane);
+async fn typeText(pane: desktop.Pane, command: String) throws(Error) {
     var index = 0;
     while index < rinzu.string.length(command) {
         switch rinzu.string.get(command, index) {
@@ -129,6 +128,11 @@ async fn line(pane: desktop.Pane, command: String) throws(Error) {
             }
         }
     }
+}
+
+async fn line(pane: desktop.Pane, command: String) throws(Error) {
+    await prompt(pane);
+    await typeText(pane, command);
     await keyboard(pane, 0, 36, "\r", "\r", 0, 0);
 }
 
@@ -166,7 +170,27 @@ fn prefix(data: ByteArray) -> String {
     return result;
 }
 
+async fn editShellLine(pane: desktop.Pane) throws(Error) {
+    await line(pane, "bindkey -e; printf 'PH5:%s\\n' ZLE");
+    await waitText(pane, "PH5:ZLE");
+    await prompt(pane);
+    await typeText(pane, "discard");
+    await keyboard(pane, 0, 51, "\u{7f}", "\u{7f}", 0x100000, 0);
+    await typeText(pane, "printf 'PH5:%s-%s\\n' one two");
+    await keyboard(pane, 0, 123, "\u{f702}", "\u{f702}", 0x80000, 0);
+    await typeText(pane, "a");
+    await keyboard(pane, 0, 124, "\u{f703}", "\u{f703}", 0x80000, 0);
+    await typeText(pane, "b");
+    await keyboard(pane, 0, 123, "\u{f702}", "\u{f702}", 0x100000, 0);
+    await typeText(pane, "builtin ");
+    await keyboard(pane, 0, 124, "\u{f703}", "\u{f703}", 0x100000, 0);
+    await typeText(pane, "c");
+    await keyboard(pane, 0, 36, "\r", "\r", 0, 0);
+    await waitText(pane, "PH5:one-atwobc");
+}
+
 async fn keys(pane: desktop.Pane, home: String) throws(Error) {
+    await editShellLine(pane);
     let editing = rinzu.bytes.from(b"\x1bb\x1bf\x01\x05\x15\x1b\x7f");
     await beginRead(pane, "EDIT", "", rinzu.bytes.length(editing));
     await keyboard(pane, 0, 123, "\u{f702}", "\u{f702}", 0x80000, 0);
