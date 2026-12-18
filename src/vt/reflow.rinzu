@@ -1,3 +1,7 @@
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import "images.rinzu" as images;
 import rinzu.int;
 import rinzu.collections;
 import rinzu.number;
@@ -12,6 +16,7 @@ type Position = {
 
 class Flow {
     const source: grid.Screen,
+    const anchors: Map<Int, List<images.Placement>>,
     const sourceRows: Int,
     const history: grid.History,
     const previousHistory: Int,
@@ -36,7 +41,13 @@ class Flow {
         };
         // Empty rows below the cursor are available space. Counting them as
         // content can scroll the first lines of a prompt out of the screen.
-        let anchor = rinzu.int.maximum(source.cursor.y, source.saved.y) + 1;
+        var anchor = rinzu.int.maximum(source.cursor.y, source.saved.y) + 1;
+        var anchors: Map<Int, List<images.Placement>> = {};
+        for pin in source.graphics.pins {
+            anchor = rinzu.int.maximum(anchor, pin.row + 1);
+            let line = rinzu.option.getOr(rinzu.map.get(anchors, pin.row), []);
+            anchors = rinzu.map.insert(anchors, pin.row, rinzu.list.append(line, pin));
+        }
         var sourceRows = source.rows;
         while sourceRows > anchor {
             let tail = source.row(sourceRows - 1);
@@ -47,6 +58,7 @@ class Flow {
         }
         return Flow(
             source: source,
+            anchors: anchors,
             sourceRows: sourceRows,
             history: history,
             previousHistory: count,
@@ -121,7 +133,15 @@ class Flow {
             if y == self.source.saved.y {
                 saved = self.source.saved.x;
             }
-            let extent = rinzu.int.maximum(source.extent(), rinzu.int.maximum(cursor, saved) + 1);
+            var extent = rinzu.int.maximum(source.extent(), rinzu.int.maximum(cursor, saved) + 1);
+            var pins: List<images.Placement> = [];
+            if !rinzu.list.isEmpty(self.source.graphics.pins) {
+                pins = rinzu.option.getOr(rinzu.map.get(self.anchors, y), []);
+                for pin in pins {
+                    extent = rinzu.int.maximum(extent, pin.column + 1);
+                }
+            }
+            let remap = self.limit != 0 && !rinzu.list.isEmpty(pins);
             if cursor > 0 && grid.width(source.at(cursor)) == grid.continuation {
                 cursor = cursor - 1;
             }
@@ -153,6 +173,15 @@ class Flow {
                         column = 0;
                         logical = 0;
                         opened = true;
+                    }
+                    // Only the second pass publishes the new document positions.
+                    if remap {
+                        for pin in pins {
+                            if pin.column >= x && pin.column < x + grid.width(cell) && pin.row == y {
+                                pin.row = self.row + self.source.rows;
+                                pin.column = column;
+                            }
+                        }
                     }
                     if x == cursor {
                         var insertion = column;
@@ -294,6 +323,17 @@ fn resize(source: grid.Screen, history: grid.History, rows: Int, columns: Int) -
             }
         }
     }
+    result.graphics = source.graphics;
+    var retainedPins: List<images.Placement> = [];
+    for pin in result.graphics.pins {
+        if pin.row >= source.rows {
+            pin.row = pin.row - source.rows - start;
+            if pin.row >= -kept.rows.length() && pin.row < rows {
+                retainedPins = rinzu.list.append(retainedPins, pin);
+            }
+        }
+    }
+    result.graphics.pins = retainedPins;
     return { screen = result, history = kept };
 }
 

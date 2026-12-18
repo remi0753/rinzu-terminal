@@ -1,3 +1,4 @@
+import "images.rinzu" as images;
 import rinzu.int;
 import rinzu.list;
 import rinzu.number;
@@ -226,6 +227,18 @@ fn erase(state: model.State, screen: grid.Screen, header: model.Header, mode: In
         }
         screen.erase(y, lineStart, lineEnd, selective);
         return;
+    }
+    if !selective && !rinzu.list.isEmpty(screen.graphics.pins) {
+        let grid = images.metrics(state.width, state.height, screen.columns, screen.rows);
+        var first = 0;
+        var after = screen.rows * screen.columns;
+        if mode == 0 {
+            first = y * screen.columns + x;
+        }
+        if mode == 1 {
+            after = y * screen.columns + x + 1;
+        }
+        screen.graphics.erase(grid, first, after);
     }
     var row = 0;
     var limit = screen.rows;

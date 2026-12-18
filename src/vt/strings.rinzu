@@ -1,3 +1,4 @@
+import "kitty.rinzu" as kitty;
 import rinzu.int;
 import rinzu.option;
 import rinzu.number;
@@ -519,8 +520,7 @@ fn dispatch(state: model.State, family: Int, header: model.Header, payload: Byte
         accepted = dcs(state, header, payload);
     }
     else if family == model.apcFamily && rinzu.bytes.length(payload) > 1 && rinzu.bytes.intAt(payload, 0) == 71 {
-        state.request(model.apcFamily, 0, 71, payload, st);
-        accepted = true;
+        accepted = kitty.dispatch(state, payload);
     }
     if !accepted {
         state.unsupported();

@@ -1,3 +1,4 @@
+import "kitty-data.rinzu" as kitty;
 import rinzu.int;
 import rinzu.collections;
 import rinzu.bytes;
@@ -287,6 +288,7 @@ class State {
     modifyKeys: Int,
     private previousScalar: Int,
     captureClipboard: Bool,
+    const codecs: kitty.Codecs,
     width: Int,
     height: Int,
     bell: Int,
@@ -327,6 +329,7 @@ class State {
             modifyKeys: 0,
             previousScalar: -1,
             captureClipboard: false,
+            codecs: kitty.Codecs.create(),
             width: 0,
             height: 0,
             bell: 0,
@@ -444,6 +447,7 @@ class State {
             return;
         }
         self.history.clear();
+        self.primary.graphics.clearHistory();
         // Selection, search and link positions use absolute retained row numbers.
         self.clock.generation = self.clock.generation + 1;
     }

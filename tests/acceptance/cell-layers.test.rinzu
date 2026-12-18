@@ -29,6 +29,7 @@ fn sample() -> vt.Frame {
         revision: 1,
         columns: 12,
         firstRow: 0,
+        sprites: [],
         rows: [row, empty],
         background: 0,
         foreground: 0xffffff,

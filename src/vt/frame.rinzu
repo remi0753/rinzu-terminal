@@ -1,3 +1,4 @@
+import "images.rinzu" as images;
 import rinzu.int;
 import rinzu.list;
 import "screen.rinzu" as grid;
@@ -39,6 +40,7 @@ class Frame {
     const columns: Int,
     /// First visible row in the current screen's history-plus-grid document.
     const firstRow: Int,
+    const sprites: List<images.Sprite>,
     const rows: List<PaintRow>,
     const background: Int,
     const foreground: Int,
@@ -203,6 +205,10 @@ fn cachedSnapshot(state: model.State, previous: Option<Frame>) -> Frame {
         revision: state.clock.revision,
         columns: screen.columns,
         firstRow: history - viewport,
+        sprites: screen.graphics.visible(
+            images.metrics(state.width, state.height, screen.columns, screen.rows),
+            viewport
+        ),
         rows: rows,
         background: clear,
         foreground: defaultForeground,

@@ -1,3 +1,5 @@
+import "kitty-data.rinzu" as kitty;
+import "images.rinzu" as images;
 import rinzu.int;
 import rinzu.bytes;
 import rinzu.list;
@@ -119,6 +121,11 @@ class Terminal {
         if (reflowed || pixelsChanged) && state.mode(2048) {
             state.sizeReply();
         }
+    }
+
+    fn imageCodecs(self: Terminal) -> kitty.Codecs {
+        let engine = self.engine();
+        return engine.state.codecs;
     }
 
     fn geometry(self: Terminal, width: Int, height: Int) {
@@ -266,6 +273,7 @@ class Terminal {
             return false;
         }
         state.history.clear();
+        state.primary.graphics = images.Store.create();
         state.primary.clearAroundCursor();
         state.clock.generation = state.clock.generation + 1;
         return true;
@@ -378,6 +386,11 @@ class Terminal {
     }
 }
 
+export kitty.Codecs;
+export kitty.Bitmap;
+export kitty.Decoder;
+export kitty.Inflate;
+export images.Sprite;
 export settings.Config;
 export model.ColorScheme;
 export model.defaultScheme;

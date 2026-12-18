@@ -1,0 +1,391 @@
+import rinzu.int;
+import rinzu.list;
+import rinzu.map;
+import "kitty-data.rinzu" as data;
+
+let budget = 33554432;
+
+// Leave room for the full grid, per-row decorations, cursor and bell.
+let maximumPlacements = 96;
+
+type Image = {
+    id: Int,
+    number: Int,
+    serial: Int,
+    bitmap: data.Bitmap
+};
+
+type Rect = {
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int
+};
+
+type Size = {
+    width: Int,
+    height: Int,
+    columns: Int,
+    rows: Int,
+    dx: Int,
+    dy: Int
+};
+
+type Sprite = {
+    image: Image,
+    row: Int,
+    column: Int,
+    source: Rect,
+    size: Size,
+    z: Int
+};
+
+type Metrics = {
+    cellWidth: Int,
+    cellHeight: Int,
+    rows: Int,
+    columns: Int
+};
+
+fn metrics(width: Int, height: Int, columns: Int, rows: Int) -> Metrics {
+    return {
+        cellWidth = rinzu.int.maximum(1, width / columns),
+        cellHeight = rinzu.int.maximum(1, height / rows),
+        rows = rows,
+        columns = columns
+    };
+}
+
+/// Only the live screen mutates these pins. Presented frames keep value copies.
+class Placement {
+    const image: Image,
+    const placement: Int,
+    const source: Rect,
+    const columns: Int,
+    const rows: Int,
+    const xOffset: Int,
+    const yOffset: Int,
+    const z: Int,
+    row: Int,
+    column: Int
+
+    fn size(self: Placement, grid: Metrics) -> Size {
+        let cw = grid.cellWidth;
+        let ch = grid.cellHeight;
+        let dx = rinzu.int.minimum(self.xOffset, cw - 1);
+        let dy = rinzu.int.minimum(self.yOffset, ch - 1);
+        var w = self.source.width;
+        var h = self.source.height;
+        if self.columns > 0 {
+            w = self.columns * cw - dx;
+            if self.rows == 0 {
+                h = rinzu.int.maximum(1, w * self.source.height / self.source.width);
+            }
+        }
+        if self.rows > 0 {
+            h = self.rows * ch - dy;
+            if self.columns == 0 {
+                w = rinzu.int.maximum(1, h * self.source.width / self.source.height);
+            }
+        }
+        return {
+            width = w,
+            height = h,
+            columns = (w + dx + cw - 1) / cw,
+            rows = (h + dy + ch - 1) / ch,
+            dx = dx,
+            dy = dy
+        };
+    }
+}
+
+fn placement(image: Image, command: data.Command, row: Int, column: Int) -> Option<Placement> {
+    let x = command.get("x");
+    let y = command.get("y");
+    let availableWidth = image.bitmap.width - x;
+    let availableHeight = image.bitmap.height - y;
+    if availableWidth <= 0
+        || availableHeight <= 0
+        || command.get("c") > 65535
+        || command.get("r") > 65535
+        || command.get("C") > 1
+        || command.get("U") != 0
+        || command.get("P") != 0 {
+        return Option<Placement>.None();
+    }
+    var width = command.get("w");
+    var height = command.get("h");
+    if width == 0 || width > availableWidth {
+        width = availableWidth;
+    }
+    if height == 0 || height > availableHeight {
+        height = availableHeight;
+    }
+    return Option<Placement>.Some(
+        value: Placement(
+            image: image,
+            placement: command.get("p"),
+            source: {
+                x = x,
+                y = y,
+                width = width,
+                height = height
+            },
+            rows: command.get("r"),
+            columns: command.get("c"),
+            xOffset: command.get("X"),
+            yOffset: command.get("Y"),
+            z: command.get("z"),
+            row: row,
+            column: column
+        )
+    );
+}
+
+fn bytes(image: Image) -> Int {
+    return image.bitmap.width * image.bitmap.height * 4;
+}
+
+class Store {
+    loading: Option<data.Transfer>,
+    private images: List<Image>,
+    private used: Int,
+    private nextId: Int,
+    pins: List<Placement>
+
+    fn create() -> Store {
+        return Store(loading: Option<data.Transfer>.None(), images: [], used: 0, nextId: 4294967295, pins: []);
+    }
+
+    fn lookup(self: Store, id: Int, number: Int) -> Option<Image> {
+        var i = rinzu.list.length(self.images);
+        while i > 0 {
+            i = i - 1;
+            let image = rinzu.list.at(self.images, i);
+            if (id != 0 && image.id == id) || (number != 0 && image.number == number) {
+                return Option<Image>.Some(value: image);
+            }
+        }
+        return Option<Image>.None();
+    }
+
+    fn allocate(self: Store) -> Int {
+        // At most 128 identifiers can be occupied.
+        var checks = 0;
+        while checks <= 128 {
+            checks = checks + 1;
+            let id = self.nextId;
+            self.nextId = self.nextId - 1;
+            if self.nextId == 0 {
+                self.nextId = 4294967295;
+            }
+            switch self.lookup(id, 0) {
+                case Option.Some(image): {}
+                case Option.None: {
+                    return id;
+                }
+            }
+        }
+        throw error(1, "missing free image ID");
+    }
+
+    private fn drop(self: Store, id: Int) {
+        var images: List<Image> = [];
+        for image in self.images {
+            if image.id == id {
+                self.used = self.used - bytes(image);
+            }
+            else {
+                images = rinzu.list.append(images, image);
+            }
+        }
+        self.images = images;
+        var pins: List<Placement> = [];
+        for pin in self.pins {
+            if pin.image.id != id {
+                pins = rinzu.list.append(pins, pin);
+            }
+        }
+        self.pins = pins;
+    }
+
+    fn store(self: Store, image: Image) {
+        switch self.lookup(image.id, 0) {
+            case Option.Some(previous): {
+                self.drop(image.id);
+            }
+            case Option.None: {}
+        }
+        while self.used + bytes(image) > budget || rinzu.list.length(self.images) >= 128 {
+            let oldest = rinzu.list.at(self.images, 0);
+            self.drop(oldest.id);
+        }
+        self.images = rinzu.list.append(self.images, image);
+        self.used = self.used + bytes(image);
+    }
+
+    fn place(self: Store, pin: Placement) {
+        var pins: List<Placement> = [];
+        var inserted = false;
+        for old in self.pins {
+            if pin.placement != 0 && old.placement == pin.placement && old.image.id == pin.image.id {
+                continue;
+            }
+            if !inserted && (old.z > pin.z || (old.z == pin.z && old.image.id > pin.image.id)) {
+                pins = rinzu.list.append(pins, pin);
+                inserted = true;
+            }
+            pins = rinzu.list.append(pins, old);
+        }
+        if !inserted {
+            pins = rinzu.list.append(pins, pin);
+        }
+        self.pins = pins;
+    }
+
+    fn visible(self: Store, grid: Metrics, viewport: Int) -> List<Sprite> {
+        var result: List<Sprite> = [];
+        for pin in self.pins {
+            let y = pin.row + viewport;
+            let size = pin.size(grid);
+            if y < grid.rows
+                && y + size.rows > 0
+                && pin.column < grid.columns
+                && size.width <= 65535
+                && size.height <= 65535 {
+                result = rinzu.list.append(
+                    result,
+                    {
+                        image = pin.image,
+                        row = y,
+                        column = pin.column,
+                        source = pin.source,
+                        size = size,
+                        z = pin.z
+                    }
+                );
+            }
+        }
+        return result;
+    }
+
+    fn scroll(self: Store, top: Int, bottom: Int, left: Int, right: Int, delta: Int, capture: Bool, retained: Int) {
+        var kept: List<Placement> = [];
+        for pin in self.pins {
+            if (capture && pin.row < 0)
+                || (rinzu.int.between(pin.row, top, bottom) && rinzu.int.between(pin.column, left, right)) {
+                pin.row = pin.row - delta;
+                if pin.row > bottom || (pin.row < top && (!capture || pin.row < -retained)) {
+                    continue;
+                }
+            }
+            kept = rinzu.list.append(kept, pin);
+        }
+        self.pins = kept;
+    }
+
+    fn clearHistory(self: Store) {
+        var kept: List<Placement> = [];
+        for pin in self.pins {
+            if pin.row >= 0 {
+                kept = rinzu.list.append(kept, pin);
+            }
+        }
+        self.pins = kept;
+    }
+
+    fn erase(self: Store, grid: Metrics, first: Int, end: Int) {
+        var kept: List<Placement> = [];
+        for pin in self.pins {
+            let extent = pin.size(grid);
+            let top = pin.row * grid.columns + pin.column;
+            let bottom = (pin.row + extent.rows - 1) * grid.columns + rinzu.int.minimum(
+                grid.columns,
+                pin.column + extent.columns
+            );
+            if top >= end || bottom <= first {
+                kept = rinzu.list.append(kept, pin);
+            }
+        }
+        self.pins = kept;
+    }
+
+    fn delete(self: Store, command: data.Command, grid: Metrics, cursorRow: Int, cursorColumn: Int) -> Bool {
+        let selector = command.value("d", 97);
+        let release = selector < 97;
+        let kind = selector + 32 * rinzu.int.fromBool(release);
+        let placementId = command.get("p");
+        var id = command.id;
+        if kind == 110 {
+            switch self.lookup(0, command.get("I")) {
+                case Option.Some(image): {
+                    id = image.id;
+                }
+                case Option.None: {
+                    return false;
+                }
+            }
+        }
+        var kept: List<Placement> = [];
+        var affected: Map<Int, Bool> = {};
+        var remaining: Map<Int, Bool> = {};
+        for pin in self.pins {
+            let size = pin.size(grid);
+            var x = command.get("x") - 1;
+            var y = command.get("y") - 1;
+            if kind == 99 {
+                x = cursorColumn;
+                y = cursorRow;
+            }
+            let column = x >= pin.column && x < pin.column + size.columns;
+            let row = y >= pin.row && y < pin.row + size.rows;
+            let z = command.get("z") == pin.z;
+            let matches = (kind == 97 && pin.row < grid.rows && pin.row + size.rows > 0)
+                || (
+                    (kind == 105 || kind == 110)
+                        && pin.image.id == id
+                        && (placementId == 0 || pin.placement == placementId)
+                )
+                || ((kind == 99 || kind == 112 || (kind == 113 && z)) && column && row)
+                || (kind == 120 && column)
+                || (kind == 121 && row)
+                || (kind == 122 && z)
+                || (kind == 114 && rinzu.int.between(pin.image.id, command.get("x"), command.get("y")));
+            if matches {
+                affected = rinzu.map.insert(affected, pin.image.id, true);
+            }
+            else {
+                kept = rinzu.list.append(kept, pin);
+                remaining = rinzu.map.insert(remaining, pin.image.id, true);
+            }
+        }
+        self.pins = kept;
+        if kind == 97 {
+            self.loading = Option<data.Transfer>.None();
+        }
+        if release {
+            for image in self.images {
+                if rinzu.map.get(remaining, image.id) == Option<Bool>.None()
+                    && (
+                        kind == 97
+                            || ((kind == 105 || kind == 110) && placementId == 0 && image.id == id)
+                            || rinzu.map.get(affected, image.id) != Option<Bool>.None()
+                    ) {
+                    self.drop(image.id);
+                }
+            }
+        }
+        return rinzu.map.length(affected) > 0;
+    }
+}
+
+export Rect;
+export Size;
+export Image;
+export Metrics;
+export Store;
+export Placement;
+export Sprite;
+export metrics;
+export placement;
+export maximumPlacements;

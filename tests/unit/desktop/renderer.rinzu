@@ -2510,6 +2510,7 @@ async fn rendererOffscreenAndCleanup() {
                         revision: 1,
                         columns: 7,
                         firstRow: 0,
+                        sprites: [],
                         rows: [
                             terminal.PaintRow(
                                 id: 1,

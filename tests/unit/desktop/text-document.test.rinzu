@@ -235,6 +235,7 @@ fn visibleDocumentWrapGapHiddenCursorAndLimit() {
             revision: 1,
             columns: 255,
             firstRow: 0,
+            sprites: [],
             rows: rows,
             background: 0,
             foreground: 0xffffff,

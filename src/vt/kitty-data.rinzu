@@ -1,0 +1,286 @@
+import rinzu.bytes;
+import rinzu.int;
+import rinzu.list;
+import rinzu.map;
+import rinzu.option;
+import rinzu.string;
+
+let maximumBytes = 16777216;
+
+type Bitmap = {
+    width: Int,
+    height: Int,
+    rgba: ByteArray,
+    premultiplied: Bool
+};
+
+type Decoder = fn (ByteArray) -> Option<Bitmap>;
+
+type Inflate = fn (ByteArray, Int) -> Option<ByteArray>;
+
+class Codecs {
+    png: Option<Decoder>,
+    inflate: Option<Inflate>
+
+    fn create() -> Codecs {
+        return Codecs(png: Option<Decoder>.None(), inflate: Option<Inflate>.None());
+    }
+}
+
+/// Parse control bytes separately from data. No client-provided strings are
+/// interpolated into a terminal response.
+class Command {
+    const fields: Map<String, Int>,
+    const payload: ByteArray,
+    quiet: Int,
+    id: Int
+
+    fn value(self: Command, key: String, otherwise: Int) -> Int {
+        return rinzu.option.getOr(rinzu.map.get(self.fields, key), otherwise);
+    }
+
+    fn get(self: Command, key: String) -> Int {
+        return self.value(key, 0);
+    }
+
+    fn action(self: Command) -> Int {
+        return self.value("a", 116);
+    }
+
+    fn response(self: Command, status: String) -> String {
+        let number = self.get("I");
+        let placement = self.get("p");
+        if self.quiet >= 2 || (self.quiet == 1 && status == "OK") || (self.id == 0 && number == 0) {
+            return "";
+        }
+        var header = f"i={self.id}";
+        if number != 0 {
+            header = f"{header},I={number}";
+        }
+        if placement != 0 {
+            header = f"{header},p={placement}";
+        }
+        return f"\u{1b}_G{header};{status}\u{1b}\\";
+    }
+}
+
+fn slice(bytes: ByteArray, first: Int, end: Int) -> ByteArray {
+    return rinzu.option.require(rinzu.bytes.slice(bytes, first, end), "invalid graphics field span");
+}
+
+fn parse(bytes: ByteArray) -> Option<Command> {
+    let length = rinzu.bytes.length(bytes);
+    let end = rinzu.option.getOr(rinzu.bytes.findAny(bytes, rinzu.bytes.from(b";"), 1), length);
+    let start = rinzu.int.minimum(length, end + 1);
+    let invalid = Option<Command>.None();
+    if end > 513 || length - start > 4096 {
+        return invalid;
+    }
+    var fields: Map<String, Int> = {};
+    let comma = rinzu.bytes.from(b",");
+    var i = 1;
+    while i < end {
+        let code = rinzu.bytes.intAt(bytes, i);
+        if i + 2 >= end
+            || rinzu.bytes.intAt(bytes, i + 1) != 61
+            || !(rinzu.int.between(code, 65, 90) || rinzu.int.between(code, 97, 122)) {
+            return invalid;
+        }
+        let key = rinzu.string.decodeUtf8(slice(bytes, i, i + 1));
+        let next = rinzu.int.minimum(end, rinzu.option.getOr(rinzu.bytes.findAny(bytes, comma, i + 2), end));
+        if next == i + 2 || next == end - 1 || rinzu.map.get(fields, key) != Option<Int>.None() {
+            return invalid;
+        }
+        var value = rinzu.bytes.intAt(bytes, i + 2);
+        if key == "a" || key == "t" || key == "o" || key == "d" {
+            if next != i + 3 || !rinzu.int.between(value, 65, 122) {
+                return invalid;
+            }
+        }
+        else {
+            let negative = key == "z" && value == 45;
+            let raw = slice(bytes, i + 2 + rinzu.int.fromBool(negative), next);
+            value = rinzu.option.getOr(rinzu.bytes.parseUInt(raw, 10, 4294967295), -1);
+            if value < 0 || (key == "z" && value > 2147483647 + rinzu.int.fromBool(negative)) {
+                return invalid;
+            }
+            if negative {
+                value = -value;
+            }
+        }
+        fields = rinzu.map.insert(fields, key, value);
+        i = next + 1;
+    }
+    let result = Command(
+        fields: fields,
+        payload: slice(bytes, start, length),
+        quiet: rinzu.option.getOr(rinzu.map.get(fields, "q"), 0),
+        id: rinzu.option.getOr(rinzu.map.get(fields, "i"), 0)
+    );
+    if result.get("m") > 1 || result.quiet > 2 {
+        return invalid;
+    }
+    return Option<Command>.Some(value: result);
+}
+
+fn validSize(width: Int, height: Int) -> Bool {
+    return rinzu.int.between(width, 1, 8192)
+        && rinzu.int.between(height, 1, 8192)
+        && width * height <= maximumBytes / 4;
+}
+
+fn bigEndian(bytes: ByteArray, pos: Int) -> Int {
+    return rinzu.bytes.intAt(bytes, pos) * 16777216 + rinzu.bytes.intAt(bytes, pos + 1) * 65536 + rinzu.bytes.intAt(
+        bytes,
+        pos + 2
+    ) * 256 + rinzu.bytes.intAt(bytes, pos + 3);
+}
+
+fn png(data: ByteArray, codecs: Codecs) -> Option<Bitmap> {
+    // Check IHDR before passing any bytes to the platform image decoder.
+    let invalid = Option<Bitmap>.None();
+    if rinzu.bytes.length(data) < 45 || slice(data, 0, 16) != rinzu.bytes.from(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") {
+        return invalid;
+    }
+    let width = bigEndian(data, 16);
+    let height = bigEndian(data, 20);
+    if validSize(width, height) {
+        switch codecs.png {
+            case Option.Some(decode): {
+                switch decode(data) {
+                    case Option.Some(bitmap): {
+                        if width == bitmap.width
+                            && height == bitmap.height
+                            && rinzu.bytes.length(bitmap.rgba) == width * height * 4 {
+                            return Option<Bitmap>.Some(value: bitmap);
+                        }
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+    }
+    return invalid;
+}
+
+fn opaque(data: ByteArray) -> ByteArray {
+    // Avoid constructing a multi-megabyte list of boxed values.
+    let size = rinzu.bytes.length(data) / 3 * 4;
+    let blocks = rinzu.list.generate(
+        (size + 16383) / 16384,
+        fn (block: Int) -> ByteArray {
+            let first = block * 16384;
+            let values = rinzu.list.generate(
+                rinzu.int.minimum(16384, size - first),
+                fn (i: Int) -> CUInt8 {
+                    if i % 4 == 3 {
+                        return CUInt8(255);
+                    }
+                    return CUInt8(rinzu.bytes.intAt(data, (first + i) / 4 * 3 + i % 4));
+                }
+            );
+            return rinzu.bytes.from(values);
+        }
+    );
+    return rinzu.bytes.concatAll(blocks);
+}
+
+class Transfer {
+    const command: Command,
+    private blocks: List<ByteArray>,
+    private pending: List<ByteArray>,
+    private count: Int,
+    private size: Int
+
+    fn create(command: Command) -> Transfer {
+        return Transfer(command: command, blocks: [], pending: [], count: 0, size: 0);
+    }
+
+    fn append(self: Transfer, payload: ByteArray) -> Bool {
+        if self.count >= 8192 {
+            return false;
+        }
+        switch rinzu.bytes.decodeBase64(payload) {
+            case Option.Some(bytes): {
+                self.size = self.size + rinzu.bytes.length(bytes);
+                if self.size > maximumBytes {
+                    return false;
+                }
+                self.count = self.count + 1;
+                self.pending = rinzu.list.append(self.pending, bytes);
+                if rinzu.list.length(self.pending) >= 64 {
+                    self.blocks = rinzu.list.append(self.blocks, rinzu.bytes.concatAll(self.pending));
+                    self.pending = [];
+                }
+                return true;
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
+    fn decode(self: Transfer, codecs: Codecs) -> Option<Bitmap> {
+        let invalid = Option<Bitmap>.None();
+        let format = self.command.value("f", 32);
+        let width = self.command.get("s");
+        let height = self.command.get("v");
+        if self.size == 0 || (format != 100 && !validSize(width, height)) {
+            return invalid;
+        }
+        var limit = maximumBytes;
+        if format != 100 {
+            if format != 24 && format != 32 {
+                return invalid;
+            }
+            limit = width * height * (format / 8);
+        }
+        var data = rinzu.bytes.concatAll(rinzu.list.append(self.blocks, rinzu.bytes.concatAll(self.pending)));
+        if self.command.get("o") != 0 {
+            if self.command.get("o") != 122 {
+                return invalid;
+            }
+            switch codecs.inflate {
+                case Option.Some(inflate): {
+                    switch inflate(data, limit) {
+                        case Option.Some(expanded): {
+                            data = expanded;
+                        }
+                        case Option.None: {
+                            return invalid;
+                        }
+                    }
+                }
+                case Option.None: {
+                    return invalid;
+                }
+            }
+        }
+        if format == 100 {
+            return png(data, codecs);
+        }
+        if rinzu.bytes.length(data) != limit {
+            return invalid;
+        }
+        if format == 24 {
+            data = opaque(data);
+        }
+        return Option<Bitmap>.Some(
+            value: {
+                width = width,
+                height = height,
+                rgba = data,
+                premultiplied = false
+            }
+        );
+    }
+}
+
+export Bitmap;
+export Codecs;
+export Decoder;
+export Inflate;
+export Command;
+export Transfer;
+export parse;

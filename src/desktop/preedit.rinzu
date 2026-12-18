@@ -509,6 +509,7 @@ class PreeditOverlay {
             revision: frame.revision,
             columns: frame.columns,
             firstRow: frame.firstRow,
+            sprites: frame.sprites,
             rows: rows,
             foreground: frame.foreground,
             background: frame.background,

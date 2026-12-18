@@ -1,0 +1,186 @@
+import rinzu.int;
+import rinzu.list;
+import "images.rinzu" as images;
+import "kitty-data.rinzu" as data;
+import "state.rinzu" as model;
+
+fn display(state: model.State, command: data.Command, image: images.Image, transmitting: Bool) -> String {
+    let screen = state.screen();
+    let storage = screen.graphics;
+    let metrics = images.metrics(state.width, state.height, screen.columns, screen.rows);
+    switch images.placement(image, command, screen.cursor.y, screen.cursor.x) {
+        case Option.Some(pin): {
+            let size = pin.size(metrics);
+            if size.width > 65535 || size.height > 65535 {
+                return "E2BIG: placement too large";
+            }
+            if rinzu.list.length(storage.pins) >= images.maximumPlacements {
+                var replacing = false;
+                for old in storage.pins {
+                    if image.id == old.image.id
+                        && (transmitting || (pin.placement != 0 && pin.placement == old.placement)) {
+                        replacing = true;
+                    }
+                }
+                if !replacing {
+                    return "ENOSPC: too many placements";
+                }
+            }
+            if transmitting {
+                storage.store(image);
+            }
+            storage.place(pin);
+            state.clock.revision = state.clock.revision + 1;
+            if command.get("C") == 0 {
+                var x = screen.cursor.x + size.columns;
+                var steps = size.rows - 1;
+                if x >= screen.columns {
+                    x = 0;
+                    steps = steps + 1;
+                }
+                // Scroll at most one extra screen even for a very tall image.
+                steps = rinzu.int.minimum(steps, screen.rows + rinzu.int.maximum(0, screen.bottom - screen.cursor.y));
+                while steps > 0 {
+                    screen.index(state.history, false, false);
+                    steps = steps - 1;
+                }
+                screen.move(screen.cursor.y, x);
+            }
+            return "OK";
+        }
+        case Option.None: {
+            return "EINVAL: invalid placement";
+        }
+    }
+}
+
+fn complete(state: model.State, transfer: data.Transfer) -> String {
+    let command = transfer.command;
+    let screen = state.screen();
+    let storage = screen.graphics;
+    switch transfer.decode(state.codecs) {
+        case Option.Some(bitmap): {
+            if command.action() == 113 {
+                return "OK";
+            }
+            var id = command.id;
+            if id == 0 {
+                id = storage.allocate();
+                if command.get("I") != 0 {
+                    command.id = id;
+                }
+            }
+            let image: images.Image = {
+                id = id,
+                number = command.get("I"),
+                serial = state.clock.revision + 1,
+                bitmap = bitmap
+            };
+            if command.action() == 84 {
+                return display(state, command, image, true);
+            }
+            storage.store(image);
+            state.clock.revision = state.clock.revision + 1;
+            return "OK";
+        }
+        case Option.None: {
+            return "EINVAL: invalid image data";
+        }
+    }
+}
+
+fn execute(state: model.State, input: data.Command) -> String {
+    let screen = state.screen();
+    let storage = screen.graphics;
+    let action = input.action();
+    let number = input.get("I");
+    if input.id != 0 && number != 0 {
+        return input.response("EINVAL: conflicting identifiers");
+    }
+    if action == 100 {
+        let grid = images.metrics(state.width, state.height, screen.columns, screen.rows);
+        if storage.delete(input, grid, screen.cursor.y, screen.cursor.x) {
+            state.clock.revision = state.clock.revision + 1;
+        }
+        return "";
+    }
+    if action == 112 {
+        switch storage.lookup(input.id, number) {
+            case Option.Some(image): {
+                input.id = image.id;
+                return input.response(display(state, input, image, false));
+            }
+            case Option.None: {
+                return input.response("ENOENT: image not found");
+            }
+        }
+    }
+    // Queries validate a complete transmission without mutating the current
+    // screen, even if a different image is being sent in chunks.
+    let query = action == 113;
+    if query && input.id == 0 {
+        return "";
+    }
+    if !query && action != 116 && action != 84 {
+        return input.response("ENOTSUP: unsupported action");
+    }
+    if input.value("t", 100) != 100 {
+        if !query {
+            storage.loading = Option<data.Transfer>.None();
+        }
+        return input.response("ENOTSUP: direct transmission only");
+    }
+    var transfer = data.Transfer.create(input);
+    if !query {
+        switch storage.loading {
+            case Option.Some(previous): {
+                // A new, fully specified transfer replaces an abandoned one.
+                if input.action() == 116
+                    && input.id == 0
+                    && number == 0
+                    && input.get("f") == 0
+                    && input.get("s") == 0
+                    && input.get("v") == 0 {
+                    transfer = previous;
+                    if input.quiet != 0 {
+                        previous.command.quiet = input.quiet;
+                    }
+                }
+            }
+            case Option.None: {}
+        }
+        storage.loading = Option<data.Transfer>.None();
+    }
+    let command = transfer.command;
+    if !transfer.append(input.payload) {
+        return command.response("EINVAL: invalid or oversized transfer");
+    }
+    if input.get("m") == 1 {
+        if query {
+            return command.response("EINVAL: incomplete query");
+        }
+        storage.loading = Option<data.Transfer>.Some(value: transfer);
+        return "";
+    }
+    let status = complete(state, transfer);
+    return command.response(status);
+}
+
+fn dispatch(state: model.State, payload: ByteArray) -> Bool {
+    switch data.parse(payload) {
+        case Option.Some(command): {
+            let response = execute(state, command);
+            if response != "" {
+                state.emit(response);
+            }
+            return true;
+        }
+        case Option.None: {
+            let screen = state.screen();
+            screen.graphics.loading = Option<data.Transfer>.None();
+            return false;
+        }
+    }
+}
+
+export dispatch;

@@ -153,6 +153,7 @@ class Panel {
             revision: frameId,
             columns: screen.columns,
             firstRow: 0,
+            sprites: [],
             rows: rows,
             background: background,
             foreground: foreground,

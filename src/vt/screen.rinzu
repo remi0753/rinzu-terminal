@@ -1,3 +1,4 @@
+import "images.rinzu" as images;
 import rinzu.int;
 import rinzu.collections;
 import rinzu.list;
@@ -707,6 +708,7 @@ let graphics: List<Int> = [
 class Screen {
     const clock: Clock,
     const primary: Bool,
+    graphics: images.Store,
     private const lines: rinzu.collections.Slots<Row>,
     private firstLine: Int,
     const rows: Int,
@@ -747,6 +749,7 @@ class Screen {
         return Screen(
             clock: clock,
             primary: primary,
+            graphics: images.Store.create(),
             lines: lines,
             firstLine: 0,
             rows: rows,
@@ -841,6 +844,7 @@ class Screen {
     }
 
     fn reset(self: Screen) {
+        self.graphics = images.Store.create();
         self.cursor = Cursor.create();
         self.saved = Cursor.create();
         self.origin = false;
@@ -1069,6 +1073,10 @@ class Screen {
             }
         }
         self.clock.revision = self.clock.revision + 1;
+        if !rinzu.list.isEmpty(self.graphics.pins) {
+            let capture = save && wholeRows && self.primary && step > 0 && top == 0 && bottom == self.rows - 1;
+            self.graphics.scroll(top, bottom, left, right, step * count, capture, history.rows.length());
+        }
         var changed = top;
         while changed <= bottom {
             let row = self.row(changed);

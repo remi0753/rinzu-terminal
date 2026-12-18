@@ -1,0 +1,189 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import rinzu.testing;
+import "../../../src/vt/vt.rinzu" as vt;
+
+fn send(core: vt.Terminal, message: String) {
+    core.feed(rinzu.string.encodeUtf8(f"\u{1b}_G{message}\u{1b}\\"));
+}
+
+fn response(core: vt.Terminal, message: String) {
+    rinzu.testing.assertEqual<String>(rinzu.string.decodeUtf8(core.reply()), f"\u{1b}_G{message}\u{1b}\\", "APC reply");
+    core.acknowledgeReply();
+}
+
+fn silent(core: vt.Terminal) {
+    rinzu.testing.assertEqual<Int>(rinzu.bytes.length(core.reply()), 0, "unexpected reply");
+}
+
+fn count(core: vt.Terminal, expected: Int) {
+    let frame = core.frame();
+    rinzu.testing.assertEqual<Int>(rinzu.list.length(frame.sprites), expected, "visible images");
+}
+
+fn probe() {
+    let core = vt.Terminal.create(5, 12);
+    try {
+        core.geometry(96, 80);
+        core.feed(rinzu.bytes.from(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c"));
+        response(core, "i=31;OK");
+        rinzu.testing.assertTrue(rinzu.bytes.length(core.reply()) > 0, "DA follows query");
+        core.acknowledgeReply();
+        send(core, "a=p,i=31");
+        response(core, "i=31;ENOENT: image not found");
+        send(core, "a=q,i=1,f=32,s=1,v=1,q=1;AQIDBA==");
+        silent(core);
+        send(core, "a=q,i=1,f=32,s=1,v=1,q=1;AAAA");
+        response(core, "i=1;EINVAL: invalid image data");
+        send(core, "a=q,i=2,t=f;YQ==");
+        response(core, "i=2;ENOTSUP: direct transmission only");
+        send(core, "a=q,i=3,t=s,q=2;YQ==");
+        send(core, "a=q,i=4,q=2,f=100;iVBORw0KGgo=");
+        count(core, 0);
+        silent(core);
+        let frame = core.frame();
+        rinzu.testing.assertTrue(frame.cursor.column == 0 && frame.cursor.row == 0, "query leaves cursor");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn chunks() {
+    let core = vt.Terminal.create(4, 8);
+    try {
+        core.geometry(64, 64);
+        core.feed(rinzu.bytes.from(b"ab\x1b_Ga=T,f=24,s=2,v=1,i=7,p=3,c=3,r=2,m=1;/wA"));
+        core.feed(rinzu.bytes.from(b"A\x1b"));
+        core.feed(rinzu.bytes.from(b"\\"));
+        count(core, 0);
+        silent(core);
+        send(core, "a=q,i=40,f=24,s=1,v=1;AAAA");
+        response(core, "i=40;OK");
+        core.feed(rinzu.bytes.from(b"\x1b_Gm=0;AP8A\x1b\\Z"));
+        response(core, "i=7,p=3;OK");
+        let frame = core.frame();
+        let sprite = rinzu.list.at(frame.sprites, 0);
+        rinzu.testing.assertEqual<ByteArray>(
+            sprite.image.bitmap.rgba,
+            rinzu.bytes.from(b"\xff\x00\x00\xff\x00\xff\x00\xff"),
+            "RGB expansion"
+        );
+        rinzu.testing.assertTrue(
+            sprite.row == 0 && sprite.column == 2 && sprite.size.width == 24 && sprite.size.height == 32,
+            "placement"
+        );
+        rinzu.testing.assertTrue(frame.cursor.row == 1 && frame.cursor.column == 6, "text follows placement");
+        let row = rinzu.list.at(frame.rows, 1);
+        let cell = rinzu.list.at(row.cells, 5);
+        rinzu.testing.assertEqual<String>(cell.text, "Z", "same read preserves order");
+        send(core, "a=p,i=7,p=3,x=1,w=1,c=2,r=1,C=1,z=-1");
+        response(core, "i=7,p=3;OK");
+        count(core, 1);
+        let moved = core.frame();
+        let crop = rinzu.list.at(moved.sprites, 0);
+        rinzu.testing.assertTrue(
+            crop.source.x == 1 && crop.source.width == 1 && crop.z == -1 && moved.cursor.column == 6,
+            "replace placement, keep cursor"
+        );
+        send(core, "a=d,d=i,i=7,p=3");
+        count(core, 0);
+        send(core, "a=p,i=7,c=2");
+        response(core, "i=7;OK");
+        let wrapped = core.frame();
+        rinzu.testing.assertTrue(wrapped.cursor.row == 2 && wrapped.cursor.column == 0, "wrap once at right edge");
+        send(core, "a=d,d=I,i=7");
+        count(core, 0);
+        send(core, "a=p,i=7");
+        response(core, "i=7;ENOENT: image not found");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn lifecycle() {
+    let core = vt.Terminal.create(3, 8);
+    try {
+        core.geometry(64, 48);
+        send(core, "a=T,s=1,v=1,c=2,r=2,C=1;/wAA/w==");
+        silent(core);
+        let first = core.frame();
+        core.feed(rinzu.bytes.from(b"\r\n\r\n\r\n"));
+        let partial = core.frame();
+        let crop = rinzu.list.at(partial.sprites, 0);
+        rinzu.testing.assertTrue(crop.row == -1, "scroll crops the top");
+        core.feed(rinzu.bytes.from(b"\r\n"));
+        count(core, 0);
+        let offset = core.scrollViewport(2);
+        count(core, 1);
+        let old = rinzu.list.at(first.sprites, 0);
+        rinzu.testing.assertTrue(old.row == 0, "presented frame remains immutable");
+        let live = core.scrollViewport(-2);
+        core.feed(rinzu.bytes.from(b"\x1b[3J"));
+        let lost = core.scrollViewport(99);
+        count(core, 0);
+        core.feed(rinzu.bytes.from(b"\x1b[Habc"));
+        send(core, "a=T,f=24,s=1,v=1,i=1,C=1,q=2;AQID");
+        core.feed(rinzu.bytes.from(b"\x1b[?1049h"));
+        count(core, 0);
+        send(core, "a=T,f=24,s=1,v=1,i=1,C=1,q=2;BAUG");
+        count(core, 1);
+        core.feed(rinzu.bytes.from(b"\x1b[?1049l"));
+        core.resizeViewport(4, 3, 24, 64);
+        let resized = core.frame();
+        let pin = rinzu.list.at(resized.sprites, 0);
+        rinzu.testing.assertTrue(
+            pin.column == 0 && pin.row == 1 && rinzu.bytes.intAt(pin.image.bitmap.rgba, 0) == 1,
+            "main image follows wrapped anchor"
+        );
+        core.feed(rinzu.bytes.from(b"\x1b[2J"));
+        count(core, 0);
+        send(core, "a=p,i=1,C=1,q=2");
+        count(core, 1);
+        core.feed(rinzu.bytes.from(b"\x1bc"));
+        count(core, 0);
+        send(core, "a=p,i=1");
+        response(core, "i=1;ENOENT: image not found");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn invalid() {
+    let core = vt.Terminal.create(3, 10);
+    try {
+        send(core, "a=T,i=3,s=1,v=1;AQIDBA==");
+        response(core, "i=3;OK");
+        send(core, "a=T,i=3,s=4294967295,v=4294967295;AQIDBA==");
+        response(core, "i=3;EINVAL: invalid image data");
+        send(core, "a=T,i=3,s=1,v=1;%%%!");
+        response(core, "i=3;EINVAL: invalid or oversized transfer");
+        send(core, "a=T,i=4,s=1,v=1,m=1,q=2;AQID");
+        send(core, "m=0;BA==");
+        silent(core);
+        count(core, 2);
+        send(core, "a=d,d=A");
+        count(core, 0);
+        send(core, "a=T,i=8,s=1,v=1,m=1;AQID");
+        core.feed(rinzu.bytes.from(b"\x1b_Gm=0;BA\x18"));
+        send(core, "m=0;BA==");
+        count(core, 0);
+        silent(core);
+        core.feed(rinzu.bytes.from(b"OK"));
+        let frame = core.frame();
+        rinzu.testing.assertTrue(frame.cursor.column == 4, "normal text survives rejected input");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("probe without side effects and respect quiet flags", probe);
+    rinzu.testing.runCase("chunk boundaries, crop, replace and delete placements", chunks);
+    rinzu.testing.runCase("scroll, resize, alternate screen, ED and reset", lifecycle);
+    rinzu.testing.runCase("reject malformed images and abandon cancelled transfers", invalid);
+}
