@@ -65,6 +65,12 @@ no keystrokes to the running program. It is inactive during input composition,
 streaming paste, synchronized output and in alternate-screen applications.
 Your shell's command history is unchanged.
 
+Manual copy and paste support up to 8 MiB of UTF-8 with the updated local
+macOS SDK. Builds using the published SDK 0.5.5 retain its 1 MiB limit.
+OSC 52 reads and writes are limited to 1 MiB of decoded text and require
+permission. Reads also require a foreground process group and terminal echo.
+Long replies are split into PTY frames with the same foreground check.
+
 ## Editing a shell command
 
 | Shortcut | Input sent          | Typical action in zsh or bash (Emacs mode) |

@@ -1,0 +1,15 @@
+// OSC 52 is unsolicited terminal output. Keep its budget independent of
+// manual clipboard actions, even when a pasteboard supports larger values.
+let manualBytes = 8388608;
+
+let textBytes = 1048576;
+
+let encodedBytes = ((textBytes + 2) / 3) * 4;
+
+// "52;", a selector of at most 12 bytes, and its separator.
+let oscBytes = encodedBytes + 16;
+
+export manualBytes;
+export textBytes;
+export encodedBytes;
+export oscBytes;

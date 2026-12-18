@@ -1,4 +1,6 @@
 import rinzu.int;
+import rinzu.option;
+import "../input-policy/clipboard-limits.rinzu" as clipboard;
 import rinzu.bytes;
 import rinzu.error;
 import rinzu.list;
@@ -69,6 +71,7 @@ class Parser {
     private length: Int,
     private parts: List<ByteArray>,
     private payload: List<CUInt8>,
+    private largeClipboard: Bool,
     private stringRejected: Bool,
     private stringCancelled: Bool,
     private stringEscape: Bool,
@@ -99,6 +102,7 @@ class Parser {
             length: 0,
             parts: [],
             payload: [],
+            largeClipboard: false,
             stringRejected: false,
             stringCancelled: false,
             stringEscape: false,
@@ -150,10 +154,14 @@ class Parser {
     }
 
     private fn countByte(self: Parser) {
-        if self.sequence <= self.sink.limits.sequenceBytes {
+        var bound = self.sink.limits.sequenceBytes;
+        if self.largeClipboard {
+            bound = clipboard.oscBytes + 4;
+        }
+        if self.sequence <= bound {
             self.sequence = self.sequence + 1;
         }
-        if self.sequence > self.sink.limits.sequenceBytes {
+        if self.sequence > bound {
             self.limit();
         }
     }
@@ -223,6 +231,7 @@ class Parser {
         self.utfMin = 0x80;
         self.utfMax = 0xbf;
         self.stringRejected = false;
+        self.largeClipboard = false;
         self.stringCancelled = false;
         self.stringEscape = false;
     }
@@ -243,12 +252,21 @@ class Parser {
         if self.family == model.apcFamily {
             bound = self.sink.limits.apcBytes;
         }
-        if self.length == bound {
+        if self.largeClipboard {
+            bound = clipboard.oscBytes;
+        }
+        if self.length >= bound {
             self.limit();
         }
         else {
             self.payload = rinzu.list.append(self.payload, CUInt8(byte));
             self.length = self.length + 1;
+            if self.length == 3
+                && self.family == model.oscFamily
+                && self.sink.captureClipboard
+                && rinzu.bytes.from(self.payload) == rinzu.bytes.from(b"52;") {
+                self.largeClipboard = true;
+            }
             if rinzu.list.length(self.payload) == 64 {
                 self.parts = rinzu.list.append(self.parts, rinzu.bytes.from(self.payload));
                 self.payload = [];
@@ -440,6 +458,32 @@ class Parser {
                     }
                 }
                 self.sink.print(byte);
+                continue;
+            }
+            // Base64 runs contain no VT controls. Batch the printable bytes but
+            // leave BEL, ST, cancellation and the next sequence to the table.
+            if self.largeClipboard
+                && !self.stringRejected
+                && !self.stringEscape
+                && self.stringUtf8 == 0
+                && rinzu.int.between(byte, 32, 126)
+                && length - index >= 7 {
+                let stopAt = rinzu.option.getOr(rinzu.bytes.findNotAny(data, self.printableAscii, index), length);
+                let size = stopAt - index + 1;
+                if size > clipboard.oscBytes - self.length {
+                    self.limit();
+                }
+                else {
+                    if !rinzu.list.isEmpty(self.payload) {
+                        self.parts = rinzu.list.append(self.parts, rinzu.bytes.from(self.payload));
+                        self.payload = [];
+                    }
+                    let part = rinzu.option.require(rinzu.bytes.slice(data, index - 1, stopAt), "invalid OSC 52 span");
+                    self.parts = rinzu.list.append(self.parts, part);
+                    self.length = self.length + size;
+                    self.sequence = self.sequence + size;
+                }
+                index = stopAt;
                 continue;
             }
             if self.utf8.isPending() {

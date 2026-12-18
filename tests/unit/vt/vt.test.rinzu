@@ -701,7 +701,55 @@ fn displayedHistoryCopyPreservesConcealmentBudgetAndSource() {
     }
 }
 
+fn largeClipboardRequests() {
+    let core = subject.Terminal.create(2, 12);
+    try {
+        let part = rinzu.string.encodeUtf8(rinzu.string.repeat("YQAA", 4096));
+        core.feed(rinzu.bytes.from(b"\x1b]52;c;"));
+        core.feed(part);
+        core.feed(rinzu.bytes.from(b"\x07"));
+        rinzu.testing.assertTrue(core.request() == Option<subject.ProtocolRequest>.None(), "headless string budget");
+        core.captureInputRequests(true);
+        core.feed(rinzu.bytes.from(b"\x1b]5"));
+        core.feed(rinzu.bytes.from(b"2;c;"));
+        core.feed(part);
+        core.feed(part);
+        core.feed(rinzu.bytes.from(b"\x1b"));
+        core.feed(rinzu.bytes.from(b"\\"));
+        switch core.request() {
+            case Option.Some(request): {
+                rinzu.testing.assertTrue(
+                    request.stringTerminator && rinzu.bytes.length(request.bytes) == 32775,
+                    "large OSC 52 across feeds"
+                );
+            }
+            case Option.None: {
+                rinzu.testing.assertTrue(false, "missing clipboard payload");
+            }
+        }
+        core.acknowledgeRequest();
+        core.feed(rinzu.bytes.from(b"\x1b]9;"));
+        core.feed(part);
+        core.feed(rinzu.bytes.from(b"\x07\x1b]52;c;"));
+        var count = 0;
+        while count < 86 {
+            core.feed(part);
+            count = count + 1;
+        }
+        core.feed(rinzu.bytes.from(b"\x07ok"));
+        rinzu.testing.assertTrue(
+            core.request() == Option<subject.ProtocolRequest>.None(),
+            "reject unrelated and oversized strings"
+        );
+        rinzu.testing.assertEqual<ByteArray>(core.copy(0, 0, 0, 1), rinzu.bytes.from(b"ok"), "return to normal output");
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("large interactive clipboard envelopes", largeClipboardRequests);
     rinzu.testing.runCase("untouched and edited row extents during reflow", untouchedRowExtent);
     rinzu.testing.runCase(
         "selection snapshot copy wide grapheme and logical anchors",

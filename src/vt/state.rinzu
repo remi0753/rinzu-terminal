@@ -557,6 +557,21 @@ class State {
             self.counters.requestsDropped = self.counters.requestsDropped + 1;
             return;
         }
+        // A burst of unsolicited OSC strings must not multiply the larger
+        // clipboard allowance by the request queue capacity.
+        if family == oscFamily && finalByte == 52 && rinzu.bytes.length(payload) > self.limits.stringBytes {
+            var index = 0;
+            while index < self.requests.length() {
+                let queued = self.requests.at(index);
+                if queued.family == Family.Osc()
+                    && queued.finalByte == 52
+                    && rinzu.bytes.length(queued.bytes) > self.limits.stringBytes + 5 {
+                    self.counters.requestsDropped = self.counters.requestsDropped + 1;
+                    return;
+                }
+                index = index + 1;
+            }
+        }
         var kind = Family.Osc();
         if family == dcsFamily {
             kind = Family.Dcs();

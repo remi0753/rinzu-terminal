@@ -25,6 +25,7 @@ import "native-input.rinzu" as nativeInput;
 import "text-document.rinzu" as document;
 import "../input-protocols/input.rinzu" as protocols;
 import "../input-policy/policy.rinzu" as policy;
+import "../input-policy/clipboard-limits.rinzu" as clipboard;
 import "../vt/vt.rinzu" as vt;
 import "pointer.rinzu" as pointer;
 
@@ -1908,6 +1909,9 @@ class Pane {
     }
 
     private fn hasInputStream(self: Pane) -> Bool {
+        if self.reports.streaming() {
+            return true;
+        }
         switch self.inputStream {
             case Option.Some(stream): {
                 return true;
@@ -1977,6 +1981,9 @@ class Pane {
     }
 
     private fn cancelInputStream(self: Pane) throws(Error) {
+        if self.reports.streaming() {
+            self.reports.discard();
+        }
         switch self.inputStream {
             case Option.Some(stream): {
                 self.streamTail = stream.cancel();
@@ -2146,10 +2153,16 @@ class Pane {
         if !self.browseEligible() || self.inputOwner.composing() {
             return false;
         }
-        switch self.selectedText(1048576) {
+        switch self.selectedText(clipboard.manualBytes) {
             case Option.Some(value): {
-                let copied = self.scope.session.setClipboardText(value);
-                return true;
+                try {
+                    let copied = self.scope.session.setClipboardText(value);
+                    return true;
+                }
+                catch errors {
+                    self.message("The clipboard could not accept the selection.");
+                    return false;
+                }
             }
             case Option.None: {
                 if self.renderer.selectionSnapshot() != Option<terminal.SelectionSnapshot>.None() {
@@ -2277,7 +2290,9 @@ class Pane {
             contents = text;
         }
         let bytes = policy.clipboardReply(value.selection, contents, request.stringTerminator);
-        let queued = self.reports.offerForForeground(request.generation, bytes, foreground);
+        if !self.reports.offerForForeground(request.generation, bytes, foreground) {
+            self.message("The terminal reply queue is full.");
+        }
     }
 
     private async fn clipboardRequest(self: Pane, request: vt.ProtocolRequest, value: policy.Clipboard) throws(Error) {
@@ -2308,7 +2323,7 @@ class Pane {
                 case Option.Some(process): {
                     foreground = process.foregroundGroup;
                     text = self.scope.session.clipboardText();
-                    if rinzu.string.utf8ByteLength(text) > 49140 {
+                    if rinzu.string.utf8ByteLength(text) > CUInt64(clipboard.textBytes) {
                         text = "";
                         self.message("Clipboard exceeds the terminal reply limit.");
                     }
@@ -2400,7 +2415,7 @@ class Pane {
             var data = self.streamTail;
             var source = 1;
             var foreground = Option<Int>.None();
-            if rinzu.bytes.length(data) == 0 && self.pending.count() != 0 {
+            if rinzu.bytes.length(data) == 0 && !self.reports.streaming() && self.pending.count() != 0 {
                 data = self.pending.first();
                 source = 2;
             }
@@ -2441,6 +2456,23 @@ class Pane {
                         data = report.data;
                         foreground = report.foreground;
                         source = 4;
+                        if self.reports.segmented() {
+                            // Hold generated VT replies behind the entire OSC response.
+                            switch self.terminal.beginInputStream() {
+                                case pty.Admission.Accepted(id): {
+                                    source = 5;
+                                }
+                                case pty.Admission.Full: {
+                                    return;
+                                }
+                                case pty.Admission.Unavailable: {
+                                    return;
+                                }
+                                case pty.Admission.InvalidSize: {
+                                    throw error(1, "invalid report stream admission");
+                                }
+                            }
+                        }
                     }
                     case Option.None: {}
                 }
@@ -2468,11 +2500,17 @@ class Pane {
                             }
                         }
                     }
-                    if source == 4 {
+                    if source == 4 || source == 5 {
                         self.reports.accepted();
+                        if source == 5 && !self.reports.streaming() {
+                            self.terminal.endInputStream();
+                        }
                     }
                 }
                 case pty.Admission.Full: {
+                    if source == 5 && !self.reports.streaming() {
+                        self.terminal.endInputStream();
+                    }
                     return;
                 }
                 case pty.Admission.InvalidSize: {

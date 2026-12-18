@@ -1,4 +1,5 @@
 import rinzu.int;
+import "clipboard-limits.rinzu" as limits;
 import rinzu.option;
 import rinzu.bytes;
 import rinzu.list;
@@ -108,17 +109,21 @@ class Authority {
 }
 
 fn base64(data: ByteArray) -> ByteArray {
-    if rinzu.bytes.length(data) > 49140 {
-        throw error(1, "clipboard reply exceeds one PTY frame");
+    if rinzu.bytes.length(data) > limits.textBytes {
+        throw error(1, "clipboard reply exceeds the OSC 52 limit");
     }
     return rinzu.bytes.encodeBase64(data);
 }
 
 fn unbase64(data: ByteArray) -> ByteArray {
-    if rinzu.bytes.length(data) > 65536 {
+    if rinzu.bytes.length(data) > limits.encodedBytes {
         throw error(1, "invalid clipboard base64 bound");
     }
-    return rinzu.option.require(rinzu.bytes.decodeBase64(data), "invalid clipboard base64");
+    let decoded = rinzu.option.require(rinzu.bytes.decodeBase64(data), "invalid clipboard base64");
+    if rinzu.bytes.length(decoded) > limits.textBytes {
+        throw error(1, "clipboard write exceeds the OSC 52 limit");
+    }
+    return decoded;
 }
 
 class Clipboard {
@@ -244,15 +249,17 @@ class Report {
 /// independent of text-input focus, but still pass through the PTY modal gate.
 class Reports {
     private frames: List<Report>,
-    private bytes: Int
+    private bytes: Int,
+    private offset: Int
 
     fn create() -> Reports {
-        return Reports(frames: [], bytes: 0);
+        return Reports(frames: [], bytes: 0, offset: 0);
     }
 
     fn clear(self: Reports) {
         self.frames = [];
         self.bytes = 0;
+        self.offset = 0;
     }
 
     fn offer(self: Reports, generation: Int, data: ByteArray) -> Bool {
@@ -261,7 +268,11 @@ class Reports {
 
     fn offerForForeground(self: Reports, generation: Int, data: ByteArray, foreground: Option<Int>) -> Bool {
         let size = rinzu.bytes.length(data);
-        if generation < 1 || size < 1 || size > 65536 - self.bytes || rinzu.list.length(self.frames) >= 16 {
+        var limit = 65536;
+        if foreground != Option<Int>.None() {
+            limit = limits.encodedBytes + 65536;
+        }
+        if generation < 1 || size < 1 || size > limit - self.bytes || rinzu.list.length(self.frames) >= 16 {
             return false;
         }
         self.frames = rinzu.list.append(
@@ -272,7 +283,36 @@ class Reports {
         return true;
     }
 
+    fn streaming(self: Reports) -> Bool {
+        return self.offset > 0;
+    }
+
+    fn segmented(self: Reports) -> Bool {
+        switch rinzu.list.first(self.frames) {
+            case Option.Some(first): {
+                return rinzu.bytes.length(first.data) > 65536;
+            }
+            case Option.None: {
+                return false;
+            }
+        }
+    }
+
     fn accepted(self: Reports) {
+        switch rinzu.list.first(self.frames) {
+            case Option.Some(first): {
+                if self.offset + 65536 < rinzu.bytes.length(first.data) {
+                    self.offset = self.offset + 65536;
+                    return;
+                }
+            }
+            case Option.None: {}
+        }
+        self.discard();
+    }
+
+    fn discard(self: Reports) {
+        self.offset = 0;
         switch rinzu.list.first(self.frames) {
             case Option.Some(first): {
                 self.bytes = self.bytes - rinzu.bytes.length(first.data);
@@ -300,9 +340,20 @@ class Reports {
             switch rinzu.list.first(self.frames) {
                 case Option.Some(first): {
                     if first.generation == generation {
-                        return Option<Report>.Some(value: first);
+                        let size = rinzu.bytes.length(first.data);
+                        if size <= 65536 {
+                            return Option<Report>.Some(value: first);
+                        }
+                        let end = rinzu.int.minimum(size, self.offset + 65536);
+                        let chunk = rinzu.option.require(
+                            rinzu.bytes.slice(first.data, self.offset, end),
+                            "invalid clipboard segment"
+                        );
+                        return Option<Report>.Some(
+                            value: Report(generation: first.generation, data: chunk, foreground: first.foreground)
+                        );
                     }
-                    self.accepted();
+                    self.discard();
                 }
                 case Option.None: {
                     throw error(1, "permission report queue is invalid");

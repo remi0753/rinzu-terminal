@@ -1,5 +1,6 @@
 import "../../../src/input-policy/policy.rinzu" as subject;
 import rinzu.bytes;
+import rinzu.option;
 import rinzu.list;
 import rinzu.string;
 import rinzu.testing;
@@ -120,7 +121,44 @@ fn delayedPermissionReportsCannotCrossReset() {
     rinzu.testing.assertTrue(rinzu.bytes.length(reports.first(2)) == 0, "report is submitted once");
 }
 
+fn segmentedReports() {
+    let prefix = rinzu.string.repeat("日", 349525);
+    let text = f"{prefix}a";
+    let reply = subject.clipboardReply("cp", text, true);
+    let reports = subject.Reports.create();
+    let foreground = Option<Int>.Some(value: 42);
+    rinzu.testing.assertTrue(!reports.offer(1, reply), "unguarded reports keep their small budget");
+    rinzu.testing.assertTrue(reports.offerForForeground(1, reply, foreground), "accept maximum guarded report");
+    var chunks: List<ByteArray> = [];
+    while reports.head(1) != Option<subject.Report>.None() {
+        let head = rinzu.option.require(reports.head(1), "missing clipboard frame");
+        rinzu.testing.assertTrue(
+            head.foreground == foreground && rinzu.bytes.length(head.data) <= 65536,
+            "guard every chunk"
+        );
+        rinzu.testing.assertEqual<ByteArray>(head.data, reports.first(1), "backpressure retries the same chunk");
+        chunks = rinzu.list.append(chunks, head.data);
+        reports.accepted();
+    }
+    rinzu.testing.assertEqual<ByteArray>(rinzu.bytes.concatAll(chunks), reply, "one uninterrupted OSC response");
+    let queued = reports.offerForForeground(1, reply, foreground);
+    reports.accepted();
+    rinzu.testing.assertTrue(
+        queued && reports.streaming() && reports.head(2) == Option<subject.Report>.None() && !reports.streaming(),
+        "reset discards the unsent suffix"
+    );
+    var rejected = false;
+    try {
+        let oversized = subject.unbase64(rinzu.bytes.encodeBase64(rinzu.string.encodeUtf8(f"{text}x")));
+    }
+    catch errors {
+        rejected = true;
+    }
+    rinzu.testing.assertTrue(rejected, "decoded byte limit also covers equal-length padded base64");
+}
+
 fn main() {
+    rinzu.testing.runCase("split foreground-bound OSC 52 replies", segmentedReports);
     rinzu.testing.runCase(
         "permission answers cannot cross sessions resets or operations",
         permissionAnswersCannotCrossSessionsResetsOrOperations
