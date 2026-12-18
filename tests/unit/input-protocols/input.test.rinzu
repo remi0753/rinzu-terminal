@@ -123,6 +123,67 @@ fn keyboardProgressiveFlagsAndLegacyControls() {
     );
 }
 
+fn shellEditingUsesExactMacShortcuts() {
+    let left: subject.Key = {
+        code = 123,
+        text = "\u{f702}",
+        unmodified = "\u{f702}",
+        source = "com.apple.keylayout.ABC",
+        modifiers = 0x80000,
+        repeated = false,
+        released = false
+    };
+    let mode = subject.standard();
+    let command = { ...left, modifiers = 0x100000 };
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(left, mode), rinzu.bytes.from(b"\x1bb"), "backward word");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(
+            {
+                ...left,
+                code = 124,
+                modifiers = 0xa90040,
+                repeated = true
+            },
+            { ...mode, applicationCursor = true }
+        ),
+        rinzu.bytes.from(b"\x1bf"),
+        "right Option, Caps Lock, Fn and keypad bits do not change forward word"
+    );
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(command, mode), rinzu.bytes.from(b"\x01"), "beginning of line");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...command, code = 124 }, mode),
+        rinzu.bytes.from(b"\x05"),
+        "end of line"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...command, code = 51 }, mode),
+        rinzu.bytes.from(b"\x15"),
+        "kill line"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...left, code = 51 }, mode),
+        rinzu.bytes.from(b"\x1b\x7f"),
+        "Option-Delete stays Meta-DEL"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...left, released = true }, mode),
+        rinzu.bytes.from(b""),
+        "no edit on key up"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...left, modifiers = 0xa0000 }, mode),
+        rinzu.bytes.from(b"\x1b[1;4D"),
+        "Shift-Option-Left"
+    );
+    for active in [{ ...mode, alternate = true }, { ...mode, kitty = 3 }, { ...mode, modifyOtherKeys = 2 }] {
+        rinzu.testing.assertEqual<ByteArray>(
+            subject.encode(left, active),
+            rinzu.bytes.from(b"\x1b[1;3D"),
+            "applications retain Alt-Left"
+        );
+    }
+}
+
 fn modifyOtherKeysPreservesShiftedCharacters() {
     let mode = {
         ...subject.standard(),
@@ -328,6 +389,7 @@ fn imeAssociatedTextHasNoPhysicalKeyOrRelease() {
 }
 
 fn main() {
+    rinzu.testing.runCase("shell editing uses exact Mac shortcuts", shellEditingUsesExactMacShortcuts);
     rinzu.testing.runCase("keyboard progressive flags and legacy controls", keyboardProgressiveFlagsAndLegacyControls);
     rinzu.testing.runCase("modifyOtherKeys preserves shifted characters", modifyOtherKeysPreservesShiftedCharacters);
     rinzu.testing.runCase(

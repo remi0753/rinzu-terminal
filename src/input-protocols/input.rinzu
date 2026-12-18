@@ -3,6 +3,7 @@ import rinzu.int;
 import rinzu.bytes;
 import rinzu.list;
 import rinzu.map;
+import rinzu.number;
 import rinzu.string;
 import "../vt/vt.rinzu" as vt;
 import rinzu.unicode as unicode;
@@ -306,6 +307,37 @@ fn ctrl(value: Int) -> Int {
     return value;
 }
 
+/// macOS shell editing bindings. ZLE and Readline can enable application
+/// cursors while editing a prompt. Keep the original keys for full-screen
+/// applications and programs that explicitly request extended keyboard input.
+fn lineEdit(code: Int, flags: Int, mode: Modes) -> String {
+    if mode.alternate || rinzu.int.hasAnyBits(mode.kitty, 11) || mode.modifyOtherKeys != 0 {
+        return "";
+    }
+    // Ignore Caps Lock, keypad, Fn and the device-specific left/right bits.
+    let chord = rinzu.number.bitAnd(flags, 0x1e0000);
+    if chord == 0x80000 {
+        if code == 123 {
+            return "\u{1b}b";
+        }
+        if code == 124 {
+            return "\u{1b}f";
+        }
+    }
+    if chord == 0x100000 {
+        if code == 123 {
+            return "\u{1}";
+        }
+        if code == 124 {
+            return "\u{5}";
+        }
+        if code == 51 {
+            return "\u{15}";
+        }
+    }
+    return "";
+}
+
 fn encode(key: Key, mode: Modes) -> ByteArray {
     if !rinzu.int.between(key.code, 0, 65535)
         || key.modifiers < 0
@@ -314,6 +346,12 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
         || rinzu.string.utf8ByteLength(key.text) > 256
         || rinzu.string.utf8ByteLength(key.unmodified) > 256 {
         throw error(1, "invalid keyboard protocol event");
+    }
+    if !key.released {
+        let edit = lineEdit(key.code, key.modifiers, mode);
+        if edit != "" {
+            return rinzu.string.encodeUtf8(edit);
+        }
     }
     let all = rinzu.int.hasAnyBits(mode.kitty, 8);
     let events = rinzu.int.hasAnyBits(mode.kitty, 2);
@@ -565,6 +603,7 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
 export Modes;
 export Key;
 export standard;
+export lineEdit;
 export encode;
 export modifiers;
 export unicode.scalars;

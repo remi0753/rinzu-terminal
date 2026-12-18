@@ -2454,10 +2454,7 @@ class Pane {
             self.publishNativeInput();
         }
         else if (event.kind == macos.eventKeyDown || event.kind == macos.eventKeyUp) && self.ready {
-            var owner = textInput.KeyOwner.Terminal();
-            if rinzu.int.hasAnyBits(event.modifiers, 0x100000) {
-                owner = textInput.KeyOwner.Menu();
-            }
+            let owner = nativeInput.keyOwner(event.keyCode, event.modifiers, self.terminal.inputModes());
             let delivered = self.deliverInput(
                 textInput.Event.Key(
                     value: {

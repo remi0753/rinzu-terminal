@@ -13,11 +13,8 @@ import "../../../src/desktop/preedit.rinzu" as preedit;
 import "../../../src/desktop/text-document.rinzu" as document;
 import rinzu.testing;
 
-fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
-    let terminal = vt.Terminal.create(2, 8);
-    let mode = terminal.inputModes();
-    terminal.close();
-    let escape: macos.InputPacket = {
+fn escapePacket() -> macos.InputPacket {
+    return {
         version = 1,
         kind = 1,
         epoch = 1,
@@ -45,6 +42,56 @@ fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
         phase = 0,
         momentum = 0
     };
+}
+
+fn shellEditsRespectMenusAndMarkedText() {
+    let mode = protocols.standard();
+    let none = Option<editing.Composition>.None();
+    let marked = Option<editing.Composition>.Some(value: editing.Composition.create("にほん", 3, 0));
+    let arrow = {
+        ...escapePacket(),
+        keyCode = 123,
+        text = "\u{f702}",
+        unmodified = "\u{f702}"
+    };
+    for flags in [0x80000, 0x100000] {
+        let key = { ...arrow, modifiers = flags };
+        let suppressed = Option<editing.Event>.Some(
+            value: editing.Event.Key(
+                value: {
+                    code = key.keyCode,
+                    text = key.text,
+                    modifiers = flags,
+                    repeated = false,
+                    released = false,
+                    owner = editing.KeyOwner.TextSystem()
+                }
+            )
+        );
+        rinzu.testing.assertTrue(subject.edit(key, marked, mode) == suppressed, "marked text owns movement");
+        rinzu.testing.assertTrue(
+            subject.edit({ ...key, flags = 2 }, none, mode) == suppressed,
+            "consumed keys cannot also edit the line"
+        );
+        rinzu.testing.assertTrue(subject.keyOwner(123, flags, mode) == editing.KeyOwner.Terminal(), "idle movement");
+    }
+    for code in [0, 8, 9, 12, 125] {
+        rinzu.testing.assertTrue(subject.keyOwner(code, 0x100000, mode) == editing.KeyOwner.Menu(), "menu shortcut");
+    }
+    for flags in [0x180000, 0x120000, 0x140000] {
+        rinzu.testing.assertTrue(subject.keyOwner(123, flags, mode) == editing.KeyOwner.Menu(), "extra modifier");
+    }
+    rinzu.testing.assertTrue(
+        subject.keyOwner(51, 0x100000, { ...mode, alternate = true }) == editing.KeyOwner.Menu(),
+        "no Ctrl-U in an alternate-screen program"
+    );
+}
+
+fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
+    let terminal = vt.Terminal.create(2, 8);
+    let mode = terminal.inputModes();
+    terminal.close();
+    let escape = escapePacket();
     let marked = Option<editing.Composition>.Some(value: editing.Composition.create("か", 1, 0));
     let none = Option<editing.Composition>.None();
     let cancelled = Option<editing.Event>.Some(value: editing.Event.Cancel());
@@ -85,6 +132,7 @@ fn escapeCancelsMarkedTextAndPreservesTerminalEscape() {
 /// Owned native packets wait behind a full PTY FIFO without reordering commits.
 /// The SDK has no knowledge of VT, terminal keys, permissions or this queue.
 fn main() {
+    rinzu.testing.runCase("shell edits respect menus and marked text", shellEditsRespectMenusAndMarkedText);
     rinzu.testing.runCase(
         "escape cancels marked text and preserves terminal escape",
         escapeCancelsMarkedTextAndPreservesTerminalEscape

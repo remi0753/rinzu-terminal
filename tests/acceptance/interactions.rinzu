@@ -166,6 +166,16 @@ fn prefix(data: ByteArray) -> String {
 }
 
 async fn keys(pane: desktop.Pane, home: String) throws(Error) {
+    let editing = rinzu.bytes.from(b"\x1bb\x1bf\x01\x05\x15\x1b\x7f");
+    await beginRead(pane, "EDIT", "", rinzu.bytes.length(editing));
+    await keyboard(pane, 0, 123, "\u{f702}", "\u{f702}", 0x80000, 0);
+    await keyboard(pane, 1, 123, "", "\u{f702}", 0x80000, 0);
+    await keyboard(pane, 0, 124, "\u{f703}", "\u{f703}", 0x80000, 0);
+    await keyboard(pane, 0, 123, "\u{f702}", "\u{f702}", 0x100000, 0);
+    await keyboard(pane, 0, 124, "\u{f703}", "\u{f703}", 0x100000, 0);
+    await keyboard(pane, 0, 51, "\u{7f}", "\u{7f}", 0x100000, 0);
+    await keyboard(pane, 0, 51, "\u{7f}", "\u{7f}", 0x80000, 0);
+    await endRead(pane, "EDIT", editing, home);
     let kitty = rinzu.bytes.from(b"\x1b[97;1u\x1b[97;1:2u\x1b[97;1:3u\x1b[57376;1u\x1b[57376;1:3u");
     await beginRead(pane, "KITTY", "\\033[=11u", rinzu.bytes.length(kitty));
     await keyboard(pane, 1, 0, "", "a", 0, 0);

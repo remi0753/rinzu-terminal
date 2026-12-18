@@ -25,6 +25,21 @@ Scroll to browse previous output. Drag to select text, then press ⌘C to copy
 or ⌘V to paste into the active pane. Command-click a terminal hyperlink to open
 it. Pastes containing line breaks or control characters may ask for confirmation.
 
+## Editing a shell command
+
+| Shortcut | Input sent          | Typical action in zsh or bash (Emacs mode) |
+| -------- | ------------------- | ------------------------------------------ |
+| ⌥← / ⌥→  | Esc b / Esc f       | Move back or forward one word              |
+| ⌘← / ⌘→  | Ctrl+A / Ctrl+E     | Move to the beginning or end of the line   |
+| ⌘Delete  | Ctrl+U              | Delete back to the beginning of the line   |
+| ⌥Delete  | Esc followed by DEL | Delete the previous word                   |
+
+The shell decides the exact action. The arrow and ⌘Delete shortcuts apply
+on the main screen with legacy keyboard input, including application cursor
+mode. Alternate-screen programs and programs using extended keyboard input
+keep their existing key handling. Option still types symbols and accents,
+and the input method keeps control of movement during Japanese conversion.
+
 ## Settings
 
 Open **Rinzu Terminal → Settings** to edit
