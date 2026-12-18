@@ -285,6 +285,7 @@ class State {
     primaryKeyboard: Keyboard,
     alternateKeyboard: Keyboard,
     modifyKeys: Int,
+    private previousScalar: Int,
     captureClipboard: Bool,
     width: Int,
     height: Int,
@@ -324,6 +325,7 @@ class State {
             primaryKeyboard: Keyboard.create(),
             alternateKeyboard: Keyboard.create(),
             modifyKeys: 0,
+            previousScalar: -1,
             captureClipboard: false,
             width: 0,
             height: 0,
@@ -457,6 +459,7 @@ class State {
         self.primaryKeyboard = Keyboard.create();
         self.alternateKeyboard = Keyboard.create();
         self.modifyKeys = 0;
+        self.previousScalar = -1;
         self.iconTitle = Titles.create();
         self.windowTitle = Titles.create();
         self.cwd = Option<String>.None();
@@ -583,9 +586,41 @@ class State {
         if phase != 0 {
             screen.mark(phase);
         }
-        screen.print(self.history, self.clusters, scalar, self.hyperlink);
+        if screen.print(self.history, self.clusters, scalar, self.hyperlink) {
+            self.previousScalar = scalar;
+        }
         if phase != 0 {
             screen.mark(phase);
+        }
+    }
+
+    fn printAscii(self: State, screen: grid.Screen, data: ByteArray, start: Int, end: Int) {
+        screen.printAscii(self.history, self.clusters, data, start, end, self.hyperlink, self.semantic.phase);
+        self.previousScalar = rinzu.bytes.intAt(data, end - 1);
+    }
+
+    fn repeatPrevious(self: State, requested: Int) {
+        let scalar = self.previousScalar;
+        if scalar < 0 {
+            return;
+        }
+        // REP expands a short control sequence into display work. Respect the
+        // 16-bit repeat count independently of the parser's wider numeric limit.
+        if requested > 65535 {
+            self.counters.limited = self.counters.limited + 1;
+            return;
+        }
+        let count = rinzu.int.maximum(1, requested);
+        let screen = self.screen();
+        if count >= 8 && rinzu.int.between(scalar, 32, 126) && screen.acceptsAsciiRun() {
+            let run = rinzu.bytes.repeat(rinzu.bytes.from([CUInt8(scalar)]), count);
+            self.printAscii(screen, run, 0, count);
+            return;
+        }
+        var index = 0;
+        while index < count {
+            self.print(scalar);
+            index = index + 1;
         }
     }
 

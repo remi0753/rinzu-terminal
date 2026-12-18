@@ -138,7 +138,98 @@ fn schemeReports() {
     }
 }
 
+fn repeatPrevious() {
+    let core = vt.Terminal.create(3, 12);
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[4bA\x1b[4b|\x1b[b\x1b[0b"));
+        rinzu.testing.assertEqual<String>(core.visibleText(), "AAAAA|||\n\n", "defaults and no preceding character");
+        core.feed(rinzu.bytes.from(b"\x1b[1;9b\x1b[?2b\x1b[65536b"));
+        let counters = core.stats();
+        rinzu.testing.assertTrue(counters.limited == 1 && counters.unsupportedSequences == 2, "invalid repeat counts");
+        rinzu.testing.assertEqual<String>(core.visibleText(), "AAAAA|||\n\n", "invalid REP has no effect");
+        core.feed(rinzu.bytes.from(b"\x1bc\x1b[5b12345678\x1b["));
+        core.feed(rinzu.bytes.from(b"2b"));
+        rinzu.testing.assertEqual<String>(core.visibleText(), "1234567888\n\n", "reset and split CSI after ASCII run");
+        core.feed(rinzu.string.encodeUtf8("\r\n日\u{1b}[2b\u{1b}[31m\u{1b}[b"));
+        rinzu.testing.assertEqual<String>(core.visibleText(), "1234567888\n日日日日\n", "wide character repetition");
+        let frame = core.frame();
+        let row = rinzu.list.at(frame.rows, 1);
+        let red = rinzu.list.at(row.cells, 3);
+        rinzu.testing.assertTrue(red.foreground == 0xcd0000 && red.columns == 2, "use the current rendition");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn repeatLikeLiteralText() {
+    for sample in [
+        { start = "12345678", letter = "8" },
+        { start = "\u{1b}(0q", letter = "q" },
+        { start = "日", letter = "日" },
+        { start = "e\u{301}", letter = "e" },
+        {
+            start = "abcdef\r\u{1b}[4hX",
+            letter = "X"
+        },
+        {
+            start = "\u{1b}]8;;https://example.com\u{7}-",
+            letter = "-"
+        }
+    ] {
+        let repeated = vt.Terminal.create(3, 5);
+        let literal = vt.Terminal.create(3, 5);
+        try {
+            repeated.feed(rinzu.string.encodeUtf8(sample.start));
+            repeated.feed(rinzu.bytes.from(b"\x1b[22b"));
+            literal.feed(rinzu.string.encodeUtf8(sample.start));
+            let letter = rinzu.string.encodeUtf8(sample.letter);
+            var index = 0;
+            while index < 22 {
+                literal.feed(letter);
+                index = index + 1;
+            }
+            rinzu.testing.assertEqual<String>(
+                repeated.visibleText(),
+                literal.visibleText(),
+                "REP wraps and scrolls like text"
+            );
+            let before = repeated.frame();
+            let reference = literal.frame();
+            rinzu.testing.assertTrue(
+                before.cursor == reference.cursor && before.firstRow == reference.firstRow,
+                "cursor and history"
+            );
+        }
+        finally {
+            repeated.close();
+            literal.close();
+        }
+    }
+}
+
+fn relativePositions() {
+    let core = vt.Terminal.create(5, 8);
+    try {
+        core.feed(rinzu.bytes.from(b"\x1b[a\x1b[0e\x1b[2a\x1b[2e"));
+        let frame = core.frame();
+        rinzu.testing.assertTrue(frame.cursor.column == 3 && frame.cursor.row == 3, "HPR and VPR defaults");
+        core.feed(rinzu.bytes.from(b"\x1b[2;4r\x1b[?69h\x1b[3;6s\x1b[?6h\x1b[100a\x1b[100e"));
+        let limited = core.frame();
+        rinzu.testing.assertTrue(
+            limited.cursor.column == 5 && limited.cursor.row == 3,
+            "relative motion respects margins"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("repeat the last graphic character", repeatPrevious);
+    rinzu.testing.runCase("repeat matches literal printing", repeatLikeLiteralText);
+    rinzu.testing.runCase("horizontal and vertical relative positions", relativePositions);
     rinzu.testing.runCase("report the effective theme and only subscribed transitions", schemeReports);
     rinzu.testing.runCase("clear screen preserves the wrapped edit", clearScreen);
     rinzu.testing.runCase("erase saved lines without clearing the screen", eraseSavedLines);

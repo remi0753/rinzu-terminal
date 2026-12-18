@@ -433,15 +433,7 @@ class Parser {
                             case Option.None: {}
                         }
                         if end > index {
-                            screen.printAscii(
-                                self.sink.history,
-                                self.sink.clusters,
-                                data,
-                                index - 1,
-                                end,
-                                self.sink.hyperlink,
-                                self.sink.semantic.phase
-                            );
+                            self.sink.printAscii(screen, data, index - 1, end);
                             index = end;
                             continue;
                         }

@@ -1290,7 +1290,7 @@ class Screen {
             if phase != 0 {
                 self.mark(phase);
             }
-            self.print(history, clusters, rinzu.bytes.intAt(data, index), link);
+            let printed = self.print(history, clusters, rinzu.bytes.intAt(data, index), link);
             if phase != 0 {
                 self.mark(phase);
             }
@@ -1374,7 +1374,8 @@ class Screen {
         self.wrap = end > right && self.autowrap;
     }
 
-    fn print(self: Screen, history: History, clusters: unicode.Clusters, value: Int, link: Int) {
+    /// Only a graphic base character replaces the remembered REP character.
+    fn print(self: Screen, history: History, clusters: unicode.Clusters, value: Int, link: Int) -> Bool {
         var scalar = value;
         let selected = (self.cursor.gl && self.cursor.g1) || (!self.cursor.gl && self.cursor.g0);
         if selected && rinzu.int.between(scalar, 0x60, 0x7e) {
@@ -1387,7 +1388,7 @@ class Screen {
         }
         else if self.lastRow >= 0 {
             self.extend(history, clusters, scalar);
-            return;
+            return false;
         }
         var columns = properties.columnWidth();
         if columns == 0 {
@@ -1397,7 +1398,7 @@ class Screen {
             else {
                 self.breakSequence();
             }
-            return;
+            return false;
         }
         var cluster = Option<unicode.Cluster>.None();
         if !rinzu.list.isEmpty(self.pending) {
@@ -1445,6 +1446,7 @@ class Screen {
         if replaced {
             self.breakSequence();
         }
+        return true;
     }
 }
 

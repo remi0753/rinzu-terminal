@@ -440,6 +440,13 @@ fn query(state: model.State, screen: grid.Screen, header: model.Header, value: I
 fn edit(state: model.State, screen: grid.Screen, header: model.Header, value: Int) -> Bool {
     let count = rinzu.int.clamp(value, 1, 1025);
     let code = header.finalByte;
+    if (code == 97 || code == 98 || code == 101) && header.count() > 1 {
+        return false;
+    }
+    if code == 98 {
+        state.repeatPrevious(value);
+        return true;
+    }
     let y = screen.cursor.y;
     let x = screen.cursor.x;
     let left = screen.lower();
@@ -461,14 +468,14 @@ fn edit(state: model.State, screen: grid.Screen, header: model.Header, value: In
         }
         screen.move(rinzu.int.maximum(top, y - count), upwardColumn);
     }
-    else if code == 66 || code == 69 {
+    else if code == 66 || code == 69 || code == 101 {
         var downwardColumn = x;
         if code == 69 {
             downwardColumn = left;
         }
         screen.move(rinzu.int.minimum(bottom, y + count), downwardColumn);
     }
-    else if code == 67 {
+    else if code == 67 || code == 97 {
         screen.move(y, rinzu.int.minimum(right, x + count));
     }
     else if code == 68 {
