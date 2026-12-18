@@ -40,6 +40,11 @@ mode. Alternate-screen programs and programs using extended keyboard input
 keep their existing key handling. Option still types symbols and accents,
 and the input method keeps control of movement during Japanese conversion.
 
+In legacy mode, Control+Option adds an Esc prefix to a control character.
+Programs that enable Kitty keyboard disambiguation can distinguish Shift+Return,
+Shift+Tab and Shift+Delete from the unmodified keys. Without that protocol,
+Shift+Return still sends a normal Return.
+
 ## Settings
 
 Open **Rinzu Terminal → Settings** to edit

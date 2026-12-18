@@ -184,6 +184,141 @@ fn shellEditingUsesExactMacShortcuts() {
     }
 }
 
+fn modifiedEditingKeysInKittyMode() {
+    let key: subject.Key = {
+        code = 36,
+        text = "\r",
+        unmodified = "\r",
+        source = "com.apple.keylayout.ABC",
+        modifiers = 0x20000,
+        repeated = false,
+        released = false
+    };
+    let mode = { ...subject.standard(), kitty = 1 };
+    let tab = {
+        ...key,
+        code = 48,
+        text = "\t",
+        unmodified = "\t"
+    };
+    let backspace = {
+        ...key,
+        code = 51,
+        text = "\u{7f}",
+        unmodified = "\u{7f}"
+    };
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(key, mode), rinzu.bytes.from(b"\x1b[13;2u"), "Shift-Enter");
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(tab, mode), rinzu.bytes.from(b"\x1b[9;2u"), "Shift-Tab");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(backspace, mode),
+        rinzu.bytes.from(b"\x1b[127;2u"),
+        "Shift-Backspace"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...backspace, modifiers = 0xc0000 }, mode),
+        rinzu.bytes.from(b"\x1b[127;7u"),
+        "Ctrl-Option-Backspace uses the physical editing key"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...key, modifiers = 0x10000 }, mode),
+        rinzu.bytes.from(b"\r"),
+        "Caps Lock is not a shortcut"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...tab, modifiers = 0 }, mode),
+        rinzu.bytes.from(b"\t"),
+        "plain Tab"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...backspace, modifiers = 0 }, mode),
+        rinzu.bytes.from(b"\x7f"),
+        "plain Backspace"
+    );
+    let events = { ...mode, kitty = 3 };
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...key, repeated = true }, events),
+        rinzu.bytes.from(b"\x1b[13;2:2u"),
+        "modified repeat"
+    );
+    for basic in [key, tab, backspace] {
+        rinzu.testing.assertEqual<ByteArray>(
+            subject.encode({ ...basic, released = true }, events),
+            rinzu.bytes.from(b""),
+            "no release without report-all"
+        );
+    }
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...tab, released = true }, { ...events, kitty = 11 }),
+        rinzu.bytes.from(b"\x1b[9;2:3u"),
+        "release with report-all"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(key, subject.standard()),
+        rinzu.bytes.from(b"\r"),
+        "legacy Return"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(tab, subject.standard()),
+        rinzu.bytes.from(b"\x1b[Z"),
+        "legacy Backtab"
+    );
+}
+
+fn optionPrefixesLegacyControlBytes() {
+    let key: subject.Key = {
+        code = 8,
+        text = "\u{3}",
+        unmodified = "c",
+        source = "com.apple.keylayout.ABC",
+        modifiers = 0xc0000,
+        repeated = false,
+        released = false
+    };
+    let mode = subject.standard();
+    rinzu.testing.assertEqual<ByteArray>(subject.encode(key, mode), rinzu.bytes.from(b"\x1b\x03"), "Meta-Ctrl-C");
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(
+            {
+                ...key,
+                code = 49,
+                unmodified = " "
+            },
+            mode
+        ),
+        rinzu.bytes.from(b"\x1b\x00"),
+        "Meta-Ctrl-Space"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode({ ...key, modifiers = 0x40000 }, mode),
+        rinzu.bytes.from(b"\x03"),
+        "Ctrl-C still interrupts"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(key, { ...mode, kitty = 1 }),
+        rinzu.bytes.from(b"\x1b[99;7u"),
+        "CSI u owns the modifiers"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(key, { ...mode, modifyOtherKeys = 2 }),
+        rinzu.bytes.from(b"\x1b[27;7;99~"),
+        "modifyOtherKeys"
+    );
+    rinzu.testing.assertEqual<ByteArray>(
+        subject.encode(
+            {
+                ...key,
+                code = 19,
+                text = "™",
+                unmodified = "2",
+                modifiers = 0x80000
+            },
+            mode
+        ),
+        rinzu.string.encodeUtf8("™"),
+        "Option alone still produces macOS text"
+    );
+}
+
 fn modifyOtherKeysPreservesShiftedCharacters() {
     let mode = {
         ...subject.standard(),
@@ -389,6 +524,8 @@ fn imeAssociatedTextHasNoPhysicalKeyOrRelease() {
 }
 
 fn main() {
+    rinzu.testing.runCase("modified editing keys in Kitty mode", modifiedEditingKeysInKittyMode);
+    rinzu.testing.runCase("Option prefixes legacy control bytes", optionPrefixesLegacyControlBytes);
     rinzu.testing.runCase("shell editing uses exact Mac shortcuts", shellEditingUsesExactMacShortcuts);
     rinzu.testing.runCase("keyboard progressive flags and legacy controls", keyboardProgressiveFlagsAndLegacyControls);
     rinzu.testing.runCase("modifyOtherKeys preserves shifted characters", modifyOtherKeysPreservesShiftedCharacters);

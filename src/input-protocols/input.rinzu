@@ -307,6 +307,14 @@ fn ctrl(value: Int) -> Int {
     return value;
 }
 
+fn legacyControl(value: Int, flags: Int) -> ByteArray {
+    let data = unicode.encode(value);
+    if rinzu.int.hasAnyBits(flags, 0x80000) && (value < 32 || value == 127) {
+        return rinzu.bytes.concat(rinzu.bytes.from(b"\x1b"), data);
+    }
+    return data;
+}
+
 /// macOS shell editing bindings. ZLE and Readline can enable application
 /// cursors while editing a prompt. Keep the original keys for full-screen
 /// applications and programs that explicitly request extended keyboard input.
@@ -496,7 +504,9 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
             case Option.None: {}
         }
     }
-    let protected = basic && !all;
+    // Without report-all, keep plain editing keys usable for shell recovery.
+    // Modified presses are distinct, but releases still require report-all.
+    let protected = basic && !all && (modifier == 1 || key.released);
     let shortcut = rinzu.int.hasAnyBits(key.modifiers, 0x40000)
         || rinzu.int.hasAnyBits(key.modifiers, 0x80000)
         || rinzu.int.hasAnyBits(key.modifiers, 0x100000);
@@ -583,15 +593,11 @@ fn encode(key: Key, mode: Modes) -> ByteArray {
             if key.code == 48 && rinzu.int.hasAnyBits(key.modifiers, 0x20000) {
                 return rinzu.bytes.from(b"\x1b[Z");
             }
-            let bytes = unicode.encode(number);
-            if rinzu.int.hasAnyBits(key.modifiers, 0x80000) {
-                return rinzu.bytes.concat(rinzu.bytes.from(b"\x1b"), bytes);
-            }
-            return bytes;
+            return legacyControl(number, key.modifiers);
         }
     }
     if rinzu.int.hasAnyBits(key.modifiers, 0x40000) && number >= 0 {
-        return unicode.encode(ctrl(number));
+        return legacyControl(ctrl(number), key.modifiers);
     }
     if number < 0 {
         return rinzu.bytes.from(b"");
