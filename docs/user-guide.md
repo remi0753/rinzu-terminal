@@ -25,6 +25,12 @@ Scroll to browse previous output. Drag to select text, then press ⌘C to copy
 or ⌘V to paste into the active pane. Command-click a terminal hyperlink to open
 it. Pastes containing line breaks or control characters may ask for confirmation.
 
+Press ⌘K (**Edit → Clear Screen**) to remove scrollback and other output
+while keeping the current line, including wrapped text. This action sends
+no keystrokes to the running program. It is inactive during input composition,
+streaming paste, synchronized output and in alternate-screen applications.
+Your shell's command history is unchanged.
+
 ## Editing a shell command
 
 | Shortcut | Input sent          | Typical action in zsh or bash (Emacs mode) |

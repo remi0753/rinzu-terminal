@@ -258,6 +258,18 @@ class Terminal {
         engine.state.requests.drop();
     }
 
+    fn clearScreen(self: Terminal) -> Bool {
+        let engine = self.engine();
+        let state = engine.state;
+        if state.usingAlternate || state.mode(2026) {
+            return false;
+        }
+        state.history.clear();
+        state.primary.clearAroundCursor();
+        state.clock.generation = state.clock.generation + 1;
+        return true;
+    }
+
     fn scrollViewport(self: Terminal, rowsBack: Int) -> Int {
         let engine = self.engine();
         let state = engine.state;

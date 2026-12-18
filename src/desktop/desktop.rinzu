@@ -1971,6 +1971,13 @@ class Pane {
         else if action == 5103 {
             let selected = self.selectAll();
         }
+        else if action == 5104 && self.canBrowse() && !self.inputOwner.composing() && !self.hasInputStream() {
+            if self.terminal.clearScreen() {
+                let cleared = self.clearSelection();
+                self.render();
+                self.publishNativeInput();
+            }
+        }
     }
 
     private fn inputShortcut(self: Pane, packet: macos.InputPacket) throws(Error) -> Bool {
@@ -2004,6 +2011,10 @@ class Pane {
         }
         if packet.keyCode == 0 {
             self.inputCommand(5103);
+            return true;
+        }
+        if packet.keyCode == 40 && !rinzu.int.hasAnyBits(packet.modifiers, 0xe0000) {
+            self.inputCommand(5104);
             return true;
         }
         return false;

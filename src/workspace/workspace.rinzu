@@ -1853,12 +1853,18 @@ class Workspace {
 
     private fn editAction(self: Workspace, command: Command) -> Bool {
         let action = command.action;
-        if action != actions.copy && action != actions.paste && action != actions.selectAll {
+        if action != actions.copy
+            && action != actions.paste
+            && action != actions.selectAll
+            && action != actions.clearScreen {
             return false;
         }
         switch self.tool {
             case Option.Some(tool): {
                 if command.tab == tool.owner.scope.windowId {
+                    if action == actions.clearScreen {
+                        return true;
+                    }
                     var standard = macos.commandSelectAll;
                     if action == actions.copy {
                         standard = macos.commandCopy;

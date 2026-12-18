@@ -76,7 +76,31 @@ fn fullReset() {
     rinzu.testing.assertTrue(updated && restored.background == 0xdddddd, "remove dynamic overrides");
 }
 
+fn clearScreen() {
+    let core = vt.Terminal.create(4, 4);
+    try {
+        core.feed(rinzu.bytes.from(b"old\r\nout\r\nABCDEFGH\r\njunk\x1b[4D\x1b[A\x1b[2C"));
+        let back = core.scrollViewport(10);
+        rinzu.testing.assertTrue(back == 1 && core.clearScreen(), "clear from a scrolled viewport");
+        let frame = core.frame();
+        rinzu.testing.assertEqual<String>(core.visibleText(), "ABCD\nEFGH\n\n", "only the cursor line survives");
+        rinzu.testing.assertTrue(
+            frame.firstRow == 0 && frame.cursor.row == 1 && frame.cursor.column == 2,
+            "logical position"
+        );
+        core.feed(rinzu.bytes.from(b"!\x1b[?1049hTUI"));
+        rinzu.testing.assertTrue(!core.clearScreen(), "leave alternate screen alone");
+        rinzu.testing.assertEqual<String>(core.visibleText(), "TUI\n\n\n", "alternate content");
+        core.feed(rinzu.bytes.from(b"\x1b[?1049l"));
+        rinzu.testing.assertEqual<String>(core.visibleText(), "ABCD\nEF!H\n\n", "continue editing");
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("clear screen preserves the wrapped edit", clearScreen);
     rinzu.testing.runCase("erase saved lines without clearing the screen", eraseSavedLines);
     rinzu.testing.runCase("full reset restores configured colors and releases old content", fullReset);
 }

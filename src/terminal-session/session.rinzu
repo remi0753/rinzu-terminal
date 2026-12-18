@@ -331,6 +331,10 @@ class Session {
         return self.core.hyperlink(row, column, generation, revision);
     }
 
+    fn clearScreen(self: Session) -> Bool {
+        return self.core.clearScreen();
+    }
+
     fn scrollViewport(self: Session, rowsBack: Int) -> Int {
         return self.core.scrollViewport(rowsBack);
     }

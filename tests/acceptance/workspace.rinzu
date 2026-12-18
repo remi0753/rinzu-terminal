@@ -402,6 +402,38 @@ async fn recover(app: workspace.Workspace, config: String) {
     expect(app.perform("quit", 0), "quit after reload");
 }
 
+async fn terminalOutput(app: workspace.Workspace, config: String) {
+    let tab = app.active;
+    let pane = paneAt(app.panes(tab), 0);
+    await active(pane);
+    pane.submit(
+        rinzu.bytes.from(
+            b"stty -echo; printf '\\nOLD_%s\\nKEEP_%s' LINE INPUT; IFS= read -r v; stty sane; printf '\\nREAD_%s\\n' \"$v\"\r"
+        )
+    );
+    await waitUntil(
+        fn () -> Bool {
+            return onScreen(pane, "KEEP_INPUT");
+        },
+        "terminal clear fixture"
+    );
+    await settle(app, "clear-screen", tab);
+    await waitUntil(
+        fn () -> Bool {
+            return onScreen(pane, "KEEP_INPUT") && !onScreen(pane, "OLD_LINE");
+        },
+        "clear screen redraws the current line"
+    );
+    pane.submit(rinzu.bytes.from(b"ok\r"));
+    await waitUntil(
+        fn () -> Bool {
+            return onScreen(pane, "READ_ok");
+        },
+        "clear did not send input"
+    );
+    expect(app.perform("quit", 0), "quit after clearing output");
+}
+
 async fn translucentBackground(app: workspace.Workspace, config: String) {
     let tab = app.active;
     await active(paneAt(app.panes(tab), 0));
@@ -458,6 +490,9 @@ async fn runFixture(config: String, snapshot: String, mode: String, home: String
                     }
                     else if mode == "restore" {
                         await restored(controller, home);
+                    }
+                    else if mode == "terminal" {
+                        await terminalOutput(controller, config);
                     }
                     else if mode == "opacity" {
                         await translucentBackground(controller, config);
@@ -562,6 +597,19 @@ fn fixtureEnvironment(home: String) -> shell.Environment {
     ];
 }
 
+async fn terminalOutputAcceptance() throws(Error) {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let config = f"{home}/config";
+        await write(config, "theme = light\n");
+        await runFixture(config, f"{home}/workspace.json", "terminal", home, fixtureEnvironment(home));
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
 async fn workspaceOpacityAcceptance() throws(Error) {
     let scratch = await support.Scratch.create();
     try {
@@ -611,3 +659,4 @@ async fn workspaceAcceptance() throws(Error) {
 
 export workspaceAcceptance;
 export workspaceOpacityAcceptance;
+export terminalOutputAcceptance;

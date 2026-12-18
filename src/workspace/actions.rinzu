@@ -9,6 +9,8 @@ let paste = 5102;
 
 let selectAll = 5103;
 
+let clearScreen = 5104;
+
 let newWindow = 5201;
 
 let newTab = 5202;
@@ -98,6 +100,7 @@ fn defaults() -> List<Action> {
         action(copy, "copy", "Copy", "Edit", "c", command),
         action(paste, "paste", "Paste", "Edit", "v", command),
         action(selectAll, "select-all", "Select All", "Edit", "a", command),
+        action(clearScreen, "clear-screen", "Clear Screen", "Edit", "k", command),
         action(palette, "command-palette", "Command Palette…", "View", "p", shift),
         action(fullscreen, "fullscreen", "Toggle Full Screen", "View", "f", command + macos.modifierControl),
         action(splitRight, "split-right", "Split Right", "Pane", "d", command),
@@ -245,6 +248,7 @@ export install;
 export copy;
 export paste;
 export selectAll;
+export clearScreen;
 export newWindow;
 export newTab;
 export splitRight;

@@ -879,6 +879,41 @@ class Screen {
         self.lastRow = -1;
     }
 
+    /// A user clear keeps the logical line under the cursor, including both
+    /// sides of a wrapped edit. Rotate the row ring without producing history.
+    fn clearAroundCursor(self: Screen) {
+        self.breakSequence();
+        var first = self.cursor.y;
+        var last = first;
+        let current = self.row(first);
+        while first > 0 {
+            let previous = self.row(first - 1);
+            if previous.id != current.id || !rinzu.int.hasAnyBits(previous.flags, soft) {
+                break;
+            }
+            first = first - 1;
+        }
+        while last + 1 < self.rows {
+            let tail = self.row(last);
+            let next = self.row(last + 1);
+            if next.id != current.id || !rinzu.int.hasAnyBits(tail.flags, soft) {
+                break;
+            }
+            last = last + 1;
+        }
+        self.firstLine = self.lineIndex(first);
+        self.cursor.y = self.cursor.y - first;
+        var y = last - first + 1;
+        let fill = self.eraseCell();
+        while y < self.rows {
+            let row = self.row(y);
+            self.nextLine = self.nextLine + 1;
+            row.clear(self.nextLine, fill);
+            row.touch(self.clock);
+            y = y + 1;
+        }
+    }
+
     /// Logical offsets follow the current retained soft-wrap chain. Erasing
     /// earlier cells or moving a saved cursor changes the chain's extent.
     /// Row zero retains the offset captured when preceding rows scrolled out.
