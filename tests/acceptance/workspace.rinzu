@@ -408,7 +408,7 @@ async fn terminalOutput(app: workspace.Workspace, config: String) {
     await active(pane);
     pane.submit(
         rinzu.bytes.from(
-            b"stty -echo; printf '\\nOLD_%s\\nKEEP_%s' LINE INPUT; IFS= read -r v; stty sane; printf '\\nREAD_%s\\n' \"$v\"\r"
+            b"stty -echo; printf '\\nOLD_%s\\n' LINE; repeat 90 printf 'building\\n'; printf 'KEEP_%s' INPUT; IFS= read -r v; stty sane; printf '\\nREAD_%s\\n' \"$v\"\r"
         )
     );
     await waitUntil(
@@ -417,12 +417,26 @@ async fn terminalOutput(app: workspace.Workspace, config: String) {
         },
         "terminal clear fixture"
     );
+    let bottom = pane.frame();
+    expect(bottom.firstRow > 0 && !onScreen(pane, "OLD_LINE"), "old output starts outside the viewport");
+    await settle(app, "scroll-to-top", tab);
+    let top = pane.frame();
+    expect(top.firstRow == 0 && textIn(top, "OLD_LINE"), "jump to the first retained row");
+    await settle(app, "scroll-page-down", tab);
+    let page = pane.frame();
+    expect(page.firstRow == rinzu.list.length(top.rows), "scroll one page without submitting terminal input");
+    await settle(app, "scroll-to-bottom", tab);
+    expect(textIn(pane.frame(), "KEEP_INPUT"), "return to live output");
     let hits = pane.search("OLD_LINE", 0);
     let match = rinzu.list.at(hits.matches, 0);
     let selected = pane.select(match.startRow, match.startColumn, match.endRow, match.endColumn);
+    await settle(app, "adjust-selection-left", tab);
+    expect(pane.selectedText(32) == Option<String>.Some(value: "OLD_LIN"), "shorten a selection from the keyboard");
+    await settle(app, "adjust-selection-right", tab);
+    await settle(app, "scroll-to-bottom", tab);
     await settle(app, "find-selection", tab);
     expect(
-        pane.findQuery == "OLD_LINE" && pane.selectedSearchMatch() == 0,
+        pane.findQuery == "OLD_LINE" && pane.selectedSearchMatch() == 0 && textIn(pane.frame(), "OLD_LINE"),
         "find the selected text in the original pane"
     );
     await settle(app, "find-previous", tab);
@@ -430,10 +444,24 @@ async fn terminalOutput(app: workspace.Workspace, config: String) {
     await settle(app, "end-find", tab);
     expect(pane.selectedSearchMatch() == -1, "close find and remove highlights");
     await active(pane);
+    await settle(app, "scroll-to-bottom", tab);
+    await settle(app, "select-all", tab);
+    switch pane.selectedText(1048576) {
+        case Option.Some(text): {
+            expect(
+                rinzu.string.contains(text, "OLD_LINE") && rinzu.string.contains(text, "KEEP_INPUT"),
+                "select retained output"
+            );
+        }
+        case Option.None: {
+            throw error(1, "Select All did not cover retained output");
+        }
+    }
     await settle(app, "clear-screen", tab);
     await waitUntil(
         fn () -> Bool {
-            return onScreen(pane, "KEEP_INPUT") && !onScreen(pane, "OLD_LINE");
+            let cleared = pane.frame();
+            return cleared.firstRow == 0 && onScreen(pane, "KEEP_INPUT") && !onScreen(pane, "OLD_LINE");
         },
         "clear screen redraws the current line"
     );
@@ -455,8 +483,9 @@ async fn terminalOutput(app: workspace.Workspace, config: String) {
         },
         "query the initial light appearance"
     );
-    await write(config, "theme = dark\n");
+    await write(config, "theme = dark\nclipboard-trim-trailing-spaces = false\n");
     await settle(app, "reload-settings", 0);
+    expect(!pane.trimTrailingSpaces, "reload the clipboard preference for an existing pane");
     await waitUntil(
         fn () -> Bool {
             return onScreen(pane, "COLOR_DARK");
