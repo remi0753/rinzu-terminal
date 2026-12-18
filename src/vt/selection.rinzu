@@ -1,0 +1,255 @@
+import rinzu.int;
+import "screen.rinzu" as grid;
+import "semantic.rinzu" as marks;
+import "state.rinzu" as model;
+import "frame.rinzu" as painting;
+import "view.rinzu" as view;
+
+fn all(state: model.State) -> painting.SelectionSnapshot {
+    let screen = state.screen();
+    let last = view.historyRows(state, screen) + screen.rows - 1;
+    return view.selection(state, 0, 0, last, screen.columns - 1);
+}
+
+/// Only reattach an unchanged run of physical rows. A reset or reflow changes
+/// generation. An edit of any selected row advances its content revision.
+fn refresh(state: model.State, source: painting.SelectionSnapshot) -> Option<painting.SelectionSnapshot> {
+    let screen = state.screen();
+    if source.generation != state.clock.generation
+        || source.revision > state.clock.revision
+        || source.columns != screen.columns {
+        return Option<painting.SelectionSnapshot>.None();
+    }
+    let range = source.range;
+    let rows = view.historyRows(state, screen) + screen.rows;
+    let span = range.endRow - range.startRow;
+    if span < 0
+        || span >= rows
+        || range.startColumn < 0
+        || range.startColumn >= screen.columns
+        || range.endColumn < 0
+        || range.endColumn >= screen.columns {
+        return Option<painting.SelectionSnapshot>.None();
+    }
+    var start = rinzu.int.minimum(range.startRow, rows - span - 1);
+    while start >= 0 {
+        let first = view.documentRow(state, screen, start);
+        if first.id == range.startId && first.logicalOffset(range.startColumn) == range.startOffset {
+            break;
+        }
+        start = start - 1;
+    }
+    if start < 0 {
+        return Option<painting.SelectionSnapshot>.None();
+    }
+    let end = start + span;
+    var y = start;
+    while y <= end {
+        let row = view.documentRow(state, screen, y);
+        if row.contentRevision > source.revision {
+            return Option<painting.SelectionSnapshot>.None();
+        }
+        y = y + 1;
+    }
+    let expected: painting.CellRange = {
+        ...range,
+        startRow = start,
+        endRow = end
+    };
+    var next = view.selection(state, start, range.startColumn, end, range.endColumn);
+    if source.rectangular {
+        next = view.rectangle(state, start, range.startColumn, end, range.endColumn);
+    }
+    if next.range != expected {
+        return Option<painting.SelectionSnapshot>.None();
+    }
+    return Option<painting.SelectionSnapshot>.Some(value: next);
+}
+
+fn line(state: model.State, row: Int) -> painting.SelectionSnapshot {
+    let screen = state.screen();
+    let rows = screen.rows + view.historyRows(state, screen);
+    var first = row;
+    var last = row;
+    while first > 0 && view.joins(view.documentRow(state, screen, first - 1), view.documentRow(state, screen, first)) {
+        first = first - 1;
+    }
+    while last + 1 < rows
+        && view.joins(view.documentRow(state, screen, last), view.documentRow(state, screen, last + 1)) {
+        last = last + 1;
+    }
+    return view.selection(state, first, 0, last, screen.columns - 1);
+}
+
+fn wordClass(cell: grid.Cell) -> Int {
+    let c = cell.scalar;
+    if c == 0 || c == 32 || c == 9 || c == 0x3000 || rinzu.int.hasAnyBits(cell.style.attrs, 256) {
+        return 0;
+    }
+    if c >= 128
+        || rinzu.int.between(c, 48, 57)
+        || rinzu.int.between(c, 65, 90)
+        || rinzu.int.between(c, 97, 122)
+        || c == 95
+        || c == 45 {
+        return 1;
+    }
+    return c;
+}
+
+fn word(state: model.State, row: Int, column: Int) -> painting.SelectionSnapshot {
+    let screen = state.screen();
+    let rows = screen.rows + view.historyRows(state, screen);
+    let hit = view.selection(state, row, column, row, column);
+    let clicked = view.documentRow(state, screen, row);
+    let cell = clicked.at(hit.range.startColumn);
+    let category = wordClass(cell);
+    var first = row;
+    var left = hit.range.startColumn;
+    var last = row;
+    var right = hit.range.endColumn;
+    for direction in [-1, 1] {
+        var y = row;
+        var x = left;
+        if direction == 1 {
+            x = right;
+        }
+        while true {
+            var source = view.documentRow(state, screen, y);
+            x = x + direction;
+            if x < 0 {
+                if y == 0 {
+                    break;
+                }
+                let previous = view.documentRow(state, screen, y - 1);
+                if !view.joins(previous, source) {
+                    break;
+                }
+                source = previous;
+                y = y - 1;
+                x = source.extent() - 1;
+            }
+            else if x >= source.extent() {
+                if y + 1 >= rows {
+                    break;
+                }
+                let next = view.documentRow(state, screen, y + 1);
+                if !view.joins(source, next) {
+                    break;
+                }
+                source = next;
+                y = y + 1;
+                x = 0;
+            }
+            if x < 0 || x >= source.extent() {
+                break;
+            }
+            if grid.width(source.at(x)) == grid.continuation {
+                x = x - 1;
+            }
+            let candidate = source.at(x);
+            if cell.link != candidate.link || (cell.link == 0 && wordClass(candidate) != category) {
+                break;
+            }
+            if direction == -1 {
+                first = y;
+                left = x;
+            }
+            else {
+                last = y;
+                x = x + grid.width(candidate) - 1;
+                right = x;
+            }
+        }
+    }
+    return view.selection(state, first, left, last, right);
+}
+
+/// OSC 133 end anchors are exclusive logical offsets, often at the start of
+/// the following prompt. Keep the prompt out of the copied output.
+fn boundaryColumn(row: grid.Row, offset: Int) -> Int {
+    var x = 0;
+    var current = row.offset;
+    while x < row.columns && current < offset {
+        x = x + rinzu.int.maximum(1, grid.width(row.at(x)));
+        current = current + 1;
+    }
+    return x;
+}
+
+fn output(state: model.State, row: Int, column: Int) -> Option<painting.SelectionSnapshot> {
+    let screen = state.screen();
+    var i = state.semantic.completed.length();
+    while i >= 0 {
+        var item = state.semantic.open;
+        if i < state.semantic.completed.length() {
+            item = Option<marks.Range>.Some(value: state.semantic.completed.at(i));
+        }
+        switch item {
+            case Option.Some(range): {
+                if range.kind == grid.output && range.start.alternate == state.usingAlternate {
+                    var end = range.end;
+                    if i == state.semantic.completed.length() {
+                        end = marks.boundary(screen);
+                    }
+                    let y = view.anchorRow(state, range.start);
+                    var last = view.anchorRow(state, end);
+                    if y >= 0 && y <= row && row <= last {
+                        let left = boundaryColumn(view.documentRow(state, screen, y), range.start.offset);
+                        var right = boundaryColumn(view.documentRow(state, screen, last), end.offset) - 1;
+                        if right < 0 {
+                            last = last - 1;
+                            right = screen.columns - 1;
+                        }
+                        if left < screen.columns
+                            && row <= last
+                            && (row != y || column >= left)
+                            && (row != last || column <= right) {
+                            return Option<painting.SelectionSnapshot>.Some(
+                                value: view.selection(state, y, left, last, right)
+                            );
+                        }
+                    }
+                }
+            }
+            case Option.None: {}
+        }
+        i = i - 1;
+    }
+    return Option<painting.SelectionSnapshot>.None();
+}
+
+fn adjust(state: model.State, source: painting.SelectionSnapshot, dx: Int, dy: Int) -> Option<
+    painting.SelectionSnapshot
+> {
+    if source.generation != state.clock.generation || source.revision != state.clock.revision {
+        return Option<painting.SelectionSnapshot>.None();
+    }
+    let screen = state.screen();
+    let range = source.range;
+    let y = rinzu.int.clamp(range.endRow + dy, range.startRow, screen.rows + view.historyRows(state, screen) - 1);
+    let row = view.documentRow(state, screen, y);
+    var x = range.endColumn;
+    if dx < 0 && grid.width(row.at(x)) == grid.continuation {
+        x = x - 1;
+    }
+    x = rinzu.int.clamp(x + dx, 0, screen.columns - 1);
+    if y == range.startRow || source.rectangular {
+        x = rinzu.int.maximum(x, range.startColumn);
+    }
+    if source.rectangular {
+        return Option<painting.SelectionSnapshot>.Some(
+            value: view.rectangle(state, range.startRow, range.startColumn, y, x)
+        );
+    }
+    return Option<painting.SelectionSnapshot>.Some(
+        value: view.selection(state, range.startRow, range.startColumn, y, x)
+    );
+}
+
+export all;
+export refresh;
+export word;
+export line;
+export output;
+export adjust;

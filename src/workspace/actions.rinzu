@@ -36,6 +36,16 @@ let nextPrompt = 5120;
 
 let showSelection = 5121;
 
+let adjustLeft = 5122;
+
+let adjustRight = 5123;
+
+let adjustUp = 5124;
+
+let adjustDown = 5125;
+
+let saveScrollback = 5126;
+
 let newWindow = 5201;
 
 let newTab = 5202;
@@ -138,6 +148,11 @@ fn defaults() -> List<Action> {
         action(previousPrompt, "previous-prompt", "Previous Prompt", "View", "\u{f700}", command),
         action(nextPrompt, "next-prompt", "Next Prompt", "View", "\u{f701}", command),
         action(showSelection, "scroll-to-selection", "Scroll to Selection", "View", "j", command),
+        action(adjustLeft, "adjust-selection-left", "Adjust Selection Left", "Edit", "\u{f702}", shift),
+        action(adjustRight, "adjust-selection-right", "Adjust Selection Right", "Edit", "\u{f703}", shift),
+        action(adjustUp, "adjust-selection-up", "Adjust Selection Up", "Edit", "\u{f700}", shift),
+        action(adjustDown, "adjust-selection-down", "Adjust Selection Down", "Edit", "\u{f701}", shift),
+        action(saveScrollback, "save-scrollback", "Save Scrollback…", "File", "", 0),
         action(palette, "command-palette", "Command Palette…", "View", "p", shift),
         action(fullscreen, "fullscreen", "Toggle Full Screen", "View", "f", command + macos.modifierControl),
         action(splitRight, "split-right", "Split Right", "Pane", "d", command),
@@ -255,7 +270,7 @@ fn configured(bindings: List<Binding>) -> List<Action> {
             }
             case Option.None: {
                 // New defaults must not steal shortcuts from existing settings.
-                if item.id == clearScreen || rinzu.int.between(item.id, find, showSelection) {
+                if item.id == clearScreen || rinzu.int.between(item.id, find, saveScrollback) {
                     for custom in rinzu.map.entries(overrides) {
                         if custom.value == key {
                             key = { key = "", modifiers = 0 };
@@ -325,6 +340,11 @@ export pageDown;
 export previousPrompt;
 export nextPrompt;
 export showSelection;
+export adjustLeft;
+export adjustRight;
+export adjustUp;
+export adjustDown;
+export saveScrollback;
 export newWindow;
 export newTab;
 export splitRight;

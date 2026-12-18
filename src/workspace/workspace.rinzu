@@ -2062,7 +2062,7 @@ class Workspace {
     private async fn paneAction(self: Workspace, tab: tabs.Tab, group: Group, pane: terminal.Pane, action: Int) throws(
         Error
     ) {
-        if rinzu.int.between(action, actions.find, actions.showSelection) {
+        if rinzu.int.between(action, actions.find, actions.saveScrollback) {
             if !pane.browsingAllowed() || tab.focused != pane.viewId {
                 return;
             }
@@ -2084,6 +2084,18 @@ class Workspace {
                     case tools.Controls.Settings(editor, mode): {}
                     case tools.Controls.TabTitle(title, color): {}
                 }
+            }
+            else if action == actions.saveScrollback {
+                await pane.saveScrollback();
+            }
+            else if rinzu.int.between(action, actions.adjustLeft, actions.adjustDown) {
+                let dx = rinzu.int.fromBool(action == actions.adjustRight) - rinzu.int.fromBool(
+                    action == actions.adjustLeft
+                );
+                let dy = rinzu.int.fromBool(action == actions.adjustDown) - rinzu.int.fromBool(
+                    action == actions.adjustUp
+                );
+                pane.adjustSelection(dx, dy);
             }
             else if action == actions.previousPrompt || action == actions.nextPrompt {
                 pane.jumpPrompt(action == actions.previousPrompt);

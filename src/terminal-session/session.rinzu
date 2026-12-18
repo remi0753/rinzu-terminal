@@ -383,6 +383,34 @@ class Session {
         return self.core.search(query);
     }
 
+    fn selectAll(self: Session) -> vt.SelectionSnapshot {
+        return self.core.selectAll();
+    }
+
+    fn refreshSelection(self: Session, source: vt.SelectionSnapshot) -> Option<vt.SelectionSnapshot> {
+        return self.core.refreshSelection(source);
+    }
+
+    fn selectWord(self: Session, row: Int, column: Int) -> vt.SelectionSnapshot {
+        return self.core.selectWord(row, column);
+    }
+
+    fn selectLine(self: Session, row: Int) -> vt.SelectionSnapshot {
+        return self.core.selectLine(row);
+    }
+
+    fn selectOutput(self: Session, row: Int, column: Int) -> Option<vt.SelectionSnapshot> {
+        return self.core.selectOutput(row, column);
+    }
+
+    fn rectangle(self: Session, r1: Int, c1: Int, r2: Int, c2: Int) -> vt.SelectionSnapshot {
+        return self.core.rectangle(r1, c1, r2, c2);
+    }
+
+    fn adjustSelection(self: Session, source: vt.SelectionSnapshot, dx: Int, dy: Int) -> Option<vt.SelectionSnapshot> {
+        return self.core.adjustSelection(source, dx, dy);
+    }
+
     fn selection(self: Session, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) -> vt.SelectionSnapshot {
         return self.core.selection(startRow, startColumn, endRow, endColumn);
     }

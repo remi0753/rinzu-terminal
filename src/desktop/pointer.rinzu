@@ -125,6 +125,7 @@ fn selection(frame: vt.Frame, a: Point, b: Point) -> vt.SelectionSnapshot {
         last = a;
     }
     return vt.SelectionSnapshot(
+        rectangular: false,
         generation: frame.generation,
         revision: frame.revision,
         columns: frame.columns,
@@ -144,6 +145,7 @@ fn selection(frame: vt.Frame, a: Point, b: Point) -> vt.SelectionSnapshot {
 
 class Pointer {
     private anchor: Option<Point>,
+    private rectangular: Bool,
     private x: Float,
     private y: Float,
     private scale: Float,
@@ -155,6 +157,7 @@ class Pointer {
     fn create() -> Pointer {
         return Pointer(
             anchor: Option<Point>.None(),
+            rectangular: false,
             x: 0.0,
             y: 0.0,
             scale: 1.0,
@@ -167,6 +170,7 @@ class Pointer {
 
     fn reset(self: Pointer) {
         self.anchor = Option<Point>.None();
+        self.rectangular = false;
         self.direction = 0;
         self.moved = false;
     }
@@ -188,6 +192,44 @@ class Pointer {
         self.x = x;
         self.y = y;
         return true;
+    }
+
+    fn setRectangle(self: Pointer, enabled: Bool) {
+        self.rectangular = enabled;
+    }
+
+    fn origin(self: Pointer, frame: vt.Frame) -> Option<vt.SelectionSnapshot> {
+        switch self.anchor {
+            case Option.Some(anchor): {
+                if frame.generation == anchor.generation && frame.revision == anchor.revision {
+                    return Option<vt.SelectionSnapshot>.Some(value: selection(frame, anchor, anchor));
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<vt.SelectionSnapshot>.None();
+    }
+
+    fn refresh(self: Pointer, value: Option<vt.SelectionSnapshot>) {
+        switch value {
+            case Option.Some(source): {
+                let range = source.range;
+                self.anchor = Option<Point>.Some(
+                    value: {
+                        row = range.startRow,
+                        column = range.startColumn,
+                        columns = range.endColumn - range.startColumn + 1,
+                        id = range.startId,
+                        offset = range.startOffset,
+                        generation = source.generation,
+                        revision = source.revision
+                    }
+                );
+            }
+            case Option.None: {
+                self.reset();
+            }
+        }
     }
 
     fn dragging(self: Pointer) -> Bool {
@@ -218,7 +260,20 @@ class Pointer {
                 self.x = x;
                 self.y = y;
                 self.direction = location.direction;
-                return Option<vt.SelectionSnapshot>.Some(value: selection(frame, anchor, point(frame, location)));
+                let value = selection(frame, anchor, point(frame, location));
+                if self.rectangular {
+                    return Option<vt.SelectionSnapshot>.Some(
+                        value: vt.SelectionSnapshot(
+                            generation: value.generation,
+                            revision: value.revision,
+                            columns: value.columns,
+                            rows: value.rows,
+                            rectangular: true,
+                            range: value.range
+                        )
+                    );
+                }
+                return Option<vt.SelectionSnapshot>.Some(value: value);
             }
             case Option.None: {
                 return Option<vt.SelectionSnapshot>.None();

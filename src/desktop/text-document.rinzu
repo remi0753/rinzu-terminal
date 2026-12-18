@@ -502,7 +502,11 @@ class Builder {
 }
 
 fn selectionMatches(value: vt.SelectionSnapshot, frame: vt.Frame) -> Bool {
-    return value.generation == frame.generation && value.revision == frame.revision && value.columns == frame.columns;
+    // AppKit exposes one contiguous UTF-16 range and cannot express a column selection.
+    return !value.rectangular
+        && value.generation == frame.generation
+        && value.revision == frame.revision
+        && value.columns == frame.columns;
 }
 
 fn selected(selection: Option<vt.SelectionSnapshot>, frame: vt.Frame, row: Int, column: Int, columns: Int) -> Bool {

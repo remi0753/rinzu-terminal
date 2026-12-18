@@ -42,6 +42,18 @@ up to 1,024 UTF-8 bytes across soft wraps. The count includes older matches.
 Use Next or Previous to cycle through them. Plain Page Up and Page Down
 still go to the running program.
 
+Double-click a word or triple-click a logical line, including wrapped rows.
+Option-triple-click selects the command output at the pointer when the shell
+marks its boundaries. Shift-click to extend a selection and use ⇧⌘ with the
+arrow keys to adjust its end. Option-drag selects a rectangle. In programs
+that handle mouse events, hold Shift to make a local selection.
+
+⌘A selects the active screen and its retained history. **File → Save
+Scrollback…** saves that text as UTF-8 (up to 48 MiB). Linear copies drop
+trailing spaces at hard line breaks. Rectangular copies keep column spaces
+and separate each row with a newline. New output on other rows keeps your
+selection. Reflow, overwrites and eviction can discard it.
+
 Press ⌘K (**Edit → Clear Screen**) to remove scrollback and other output
 while keeping the current line, including wrapped text. This action sends
 no keystrokes to the running program. It is inactive during input composition,

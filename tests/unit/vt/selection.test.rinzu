@@ -1,0 +1,73 @@
+import rinzu.bytes;
+import rinzu.option;
+import rinzu.string;
+import rinzu.testing;
+import "../../../src/vt/vt.rinzu" as vt;
+
+fn expectText(core: vt.Terminal, source: vt.SelectionSnapshot, text: String) {
+    let value = rinzu.option.require(core.copyPresented(source, 8192), "selection expired");
+    rinzu.testing.assertEqual<String>(rinzu.string.decodeUtf8(value), text, "displayed text");
+}
+
+fn gestures() {
+    let core = vt.Terminal.create(3, 6);
+    try {
+        core.feed(rinzu.string.encodeUtf8("hi abcdef!\r\nxy 日b\r\nz  AB"));
+        expectText(core, core.selectWord(1, 1), "abcdef");
+        expectText(core, core.selectLine(0), "hi abcdef!");
+        expectText(core, core.rectangle(3, 4, 2, 3), "日\nAB");
+        let wide = core.selection(2, 3, 2, 5);
+        let shorter = rinzu.option.require(core.adjustSelection(wide, -1, 0), "expected shorter selection");
+        expectText(core, shorter, "日");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn commands() {
+    let core = vt.Terminal.create(3, 12);
+    try {
+        core.feed(
+            rinzu.bytes.from(b"\x1b]133;A\x07$ \x1b]133;B\x07echo\r\n\x1b]133;C\x07abc  \r\ndef\r\n\x1b]133;D;0\x07$ ")
+        );
+        let output = rinzu.option.require(core.selectOutput(2, 1), "missing output");
+        expectText(core, output, "abc\ndef");
+        rinzu.testing.assertTrue(core.selectOutput(3, 0) == Option<vt.SelectionSnapshot>.None(), "prompt excluded");
+        expectText(core, core.selectAll(), "$ echo\nabc\ndef\n$");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn moving() {
+    let core = vt.Terminal.create(2, 10);
+    try {
+        core.feed(rinzu.bytes.from(b"keep\r\nnext"));
+        let before = core.selection(0, 0, 0, 3);
+        core.feed(rinzu.bytes.from(b"!\r\nmore"));
+        let after = rinzu.option.require(core.refreshSelection(before), "unrelated append lost selected row");
+        expectText(core, after, "keep");
+        let current = core.selection(2, 0, 2, 3);
+        core.feed(rinzu.bytes.from(b"\rEDIT"));
+        rinzu.testing.assertTrue(
+            core.refreshSelection(current) == Option<vt.SelectionSnapshot>.None(),
+            "reject overwritten content"
+        );
+        core.resize(2, 7);
+        rinzu.testing.assertTrue(
+            core.refreshSelection(after) == Option<vt.SelectionSnapshot>.None(),
+            "reject reflowed coordinates"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn main() {
+    rinzu.testing.runCase("word, wrapped line, rectangle and wide adjustment", gestures);
+    rinzu.testing.runCase("select a marked command and the full document", commands);
+    rinzu.testing.runCase("keep undisturbed rows through scroll", moving);
+}

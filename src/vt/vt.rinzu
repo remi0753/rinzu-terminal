@@ -10,6 +10,7 @@ import "reflow.rinzu" as reflow;
 import "state.rinzu" as model;
 import "support.rinzu" as util;
 import "view.rinzu" as view;
+import "selection.rinzu" as selecting;
 
 type InputModes = {
     generation: Int,
@@ -315,6 +316,43 @@ class Terminal {
     fn search(self: Terminal, query: ByteArray) throws(Error) -> painting.SearchResult {
         let engine = self.projection();
         return view.searchResult(engine.state, query);
+    }
+
+    fn selectAll(self: Terminal) -> painting.SelectionSnapshot {
+        let engine = self.projection();
+        return selecting.all(engine.state);
+    }
+
+    fn refreshSelection(self: Terminal, source: painting.SelectionSnapshot) -> Option<painting.SelectionSnapshot> {
+        let engine = self.projection();
+        return selecting.refresh(engine.state, source);
+    }
+
+    fn selectWord(self: Terminal, row: Int, column: Int) -> painting.SelectionSnapshot {
+        let engine = self.projection();
+        return selecting.word(engine.state, row, column);
+    }
+
+    fn selectLine(self: Terminal, row: Int) -> painting.SelectionSnapshot {
+        let engine = self.projection();
+        return selecting.line(engine.state, row);
+    }
+
+    fn selectOutput(self: Terminal, row: Int, column: Int) -> Option<painting.SelectionSnapshot> {
+        let engine = self.projection();
+        return selecting.output(engine.state, row, column);
+    }
+
+    fn rectangle(self: Terminal, r1: Int, c1: Int, r2: Int, c2: Int) -> painting.SelectionSnapshot {
+        let engine = self.projection();
+        return view.rectangle(engine.state, r1, c1, r2, c2);
+    }
+
+    fn adjustSelection(self: Terminal, source: painting.SelectionSnapshot, dx: Int, dy: Int) -> Option<
+        painting.SelectionSnapshot
+    > {
+        let engine = self.projection();
+        return selecting.adjust(engine.state, source, dx, dy);
     }
 
     fn selection(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error)

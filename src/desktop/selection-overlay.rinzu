@@ -106,7 +106,7 @@ fn identity(selection: Option<vt.SelectionSnapshot>) -> String {
                 throw error(1, "invalid selection snapshot bounds");
             }
             return
-                f"{source.generation}:{source.revision}:{source.rows}:{source.columns}:{range.startRow}:{range.startColumn}:{range.endRow}:{range.endColumn}:{range.startId}:{range.startOffset}:{range.endId}:{range.endOffset}";
+                f"{source.generation}:{source.revision}:{source.rectangular}:{source.rows}:{source.columns}:{range.startRow}:{range.startColumn}:{range.endRow}:{range.endColumn}:{range.startId}:{range.startOffset}:{range.endId}:{range.endOffset}";
         }
     }
 }
@@ -183,7 +183,7 @@ class SelectionOverlay {
                         self.hits = self.hits + 1;
                         return self.cached;
                     }
-                    let plan = self.build(frame, source.range, key);
+                    let plan = self.build(frame, source.range, source.rectangular, key);
                     self.cached = plan;
                     self.cachedKey = key;
                     self.plans = self.plans + 1;
@@ -200,8 +200,13 @@ class SelectionOverlay {
         return self.cached;
     }
 
-    private fn build(self: SelectionOverlay, frame: vt.Frame, range: vt.CellRange, key: String) throws(Error)
-        -> SelectionPlan {
+    private fn build(
+        self: SelectionOverlay,
+        frame: vt.Frame,
+        range: vt.CellRange,
+        rectangular: Bool,
+        key: String
+    ) throws(Error) -> SelectionPlan {
         if frame.columns < 1
             || frame.columns > geometry.maximumColumns
             || rinzu.list.length(frame.rows) < 1
@@ -217,10 +222,10 @@ class SelectionOverlay {
             var right = 0;
             if range.startRow <= documentRow && documentRow <= range.endRow {
                 right = frame.columns;
-                if documentRow == range.startRow {
+                if rectangular || documentRow == range.startRow {
                     left = range.startColumn;
                 }
-                if documentRow == range.endRow {
+                if rectangular || documentRow == range.endRow {
                     right = range.endColumn + 1;
                 }
             }

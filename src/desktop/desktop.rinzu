@@ -1455,7 +1455,23 @@ class Pane {
             self.projectionPending = true;
             return pending;
         }
+        let previous = self.latest;
         self.latest = self.terminal.frame();
+        if self.latest.revision != previous.revision || self.latest.generation != previous.generation {
+            switch self.renderer.selectionSnapshot() {
+                case Option.Some(source): {
+                    let renewed = self.terminal.refreshSelection(source);
+                    let updated = self.renderer.publishSelection(self.selectionGeneration() + 1, renewed);
+                }
+                case Option.None: {}
+            }
+            switch self.inputPointer.origin(previous) {
+                case Option.Some(origin): {
+                    self.inputPointer.refresh(self.terminal.refreshSelection(origin));
+                }
+                case Option.None: {}
+            }
+        }
         self.projectionPending = false;
         let changed = self.renderer.updateWithBase(self.frame(), base) || pending;
         if changed && present {
@@ -1527,8 +1543,24 @@ class Pane {
     }
 
     private fn publishPointerSelection(self: Pane, value: Option<vt.SelectionSnapshot>) throws(Error) {
-        if value != Option<vt.SelectionSnapshot>.None() {
-            let changed = self.publishSelection(self.selectionGeneration() + 1, value);
+        switch value {
+            case Option.Some(source): {
+                if source.generation != self.latest.generation || source.revision != self.latest.revision {
+                    return;
+                }
+                if source.rectangular {
+                    let range = source.range;
+                    let box = self.terminal.rectangle(range.startRow, range.startColumn, range.endRow, range.endColumn);
+                    let published = self.publishSelection(
+                        self.selectionGeneration() + 1,
+                        Option<vt.SelectionSnapshot>.Some(value: box)
+                    );
+                }
+                else {
+                    let changed = self.publishSelection(self.selectionGeneration() + 1, value);
+                }
+            }
+            case Option.None: {}
         }
     }
 
@@ -1764,8 +1796,47 @@ class Pane {
             return true;
         }
         if packet.kind == 8 && packet.button == 0 {
+            if !hit.inside || frame.generation != self.latest.generation || frame.revision != self.latest.revision {
+                return true;
+            }
+            let row = frame.firstRow + hit.row;
+            let option = rinzu.int.hasAnyBits(packet.modifiers, macos.modifierOption);
+            self.inputPointer.reset();
+            if packet.clicks >= 3 {
+                if option {
+                    self.publishPointerSelection(self.terminal.selectOutput(row, hit.column));
+                }
+                else {
+                    let line = self.terminal.selectLine(row);
+                    self.publishPointerSelection(Option<vt.SelectionSnapshot>.Some(value: line));
+                }
+                return true;
+            }
+            if packet.clicks == 2 {
+                let word = self.terminal.selectWord(row, hit.column);
+                self.publishPointerSelection(Option<vt.SelectionSnapshot>.Some(value: word));
+                return true;
+            }
+            if override && !option {
+                switch self.renderer.selectionSnapshot() {
+                    case Option.Some(source): {
+                        if source.generation == frame.generation && source.revision == frame.revision {
+                            let range = source.range;
+                            if row < range.startRow || (row == range.startRow && hit.column < range.startColumn) {
+                                let extended = self.select(row, hit.column, range.endRow, range.endColumn);
+                            }
+                            else {
+                                let adjusted = self.select(range.startRow, range.startColumn, row, hit.column);
+                            }
+                            return true;
+                        }
+                    }
+                    case Option.None: {}
+                }
+            }
             let began = self.inputPointer.begin(frame, grid, packet.x, packet.y);
             if began {
+                self.inputPointer.setRectangle(option);
                 let cleared = self.clearSelection();
             }
         }
@@ -2018,32 +2089,16 @@ class Pane {
         if !self.browseEligible() || self.inputOwner.composing() {
             return false;
         }
-        switch self.renderer.selectionSnapshot() {
-            case Option.Some(selection): {
-                var text = self.nativeInput.copy(selection);
-                if text == Option<String>.None()
-                    && selection.generation == self.latest.generation
-                    && selection.revision == self.latest.revision {
-                    switch self.terminal.copyPresented(selection, 1048576) {
-                        case Option.Some(data): {
-                            text = Option<String>.Some(value: rinzu.string.decodeUtf8(data));
-                        }
-                        case Option.None: {}
-                    }
-                }
-                switch text {
-                    case Option.Some(value): {
-                        if rinzu.string.utf8ByteLength(value) > 1048576 {
-                            self.message("Selection exceeds the clipboard limit.");
-                            return false;
-                        }
-                        let copied = self.scope.session.setClipboardText(value);
-                        return true;
-                    }
-                    case Option.None: {}
+        switch self.selectedText(1048576) {
+            case Option.Some(value): {
+                let copied = self.scope.session.setClipboardText(value);
+                return true;
+            }
+            case Option.None: {
+                if self.renderer.selectionSnapshot() != Option<terminal.SelectionSnapshot>.None() {
+                    self.message("Selection changed or exceeds the clipboard limit.");
                 }
             }
-            case Option.None: {}
         }
         return false;
     }
@@ -2052,15 +2107,41 @@ class Pane {
         if !self.browseEligible() || self.inputOwner.composing() {
             return false;
         }
-        switch self.nativeInput.selectAll() {
-            case Option.Some(value): {
-                return self.publishSelection(
-                    self.selectionGeneration() + 1,
-                    Option<terminal.SelectionSnapshot>.Some(value: value)
-                );
+        let value = self.terminal.selectAll();
+        return self.publishSelection(
+            self.selectionGeneration() + 1,
+            Option<terminal.SelectionSnapshot>.Some(value: value)
+        );
+    }
+
+    fn adjustSelection(self: Pane, dx: Int, dy: Int) throws(Error) {
+        switch self.renderer.selectionSnapshot() {
+            case Option.Some(source): {
+                switch self.terminal.adjustSelection(source, dx, dy) {
+                    case Option.Some(next): {
+                        self.publishPointerSelection(Option<terminal.SelectionSnapshot>.Some(value: next));
+                        self.revealRow(next.range.endRow);
+                    }
+                    case Option.None: {}
+                }
+            }
+            case Option.None: {}
+        }
+    }
+
+    async fn saveScrollback(self: Pane) throws(Error) {
+        let snapshot = self.terminal.selectAll();
+        switch self.terminal.copyPresented(snapshot, 50331648) {
+            case Option.Some(data): {
+                switch await self.scope.window.saveFile("Save Scrollback", "", "terminal.txt") {
+                    case Option.Some(path): {
+                        let saved = await rinzu.io.replaceBytes(path, data);
+                    }
+                    case Option.None: {}
+                }
             }
             case Option.None: {
-                return false;
+                self.message("Scrollback exceeds the 48 MiB export limit.");
             }
         }
     }

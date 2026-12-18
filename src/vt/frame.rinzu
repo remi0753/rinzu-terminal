@@ -67,6 +67,7 @@ class SelectionSnapshot {
     const revision: Int,
     const columns: Int,
     const rows: Int,
+    const rectangular: Bool,
     const range: CellRange
 }
 

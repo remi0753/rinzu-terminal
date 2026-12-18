@@ -113,6 +113,7 @@ fn selectionOverlayPublicationBoundariesAndOwnedMasks() throws(Error) {
             older = true;
         }
         let invalid = vt.SelectionSnapshot(
+            rectangular: false,
             generation: source.generation,
             revision: source.revision,
             columns: 255,

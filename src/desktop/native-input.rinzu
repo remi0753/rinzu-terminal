@@ -409,6 +409,7 @@ class NativeInput {
                         let frame = value.frame;
                         return Option<vt.SelectionSnapshot>.Some(
                             value: vt.SelectionSnapshot(
+                                rectangular: false,
                                 generation: frame.generation,
                                 revision: frame.revision,
                                 columns: frame.columns,
@@ -439,6 +440,7 @@ class NativeInput {
                         let frame = value.frame;
                         return Option<vt.SelectionSnapshot>.Some(
                             value: vt.SelectionSnapshot(
+                                rectangular: false,
                                 generation: frame.generation,
                                 revision: frame.revision,
                                 columns: frame.columns,
