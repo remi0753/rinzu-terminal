@@ -181,7 +181,45 @@ fn invalid() {
     }
 }
 
+fn turnover() {
+    let core = vt.Terminal.create(4, 8);
+    try {
+        core.geometry(64, 64);
+        core.feed(rinzu.bytes.from(b"\x1b[?1049h"));
+        send(core, "a=T,f=24,s=1,v=1,c=2,r=2,C=1;/wAA");
+        core.feed(rinzu.bytes.from(b"\r\n\r\n\r\n\r\n"));
+        count(core, 1);
+        core.feed(rinzu.bytes.from(b"\r\n"));
+        count(core, 0);
+        core.feed(rinzu.bytes.from(b"\x1b[?1049l"));
+        var i = 1;
+        while i <= 100 {
+            send(core, f"a=T,f=24,s=1,v=1,i={i},q=2,C=1;AQID");
+            i = i + 1;
+        }
+        count(core, 96);
+        let current = core.frame();
+        let first = rinzu.list.at(current.sprites, 0);
+        let last = rinzu.list.at(current.sprites, 95);
+        rinzu.testing.assertTrue(first.image.id == 5 && last.image.id == 100, "keep the latest placements");
+        send(core, "a=p,i=1,C=1");
+        response(core, "i=1;OK");
+        count(core, 96);
+        let cleared = core.clearScreen();
+        count(core, 0);
+        send(core, "a=T,f=24,s=1,v=1,I=9,C=1;AQID");
+        response(core, "i=2147483647,I=9;OK");
+        send(core, "a=p,I=9,p=17,C=1");
+        response(core, "i=2147483647,I=9,p=17;OK");
+        count(core, 2);
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("retain partial images and rotate bounded placements", turnover);
     rinzu.testing.runCase("probe without side effects and respect quiet flags", probe);
     rinzu.testing.runCase("chunk boundaries, crop, replace and delete placements", chunks);
     rinzu.testing.runCase("scroll, resize, alternate screen, ED and reset", lifecycle);

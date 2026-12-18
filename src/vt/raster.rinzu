@@ -31,9 +31,7 @@ fn advance(state: model.State, size: images.Size, below: Bool) {
 /// Negative internal IDs keep non-Kitty rasters out of Kitty's address space.
 fn show(state: model.State, bitmap: pixels.Bitmap, w: Int, h: Int, below: Bool) -> Bool {
     let screen = state.screen();
-    if !rinzu.int.between(w, 1, 65535)
-        || !rinzu.int.between(h, 1, 65535)
-        || rinzu.list.length(screen.graphics.pins) >= images.maximumPlacements {
+    if !rinzu.int.between(w, 1, 65535) || !rinzu.int.between(h, 1, 65535) {
         return false;
     }
     let serial = state.clock.revision + 1;
@@ -59,11 +57,13 @@ fn show(state: model.State, bitmap: pixels.Bitmap, w: Int, h: Int, below: Bool) 
         xOffset: 0,
         yOffset: 0,
         z: 0,
+        span: 1,
+        placed: 0,
         row: screen.cursor.y,
         column: screen.cursor.x
     );
     screen.graphics.store(image);
-    screen.graphics.place(pin);
+    screen.graphics.place(pin, serial);
     state.clock.revision = serial;
     let metrics = images.metrics(state.width, state.height, screen.columns, screen.rows);
     advance(state, pin.size(metrics), below);

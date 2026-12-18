@@ -78,6 +78,12 @@ async fn fileImages(renderer: painting.Renderer) {
         }
         let frame = core.frame();
         let sprite = rinzu.list.at(frame.sprites, 0);
+        if captured != "" {
+            rinzu.testing.assertTrue(
+                sprite.image.bitmap.width == 160 && sprite.image.bitmap.height == 160,
+                "captured TIFF dimensions"
+            );
+        }
         rinzu.testing.assertTrue(sprite.size.width == 160 && sprite.size.height == 160, "cell dimensions");
         rinzu.testing.assertTrue(rinzu.bytes.intAt(sprite.image.bitmap.rgba, 0) >= 250, "first pixel is red");
         core.feed(rinzu.bytes.from(b"\x1b_Ga=d,d=A\x1b\\"));
@@ -149,6 +155,11 @@ async fn scene(
         rinzu.testing.assertEqual<ByteArray>(pixel(target, x + cw, y + 2), red, "top left");
         rinzu.testing.assertEqual<ByteArray>(pixel(target, x + cw * 3, y + 2), black, "transparent corner");
         rinzu.testing.assertEqual<ByteArray>(pixel(target, x + cw * 3, y + ch + 2), green, "bottom right");
+        rinzu.testing.assertEqual<ByteArray>(
+            pixel(target, grid.x(4, scale) - 1, grid.y(2, scale) - 1),
+            green,
+            "fill the last device pixel of the requested cells"
+        );
         let blue = pixel(target, x + cw, y + ch + 2);
         let channel = rinzu.bytes.intAt(blue, 2);
         rinzu.testing.assertTrue(channel >= 186 && channel <= 189, "50% alpha in linear light");

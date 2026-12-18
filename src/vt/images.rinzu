@@ -29,7 +29,9 @@ type Size = {
     columns: Int,
     rows: Int,
     dx: Int,
-    dy: Int
+    dy: Int,
+    fitWidth: Bool,
+    fitHeight: Bool
 };
 
 type Sprite = {
@@ -69,6 +71,8 @@ class Placement {
     const xOffset: Int,
     const yOffset: Int,
     const z: Int,
+    placed: Int,
+    span: Int,
     row: Int,
     column: Int
 
@@ -91,11 +95,14 @@ class Placement {
                 w = rinzu.int.maximum(1, h * self.source.width / self.source.height);
             }
         }
+        self.span = (h + dy + ch - 1) / ch;
         return {
+            fitWidth = self.columns > 0,
+            fitHeight = self.rows > 0,
             width = w,
             height = h,
             columns = (w + dx + cw - 1) / cw,
-            rows = (h + dy + ch - 1) / ch,
+            rows = self.span,
             dx = dx,
             dy = dy
         };
@@ -141,6 +148,8 @@ fn placement(image: Image, command: data.Command, row: Int, column: Int) -> Opti
             xOffset: command.get("X"),
             yOffset: command.get("Y"),
             z: command.get("z"),
+            span: 1,
+            placed: 0,
             row: row,
             column: column
         )
@@ -159,7 +168,7 @@ class Store {
     pins: List<Placement>
 
     fn create() -> Store {
-        return Store(loading: Option<data.Transfer>.None(), images: [], used: 0, nextId: 4294967295, pins: []);
+        return Store(loading: Option<data.Transfer>.None(), images: [], used: 0, nextId: 2147483647, pins: []);
     }
 
     fn lookup(self: Store, id: Int, number: Int) -> Option<Image> {
@@ -180,9 +189,9 @@ class Store {
         while checks <= 128 {
             checks = checks + 1;
             let id = self.nextId;
-            self.nextId = self.nextId - 1;
-            if self.nextId == 0 {
-                self.nextId = 4294967295;
+            self.nextId = self.nextId + 1;
+            if self.nextId > 4294967295 {
+                self.nextId = 1;
             }
             switch self.lookup(id, 0) {
                 case Option.Some(image): {}
@@ -229,14 +238,30 @@ class Store {
         self.used = self.used + bytes(image);
     }
 
-    fn place(self: Store, pin: Placement) {
+    fn place(self: Store, pin: Placement, revision: Int) {
+        pin.placed = revision;
+        // Rotate out the oldest placement when the quad budget is full.
+        // Keep its image addressable until the separate byte budget evicts it.
+        var evict = 0;
+        if rinzu.list.length(self.pins) >= maximumPlacements {
+            evict = revision;
+            for candidate in self.pins {
+                if pin.placement != 0 && candidate.placement == pin.placement && candidate.image.id == pin.image.id {
+                    evict = 0;
+                    break;
+                }
+                evict = rinzu.int.minimum(evict, candidate.placed);
+            }
+        }
         var pins: List<Placement> = [];
         var inserted = false;
         for old in self.pins {
-            if pin.placement != 0 && old.placement == pin.placement && old.image.id == pin.image.id {
+            if old.placed == evict
+                || (pin.placement != 0 && old.placement == pin.placement && old.image.id == pin.image.id) {
                 continue;
             }
-            if !inserted && (old.z > pin.z || (old.z == pin.z && old.image.id > pin.image.id)) {
+            let earlier = old.image.id > 0 && pin.image.id > 0 && old.image.id > pin.image.id;
+            if !inserted && (old.z > pin.z || (old.z == pin.z && earlier)) {
                 pins = rinzu.list.append(pins, pin);
                 inserted = true;
             }
@@ -275,24 +300,32 @@ class Store {
     }
 
     fn scroll(self: Store, top: Int, bottom: Int, left: Int, right: Int, delta: Int, capture: Bool, retained: Int) {
-        var kept: List<Placement> = [];
+        var pruned = false;
         for pin in self.pins {
             if (capture && pin.row < 0)
                 || (rinzu.int.between(pin.row, top, bottom) && rinzu.int.between(pin.column, left, right)) {
                 pin.row = pin.row - delta;
-                if pin.row > bottom || (pin.row < top && (!capture || pin.row < -retained)) {
-                    continue;
+                if pin.row > bottom || (pin.row < top && (!capture || pin.row + pin.span <= -retained)) {
+                    pin.span = 0;
+                    pruned = true;
                 }
             }
-            kept = rinzu.list.append(kept, pin);
         }
-        self.pins = kept;
+        // Most scroll ticks just move existing anchors and allocate nothing.
+        if pruned {
+            self.pins = rinzu.list.filter(
+                self.pins,
+                fn (item: Placement) -> Bool {
+                    return item.span > 0;
+                }
+            );
+        }
     }
 
     fn clearHistory(self: Store) {
         var kept: List<Placement> = [];
         for pin in self.pins {
-            if pin.row >= 0 {
+            if pin.row + pin.span > 0 {
                 kept = rinzu.list.append(kept, pin);
             }
         }
@@ -394,4 +427,3 @@ export Placement;
 export Sprite;
 export metrics;
 export placement;
-export maximumPlacements;

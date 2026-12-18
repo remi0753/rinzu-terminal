@@ -1,6 +1,4 @@
 import "raster.rinzu" as raster;
-import rinzu.int;
-import rinzu.list;
 import "images.rinzu" as images;
 import "kitty-data.rinzu" as data;
 import "state.rinzu" as model;
@@ -15,22 +13,10 @@ fn display(state: model.State, command: data.Command, image: images.Image, trans
             if size.width > 65535 || size.height > 65535 {
                 return "E2BIG: placement too large";
             }
-            if rinzu.list.length(storage.pins) >= images.maximumPlacements {
-                var replacing = false;
-                for old in storage.pins {
-                    if image.id == old.image.id
-                        && (transmitting || (pin.placement != 0 && pin.placement == old.placement)) {
-                        replacing = true;
-                    }
-                }
-                if !replacing {
-                    return "ENOSPC: too many placements";
-                }
-            }
             if transmitting {
                 storage.store(image);
             }
-            storage.place(pin);
+            storage.place(pin, state.clock.revision + 1);
             state.clock.revision = state.clock.revision + 1;
             if command.get("C") == 0 {
                 raster.advance(state, size, false);

@@ -1074,8 +1074,12 @@ class Screen {
         }
         self.clock.revision = self.clock.revision + 1;
         if !rinzu.list.isEmpty(self.graphics.pins) {
-            let capture = save && wholeRows && self.primary && step > 0 && top == 0 && bottom == self.rows - 1;
-            self.graphics.scroll(top, bottom, left, right, step * count, capture, history.rows.length());
+            let capture = save && wholeRows && step > 0 && top == 0 && bottom == self.rows - 1;
+            var retained = 0;
+            if self.primary {
+                retained = history.rows.length();
+            }
+            self.graphics.scroll(top, bottom, left, right, step * count, capture, retained);
         }
         var changed = top;
         while changed <= bottom {

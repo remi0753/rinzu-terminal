@@ -157,11 +157,23 @@ class Cache {
                 continue;
             }
             let size = sprite.size;
+            let x = grid.x(sprite.column, scale) + size.dx;
+            let y = grid.y(sprite.row, scale) + size.dy;
+            var width = size.width;
+            var height = size.height;
+            // Explicit cell counts track the same rounded edges as glyphs.
+            // Integer cell metrics alone can leave gaps on fractional grids.
+            if size.fitWidth && sprite.column + size.columns <= frame.columns {
+                width = rinzu.int.maximum(1, grid.x(sprite.column + size.columns, scale) - x);
+            }
+            if size.fitHeight && sprite.row + size.rows <= rinzu.list.length(frame.rows) {
+                height = rinzu.int.maximum(1, grid.y(sprite.row + size.rows, scale) - y);
+            }
             let area: geometry.Pixels = {
-                x = grid.x(sprite.column, scale) + size.dx,
-                y = grid.y(sprite.row, scale) + size.dy,
-                width = size.width,
-                height = size.height
+                x = x,
+                y = y,
+                width = width,
+                height = height
             };
             if !painting.intersects(area, bounds) {
                 continue;
