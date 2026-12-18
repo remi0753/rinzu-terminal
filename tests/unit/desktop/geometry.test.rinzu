@@ -1,4 +1,5 @@
 import "../../../src/desktop/geometry.rinzu" as subject;
+import "../../../src/desktop/pasteboard.rinzu" as platform;
 import rinzu.list;
 import rinzu.testing;
 
@@ -100,7 +101,17 @@ fn fractionalGridRoundsEdgesAndPreservesWideCells() {
     rinzu.testing.assertTrue(size.rows == 33 && size.columns == 100, "the grid uses the available pane area");
 }
 
+fn wideGrid() {
+    let grid = subject.Grid.create(6.0, 12.0, 10.0, 0.0);
+    let fitted = grid.fit(3840.0, 2160.0);
+    if platform.clusterLimit > 32768 {
+        rinzu.testing.assertTrue(fitted.columns == 512 && fitted.rows == 180, "wide desktop");
+    }
+    rinzu.testing.assertTrue((fitted.columns + 1) * fitted.rows <= platform.clusterLimit, "input cluster budget");
+}
+
 fn main() {
+    rinzu.testing.runCase("wide grid fits the SDK input document", wideGrid);
     rinzu.testing.runCase(
         "pixel rounding at integer half and extent boundaries",
         pixelRoundingAtIntegerHalfAndExtentBoundaries

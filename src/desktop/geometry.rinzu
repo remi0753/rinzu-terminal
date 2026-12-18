@@ -1,10 +1,11 @@
+import "pasteboard.rinzu" as platform;
 import rinzu.float;
 import rinzu.number;
 import rinzu.list;
 
-let maximumRows = 128;
+let maximumRows = 256;
 
-let maximumColumns = 255;
+let maximumColumns = 512;
 
 type Pixels = {
     x: Int,
@@ -114,8 +115,13 @@ class Grid {
         if !(scale > 0.0 && scale <= 8.0) {
             throw error(1, "invalid terminal backing scale");
         }
-        let columns = fitting(width - 2.0 * self.inset, self.width, maximumColumns);
-        let rows = fitting(height - 2.0 * self.verticalInset, self.height, maximumRows);
+        var columns = fitting(width - 2.0 * self.inset, self.width, maximumColumns);
+        var rows = fitting(height - 2.0 * self.verticalInset, self.height, maximumRows);
+        // Leave room for a newline cluster per row in the input document.
+        if (columns + 1) * rows > platform.clusterLimit {
+            columns = fitting(width - 2.0 * self.inset, self.width, 255);
+            rows = fitting(height - 2.0 * self.verticalInset, self.height, 128);
+        }
         return {
             rows = rows,
             columns = columns,
@@ -127,7 +133,7 @@ class Grid {
 
 /// One device-pixel edge table for an immutable grid and backing scale.
 /// Adjacent cells share exact edges without repeating bounded rounding for
-/// every text cluster. Storage is at most 256 horizontal + 129 vertical edges.
+/// every text cluster. Storage is at most 513 horizontal + 257 vertical edges.
 class Edges {
     private const grid: Grid,
     private const scale: Float,

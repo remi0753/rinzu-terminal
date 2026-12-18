@@ -140,7 +140,8 @@ class PackedSpan {
 class PackedBatch {
     private const device: macos.Device,
     private upload: Option<macos.Texture>,
-    private const buffer: macos.Buffer,
+    private buffer: macos.Buffer,
+    private allocated: Int,
     private const rgba: macos.RenderPipeline,
     private const bgra: macos.RenderPipeline,
     private const rgbaLinear: macos.RenderPipeline,
@@ -152,7 +153,7 @@ class PackedBatch {
     private const whiteSource: geometry.Pixels,
     private const sampler: macos.Sampler,
     private const command: macos.Command,
-    private const resources: List<Resource>,
+    private resources: List<Resource>,
     const capacity: Int,
     private width: Int,
     private height: Int,
@@ -172,7 +173,7 @@ class PackedBatch {
     uploadedBytes: Int
 
     fn create(device: macos.Device, capacity: Int) throws(Error) -> PackedBatch {
-        if !rinzu.int.between(capacity, 1, 65536) {
+        if !rinzu.int.between(capacity, 1, 524288) {
             throw error(1, "invalid packed quad capacity");
         }
         var resources: List<Resource> = [];
@@ -181,7 +182,8 @@ class PackedBatch {
         try {
             try {}
             finally {
-                let buffer = device.allocateBuffer(capacity * stride);
+                let allocated = rinzu.int.minimum(capacity, 65536);
+                let buffer = device.allocateBuffer(allocated * stride);
                 resources = rinzu.list.append(resources, Resource.Buffer(value: buffer));
                 // GPU-specific expansion cannot execute as Rinzu on Metal. All packing,
                 // geometry, paint order, bounds and ownership remain Rinzu code.
@@ -284,6 +286,7 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
                         device: device,
                         upload: Option<macos.Texture>.None(),
                         buffer: buffer,
+                        allocated: allocated,
                         rgba: rgba,
                         bgra: bgra,
                         rgbaLinear: rgbaLinear,
@@ -607,6 +610,24 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         let bytes = self.data();
         if rinzu.bytes.length(bytes) != self.count * stride {
             throw error(1, "invalid packed quad byte extent");
+        }
+        if self.count > self.allocated {
+            // Grow only on a settled batch, keeping the original cost for ordinary windows.
+            let capacity = rinzu.int.minimum(self.capacity, rinzu.int.maximum(self.allocated * 2, self.count));
+            let next = self.device.allocateBuffer(capacity * stride);
+            switch rinzu.list.set(self.resources, 0, Resource.Buffer(value: next)) {
+                case Option.Some(resources): {
+                    let old = self.buffer;
+                    self.buffer = next;
+                    self.allocated = capacity;
+                    self.resources = resources;
+                    let released = old.destroy();
+                }
+                case Option.None: {
+                    let released = next.destroy();
+                    throw error(1, "missing packed vertex buffer");
+                }
+            }
         }
         let uploaded = self.buffer.write(0, bytes);
         self.uploads = self.uploads + 1;

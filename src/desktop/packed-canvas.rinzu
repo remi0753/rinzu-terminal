@@ -110,7 +110,7 @@ class PackedCanvas {
         let ticket = scheduler.register();
         var retained = false;
         try {
-            let batch = packing.PackedBatch.create(device, 65536);
+            let batch = packing.PackedBatch.create(device, 524288);
             try {
                 let view = scope.surface(device, frame);
                 try {
@@ -216,7 +216,7 @@ class PackedCanvas {
         try {
             try {}
             finally {
-                next = Option<packing.PackedBatch>.Some(value: packing.PackedBatch.create(device, 65536));
+                next = Option<packing.PackedBatch>.Some(value: packing.PackedBatch.create(device, 524288));
             }
             switch next {
                 case Option.Some(batch): {

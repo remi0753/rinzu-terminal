@@ -1,0 +1,31 @@
+import rinzu.macos as macos;
+
+type Item = { typeName: String, data: ByteArray };
+
+let plain = "public.utf8-plain-text";
+
+let clusterLimit = 262144;
+
+fn install(view: macos.View) throws(Error) {
+    let enabled = view.setAcceptsFileDrops(true);
+}
+
+fn types(session: macos.Session) throws(Error) -> List<String> {
+    return session.clipboardTypes();
+}
+
+fn read(session: macos.Session, name: String) throws(Error) -> ByteArray {
+    return session.clipboardData(name);
+}
+
+fn write(session: macos.Session, items: List<Item>) throws(Error) {
+    let changed = session.setClipboardData(items);
+}
+
+export Item;
+export plain;
+export clusterLimit;
+export install;
+export types;
+export read;
+export write;

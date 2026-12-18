@@ -1,0 +1,41 @@
+// Compatibility with the released text-only SDK. The staging script
+// selects the multi-format implementation when the pinned SDK is present.
+import rinzu.macos as macos;
+import rinzu.string;
+
+type Item = { typeName: String, data: ByteArray };
+
+let plain = "public.utf8-plain-text";
+
+let clusterLimit = 32768;
+
+fn install(view: macos.View) throws(Error) {}
+
+fn types(session: macos.Session) throws(Error) -> List<String> {
+    return [plain];
+}
+
+fn read(session: macos.Session, name: String) throws(Error) -> ByteArray {
+    if name != plain {
+        throw error(1, "clipboard format requires the multi-format SDK");
+    }
+    return rinzu.string.encodeUtf8(session.clipboardText());
+}
+
+fn write(session: macos.Session, items: List<Item>) throws(Error) {
+    for item in items {
+        if item.typeName == plain {
+            let changed = session.setClipboardText(rinzu.string.decodeUtf8(item.data));
+            return;
+        }
+    }
+    throw error(1, "clipboard format requires the multi-format SDK");
+}
+
+export Item;
+export plain;
+export clusterLimit;
+export install;
+export types;
+export read;
+export write;

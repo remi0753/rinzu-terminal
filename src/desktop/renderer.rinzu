@@ -39,9 +39,9 @@ let cellHeight = 16;
 let inset = 6;
 
 // Two quads per cell, one decoration per row, clear/cursor/bell: at most 65,411.
-let maximumRows = 128;
+let maximumRows = geometry.maximumRows;
 
-let maximumColumns = 255;
+let maximumColumns = geometry.maximumColumns;
 
 fn color(rgb: Int, alpha: Float) -> macos.Color {
     return macos.Color(
