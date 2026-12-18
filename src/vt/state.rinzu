@@ -431,7 +431,17 @@ class State {
         }
     }
 
+    fn eraseHistory(self: State) {
+        if self.usingAlternate || self.history.rows.length() == 0 {
+            return;
+        }
+        self.history.clear();
+        // Selection, search and link positions use absolute retained row numbers.
+        self.clock.generation = self.clock.generation + 1;
+    }
+
     fn reset(self: State) {
+        self.history.clear();
         self.primary.reset();
         self.alternate.reset();
         self.usingAlternate = false;
@@ -445,6 +455,18 @@ class State {
         self.windowTitle = Titles.create();
         self.cwd = Option<String>.None();
         self.hyperlink = 0;
+        self.links = [];
+        self.linkBytes = 0;
+        var index = 0;
+        while index < 256 {
+            if self.paletteOverrides.at(index) {
+                self.setPaletteColor(index, -1);
+            }
+            index = index + 1;
+        }
+        for color in [0, 1, 2] {
+            self.setDynamicColor(color, -1);
+        }
         self.semantic.reset();
         self.clock.generation = self.clock.generation + 1;
     }

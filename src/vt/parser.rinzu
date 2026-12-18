@@ -325,6 +325,9 @@ class Parser {
             else if !self.rejected {
                 self.header.finalByte = byte;
                 commands.escape(self.sink, self.header);
+                if byte == 99 && rinzu.list.isEmpty(self.header.intermediates) {
+                    self.synchronizedBase = Option<painting.Frame>.None();
+                }
             }
         }
         else if action == csiAction && !self.rejected {

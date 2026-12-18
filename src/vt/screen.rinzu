@@ -621,6 +621,12 @@ class History {
         );
     }
 
+    fn clear(self: History) {
+        self.rows.clear();
+        self.used = 0;
+        self.viewport = 0;
+    }
+
     fn add(self: History, row: Row) {
         if self.rows.capacity == 0 {
             return;

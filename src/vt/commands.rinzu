@@ -204,6 +204,10 @@ fn modes(state: model.State, header: model.Header, enabled: Bool) {
 }
 
 fn erase(state: model.State, screen: grid.Screen, header: model.Header, mode: Int) {
+    if mode == 3 && header.finalByte == 74 && header.marker == 0 && header.count() == 1 {
+        state.eraseHistory();
+        return;
+    }
     if mode > 2 {
         state.unsupported();
         return;

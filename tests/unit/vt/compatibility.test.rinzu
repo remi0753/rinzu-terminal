@@ -1,0 +1,82 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.string;
+import rinzu.testing;
+import "../../../src/vt/config.rinzu" as settings;
+import "../../../src/vt/frame.rinzu" as painting;
+import "../../../src/vt/parser.rinzu" as parsing;
+import "../../../src/vt/state.rinzu" as model;
+import "../../../src/vt/vt.rinzu" as vt;
+
+fn eraseSavedLines() {
+    let core = vt.Terminal.create(2, 4);
+    try {
+        core.feed(rinzu.bytes.from(b"old\r\nabcd\r\nefgh"));
+        let before = core.frame();
+        let back = core.scrollViewport(1);
+        core.feed(rinzu.bytes.from(b"\x1b[3K\x1b[?3J\x1b[3;0J\x1b[4J"));
+        rinzu.testing.assertTrue(back == 1 && core.viewportRows() == 1, "only ED 3 clears history");
+        core.feed(rinzu.bytes.from(b"\x1b[?1049hTUI\x1b[3J\x1b[?1049l"));
+        rinzu.testing.assertEqual<Int>(core.viewportRows(), 1, "alternate ED leaves primary scrollback intact");
+        let selection = core.selection(0, 0, 0, 2);
+        core.feed(rinzu.bytes.from(b"\x1b[3J"));
+        let after = core.frame();
+        rinzu.testing.assertTrue(after.firstRow == 0 && core.scrollViewport(100) == 0, "no saved rows");
+        rinzu.testing.assertEqual<String>(core.visibleText(), "abcd\nefgh", "active rows survive");
+        rinzu.testing.assertTrue(before.cursor == after.cursor, "cursor survives");
+        rinzu.testing.assertTrue(core.copyPresented(selection, 64) == Option<ByteArray>.None(), "stale copy");
+        let search = core.search(rinzu.bytes.from(b"old"));
+        rinzu.testing.assertTrue(rinzu.list.isEmpty(search.matches), "deleted rows cannot be found");
+        core.feed(rinzu.bytes.from(b"\x1b[3J"));
+        let repeated = core.frame();
+        rinzu.testing.assertEqual<Int>(repeated.generation, after.generation, "empty ED 3 has no effect");
+        core.feed(rinzu.bytes.from(b"\r\nnext\x1b[3JX"));
+        rinzu.testing.assertEqual<String>(core.visibleText(), "next\nX", "ED 3 preserves pending wrap");
+        core.feed(rinzu.bytes.from(b"\x1b[2J"));
+        rinzu.testing.assertEqual<Int>(core.scrollViewport(2), 1, "ED 2 retains history");
+    }
+    finally {
+        core.close();
+    }
+}
+
+fn fullReset() {
+    let state = model.State.create(settings.Config.standard(2, 8));
+    let parser = parsing.Parser.create(state);
+    let scheme = {
+        ...vt.defaultScheme(),
+        background = 0xabcdef,
+        cursor = 0x121212
+    };
+    let changed = state.configureColors(scheme);
+    parser.feed(rinzu.bytes.from(b"\x1b]4;123;#123456\x07\x1b]10;#111111\x07\x1b]11;#222222\x07\x1b]12;#333333\x07"));
+    parser.feed(rinzu.bytes.from(b"\x1b]8;;https://example.com\x07A\r\nB\r\nC\x1b[?1049hALT\x1b[?2031;2026h"));
+    rinzu.testing.assertTrue(changed && state.history.rows.length() == 1 && state.linkBytes > 0, "reset fixture");
+    parser.feed(rinzu.bytes.from(b"\x1bc"));
+    let frame = painting.snapshot(state);
+    rinzu.testing.assertTrue(!state.usingAlternate && !state.mode(2031) && !frame.synchronized, "primary defaults");
+    rinzu.testing.assertTrue(parser.takeSynchronizedBase() == Option<painting.Frame>.None(), "discard held frame");
+    rinzu.testing.assertTrue(state.history.rows.length() == 0 && frame.firstRow == 0, "clear saved lines");
+    rinzu.testing.assertTrue(
+        state.hyperlink == 0 && state.linkBytes == 0 && rinzu.list.isEmpty(state.links),
+        "clear links"
+    );
+    rinzu.testing.assertTrue(
+        frame.background == scheme.background
+            && frame.foreground == scheme.foreground
+            && frame.cursor.color == scheme.cursor,
+        "restore configured colors"
+    );
+    rinzu.testing.assertTrue(
+        state.palette.at(123) == model.paletteColor(123) && !state.paletteOverrides.at(123),
+        "restore palette"
+    );
+    let updated = state.configureColors({ ...scheme, background = 0xdddddd });
+    let restored = painting.snapshot(state);
+    rinzu.testing.assertTrue(updated && restored.background == 0xdddddd, "remove dynamic overrides");
+}
+
+fn main() {
+    rinzu.testing.runCase("erase saved lines without clearing the screen", eraseSavedLines);
+    rinzu.testing.runCase("full reset restores configured colors and releases old content", fullReset);
+}
