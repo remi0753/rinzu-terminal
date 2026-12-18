@@ -7,4 +7,4 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 project=$(/bin/sh "$root/scripts/stage-terminal.sh" "$scratch")
-RINZU_TERMINAL_RESOURCE_ROOT="${RINZU_TERMINAL_RESOURCE_ROOT:-$root}" rinzu run "$project"
+RINZU_TERMINAL_RESOURCE_ROOT="${RINZU_TERMINAL_RESOURCE_ROOT:-$root}" rinzu run "$project" -- "$@"

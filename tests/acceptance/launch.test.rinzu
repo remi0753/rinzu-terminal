@@ -1,0 +1,9 @@
+import "workspace.rinzu" as cases;
+import rinzu.testing;
+
+async fn main() {
+    await rinzu.testing.runAsyncCase(
+        "run a one-shot argv and close the correct pane after exit",
+        cases.commandAcceptance
+    );
+}

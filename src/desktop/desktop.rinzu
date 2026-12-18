@@ -29,6 +29,8 @@ import "../input-policy/clipboard-limits.rinzu" as clipboard;
 import "../vt/vt.rinzu" as vt;
 import "pointer.rinzu" as pointer;
 
+type ExitHandler = fn () -> Unit;
+
 type PermissionOperation = policy.Operation;
 
 let windowWidth = 720;
@@ -144,6 +146,7 @@ class Pane {
     findQuery: String,
     ready: Bool,
     ended: Bool,
+    onExit: Option<ExitHandler>,
     private closing: Bool
 
     async fn layout(self: Pane, width: Float, height: Float) {
@@ -2695,6 +2698,12 @@ class Pane {
             if !job.isStopping() {
                 self.message(f"Shell ended ({report.exit.termination})");
                 self.publishNativeInput();
+                switch self.onExit {
+                    case Option.Some(notify): {
+                        notify();
+                    }
+                    case Option.None: {}
+                }
             }
         }
     }
@@ -2706,6 +2715,7 @@ class Pane {
         if self.permissions.pending() {
             let dismissed = self.scope.window.dismissSheet();
         }
+        self.onExit = Option<ExitHandler>.None();
         self.windowPanel.dismiss(self.viewId);
         self.permissions.close();
         self.reports.clear();
@@ -3031,6 +3041,7 @@ class Pane {
                         findQuery: "",
                         ready: false,
                         ended: false,
+                        onExit: Option<ExitHandler>.None(),
                         closing: false
                     );
                     pane.initializeEnvironment();
@@ -3150,6 +3161,7 @@ async fn manifestIdentity(path: String) -> String {
 
 export geometry.Size;
 export Pane;
+export ExitHandler;
 export PaneOptions;
 export terminalSize;
 export terminal.SearchMatch;

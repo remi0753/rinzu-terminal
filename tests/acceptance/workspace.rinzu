@@ -537,16 +537,75 @@ async fn runFixture(config: String, snapshot: String, mode: String, home: String
     options.window.visible = false;
     options.signals = true;
     options.recoverEventOverflow = true;
+    var args = ["--config", config, "--state", snapshot];
+    if mode == "argv" || mode == "auto-close" {
+        args = rinzu.list.concatAll(
+            [
+                args,
+                [
+                    "--working-directory",
+                    f"{home}/with spaces",
+                    "-e",
+                    "printf",
+                    "%s|%s|%s|%s\\n",
+                    "$HOME",
+                    "",
+                    "A B",
+                    "--config"
+                ]
+            ]
+        );
+    }
     let ran = await macos.applicationWithOptions(
         "Phase 6 Workspace Fixture",
         options,
         async fn (app: macos.UiApplication) {
             await workspace.Workspace.serveWithEnvironment(
                 app,
-                ["--config", config, "--state", snapshot],
+                args,
                 environment,
                 async fn (controller: workspace.Workspace) {
-                    if mode == "build" {
+                    if mode == "argv" {
+                        try {
+                            let pane = paneAt(controller.panes(controller.active), 0);
+                            await waitUntil(
+                                fn () -> Bool {
+                                    return pane.ended && onScreen(pane, "$HOME||A B|--config");
+                                },
+                                "direct command exits and presents its last output"
+                            );
+                            expect(
+                                onScreen(pane, "$HOME||A B|--config") && pane.launchCwd == f"{home}/with spaces",
+                                "preserve literal arguments and cwd"
+                            );
+                            await settle(controller, "new-tab", controller.active);
+                            let second = paneAt(controller.panes(controller.active), 0);
+                            await waitUntil(
+                                fn () -> Bool {
+                                    return second.ended && onScreen(second, "SECOND_COMMAND");
+                                },
+                                "new tab command exits"
+                            );
+                            expect(onScreen(second, "SECOND_COMMAND"), "only the first pane uses -e");
+                        }
+                        finally {
+                            expect(controller.perform("quit", 0), "quit after direct command");
+                        }
+                    }
+                    else if mode == "auto-close" {
+                        try {
+                            await waitUntil(
+                                fn () -> Bool {
+                                    return controller.active == 0;
+                                },
+                                "close the pane that exited"
+                            );
+                        }
+                        finally {
+                            expect(controller.perform("quit", 0), "quit after automatic close");
+                        }
+                    }
+                    else if mode == "build" {
                         await build(controller, home);
                     }
                     else if mode == "restore" {
@@ -718,6 +777,29 @@ async fn workspaceAcceptance() throws(Error) {
     }
 }
 
+async fn commandAcceptance() {
+    let scratch = await support.Scratch.create();
+    try {
+        let home = scratch.path;
+        let config = f"{home}/config";
+        let file = f"{home}/workspace.json";
+        let made = await support.command("/bin/mkdir", [f"{home}/with spaces"], home);
+        await write(file, "KEEP_EXISTING");
+        await write(config, "command = echo SECOND_COMMAND\ninitial-command = echo UNUSED\n");
+        await runFixture(config, file, "argv", home, fixtureEnvironment(home));
+        await write(config, "wait-after-command = false\n");
+        await runFixture(config, file, "auto-close", home, fixtureEnvironment(home));
+        expect(
+            await rinzu.io.readText(file, 128) == "KEEP_EXISTING",
+            "one-shot commands leave the saved session untouched"
+        );
+    }
+    finally {
+        await scratch.close();
+    }
+}
+
+export commandAcceptance;
 export workspaceAcceptance;
 export workspaceOpacityAcceptance;
 export terminalOutputAcceptance;

@@ -152,6 +152,7 @@ class Workspace {
     active: Int,
     private serial: Int,
     private commands: List<Command>,
+    private initialPane: Bool,
     private initialized: Bool,
     private draining: Bool,
     private stopping: Bool,
@@ -220,6 +221,7 @@ class Workspace {
             active: 0,
             serial: 0,
             commands: [],
+            initialPane: true,
             initialized: false,
             draining: false,
             stopping: false,
@@ -348,7 +350,58 @@ class Workspace {
     }
 
     private fn shellPlan(self: Workspace, cwd: String, rows: Int, columns: Int) -> shell.Plan {
-        return self.shellDefaults.configuredPlan(cwd, self.config.shell, rows, columns, self.config.shellEnvironment);
+        return self.shellDefaults.launchPlan(
+            cwd,
+            self.config.shell,
+            rows,
+            columns,
+            self.config.shellEnvironment,
+            self.config.integration,
+            []
+        );
+    }
+
+    private fn launchArguments(self: Workspace) -> List<String> {
+        var command = self.config.command;
+        if self.initialPane {
+            if !rinzu.list.isEmpty(self.launch.execute) {
+                return self.launch.execute;
+            }
+            if self.config.initialCommand != "" {
+                command = self.config.initialCommand;
+            }
+        }
+        if command == "" {
+            return [];
+        }
+        return ["/bin/sh", "-c", command];
+    }
+
+    private fn freshDirectory(self: Workspace, tab: tabs.Tab, pane: terminal.Pane, target: String) -> String {
+        if rinzu.list.contains(self.config.inheritDirectory, target) {
+            return tab.cwd(pane);
+        }
+        return self.config.directory;
+    }
+
+    private fn transientLaunch(self: Workspace) -> Bool {
+        return !rinzu.list.isEmpty(self.launch.execute) || self.launch.directory != "";
+    }
+
+    // Run close through the serialized workspace queue. Joining a pane from
+    // its own PTY reader would wait for the reader itself.
+    private fn closeEnded(self: Workspace, window: Int, view: Int) {
+        if !self.stopping {
+            self.commands = rinzu.list.append(
+                self.commands,
+                {
+                    action = actions.closePane,
+                    tab = window,
+                    pane = view
+                }
+            );
+            self.scheduleCommands();
+        }
     }
 
     private async fn openPane(self: Workspace, tab: tabs.Tab, bounds: layout.Box, cwd: String) -> terminal.Pane {
@@ -366,7 +419,19 @@ class Workspace {
             )
         };
         let size = grid.fit(area.width, area.height);
-        let planned = self.shellPlan(self.validatedCwd(cwd), size.rows, size.columns);
+        var directory = cwd;
+        if directory == "" {
+            directory = self.config.directory;
+        }
+        let planned = self.shellDefaults.launchPlan(
+            self.validatedCwd(directory),
+            self.config.shell,
+            size.rows,
+            size.columns,
+            self.config.shellEnvironment,
+            self.config.integration,
+            self.launchArguments()
+        );
         let spec = planned.spec;
         let options = terminal.PaneOptions(
             frame: state.nativeRect(area),
@@ -385,6 +450,19 @@ class Workspace {
             grid.inset,
             grid.verticalInset
         );
+        self.initialPane = false;
+        if !self.config.waitAfterCommand {
+            let window = tab.id;
+            let view = pane.viewId;
+            pane.onExit = Option<terminal.ExitHandler>.Some(
+                value: fn () {
+                    self.closeEnded(window, view);
+                }
+            );
+            if pane.ended {
+                self.closeEnded(window, view);
+            }
+        }
         pane.optionAsAlt = self.config.optionAsAlt;
         pane.trimTrailingSpaces = self.config.trimTrailingSpaces;
         return pane;
@@ -1023,7 +1101,7 @@ class Workspace {
     }
 
     async fn initialize(self: Workspace) throws(Error) {
-        if self.config.restore {
+        if self.config.restore && !self.transientLaunch() && self.config.initialCommand == "" {
             try {
                 self.previous = await state.read(self.launch.statePath);
             }
@@ -1047,7 +1125,14 @@ class Workspace {
             }
             case Option.None: {}
         }
-        await self.openWindow("");
+        var cwd = self.launch.directory;
+        if cwd == "" && !rinzu.list.isEmpty(self.launch.execute) && self.config.directory == "" {
+            cwd = rinzu.process.setting("PWD", self.shellDefaults.home);
+        }
+        if self.launch.directory != "" && !self.application.session.directory(cwd, false) {
+            throw error(1, "working directory is unavailable");
+        }
+        await self.openWindow(cwd);
     }
 
     private async fn split(self: Workspace, tab: tabs.Tab, old: terminal.Pane, columns: Bool) throws(Error) {
@@ -1076,7 +1161,7 @@ class Workspace {
                 height = (rect.height - Float(layout.dividerPoints)) / 2.0
             };
         }
-        let pane = await self.openPane(tab, next, tab.cwd(old));
+        let pane = await self.openPane(tab, next, self.freshDirectory(tab, old, "split"));
         var adopted = false;
         try {
             let divider = tab.addDivider(columns);
@@ -1359,6 +1444,9 @@ class Workspace {
     }
 
     private async fn store(self: Workspace, snapshot: Option<state.Snapshot>) {
+        if self.transientLaunch() {
+            return;
+        }
         switch snapshot {
             case Option.Some(value): {
                 try {
@@ -2118,10 +2206,10 @@ class Workspace {
             }
         }
         else if action == actions.newWindow {
-            await self.openWindow(tab.cwd(pane));
+            await self.openWindow(self.freshDirectory(tab, pane, "window"));
         }
         else if action == actions.newTab {
-            let created = await self.buildTab(group, self.emptyTab(tab.cwd(pane)));
+            let created = await self.buildTab(group, self.emptyTab(self.freshDirectory(tab, pane, "tab")));
             self.activate(group, created);
         }
         else if action == actions.splitRight || action == actions.splitDown {

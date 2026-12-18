@@ -235,6 +235,9 @@ fn terminalDefaults(environment: Environment) -> Environment {
     if !has(entries, "TERM") {
         entries = put(entries, "TERM", "xterm-256color");
     }
+    if !has(entries, "TERM_PROGRAM") {
+        entries = put(entries, "TERM_PROGRAM", "Rinzu Terminal");
+    }
     if !has(entries, "COLORTERM") {
         entries = put(entries, "COLORTERM", "truecolor");
     }
@@ -274,7 +277,7 @@ fn plan(environment: Environment, root: String, cwd: String, rows: Int, columns:
             arguments = ["--posix", "-i"];
             integrated = true;
         }
-        if basename == "fish" && !rinzu.string.contains(root, ":") {
+        if (basename == "fish" || basename == "elvish") && !rinzu.string.contains(root, ":") {
             if has(entries, "XDG_DATA_DIRS") {
                 entries = put(entries, "RINZU_TERMINAL_XDG_DATA_DIRS_SET", "1");
                 entries = put(entries, "RINZU_TERMINAL_XDG_DATA_DIRS", value(entries, "XDG_DATA_DIRS", ""));
@@ -498,8 +501,46 @@ class LaunchDefaults {
         columns: Int,
         variables: Map<String, String>
     ) -> Plan {
+        return self.launchPlan(cwd, shell, rows, columns, variables, true, []);
+    }
+
+    fn launchPlan(
+        self: LaunchDefaults,
+        cwd: String,
+        shell: Option<String>,
+        rows: Int,
+        columns: Int,
+        variables: Map<String, String>,
+        integrate: Bool,
+        execute: List<String>
+    ) -> Plan {
         var entries = self.environment;
         for entry in rinzu.map.entries(variables) {
+            if entry.key == "PATH" {
+                var paths: List<String> = [];
+                // Preserve the verified per-workspace tool ahead of configured paths.
+                let tool = value(entries, "RINZU_RZUI_TOOL", "");
+                if rinzu.string.endsWith(tool, "/rzui") {
+                    switch rinzu.string.slice(tool, 0, rinzu.string.length(tool) - 5) {
+                        case Option.Some(bin): {
+                            paths = rinzu.list.append(paths, bin);
+                        }
+                        case Option.None: {}
+                    }
+                }
+                for path in rinzu.string.split(entry.value, ":") {
+                    switch rinzu.string.stripPrefix(path, "~/") {
+                        case Option.Some(relative): {
+                            paths = rinzu.list.append(paths, f"{self.home}/{relative}");
+                        }
+                        case Option.None: {
+                            paths = rinzu.list.append(paths, path);
+                        }
+                    }
+                }
+                entries = put(entries, "PATH", rinzu.string.join(paths, ":"));
+                continue;
+            }
             var text = entry.value;
             switch rinzu.string.stripPrefix(text, "~/") {
                 case Option.Some(relative): {
@@ -515,7 +556,30 @@ class LaunchDefaults {
             }
             case Option.None: {}
         }
-        return plan(entries, self.resources, cwd, rows, columns, self.verified);
+        if !rinzu.list.isEmpty(execute) {
+            // argv from -e never passes through a shell. env resolves a bare
+            // executable in the child's PATH after the PTY has changed cwd.
+            let program = rinzu.list.at(execute, 0);
+            var executable = "/usr/bin/env";
+            var arguments = execute;
+            if absolute(program) {
+                executable = program;
+                arguments = rinzu.list.drop(execute, 1);
+            }
+            return Plan(
+                spec: pty.LaunchSpec(
+                    executable: executable,
+                    arguments: arguments,
+                    environment: entries,
+                    cwd: cwd,
+                    login: false,
+                    rows: rows,
+                    columns: columns
+                ),
+                integrated: false
+            );
+        }
+        return plan(entries, self.resources, cwd, rows, columns, self.verified && integrate);
     }
 }
 
@@ -551,7 +615,35 @@ async fn cellUiEnvironment(resourceRoot: String, environment: Environment) -> En
 }
 
 async fn baseFor(resourceRoot: String, environment: Environment) -> LaunchDefaults {
-    let entries = await cellUiEnvironment(resourceRoot, terminalDefaults(environment));
+    var entries = await cellUiEnvironment(resourceRoot, terminalDefaults(environment));
+    if !has(entries, "TERM_PROGRAM_VERSION") && value(entries, "TERM_PROGRAM", "") == "Rinzu Terminal" {
+        try {
+            let raw = await rinzu.io.readText(f"{resourceRoot}/macos-app.json", 65536);
+            let manifest = rinzu.json.parseStringWithLimits(
+                raw,
+                {
+                    maxInputBytes = 65536,
+                    maxDepth = 8,
+                    maxNodes = 512
+                }
+            );
+            switch rinzu.json.field(manifest, "version") {
+                case Option.Some(field): {
+                    let version = rinzu.json.asString(field);
+                    if rinzu.string.utf8ByteLength(version) <= 64
+                        && version != ""
+                        && rinzu.bytes.allIn(
+                            rinzu.string.encodeUtf8(version),
+                            rinzu.bytes.from(b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-+")
+                        ) {
+                        entries = put(entries, "TERM_PROGRAM_VERSION", version);
+                    }
+                }
+                case Option.None: {}
+            }
+        }
+        catch errors {}
+    }
     return LaunchDefaults(
         environment: entries,
         home: value(entries, "HOME", "/"),

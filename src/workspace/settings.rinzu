@@ -53,6 +53,12 @@ type Settings = {
     history: Int,
     optionAsAlt: input.OptionAsAlt,
     trimTrailingSpaces: Bool,
+    command: String,
+    initialCommand: String,
+    directory: String,
+    inheritDirectory: List<String>,
+    waitAfterCommand: Bool,
+    integration: Bool,
     shell: Option<String>,
     shellEnvironment: Map<String, String>,
     width: Int,
@@ -70,7 +76,9 @@ type Launch = {
     required: Bool,
     legacyPath: Option<String>,
     statePath: String,
-    overlays: List<String>
+    overlays: List<String>,
+    execute: List<String>,
+    directory: String
 };
 
 class Includes {
@@ -140,10 +148,27 @@ fn startup(arguments: List<String>) throws(Error) -> Launch {
     var path = f"{directory}/config";
     var required = false;
     var overlays: List<String> = [];
+    var execute: List<String> = [];
+    var startDirectory = "";
     var index = 0;
     while index < rinzu.list.length(arguments) {
         let key = part(arguments, index);
-        if key == "--no-restore" {
+        if key == "-e" {
+            execute = rinzu.list.drop(arguments, index + 1);
+            let program = part(execute, 0);
+            if program == ""
+                || rinzu.list.length(execute) > 128
+                || rinzu.string.startsWith(program, "-")
+                || (!rinzu.string.contains(program, "/") && rinzu.string.contains(program, "=")) {
+                throw error(1, "-e expects an executable and up to 127 arguments");
+            }
+            break;
+        }
+        if key == "--working-directory" {
+            index = index + 1;
+            startDirectory = normalized(part(arguments, index), cwd);
+        }
+        else if key == "--no-restore" {
             overlays = rinzu.list.append(overlays, "restore = false");
         }
         else if key == "--config" || key == "--state" || key == "--set" {
@@ -164,7 +189,10 @@ fn startup(arguments: List<String>) throws(Error) -> Launch {
             }
         }
         else {
-            throw error(1, "use --config FILE, --state FILE, --set 'key = value' or --no-restore");
+            throw error(
+                1,
+                "use --config FILE, --state FILE, --set 'key = value', --working-directory DIR, --no-restore or -e PROGRAM [ARGS...]"
+            );
         }
         index = index + 1;
     }
@@ -181,7 +209,9 @@ fn startup(arguments: List<String>) throws(Error) -> Launch {
         required = required,
         legacyPath = legacyPath,
         statePath = statePath,
-        overlays = overlays
+        overlays = overlays,
+        execute = execute,
+        directory = startDirectory
     };
 }
 
@@ -219,6 +249,12 @@ fn defaults() -> Settings {
         history = 10000,
         optionAsAlt = input.OptionAsAlt.Disabled(),
         trimTrailingSpaces = true,
+        command = "",
+        initialCommand = "",
+        directory = "",
+        inheritDirectory = ["window", "tab", "split"],
+        waitAfterCommand = true,
+        integration = true,
         shell = Option<String>.None(),
         shellEnvironment = {},
         width = 720,
@@ -361,10 +397,17 @@ fn shellVariable(base: Settings, assignment: String) -> Settings {
     }
     // Preserve shell startup, the verified tool path and the pane's grant boundary.
     if rinzu.string.startsWith(name, "RINZU_")
-        || rinzu.list.contains(["HOME", "SHELL", "PATH", "ZDOTDIR", "ENV", "BASH_ENV"], name) {
+        || rinzu.list.contains(["HOME", "SHELL", "ZDOTDIR", "ENV", "BASH_ENV"], name) {
         throw error(1, f"shell-env cannot set {name}");
     }
     let value = rinzu.option.require(rinzu.string.stripPrefix(assignment, f"{name}="), invalid);
+    if name == "PATH" {
+        for entry in rinzu.string.split(value, ":") {
+            if !absolute(entry) && !rinzu.string.startsWith(entry, "~/") {
+                throw error(1, "PATH requires absolute directories or ~/ paths");
+            }
+        }
+    }
     let variables = rinzu.map.insert(base.shellEnvironment, name, value);
     // Leave space in the bounded PTY launch packet for the inherited environment.
     var total = 0;
@@ -612,6 +655,90 @@ fn apply(base: Settings, key: String, value: String) -> Settings {
             ...base,
             syntheticStyle = value == "allow"
         };
+    }
+    if key == "command" || key == "initial-command" {
+        if !plain(value, 16384) && value != "" {
+            throw error(1, "invalid launch command");
+        }
+        if key == "command" {
+            return { ...base, command = value };
+        }
+        return { ...base, initialCommand = value };
+    }
+    if key == "working-directory" {
+        if value == "home" || value == "~" || value == "" {
+            return { ...base, directory = "" };
+        }
+        var path = value;
+        let home = rinzu.process.setting("HOME", "/");
+        if path == "inherit" {
+            path = rinzu.process.setting("PWD", home);
+        }
+        else if rinzu.string.startsWith(value, "~/") {
+            path = normalized(rinzu.option.require(rinzu.string.stripPrefix(value, "~/"), "invalid path"), home);
+        }
+        if !absolute(path) {
+            throw error(1, "working-directory requires home, inherit or an absolute path");
+        }
+        return { ...base, directory = path };
+    }
+    if key == "inherit-working-directory" {
+        var targets: List<String> = [];
+        if value == "true" {
+            targets = ["window", "tab", "split"];
+        }
+        else if value != "false" {
+            for item in rinzu.string.split(value, ",") {
+                if !rinzu.list.contains(["window", "tab", "split"], item) {
+                    throw error(1, "expected true, false or a list of window,tab,split");
+                }
+                targets = rinzu.list.append(targets, item);
+            }
+        }
+        return { ...base, inheritDirectory = targets };
+    }
+    if key == "wait-after-command" {
+        return {
+            ...base,
+            waitAfterCommand = boolean(value, key)
+        };
+    }
+    if key == "shell-integration-features" {
+        var flags: List<String> = [];
+        for flag in rinzu.string.split(value, ",") {
+            if flag != "title" && flag != "cwd" && flag != "none" {
+                throw error(1, "expected title,cwd or none");
+            }
+            flags = rinzu.list.append(flags, flag);
+        }
+        if rinzu.list.contains(flags, "none") && rinzu.list.length(flags) != 1 {
+            throw error(1, "none cannot be combined with other features");
+        }
+        return {
+            ...base,
+            shellEnvironment = rinzu.map.insert(base.shellEnvironment, "RINZU_TERMINAL_SHELL_FEATURES", value)
+        };
+    }
+    if key == "shell-integration" {
+        if value != "detect" && value != "none" {
+            throw error(1, "shell-integration must be detect or none");
+        }
+        return {
+            ...base,
+            integration = value == "detect"
+        };
+    }
+    if key == "inherit-env" {
+        // The same reserved names and size limits apply to both sources.
+        let checked = shellVariable(base, f"{value}=");
+        switch rinzu.process.environment(value) {
+            case Option.Some(inherited): {
+                return shellVariable(base, f"{value}={inherited}");
+            }
+            case Option.None: {
+                return base;
+            }
+        }
     }
     if key == "shell" {
         return { ...base, shell = shellPath(value) };

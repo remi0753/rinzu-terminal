@@ -166,6 +166,11 @@ fn settingsTextErrorsReportTheLine() throws(Error) {
         "shell-env = RINZU_RZUI_OWNER=/tmp/owner",
         "shell-env = RINZU_UI_SOCKET=/tmp/attach",
         "shell-env = PATH=.",
+        "shell-env = PATH=/bin::/usr/bin",
+        "working-directory = relative",
+        "inherit-working-directory = others",
+        "shell-integration = arbitrary",
+        "inherit-env = RINZU_UI_SOCKET",
         "shell-env = HOME=/tmp",
         "theme dark",
         "font-family = \"missing end quote",
@@ -184,7 +189,29 @@ fn settingsTextErrorsReportTheLine() throws(Error) {
     }
 }
 
+fn launch() {
+    let options = subject.startup(["--working-directory", "/tmp/a b", "-e", "printf", "%s", "--set", "", "$HOME"]);
+    rinzu.testing.assertEqual<String>(options.directory, "/tmp/a b", "explicit directory");
+    rinzu.testing.assertTrue(options.execute == ["printf", "%s", "--set", "", "$HOME"], "literal argv");
+    var config = subject.defaults();
+    let source =
+        "shell-env = PATH=~/bin:/bin\nshell-integration = none\nworking-directory = /tmp\ninherit-working-directory = tab,split\ncommand = echo ok\ninitial-command = echo start\nwait-after-command = false";
+    for item in configText.assignments(source, "test") {
+        config = subject.applyLine(config, item, "test");
+    }
+    rinzu.testing.assertTrue(
+        !config.integration
+            && !config.waitAfterCommand
+            && config.directory == "/tmp"
+            && config.inheritDirectory == ["tab", "split"]
+            && config.initialCommand == "echo start"
+            && config.command == "echo ok",
+        "launch settings"
+    );
+}
+
 fn main() {
+    rinzu.testing.runCase("launch arguments and directory policy", launch);
     rinzu.testing.runCase("clear screen preserves custom shortcuts", clearScreenShortcut);
     rinzu.testing.runCase("Option as Alt settings", optionAsAltSettings);
     rinzu.testing.runCase("settings text appearance and comments", settingsTextAppearanceAndComments);
