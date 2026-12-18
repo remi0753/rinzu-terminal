@@ -148,7 +148,30 @@ fn formatted() {
     }
 }
 
+fn scrollbackBudget() {
+    let defaults = vt.Config.standard(2, 12);
+    let tiny = vt.Terminal.configured(defaults.withHistory(100000, 1));
+    try {
+        tiny.feed(rinzu.bytes.from(b"evict\r\nsecond\r\nthird"));
+        let screen = tiny.selectAll();
+        expectText(tiny, screen, "second\nthird");
+    }
+    finally {
+        tiny.close();
+    }
+    let large = vt.Terminal.configured(defaults.withHistory(100000, 268435456));
+    try {
+        large.feed(rinzu.bytes.from(b"retain\r\nsecond\r\nthird"));
+        let all = large.selectAll();
+        expectText(large, all, "retain\nsecond\nthird");
+    }
+    finally {
+        large.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("history respects independent byte and line budgets", scrollbackBudget);
     rinzu.testing.runCase("copy HTML and VT safely", formatted);
     rinzu.testing.runCase("follow row anchors at the history limit", eviction);
     rinzu.testing.runCase("trim hard edges and retain rectangular columns", spaces);

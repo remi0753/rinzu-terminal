@@ -529,6 +529,8 @@ fn pastedLineEndings() {
     let prefix = rinzu.string.repeat("x", 8191);
     let split = subject.Paste.create(f"{prefix}\r\n日本語\n", false, 1);
     rinzu.testing.assertEqual<ByteArray>(split.first(), rinzu.string.encodeUtf8(f"{prefix}\r日本語\r"), "block boundary");
+    let utf8 = subject.Paste.create(f"{prefix}日\n", false, 1);
+    rinzu.testing.assertEqual<ByteArray>(utf8.first(), rinzu.string.encodeUtf8(f"{prefix}日\r"), "UTF-8 boundary");
     let bracketed = subject.Paste.create("a\nb\r\n", true, 1);
     bracketed.accepted();
     rinzu.testing.assertEqual<ByteArray>(bracketed.first(), rinzu.bytes.from(b"a\nb\r\n"), "bracketed bytes");

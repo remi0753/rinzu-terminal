@@ -561,7 +561,57 @@ async fn packedBlockBoundariesKeepOrderAndCoalescing() throws(Error) {
     );
 }
 
+async fn wideBatch() throws(Error) {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        let batch = subject.PackedBatch.create(device, 131072);
+        try {
+            let target = device.texture2D(257, 256, macos.pixelRGBA8, macos.textureRenderTarget);
+            try {
+                batch.reset(257, 256);
+                var index = 0;
+                while index < 65537 {
+                    batch.fill(
+                        {
+                            x = index % 257,
+                            y = index / 257,
+                            width = 1,
+                            height = 1
+                        },
+                        0x123456,
+                        1.0
+                    );
+                    index = index + 1;
+                }
+                let painted = await batch.renderTexture(
+                    target,
+                    macos.Color(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                );
+                rinzu.testing.assertEqual<ByteArray>(
+                    target.read(macos.Scissor(x: 1, y: 255, width: 1, height: 1)),
+                    rinzu.bytes.from(b"\x12\x34\x56\xff"),
+                    "first quad beyond the initial buffer"
+                );
+                batch.reset(1, 1);
+            }
+            finally {
+                let released = target.destroy();
+            }
+        }
+        finally {
+            batch.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let remaining = macos.statistics();
+    rinzu.testing.assertEqual<Int>(remaining.bufferBytes, 0, "retire the grown buffer");
+}
+
 async fn main() {
+    await rinzu.testing.runAsyncCase("grow packed storage for a wide grid", wideBatch);
     rinzu.testing.runCase("packed wire byte order bounds and alpha", packedWireByteOrderBoundsAndAlpha);
     await rinzu.testing.runAsyncCase(
         "packed GPU parity leases capacity and cleanup",
