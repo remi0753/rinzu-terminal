@@ -1706,6 +1706,20 @@ class Pane {
         }
     }
 
+    private fn addressAt(self: Pane, row: Int, column: Int) -> Option<String> {
+        let token = self.terminal.expand(row, column, true);
+        switch self.terminal.copyPresented(token, 8192) {
+            case Option.Some(data): {
+                let text = rinzu.string.decodeUtf8(data);
+                if policy.allowedURL(text) || policy.documentURL(text) != Option<String>.None() {
+                    return Option<String>.Some(value: text);
+                }
+            }
+            case Option.None: {}
+        }
+        return Option<String>.None();
+    }
+
     private fn presentedLink(self: Pane, packet: macos.InputPacket, scale: Float, sequence: Int) -> Option<String> {
         switch self.renderer.presentedFor(sequence) {
             case Option.Some(presented): {
@@ -1713,18 +1727,44 @@ class Pane {
                 if presented.scale == scale && self.nativeInput.ownsFrame(packet, frame, presented.grid, scale) {
                     let hit = pointer.hit(frame, presented.grid, packet.x, packet.y, scale);
                     if hit.inside {
-                        return self.terminal.hyperlink(
+                        let explicit = self.terminal.hyperlink(
                             frame.firstRow + hit.row,
                             hit.column,
                             frame.generation,
                             frame.revision
                         );
+                        if explicit == Option<String>.None()
+                            && rinzu.int.hasAnyBits(packet.modifiers, macos.modifierCommand)
+                            && frame.generation == self.latest.generation
+                            && frame.revision == self.latest.revision {
+                            return self.addressAt(frame.firstRow + hit.row, hit.column);
+                        }
+                        return explicit;
                     }
                 }
             }
             case Option.None: {}
         }
         return Option<String>.None();
+    }
+
+    private fn openDocument(self: Pane, url: String, generation: Int) {
+        let started = self.scope.start(
+            async fn (job: macos.UiJob) {
+                if !job.isStopping() {
+                    let approved = await self.confirmInput(
+                        policy.Operation.OpenLink(),
+                        generation,
+                        "Open Local Document?",
+                        url,
+                        "Open"
+                    );
+                    if approved != Option<pty.Snapshot>.None() && !job.isStopping() {
+                        let opened = self.scope.session.openURL(url);
+                    }
+                }
+            }
+        );
     }
 
     private fn pointerPacket(self: Pane, packet: macos.InputPacket, scale: Float, sequence: Int) throws(Error) -> Bool {
@@ -1748,7 +1788,7 @@ class Pane {
         var cursor = 1;
         switch link {
             case Option.Some(uri): {
-                if policy.allowedURL(uri) {
+                if policy.allowedURL(uri) || policy.documentURL(uri) != Option<String>.None() {
                     cursor = 2;
                 }
             }
@@ -1760,6 +1800,20 @@ class Pane {
         if packet.kind == 8 && packet.button == 0 && rinzu.int.hasAnyBits(packet.modifiers, 0x100000) {
             switch link {
                 case Option.Some(uri): {
+                    let localTarget = policy.documentURL(uri);
+                    if rinzu.int.hasAnyBits(packet.modifiers, macos.modifierShift) {
+                        if policy.allowedURL(uri) || localTarget != Option<String>.None() {
+                            let copied = self.scope.session.setClipboardText(uri);
+                        }
+                        return true;
+                    }
+                    switch localTarget {
+                        case Option.Some(url): {
+                            self.openDocument(url, frame.generation);
+                            return true;
+                        }
+                        case Option.None: {}
+                    }
                     if policy.allowedURL(uri) {
                         switch self.permissions.begin(policy.Operation.OpenLink(), frame.generation, true) {
                             case Option.Some(ticket): {
@@ -1813,7 +1867,10 @@ class Pane {
                 return true;
             }
             if packet.clicks == 2 {
-                let word = self.terminal.selectWord(row, hit.column);
+                var word = self.terminal.selectWord(row, hit.column);
+                if self.addressAt(row, hit.column) != Option<String>.None() {
+                    word = self.terminal.expand(row, hit.column, true);
+                }
                 self.publishPointerSelection(Option<vt.SelectionSnapshot>.Some(value: word));
                 return true;
             }

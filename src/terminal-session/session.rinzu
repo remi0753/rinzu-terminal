@@ -411,6 +411,10 @@ class Session {
         return self.core.adjustSelection(source, dx, dy);
     }
 
+    fn expand(self: Session, row: Int, column: Int, token: Bool) -> vt.SelectionSnapshot {
+        return self.core.expand(row, column, token);
+    }
+
     fn selection(self: Session, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) -> vt.SelectionSnapshot {
         return self.core.selection(startRow, startColumn, endRow, endColumn);
     }

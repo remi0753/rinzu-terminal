@@ -59,6 +59,25 @@ fn clipboardCodecAndUrlBoundaries() {
         sample,
         "UTF-8 clipboard base64 round trip"
     );
+    rinzu.testing.assertTrue(
+        subject.documentURL("/tmp/example.txt") == Option<String>.Some(value: "file:///tmp/example.txt")
+            && subject.documentURL("file:///tmp/a%20b") != Option<String>.None()
+            && subject.documentURL("vscode://file/tmp/file:14") != Option<String>.None(),
+        "local documents require the separate consent path"
+    );
+    for uri in [
+        "//remote/file",
+        "file://host/share",
+        "file:////host/share",
+        "file:///tmp/%00",
+        "vscode://extension/run",
+        "vscode://file/a?command=run"
+    ] {
+        rinzu.testing.assertTrue(
+            subject.documentURL(uri) == Option<String>.None(),
+            "reject nonlocal and command links"
+        );
+    }
     let write = subject.clipboard(rinzu.bytes.from(b"c;5pel8J+YgAo="));
     rinzu.testing.assertTrue(!write.query && write.text == "日😀\n", "OSC 52 write preserves original text");
     let read = subject.clipboard(rinzu.bytes.from(b"c;?"));

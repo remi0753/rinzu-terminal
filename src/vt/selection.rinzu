@@ -97,13 +97,35 @@ fn wordClass(cell: grid.Cell) -> Int {
     return c;
 }
 
+fn delimiter(cell: grid.Cell) -> Bool {
+    let c = cell.scalar;
+    return wordClass(cell) == 0
+        || c == 34
+        || c == 39
+        || c == 60
+        || c == 62
+        || c == 96
+        || c == 124
+        || c == 40
+        || c == 41
+        || c == 123
+        || c == 125;
+}
+
 fn word(state: model.State, row: Int, column: Int) -> painting.SelectionSnapshot {
+    return expand(state, row, column, false);
+}
+
+fn expand(state: model.State, row: Int, column: Int, token: Bool) -> painting.SelectionSnapshot {
     let screen = state.screen();
     let rows = screen.rows + view.historyRows(state, screen);
     let hit = view.selection(state, row, column, row, column);
     let clicked = view.documentRow(state, screen, row);
     let cell = clicked.at(hit.range.startColumn);
     let category = wordClass(cell);
+    if token && delimiter(cell) {
+        return hit;
+    }
     var first = row;
     var left = hit.range.startColumn;
     var last = row;
@@ -114,7 +136,9 @@ fn word(state: model.State, row: Int, column: Int) -> painting.SelectionSnapshot
         if direction == 1 {
             x = right;
         }
-        while true {
+        var remaining = 8192;
+        while remaining > 0 {
+            remaining = remaining - 1;
             var source = view.documentRow(state, screen, y);
             x = x + direction;
             if x < 0 {
@@ -148,7 +172,9 @@ fn word(state: model.State, row: Int, column: Int) -> painting.SelectionSnapshot
                 x = x - 1;
             }
             let candidate = source.at(x);
-            if cell.link != candidate.link || (cell.link == 0 && wordClass(candidate) != category) {
+            if cell.link != candidate.link
+                || (token && delimiter(candidate))
+                || (!token && cell.link == 0 && wordClass(candidate) != category) {
                 break;
             }
             if direction == -1 {
@@ -161,6 +187,24 @@ fn word(state: model.State, row: Int, column: Int) -> painting.SelectionSnapshot
                 right = x;
             }
         }
+    }
+    // Keep common prose punctuation outside an inferred address.
+    while token && right >= 0 {
+        let tail = view.documentRow(state, screen, last);
+        let lastCell = tail.at(right);
+        let c = lastCell.scalar;
+        if c != 46 && c != 44 && c != 59 && c != 58 && c != 33 && c != 0x3002 && c != 0x3001 {
+            break;
+        }
+        right = right - 1;
+        if right < 0 && last > first {
+            last = last - 1;
+            let previous = view.documentRow(state, screen, last);
+            right = previous.extent() - 1;
+        }
+    }
+    if last < row || (last == row && right < hit.range.startColumn) {
+        return hit;
     }
     return view.selection(state, first, left, last, right);
 }
@@ -250,6 +294,7 @@ fn adjust(state: model.State, source: painting.SelectionSnapshot, dx: Int, dy: I
 export all;
 export refresh;
 export word;
+export expand;
 export line;
 export output;
 export adjust;

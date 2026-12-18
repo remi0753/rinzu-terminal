@@ -355,6 +355,11 @@ class Terminal {
         return selecting.adjust(engine.state, source, dx, dy);
     }
 
+    fn expand(self: Terminal, row: Int, column: Int, token: Bool) -> painting.SelectionSnapshot {
+        let engine = self.projection();
+        return selecting.expand(engine.state, row, column, token);
+    }
+
     fn selection(self: Terminal, startRow: Int, startColumn: Int, endRow: Int, endColumn: Int) throws(Error)
         -> painting.SelectionSnapshot {
         let engine = self.projection();

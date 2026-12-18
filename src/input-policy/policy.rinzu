@@ -162,6 +162,35 @@ fn clipboardReply(selection: String, text: String, st: Bool) -> ByteArray {
     );
 }
 
+/// Explicit opt-in for local documents. Never accept remote file hosts,
+/// network paths, editor commands or raw query/fragment components.
+fn documentURL(text: String) -> Option<String> {
+    let data = rinzu.string.encodeUtf8(text);
+    let controls = rinzu.bytes.from(
+        b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f \x7f?#\\"
+    );
+    if !rinzu.int.between(rinzu.bytes.length(data), 2, 4096) || rinzu.bytes.containsAny(data, controls) {
+        return Option<String>.None();
+    }
+    if rinzu.string.startsWith(text, "/")
+        && !rinzu.string.startsWith(text, "//")
+        && !rinzu.bytes.containsAny(data, rinzu.bytes.from(b"%")) {
+        return Option<String>.Some(value: f"file://{text}");
+    }
+    for prefix in ["file:///", "vscode://file/"] {
+        if rinzu.string.startsWith(text, prefix) && text != prefix && !rinzu.string.startsWith(text, f"{prefix}/") {
+            let lower = rinzu.string.lowerAscii(text);
+            for invalid in ["%00", "%0a", "%0d", "%2f", "%5c"] {
+                if rinzu.string.find(lower, invalid, 0) != Option<Int>.None() {
+                    return Option<String>.None();
+                }
+            }
+            return Option<String>.Some(value: text);
+        }
+    }
+    return Option<String>.None();
+}
+
 fn allowedURL(text: String) -> Bool {
     let data = rinzu.string.encodeUtf8(text);
     let size = rinzu.bytes.length(data);
@@ -201,6 +230,7 @@ export Clipboard;
 export clipboard;
 export clipboardReply;
 export allowedURL;
+export documentURL;
 export base64;
 export unbase64;
 

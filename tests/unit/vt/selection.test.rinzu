@@ -66,7 +66,21 @@ fn moving() {
     }
 }
 
+fn addresses() {
+    let core = vt.Terminal.create(3, 12);
+    try {
+        core.feed(rinzu.string.encodeUtf8("See (https://example.test/日本)."));
+        expectText(core, core.expand(1, 4, true), "https://example.test/日本");
+        core.feed(rinzu.bytes.from(b"\r\nhttp://a.test,\r\nend"));
+        expectText(core, core.expand(3, 1, true), "http://a.test");
+    }
+    finally {
+        core.close();
+    }
+}
+
 fn main() {
+    rinzu.testing.runCase("address boundaries across wraps", addresses);
     rinzu.testing.runCase("word, wrapped line, rectangle and wide adjustment", gestures);
     rinzu.testing.runCase("select a marked command and the full document", commands);
     rinzu.testing.runCase("keep undisturbed rows through scroll", moving);
