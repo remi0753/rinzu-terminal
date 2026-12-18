@@ -25,6 +25,11 @@ import "native-input.rinzu" as nativeInput;
 import "text-document.rinzu" as document;
 import "../input-protocols/input.rinzu" as protocols;
 import "../input-policy/policy.rinzu" as policy;
+import "../input-policy/interaction.rinzu" as interaction;
+import "pasteboard.rinzu" as board;
+import "clipboard-transfer.rinzu" as transfer;
+import "../input-policy/mime.rinzu" as mime;
+import "paste-files.rinzu" as pasteFiles;
 import "../input-policy/clipboard-limits.rinzu" as clipboard;
 import "../vt/vt.rinzu" as vt;
 import "pointer.rinzu" as pointer;
@@ -88,6 +93,9 @@ class Pane {
     private const nativeInput: nativeInput.NativeInput,
     optionAsAlt: nativeInput.OptionAsAlt,
     trimTrailingSpaces: Bool,
+    interaction: interaction.Settings,
+    private primary: String,
+    private const files: pasteFiles.Files,
     private inputDrainScheduled: Bool,
     private historyDeferred: Bool,
     private const inputKeyboard: protocols.Keyboard,
@@ -952,6 +960,21 @@ class Pane {
                         }
                         break;
                     }
+                    if packet.kind == 15 {
+                        if self.ready && self.inputOwner.acceptsInput() && !self.inputOwner.composing() {
+                            let files = rinzu.json.parseStringWithTyAndLimits<List<String>>(
+                                packet.text,
+                                {
+                                    maxInputBytes = 65536,
+                                    maxDepth = 2,
+                                    maxNodes = 129
+                                }
+                            );
+                            self.requestPaste(Option<String>.Some(value: interaction.paths(files)));
+                        }
+                        self.nativeInput.consumed();
+                        continue;
+                    }
                     if packet.kind == 8 && self.inputOwner.composing() {
                         let discarded = self.output.view.discardMarkedText();
                         let cancelled = self.routeInput(binding, self.inputSequence + 1, textInput.Event.Cancel());
@@ -1635,7 +1658,7 @@ class Pane {
         );
         var data = rinzu.bytes.from(b"");
         let override = rinzu.int.hasAnyBits(packet.modifiers, macos.modifierShift)
-            && (mode.mouse == 0 || mode.shiftCapture != Option<Bool>.Some(value: true));
+            && (mode.mouse == 0 || !interaction.capture(self.interaction.shift, mode.shiftCapture));
         if self.ready && mode.mouse != 0 && !override {
             data = pointer.wheel(steps, packet.modifiers, hit, mode);
         }
@@ -1816,6 +1839,7 @@ class Pane {
         if release {
             if owns {
                 self.publishPointerSelection(self.inputPointer.finish(frame, grid, packet.x, packet.y));
+                self.selectionFinished();
             }
             else {
                 self.inputPointer.reset();
@@ -1873,7 +1897,7 @@ class Pane {
             return true;
         }
         let override = rinzu.int.hasAnyBits(packet.modifiers, macos.modifierShift)
-            && (mode.mouse == 0 || mode.shiftCapture != Option<Bool>.Some(value: true));
+            && (mode.mouse == 0 || !interaction.capture(self.interaction.shift, mode.shiftCapture));
         if self.ready && mode.mouse != 0 && !override {
             let data = pointer.report(packet.kind, packet.button, packet.buttons, packet.modifiers, hit, mode);
             if rinzu.bytes.length(data) == 0 {
@@ -1886,6 +1910,26 @@ class Pane {
             return true;
         }
         if !owns {
+            return true;
+        }
+        if packet.kind == 8 && hit.inside && (packet.button == 1 || packet.button == 2) {
+            var action = self.interaction.right;
+            if packet.button == 2 {
+                action = self.interaction.middle;
+            }
+            if action == "copy"
+                || (
+                    action == "copy-or-paste"
+                        && self.renderer.selectionSnapshot() != Option<vt.SelectionSnapshot>.None()
+                ) {
+                let copied = self.copySelection();
+            }
+            else if action == "paste" || action == "copy-or-paste" {
+                self.requestPaste(Option<String>.None());
+            }
+            else if action == "paste-selection" {
+                self.pasteSelection();
+            }
             return true;
         }
         if packet.kind == 8 && packet.button == 0 {
@@ -1903,6 +1947,7 @@ class Pane {
                     let line = self.terminal.selectLine(row);
                     self.publishPointerSelection(Option<vt.SelectionSnapshot>.Some(value: line));
                 }
+                self.selectionFinished();
                 return true;
             }
             if packet.clicks == 2 {
@@ -1911,6 +1956,7 @@ class Pane {
                     word = self.terminal.expand(row, hit.column, true);
                 }
                 self.publishPointerSelection(Option<vt.SelectionSnapshot>.Some(value: word));
+                self.selectionFinished();
                 return true;
             }
             if override && !option {
@@ -1924,6 +1970,7 @@ class Pane {
                             else {
                                 let adjusted = self.select(range.startRow, range.startColumn, row, hit.column);
                             }
+                            self.selectionFinished();
                             return true;
                         }
                     }
@@ -2119,12 +2166,12 @@ class Pane {
         if proposal.done() {
             return true;
         }
-        if proposal.risky {
+        if proposal.risky && self.interaction.protect && !(mode.bracketedPaste && self.interaction.bracketedSafe) {
             let allowed = await self.confirmInput(
                 policy.Operation.Paste(),
                 mode.generation,
                 "Paste into Terminal?",
-                f"This paste contains {proposal.length} bytes and may include line breaks or control characters.",
+                f"This paste contains {proposal.length} bytes and may include line breaks or control characters.\n\n{interaction.preview(text)}",
                 "Paste"
             );
             if allowed == Option<pty.Snapshot>.None() {
@@ -2150,10 +2197,30 @@ class Pane {
         return true;
     }
 
-    private fn requestPaste(self: Pane) throws(Error) {
+    private fn selectionFinished(self: Pane) throws(Error) {
+        if self.interaction.copyOnSelect && self.renderer.selectionSnapshot() != Option<vt.SelectionSnapshot>.None() {
+            let copied = self.copySelection();
+        }
+    }
+
+    private fn pasteSelection(self: Pane) throws(Error) {
+        switch self.selectedText(clipboard.manualBytes) {
+            case Option.Some(text): {
+                self.requestPaste(Option<String>.Some(value: text));
+            }
+            case Option.None: {
+                if self.primary != "" {
+                    self.requestPaste(Option<String>.Some(value: self.primary));
+                }
+            }
+        }
+    }
+
+    private fn requestPaste(self: Pane, provided: Option<String>) throws(Error) {
         if self.pasteScheduled || !self.inputEligible() || self.permissions.pending() {
             return;
         }
+        let owner = self.inputBinding();
         self.pasteScheduled = true;
         var scheduled = false;
         try {
@@ -2161,13 +2228,23 @@ class Pane {
                 async fn (job: macos.UiJob) {
                     try {
                         if !job.isStopping() && self.inputEligible() && self.inputOwner.acceptsInput() {
-                            let text = self.scope.session.clipboardText();
-                            let pasted = await self.pasteText(text);
+                            var text = "";
+                            switch provided {
+                                case Option.Some(value): {
+                                    text = value;
+                                }
+                                case Option.None: {
+                                    text = await self.files.paste(self.scope.session);
+                                }
+                            }
+                            if !job.isStopping() && owner == self.inputBinding() && !self.inputOwner.composing() {
+                                let pasted = await self.pasteText(text);
+                            }
                         }
                     }
                     catch errors {
                         if !job.isStopping() && !self.closing {
-                            self.message("Clipboard text could not be pasted.");
+                            self.message("Clipboard contents could not be pasted.");
                         }
                     }
                     finally {
@@ -2191,7 +2268,37 @@ class Pane {
         switch self.selectedText(clipboard.manualBytes) {
             case Option.Some(value): {
                 try {
-                    let copied = self.scope.session.setClipboardText(value);
+                    let format = self.interaction.format;
+                    if format == "text" {
+                        let copied = self.scope.session.setClipboardText(value);
+                    }
+                    else {
+                        let selected = rinzu.option.require(self.renderer.selectionSnapshot(), "selection expired");
+                        let plain = rinzu.string.encodeUtf8(value);
+                        var maximum = clipboard.manualBytes;
+                        if format == "html" {
+                            maximum = maximum - rinzu.bytes.length(plain);
+                        }
+                        let data = rinzu.option.require(
+                            self.terminal.formattedBytes(selected, maximum, self.trimTrailingSpaces, format),
+                            "formatted selection exceeds clipboard limit"
+                        );
+                        if format == "html" {
+                            board.write(
+                                self.scope.session,
+                                [
+                                    { typeName = board.plain, data = plain },
+                                    {
+                                        typeName = "public.html",
+                                        data = data
+                                    }
+                                ]
+                            );
+                        }
+                        else {
+                            let copiedVT = self.scope.session.setClipboardText(rinzu.string.decodeUtf8(data));
+                        }
+                    }
                     return true;
                 }
                 catch errors {
@@ -2256,7 +2363,10 @@ class Pane {
             let copied = self.copySelection();
         }
         else if action == 5102 {
-            self.requestPaste();
+            self.requestPaste(Option<String>.None());
+        }
+        else if action == 5105 {
+            self.pasteSelection();
         }
         else if action == 5103 {
             let selected = self.selectAll();
@@ -2330,26 +2440,65 @@ class Pane {
         }
     }
 
-    private async fn clipboardRequest(self: Pane, request: vt.ProtocolRequest, value: policy.Clipboard) throws(Error) {
-        var approved = Option<pty.Snapshot>.None();
-        var eligible = false;
-        if request.generation == self.latest.generation && self.inputEligible() {
-            let processState = self.terminal.processSnapshot();
-            eligible = !value.query || (processState.echo && processState.foregroundGroup != Option<Int>.None());
-        }
-        if eligible {
-            var operation = policy.Operation.ClipboardWrite();
-            var title = "Allow Clipboard Replacement?";
-            var message = "The terminal program wants to replace the system clipboard.";
-            if value.query {
-                operation = policy.Operation.ClipboardRead();
-                title = "Allow Clipboard Reading?";
-                message = "The terminal program wants to read the system clipboard.";
-            }
-            approved = await self.confirmInput(operation, request.generation, title, message, "Allow");
-        }
+    private fn clipboardError(self: Pane, request: vt.ProtocolRequest, value: policy.Clipboard, code: String) {
         if request.generation != self.latest.generation || self.closing {
             return;
+        }
+        if request.finalByte == 5522 {
+            let sent = self.reports.offer(request.generation, mime.status(value.query, code));
+        }
+        else if value.query {
+            self.clipboardReply(request, value, "", Option<Int>.None());
+        }
+        self.flush();
+    }
+
+    private async fn clipboardRequest(self: Pane, request: vt.ProtocolRequest, value: policy.Clipboard) throws(Error) {
+        switch request.transfer {
+            case Option.Some(packet): {
+                if packet.status != "" {
+                    self.clipboardError(request, value, packet.status);
+                    return;
+                }
+            }
+            case Option.None: {}
+        }
+        let approved = await self.clipboardPermission(request, value.query);
+        if request.generation != self.latest.generation || self.closing {
+            return;
+        }
+        switch request.transfer {
+            case Option.Some(contents): {
+                switch approved {
+                    case Option.Some(allowed): {
+                        // Write acknowledgments contain no clipboard bytes and must
+                        // also work in raw mode. Gate every data reply on ECHO.
+                        var destination = Option<Int>.None();
+                        var data = mime.status(false, "DONE");
+                        if contents.query {
+                            destination = allowed.foregroundGroup;
+                            data = transfer.read(self.scope.session, contents, self.primary);
+                        }
+                        else {
+                            switch transfer.write(self.scope.session, contents) {
+                                case Option.Some(primary): {
+                                    self.primary = primary;
+                                }
+                                case Option.None: {}
+                            }
+                        }
+                        if !self.reports.offerForForeground(request.generation, data, destination) {
+                            self.clipboardError(request, value, "EBUSY");
+                        }
+                        self.flush();
+                    }
+                    case Option.None: {
+                        self.clipboardError(request, value, "EPERM");
+                    }
+                }
+                return;
+            }
+            case Option.None: {}
         }
         if value.query {
             var text = "";
@@ -2357,7 +2506,12 @@ class Pane {
             switch approved {
                 case Option.Some(process): {
                     foreground = process.foregroundGroup;
-                    text = self.scope.session.clipboardText();
+                    if value.selection == "p" {
+                        text = self.primary;
+                    }
+                    else {
+                        text = self.scope.session.clipboardText();
+                    }
                     if rinzu.string.utf8ByteLength(text) > CUInt64(clipboard.textBytes) {
                         text = "";
                         self.message("Clipboard exceeds the terminal reply limit.");
@@ -2368,9 +2522,50 @@ class Pane {
             self.clipboardReply(request, value, text, foreground);
         }
         else if approved != Option<pty.Snapshot>.None() {
-            let replaced = self.scope.session.setClipboardText(value.text);
+            if value.selection != "p" {
+                let replaced = self.scope.session.setClipboardText(value.text);
+            }
+            if rinzu.string.contains(value.selection, "p") {
+                self.primary = value.text;
+            }
         }
         self.flush();
+    }
+
+    private async fn clipboardPermission(self: Pane, request: vt.ProtocolRequest, query: Bool) throws(Error) -> Option<
+        pty.Snapshot
+    > {
+        var setting = self.interaction.write;
+        if query {
+            setting = self.interaction.read;
+        }
+        if setting == "deny"
+            || self.permissions.pending()
+            || !self.inputOwner.acceptsInput()
+            || self.hasInputStream()
+            || rinzu.bytes.length(self.streamTail) != 0 {
+            return Option<pty.Snapshot>.None();
+        }
+        var eligible = false;
+        if request.generation == self.latest.generation && self.inputEligible() {
+            let processState = self.terminal.processSnapshot();
+            eligible = !query || (processState.echo && processState.foregroundGroup != Option<Int>.None());
+            if eligible && setting == "allow" {
+                return Option<pty.Snapshot>.Some(value: processState);
+            }
+        }
+        if eligible {
+            var operation = policy.Operation.ClipboardWrite();
+            var title = "Allow Clipboard Replacement?";
+            var message = "The terminal program wants to replace the system clipboard.";
+            if query {
+                operation = policy.Operation.ClipboardRead();
+                title = "Allow Clipboard Reading?";
+                message = "The terminal program wants to read the system clipboard.";
+            }
+            return await self.confirmInput(operation, request.generation, title, message, "Allow");
+        }
+        return Option<pty.Snapshot>.None();
     }
 
     private fn drainRequests(self: Pane) throws(Error) {
@@ -2381,20 +2576,13 @@ class Pane {
                     self.terminal.acknowledgeRequest();
                     if request.generation == self.latest.generation
                         && request.family == vt.Family.Osc()
-                        && request.finalByte == 52 {
+                        && (request.finalByte == 52 || request.finalByte == 5522) {
                         try {
-                            let value = policy.clipboard(
-                                rinzu.option.require(
-                                    rinzu.bytes.slice(request.bytes, 5, rinzu.bytes.length(request.bytes)),
-                                    "VT byte slice is out of range"
-                                )
-                            );
+                            let value = transfer.operation(request);
                             if self.clipboardScheduled
                                 || self.permissions.pending()
                                 || !self.inputOwner.acceptsInput() {
-                                if value.query {
-                                    self.clipboardReply(request, value, "", Option<Int>.None());
-                                }
+                                self.clipboardError(request, value, "EBUSY");
                             }
                             else {
                                 self.clipboardScheduled = true;
@@ -2409,10 +2597,7 @@ class Pane {
                                             }
                                             catch errors {
                                                 if !job.isStopping() && !self.closing {
-                                                    if value.query {
-                                                        self.clipboardReply(request, value, "", Option<Int>.None());
-                                                    }
-                                                    self.flush();
+                                                    self.clipboardError(request, value, "EIO");
                                                     self.message("Clipboard access could not be completed.");
                                                 }
                                             }
@@ -2760,7 +2945,12 @@ class Pane {
             }
             finally {
                 try {
-                    let report = await self.terminal.close(250);
+                    try {
+                        let report = await self.terminal.close(250);
+                    }
+                    finally {
+                        await self.files.close();
+                    }
                 }
                 finally {
                     try {
@@ -2981,6 +3171,9 @@ class Pane {
                         nativeInput: nativeInput.NativeInput.create(output.view),
                         optionAsAlt: nativeInput.OptionAsAlt.Disabled(),
                         trimTrailingSpaces: true,
+                        interaction: interaction.defaults(),
+                        primary: "",
+                        files: pasteFiles.Files.create(),
                         inputDrainScheduled: false,
                         historyDeferred: false,
                         inputKeyboard: protocols.Keyboard.create(),
@@ -3049,6 +3242,7 @@ class Pane {
                         closing: false
                     );
                     pane.initializeEnvironment();
+                    board.install(pane.output.view);
                     await pane.refreshPresentation();
                     let registered = scope.start(
                         async fn (job: macos.UiJob) {

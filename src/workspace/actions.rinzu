@@ -12,6 +12,8 @@ let selectAll = 5103;
 
 let clearScreen = 5104;
 
+let pasteSelection = 5105;
+
 let find = 5110;
 
 let findSelection = 5111;
@@ -134,6 +136,7 @@ fn defaults() -> List<Action> {
         action(saveWorkspace, "save-workspace", "Save Workspace", "File", "", 0),
         action(copy, "copy", "Copy", "Edit", "c", command),
         action(paste, "paste", "Paste", "Edit", "v", command),
+        action(pasteSelection, "paste-selection", "Paste Selection", "Edit", "", 0),
         action(selectAll, "select-all", "Select All", "Edit", "a", command),
         action(clearScreen, "clear-screen", "Clear Screen", "Edit", "k", command),
         action(find, "find", "Find…", "Edit", "f", command),
@@ -326,6 +329,7 @@ export configured;
 export install;
 export copy;
 export paste;
+export pasteSelection;
 export selectAll;
 export clearScreen;
 export find;

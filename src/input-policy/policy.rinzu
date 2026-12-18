@@ -141,7 +141,7 @@ fn clipboard(payload: ByteArray) -> Clipboard {
     let selection = rinzu.string.decodeUtf8(
         rinzu.option.require(rinzu.bytes.slice(payload, 0, separator), "missing OSC 52 selection")
     );
-    // The supported c/p selectors share the macOS system clipboard.
+    // The UI keeps the primary selection local to the pane.
     if selection != "" && selection != "c" && selection != "p" && selection != "cp" {
         throw error(1, "unsupported OSC 52 selection");
     }

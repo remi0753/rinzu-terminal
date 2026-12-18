@@ -1,0 +1,95 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.option;
+import rinzu.string;
+import "../input-policy/mime.rinzu" as mime;
+import "../input-policy/policy.rinzu" as policy;
+import "../input-policy/clipboard-limits.rinzu" as limits;
+import "../vt/vt.rinzu" as vt;
+import "pasteboard.rinzu" as board;
+
+fn operation(request: vt.ProtocolRequest) -> policy.Clipboard {
+    switch request.transfer {
+        case Option.Some(value): {
+            var selection = "c";
+            if value.primary {
+                selection = "p";
+            }
+            return policy.Clipboard(query: value.query, selection: selection, text: "");
+        }
+        case Option.None: {
+            return policy.clipboard(
+                rinzu.option.require(
+                    rinzu.bytes.slice(request.bytes, 5, rinzu.bytes.length(request.bytes)),
+                    "missing OSC 52 payload"
+                )
+            );
+        }
+    }
+}
+
+fn read(session: macos.Session, value: mime.Request, primary: String) -> ByteArray {
+    var available: List<String> = [];
+    if value.primary {
+        available = ["text/plain"];
+    }
+    else {
+        let types = board.types(session);
+        for name in mime.names {
+            if rinzu.list.contains(types, mime.typeName(name)) {
+                available = rinzu.list.append(available, name);
+            }
+        }
+    }
+    var result: List<mime.Item> = [];
+    var total = 0;
+    for name in value.types {
+        if name == "." {
+            result = rinzu.list.append(
+                result,
+                {
+                    typeName = ".",
+                    data = rinzu.string.encodeUtf8(rinzu.string.join(available, " "))
+                }
+            );
+        }
+        else if rinzu.list.contains(available, name) {
+            var data = rinzu.bytes.from(b"");
+            if value.primary {
+                data = rinzu.string.encodeUtf8(primary);
+            }
+            else {
+                data = board.read(session, mime.typeName(name));
+            }
+            total = total + rinzu.bytes.length(data);
+            if total > limits.textBytes {
+                return mime.status(true, "EIO");
+            }
+            result = rinzu.list.append(result, { typeName = name, data = data });
+        }
+    }
+    return mime.response(result);
+}
+
+fn write(session: macos.Session, value: mime.Request) -> Option<String> {
+    var items: List<board.Item> = [];
+    for item in value.items {
+        if value.primary {
+            return Option<String>.Some(value: rinzu.string.decodeUtf8(item.data));
+        }
+        items = rinzu.list.append(
+            items,
+            {
+                typeName = mime.typeName(item.typeName),
+                data = item.data
+            }
+        );
+    }
+    board.write(session, items);
+    return Option<String>.None();
+}
+
+export operation;
+export read;
+export write;

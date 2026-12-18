@@ -466,6 +466,7 @@ class Workspace {
         }
         pane.optionAsAlt = self.config.optionAsAlt;
         pane.trimTrailingSpaces = self.config.trimTrailingSpaces;
+        pane.interaction = self.config.interaction;
         return pane;
     }
 
@@ -1874,10 +1875,12 @@ class Workspace {
             let style = tab.window.setTheme(candidate.appearance);
             tab.projectColors(candidate);
             if previous.optionAsAlt != candidate.optionAsAlt
-                || previous.trimTrailingSpaces != candidate.trimTrailingSpaces {
+                || previous.trimTrailingSpaces != candidate.trimTrailingSpaces
+                || previous.interaction != candidate.interaction {
                 for item in rinzu.map.entries(tab.panes) {
                     item.value.optionAsAlt = candidate.optionAsAlt;
                     item.value.trimTrailingSpaces = candidate.trimTrailingSpaces;
+                    item.value.interaction = candidate.interaction;
                 }
             }
             if styleChanged {
@@ -2011,6 +2014,7 @@ class Workspace {
         let action = command.action;
         if action != actions.copy
             && action != actions.paste
+            && action != actions.pasteSelection
             && action != actions.selectAll
             && action != actions.clearScreen {
             return false;
@@ -2018,7 +2022,7 @@ class Workspace {
         switch self.tool {
             case Option.Some(tool): {
                 if command.tab == tool.owner.scope.windowId {
-                    if action == actions.clearScreen {
+                    if action == actions.clearScreen || action == actions.pasteSelection {
                         return true;
                     }
                     var standard = macos.commandSelectAll;
