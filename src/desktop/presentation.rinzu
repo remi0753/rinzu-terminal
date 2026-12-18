@@ -1,3 +1,4 @@
+import "inline-images.rinzu" as images;
 import rinzu.list;
 import "../terminal-session/session.rinzu" as terminal;
 import "../vt/vt.rinzu" as vt;
@@ -10,6 +11,7 @@ fn same(a: terminal.Frame, b: terminal.Frame) -> Bool {
         || a.foreground != b.foreground
         || a.bell != b.bell
         || a.cursor != b.cursor
+        || !images.same(a.sprites, b.sprites)
         || rinzu.list.length(a.rows) != rinzu.list.length(b.rows) {
         return false;
     }

@@ -1,0 +1,169 @@
+import rinzu.bytes;
+import rinzu.list;
+import rinzu.macos as macos;
+import rinzu.string;
+import rinzu.testing;
+import "../../src/desktop/packed.rinzu" as packing;
+import "../../src/desktop/renderer.rinzu" as painting;
+import "../../src/vt/vt.rinzu" as vt;
+
+// Two rows: red, transparent, then half-blue, green. RGBA8, non-interlaced.
+let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8Dwn+E/Awj8bwAxATddBnv8N/FKAAAAAElFTkSuQmCC";
+
+fn pixel(target: macos.Texture, x: Int, y: Int) -> ByteArray {
+    return target.read(macos.Scissor(x: x, y: y, width: 1, height: 1));
+}
+
+async fn draw(
+    renderer: painting.Renderer,
+    core: vt.Terminal,
+    batch: packing.PackedBatch,
+    target: macos.Texture,
+    previous: Option<macos.Texture>,
+    scale: Float
+) {
+    let info = target.info();
+    let details = macos.FrameInfo(
+        sequence: 1,
+        width: info.width,
+        height: info.height,
+        scale: scale,
+        time: 0.0,
+        delta: 0.0
+    );
+    let changed = renderer.update(core.frame());
+    rinzu.testing.assertTrue(changed, "image change requests presentation");
+    batch.reset(info.width, info.height);
+    let drawn = renderer.drawRetained(details, batch, previous, target.identity());
+    rinzu.testing.assertTrue(drawn, "image damages retained frame");
+    let done = await batch.renderTexture(target, painting.color(0, 1.0));
+}
+
+async fn scene(
+    renderer: painting.Renderer,
+    batch: packing.PackedBatch,
+    target: macos.Texture,
+    other: macos.Texture,
+    scale: Float
+) {
+    let core = vt.Terminal.create(3, 8);
+    let grid = renderer.grid();
+    let x = grid.x(0, scale);
+    let y = grid.y(0, scale);
+    let cw = (grid.x(8, scale) - x) / 8;
+    let ch = (grid.y(3, scale) - y) / 3;
+    let black = rinzu.bytes.from(b"\x00\x00\x00\xff");
+    let red = rinzu.bytes.from(b"\xff\x00\x00\xff");
+    let green = rinzu.bytes.from(b"\x00\xff\x00\xff");
+    try {
+        renderer.configureImages(core.imageCodecs());
+        core.geometry(cw * 8, ch * 3);
+        core.feed(rinzu.bytes.from(b"\x1b[?25l\x1b]11;#000000\x07"));
+        core.feed(rinzu.string.encodeUtf8(f"\u{1b}_Ga=q,i=34,f=100;{png}\u{1b}\\"));
+        rinzu.testing.assertEqual<ByteArray>(
+            core.reply(),
+            rinzu.bytes.from(b"\x1b_Gi=34;OK\x1b\\"),
+            "platform PNG query"
+        );
+        core.acknowledgeReply();
+        let before = core.frame();
+        rinzu.testing.assertTrue(rinzu.list.isEmpty(before.sprites), "query never displays pixels");
+        core.feed(rinzu.string.encodeUtf8(f"\u{1b}_Ga=T,i=8,p=1,q=2,f=100,c=4,r=2,C=1;{png}\u{1b}\\"));
+        await draw(renderer, core, batch, target, Option<macos.Texture>.None(), scale);
+        rinzu.testing.assertEqual<ByteArray>(pixel(target, x + cw, y + 2), red, "top left");
+        rinzu.testing.assertEqual<ByteArray>(pixel(target, x + cw * 3, y + 2), black, "transparent corner");
+        rinzu.testing.assertEqual<ByteArray>(pixel(target, x + cw * 3, y + ch + 2), green, "bottom right");
+        let blue = pixel(target, x + cw, y + ch + 2);
+        let channel = rinzu.bytes.intAt(blue, 2);
+        rinzu.testing.assertTrue(channel >= 186 && channel <= 189, "50% alpha in linear light");
+        core.feed(rinzu.bytes.from(b"\x1b_Ga=p,i=8,p=1,x=1,y=1,c=1,r=2,C=1,q=2\x1b\\"));
+        await draw(renderer, core, batch, other, Option<macos.Texture>.Some(value: target), scale);
+        rinzu.testing.assertEqual<ByteArray>(pixel(other, x + 1, y + 1), green, "crop reuses image");
+        rinzu.testing.assertEqual<ByteArray>(
+            pixel(other, x + 3 * cw, y + ch + 2),
+            black,
+            "replacement clears old pixels"
+        );
+        core.feed(rinzu.bytes.from(b"\r\n\r\n\r\n"));
+        await draw(renderer, core, batch, target, Option<macos.Texture>.Some(value: other), scale);
+        rinzu.testing.assertEqual<ByteArray>(pixel(target, x + 1, y + 1), green, "partially visible after scroll");
+        rinzu.testing.assertEqual<ByteArray>(pixel(target, x + 1, y - 1), black, "clip to text grid");
+        core.feed(rinzu.bytes.from(b"\x1b_Ga=d,d=I,i=8\x1b\\"));
+        await draw(renderer, core, batch, other, Option<macos.Texture>.Some(value: target), scale);
+        rinzu.testing.assertEqual<ByteArray>(pixel(other, x + 1, y + 1), black, "delete clears retained pixels");
+        core.feed(
+            rinzu.bytes.from(b"\x1b[H\x1b[42m \x1b[0m\r\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,z=-1073741825,C=1;/wAA/w==\x1b\\")
+        );
+        await draw(renderer, core, batch, target, Option<macos.Texture>.Some(value: other), scale);
+        rinzu.testing.assertTrue(pixel(target, x + 1, y + 1) != red, "explicit background covers negative layer");
+        rinzu.testing.assertEqual<ByteArray>(
+            pixel(target, x + cw + 2, y + 1),
+            red,
+            "default background exposes negative layer"
+        );
+    }
+    finally {
+        core.close();
+    }
+}
+
+async fn run() {
+    let session = macos.open();
+    try {
+        let device = session.device();
+        try {
+            let batch = packing.PackedBatch.create(device, 256);
+            try {
+                for scale in [1, 2] {
+                    let renderer = painting.Renderer.configured(session, device, "Menlo", 13.0, true);
+                    try {
+                        let target = device.texture2D(
+                            128 * scale,
+                            80 * scale,
+                            macos.pixelRGBA8Srgb,
+                            macos.textureRenderTarget
+                        );
+                        try {
+                            let other = device.texture2D(
+                                128 * scale,
+                                80 * scale,
+                                macos.pixelRGBA8Srgb,
+                                macos.textureRenderTarget
+                            );
+                            try {
+                                await scene(renderer, batch, target, other, Float(scale));
+                            }
+                            finally {
+                                let released = other.destroy();
+                            }
+                        }
+                        finally {
+                            let retired = target.destroy();
+                        }
+                    }
+                    finally {
+                        renderer.close();
+                    }
+                }
+            }
+            finally {
+                batch.destroy();
+            }
+        }
+        finally {
+            let retiredDevice = device.destroy();
+        }
+    }
+    finally {
+        let closed = await macos.closeOwnerSessions();
+    }
+    let stats = macos.statistics();
+    rinzu.testing.assertTrue(
+        stats.sessions == 0 && stats.textureBytes == 0 && stats.commands == 0,
+        "no retained graphics resources"
+    );
+}
+
+async fn main() {
+    await rinzu.testing.runAsyncCase("render, clip and retire Kitty graphics at both backing scales", run);
+}

@@ -2945,6 +2945,7 @@ class Pane {
                 let session = terminal.Session.configured(spec, config);
                 try {
                     session.captureInputRequests(true);
+                    renderer.configureImages(session.imageCodecs());
                     let colored = session.configureColors(options.scheme);
                     switch options.identity {
                         case Option.Some(name): {

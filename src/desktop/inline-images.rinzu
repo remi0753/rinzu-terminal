@@ -1,0 +1,192 @@
+import rinzu.int;
+import rinzu.list;
+import rinzu.map;
+import rinzu.macos as macos;
+import "../render-color/color.rinzu" as colors;
+import "../vt/vt.rinzu" as vt;
+import "geometry.rinzu" as geometry;
+import "paint.rinzu" as painting;
+
+/// ImageIO delivers premultiplied sRGB. Keep straight pixels independent of
+/// the Metal device so scrollback and device recovery can rebuild textures.
+fn decodePng(device: macos.Device, bytes: ByteArray) -> Option<vt.Bitmap> {
+    try {
+        let texture = device.imageTexture(bytes);
+        try {
+            let info = texture.info();
+            let pixels = texture.read(macos.Scissor(x: 0, y: 0, width: info.width, height: info.height));
+            let image = colors.Image.admit(info.width, info.height, info.width * 4, pixels, colors.Space.Srgb(), true);
+            return Option<vt.Bitmap>.Some(
+                value: {
+                    width = info.width,
+                    height = info.height,
+                    rgba = image.rgba,
+                    premultiplied = false
+                }
+            );
+        }
+        finally {
+            let retired = texture.destroy();
+        }
+    }
+    catch errors {
+        return Option<vt.Bitmap>.None();
+    }
+}
+
+// A transfer has a unique revision, even when a client reuses its image ID.
+// Comparing snapshots must never scan the pixel data.
+fn same(first: List<vt.Sprite>, second: List<vt.Sprite>) -> Bool {
+    if rinzu.list.length(first) != rinzu.list.length(second) {
+        return false;
+    }
+    var i = 0;
+    for a in first {
+        let b = rinzu.list.at(second, i);
+        if a.image.serial != b.image.serial
+            || a.image.id != b.image.id
+            || a.row != b.row
+            || a.column != b.column
+            || a.size != b.size
+            || a.source != b.source
+            || a.z != b.z {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn layer(z: Int) -> Int {
+    if z < -1073741824 {
+        return 0;
+    }
+    if z < 0 {
+        return 1;
+    }
+    return 2;
+}
+
+/// Entries belong to one renderer and are retired only between settled frames.
+class Cache {
+    private textures: Map<Int, macos.Texture>,
+    private sprites: List<vt.Sprite>
+
+    fn create() -> Cache {
+        return Cache(textures: {}, sprites: []);
+    }
+
+    fn changed(self: Cache, frame: vt.Frame) -> Bool {
+        return !same(self.sprites, frame.sprites);
+    }
+
+    fn begin(self: Cache, visible: List<vt.Sprite>) {
+        if rinzu.list.isEmpty(visible) && rinzu.list.isEmpty(self.sprites) {
+            return;
+        }
+        var active: Map<Int, Bool> = {};
+        for sprite in visible {
+            active = rinzu.map.insert(active, sprite.image.serial, true);
+        }
+        for entry in rinzu.map.entries(self.textures) {
+            if rinzu.map.get(active, entry.key) == Option<Bool>.None() {
+                let retired = entry.value.destroy();
+                self.textures = rinzu.map.remove(self.textures, entry.key);
+            }
+        }
+        self.sprites = visible;
+    }
+
+    private fn texture(self: Cache, device: macos.Device, sprite: vt.Sprite) -> macos.Texture {
+        let serial = sprite.image.serial;
+        switch rinzu.map.get(self.textures, serial) {
+            case Option.Some(existing): {
+                return existing;
+            }
+            case Option.None: {}
+        }
+        let data = sprite.image.bitmap;
+        let texture = device.texture2D(data.width, data.height, macos.pixelRGBA8Srgb, macos.textureSampled);
+        var owned = false;
+        try {
+            let status = texture.write(
+                macos.Scissor(x: 0, y: 0, width: data.width, height: data.height),
+                data.width * 4,
+                data.rgba
+            );
+            let alpha = texture.setAlphaMode(macos.textureAlphaStraight);
+            self.textures = rinzu.map.insert(self.textures, serial, texture);
+            owned = true;
+            return texture;
+        }
+        finally {
+            if !owned {
+                let retired = texture.destroy();
+            }
+        }
+    }
+
+    fn draw(
+        self: Cache,
+        device: macos.Device,
+        paint: painting.Paint,
+        frame: vt.Frame,
+        grid: geometry.Grid,
+        scale: Float,
+        clip: geometry.Pixels,
+        pass: Int
+    ) {
+        if rinzu.list.isEmpty(self.sprites) {
+            return;
+        }
+        let left = rinzu.int.maximum(clip.x, grid.x(0, scale));
+        let top = rinzu.int.maximum(clip.y, grid.y(0, scale));
+        let right = rinzu.int.minimum(clip.x + clip.width, grid.x(frame.columns, scale));
+        let bottom = rinzu.int.minimum(clip.y + clip.height, grid.y(rinzu.list.length(frame.rows), scale));
+        if left >= right || top >= bottom {
+            return;
+        }
+        let bounds: geometry.Pixels = {
+            x = left,
+            y = top,
+            width = right - left,
+            height = bottom - top
+        };
+        var applied = false;
+        for sprite in self.sprites {
+            if layer(sprite.z) != pass || Float(sprite.row) * grid.height * scale < -65535.0 {
+                continue;
+            }
+            let size = sprite.size;
+            let area: geometry.Pixels = {
+                x = grid.x(sprite.column, scale) + size.dx,
+                y = grid.y(sprite.row, scale) + size.dy,
+                width = size.width,
+                height = size.height
+            };
+            if !painting.intersects(area, bounds) {
+                continue;
+            }
+            if !applied {
+                paint.setClip(bounds);
+                applied = true;
+            }
+            let src = sprite.source;
+            let region: geometry.Pixels = {
+                x = src.x,
+                y = src.y,
+                width = src.width,
+                height = src.height
+            };
+            let bitmap = sprite.image.bitmap;
+            paint.bitmap(self.texture(device, sprite), region, area, bitmap.width, bitmap.height);
+        }
+        if applied {
+            paint.setClip(clip);
+        }
+    }
+}
+
+export Cache;
+export same;
+export decodePng;

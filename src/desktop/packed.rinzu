@@ -453,6 +453,10 @@ fragment float4 packed_fragment(Raster r [[stage_in]], texture2d<float> image [[
         self.add(region.page.texture, region.page.textureId, region.page.colored, area, pixels, rgb, alpha);
     }
 
+    fn bitmap(self: PackedBatch, texture: macos.Texture, source: geometry.Pixels, area: geometry.Pixels) {
+        self.add(texture, texture.identity(), true, area, source, 0xffffff, 1.0);
+    }
+
     private fn releaseUpload(self: PackedBatch) {
         switch self.upload {
             case Option.Some(texture): {

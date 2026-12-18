@@ -238,6 +238,53 @@ class Paint {
         }
     }
 
+    fn setClip(self: Paint, area: geometry.Pixels) {
+        let clip = macos.Scissor(x: area.x, y: area.y, width: area.width, height: area.height);
+        switch self.legacy {
+            case Option.Some(batch): {
+                batch.setClip(clip);
+            }
+            case Option.None: {}
+        }
+        switch self.packed {
+            case Option.Some(batch): {
+                batch.setClip(clip);
+            }
+            case Option.None: {}
+        }
+    }
+
+    fn bitmap(
+        self: Paint,
+        texture: macos.Texture,
+        source: geometry.Pixels,
+        area: geometry.Pixels,
+        width: Int,
+        height: Int
+    ) {
+        switch self.legacy {
+            case Option.Some(batch): {
+                let uv = macos.Rect(
+                    x: Float(source.x) / Float(width),
+                    y: Float(source.y) / Float(height),
+                    width: Float(source.width) / Float(width),
+                    height: Float(source.height) / Float(height)
+                );
+                batch.imageRegion(texture, rect(area), uv, color(0xffffff, 1.0));
+                return;
+            }
+            case Option.None: {}
+        }
+        switch self.packed {
+            case Option.Some(batch): {
+                batch.bitmap(texture, source, area);
+            }
+            case Option.None: {
+                throw error(1, "missing terminal bitmap backend");
+            }
+        }
+    }
+
     fn raster(self: Paint, raster: caching.Raster, area: geometry.Pixels, rgb: Int, alpha: Float) throws(Error) {
         switch self.commands {
             case Option.Some(commands): {

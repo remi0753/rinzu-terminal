@@ -325,6 +325,10 @@ class Session {
         return self.core.inputModes();
     }
 
+    fn imageCodecs(self: Session) -> vt.Codecs {
+        return self.core.imageCodecs();
+    }
+
     fn captureInputRequests(self: Session, enabled: Bool) {
         self.core.captureInputRequests(enabled);
     }
